@@ -9,6 +9,11 @@ import { bench } from "./bench.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 const headers = { "x-kuvo-from": "app" };
+const earlierBox = boxBinary().typescript;
+const notSent = "Not sent yet · waiting to reach Owner";
+const saysNotSent = text => earlierBox
+  ? text?.endsWith("isn’t answering · your messages will go when it’s back")
+  : text === notSent;
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 /** How many of the agent's prompts had `text`. */
 const heard = (agents, text) => agents.prompts().filter(prompt => prompt.includes(text)).length;
@@ -23,12 +28,29 @@ const sender = (two, session) => async (id, text) => {
 const committed = (two, operation, why, ms) => until(async () =>
   (await two.primary("GET", "kuvo/data/messages/" + operation, undefined, headers)).json?.status === "committed", why, ms, 100);
 
+/** A whole burst shares one deadline, not five seconds for each message. */
+async function committedTogether(two, operations, at, why) {
+  await until(async () => {
+    try {
+      return (await Promise.all(operations.map(operation =>
+        two.primary("GET", "kuvo/data/messages/" + operation, undefined, headers, 1000))))
+        .every(receipt => receipt.json?.status === "committed");
+    } catch (error) {
+      // The HTTP server can still be waking with the sender process.
+      if (error.name === "TimeoutError" || error.name === "AbortError") return false;
+      throw error;
+    }
+  }, why, Math.max(0, 5000 - (performance.now() - at)), 50);
+  assert.ok(performance.now() - at < 5500, why);
+}
+
 /**
- * Two computers in one setup, the conversation on the owner's agent (seeded once it joined: a
+ * Two computers in one setup, the conversations on the owner's agents (seeded once it joined: a
  * computer with conversations of its own can't join). Drafts sent from the listing computer while
- * the owner is away wait there.
+ * the owner is away wait there. The caller may name one conversation or several.
  */
 async function pair(t, session, steps) {
+  const sessions = Array.isArray(session) ? session : [session];
   const { computer, leases, relay } = await bench(t, { agents: true });
   const listing = await computer("Listing");
   const owner = await computer("Owner");
@@ -42,7 +64,7 @@ async function pair(t, session, steps) {
   await until(() => leases.leaseFor(setup.json.setup), "The listing computer did not claim its setup.");
   const joined = await owner.join(invitation.json.code);
   assert.equal(joined.code, 0, joined.log);
-  owner.agents.seed(session, { directory: owner.home });
+  for (const id of sessions) owner.agents.seed(id, { directory: owner.home });
   for (const [text, script] of Object.entries(steps ?? {})) owner.agents.script(text, script);
   let ownerBox = owner.start();
   let ownerRecord = await ownerBox.ready();
@@ -52,10 +74,12 @@ async function pair(t, session, steps) {
   const key = membership.json.you.key;
   const local = await target("GET", "kuvo/sessions/list");
   assert.equal(local.status, 200, local.text);
-  await until(async () => {
-    const scope = await primary("GET", `kuvo/sessions/${session}/submissions?scope=1`, undefined, headers);
-    return scope.json?.currentOwner === key && scope.json.canSubmit;
-  }, "The listing computer did not learn the conversation's owner.", 30000, 50);
+  for (const id of sessions) {
+    await until(async () => {
+      const scope = await primary("GET", `kuvo/sessions/${id}/submissions?scope=1`, undefined, headers);
+      return scope.json?.currentOwner === key && scope.json.canSubmit;
+    }, `The listing computer did not learn the owner of ${id}.`, 30000, 50);
+  }
   return {
     listing, owner, key, relay, setup: setup.json.setup,
     get primary() { return primary; },
@@ -183,7 +207,8 @@ test("a conversation followed while its computer goes away says so, and stops sa
   await two.stopOwner();
   const draft = { id: "msg_whileAway", text: "Written while away", message: {} };
   assert.equal((await two.primary("POST", `${route}?computer=${two.key}`, draft, headers)).status, 202);
-  await said(text => text?.endsWith("isn’t answering · your messages will go when it’s back"), "its computer said away");
+  const unsent = await said(saysNotSent, "the message said not sent");
+  if (!earlierBox) assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
   await two.startOwner();
   await said(text => !text, "its computer back");
 });
@@ -204,8 +229,11 @@ test("taking back a draft waiting for its away computer keeps its recovery copy 
   const waiting = await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers);
   assert.deepEqual(waiting.json.items.map(item => item.id), [draft.id]);
   // (Waiting here for its computer, it says where it is and why.)
-  await until(async () => (await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers)).json?.deliveryLine
-    ?.endsWith("isn’t answering · your messages will go when it’s back"), "The waiting draft never said its computer isn't answering.", 30000, 200);
+  const unsent = await until(async () => {
+    const snapshot = (await two.primary("GET", `${route}?computer=${two.key}`, undefined, headers)).json;
+    return saysNotSent(snapshot?.deliveryLine) && snapshot;
+  }, "The waiting draft never said it was not sent yet.", 30000, 200);
+  if (!earlierBox) assert.equal(unsent.items.find(item => item.id === draft.id)?.deliveryLine, notSent);
   const editing = `${route}/${draft.id}`;
   const removed = { removed: { id: draft.id, words: draft.quotedText, draft: draft.quotedText, files, receipt: "edit-1" } };
   const takeBack = () => two.primary("DELETE", `${editing}?computer=${two.key}&receipt=edit-1`, undefined, headers);
@@ -291,6 +319,27 @@ test("messages sent from another computer to a conversation at work are taken th
   for (const text of ["While you work", "And after that"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
 });
 
+// Start the agent before measuring so the timing is of the cross-computer handoff, not the
+// agent's first launch. Every message must reach the owner within one deadline for the burst.
+test("four messages to an awake computer are taken there within seconds", { timeout: 90000 }, async t => {
+  const session = "ses_awakeBurst";
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const send = sender(two, session);
+  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const at = performance.now();
+  const operations = [];
+  for (let n = 1; n <= 4; n++) operations.push(await send("msg_burst" + n, "Awake burst " + n));
+  await committedTogether(two, operations, at, "Not every message in the burst reached the awake computer within seconds.");
+  two.owner.agents.go("turn-go");
+  for (let n = 1; n <= 4; n++) {
+    await reached(two.owner.agents, "Awake burst " + n, "A message accepted there never reached the agent.");
+    assert.equal(heard(two.owner.agents, "Awake burst " + n), 1);
+  }
+  assert.deepEqual(await two.owner.agents.users(two.ownerRecord, session),
+    ["msg_working", "msg_burst1", "msg_burst2", "msg_burst3", "msg_burst4"]);
+});
+
 // This computer took its conversation's computer for away (it was off the relay a moment, as a
 // computer restarting is), and that computer is back within seconds, its bot at work: what waits
 // here for it goes as soon as it's heard, not after the try begun while it was out of reach has
@@ -319,6 +368,144 @@ test("a message for a computer this one took for away goes as soon as that compu
   await committed(two, await send("msg_afterBack", "Sent once it was back"), "A message sent once its computer was back waited.", 5000);
   two.owner.agents.go("turn-go");
   for (const text of ["Sent while it seemed away", "Sent once it was back"]) await reached(two.owner.agents, text, `"${text}" never reached the agent.`);
+});
+
+// A reachable owner may not have sent a fresh copy of its lists yet. Hold all owner-to-sender
+// packets (including replies) after the owner reconnects so only an active delivery retry can
+// get the message to its agent. Release the replies once the delivery itself is proven.
+test("an earlier unreachable answer does not hold a message for a computer now answering", { skip: frozen, timeout: 90000 }, async t => {
+  const session = "ses_staleReach";
+  const two = await pair(t, session);
+  const send = sender(two, session);
+  await committed(two, await send("msg_warm", "Warm agent"), "The warm-up message was never accepted.", 22000);
+  await reached(two.owner.agents, "Warm agent", "The warm-up message never reached the agent.");
+  const owner = addressOf(two.owner.home);
+  const listing = addressOf(two.listing.home);
+  const stillQuiet = two.relay.intercept(owner, listing, () => true);
+  const back = two.relay.disconnect(owner);
+  let operation;
+  try {
+    operation = await send("msg_staleReach", "After a stale unreachable answer");
+    const reach = path.join(two.listing.home, "run", "peer-reach.json");
+    await until(() => fs.existsSync(reach) && readJSON(reach)[two.key],
+      "The sender never recorded the owner as unreachable.", 20000, 50);
+    back();
+    await until(() => two.relay.has(owner), "The owner never reconnected.", 30000, 20);
+    await until(() => heard(two.owner.agents, "After a stale unreachable answer") === 1,
+      "A reachable computer didn't get its message without first sending a reach announcement.", 7000, 50);
+  } finally {
+    back();
+    stillQuiet();
+  }
+  await committed(two, operation, "The owner's lost answer did not settle after retry.", 30000);
+  assert.equal(heard(two.owner.agents, "After a stale unreachable answer"), 1);
+});
+
+// The sender's process, not just the network, sleeps during relay backoff. Brief relay
+// connections never count as healthy (60 s), so three drops grow the reconnect delay. Restore
+// connectivity while the sender is frozen. Both conversations must receive all their drafts
+// within the same few seconds, even with the old reconnect delay still outstanding.
+test("all waiting messages in every conversation go when their sending computer resumes", {
+  skip: frozen || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 120000,
+}, async t => {
+  const lanes = ["First", "Second"].map(name => ({ name, session: "ses_resume" + name }));
+  const steps = Object.fromEntries(lanes.map(({ name }) =>
+    ["Warm " + name + " lane", [words("On it"), { until: "turn-go" }, words("Done")]]));
+  const two = await pair(t, lanes.map(lane => lane.session), steps);
+  for (const lane of lanes) {
+    lane.send = sender(two, lane.session);
+    const text = "Warm " + lane.name + " lane";
+    await committed(two, await lane.send("msg_working" + lane.name, text), "The warm-up message was never accepted.", 22000);
+    await reached(two.owner.agents, text, "The warm-up message never reached the agent.");
+  }
+  const address = addressOf(two.listing.home);
+  for (let n = 0; n < 3; n++) {
+    const back = two.relay.disconnect(address);
+    try {
+      await until(() => !two.relay.has(address), "The relay did not observe the sender's drop.");
+    } finally {
+      back();
+    }
+    await until(() => two.relay.has(address), "The sender never reconnected after a brief drop.", 30000, 20);
+  }
+  const back = two.relay.disconnect(address);
+  const operations = [];
+  let stopped = false;
+  try {
+    await until(() => !two.relay.has(address), "The relay did not observe the sender's final drop.");
+    for (let n = 1; n <= 2; n++) {
+      for (const lane of lanes) {
+        operations.push(await lane.send("msg_resume" + lane.name + n, `Resume ${lane.name} lane ${n}`));
+      }
+    }
+    assert.equal(two.relay.has(address), false);
+    for (const operation of operations) {
+      const receipt = await two.primary("GET", "kuvo/data/messages/" + operation, undefined, headers);
+      assert.equal(receipt.json?.status, "pending", receipt.text);
+    }
+    // Model two seconds asleep, shorter than the reconnect timer we're interrupting.
+    process.kill(two.listingRecord.pid, "SIGSTOP");
+    stopped = true;
+    back();
+    await outFor(2000);
+  } finally {
+    back();
+    if (stopped) process.kill(two.listingRecord.pid, "SIGCONT");
+  }
+  const at = performance.now();
+  await committedTogether(two, operations, at, "Not every waiting message went within five seconds of resume.");
+  two.owner.agents.go("turn-go");
+  for (const lane of lanes) {
+    for (let n = 1; n <= 2; n++) {
+      const text = `Resume ${lane.name} lane ${n}`;
+      await reached(two.owner.agents, text, "A message accepted after resume never reached the agent.");
+      assert.equal(heard(two.owner.agents, text), 1);
+    }
+    assert.deepEqual(await two.owner.agents.users(two.ownerRecord, lane.session),
+      ["msg_working" + lane.name, "msg_resume" + lane.name + "1", "msg_resume" + lane.name + "2"]);
+  }
+});
+
+// The relay's TCP connection can remain open as a computer sleeps. If the box was halfway
+// through a handoff when it stopped, the lane must not wait out the old try after resuming.
+test("resuming interrupts a stale in-flight handoff and sends its whole queue", {
+  skip: frozen || process.platform === "win32" && "Native Windows has no SIGSTOP/SIGCONT.", timeout: 90000,
+}, async t => {
+  const session = "ses_resumeInFlight";
+  const two = await pair(t, session, { "Keep working": [words("On it"), { until: "turn-go" }, words("Done")] });
+  const send = sender(two, session);
+  await committed(two, await send("msg_working", "Keep working"), "The first message was never accepted.", 22000);
+  await reached(two.owner.agents, "Keep working", "The first message never reached the agent.");
+  const listing = addressOf(two.listing.home);
+  const owner = addressOf(two.owner.home);
+  let intercepted = 0;
+  // Messages leave the WebSocket but cannot reach their owner. The relay itself is still up.
+  const restore = two.relay.intercept(listing, owner, () => { intercepted++; return true; });
+  const operations = [];
+  let stopped = false;
+  try {
+    for (let n = 1; n <= 4; n++) operations.push(await send("msg_inFlight" + n, "In-flight burst " + n));
+    await tryOut(two.listing.home, "msg_inFlight1");
+    await until(() => intercepted > 0, "The sender never attempted the intercepted handoff.");
+    assert.equal(two.relay.has(listing), true, "The sender's old socket should still be connected.");
+    process.kill(two.listingRecord.pid, "SIGSTOP");
+    stopped = true;
+    restore();
+    // Model a brief process suspension, shorter than the interrupted request's timeout.
+    await outFor(1500);
+  } finally {
+    restore();
+    if (stopped) process.kill(two.listingRecord.pid, "SIGCONT");
+  }
+  const at = performance.now();
+  await committedTogether(two, operations, at, "The stale handoff still held up messages five seconds after resume.");
+  two.owner.agents.go("turn-go");
+  for (let n = 1; n <= 4; n++) {
+    await reached(two.owner.agents, "In-flight burst " + n, "A message accepted after resume never reached the agent.");
+    assert.equal(heard(two.owner.agents, "In-flight burst " + n), 1);
+  }
+  assert.deepEqual(await two.owner.agents.users(two.ownerRecord, session),
+    ["msg_working", "msg_inFlight1", "msg_inFlight2", "msg_inFlight3", "msg_inFlight4"]);
 });
 
 // You sent it, then this computer slept (off the relay, as a Mac with its lid closed), and it
@@ -529,6 +716,20 @@ test("taking back a message whose try a computer asleep never answered waits for
     await tryOut(listingHome, "msg_racing");
     // (Its try's wait for an answer is 12 s.)
     await outFor(13500);
+    if (!earlierBox) {
+      const snapshot = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
+      const unconfirmed = "Waiting for Owner to confirm delivery";
+      assert.equal(snapshot.status, 200, snapshot.text);
+      assert.equal(snapshot.json.deliveryLine, unconfirmed);
+      assert.equal(snapshot.json.items.find(item => item.id === "msg_racing")?.deliveryLine, unconfirmed);
+      // A second message, not tried yet, must not be confused with the one whose answer was lost.
+      await Owner.send("msg_stillHere", "Still waiting here");
+      const mixed = await primary("GET", `${Owner.route}?computer=${Owner.key}`, undefined, headers);
+      assert.equal(mixed.status, 200, mixed.text);
+      assert.equal(mixed.json.deliveryLine, notSent);
+      assert.deepEqual(mixed.json.items.map(item => [item.id, item.deliveryLine]),
+        [["msg_racing", unconfirmed], ["msg_stillHere", notSent]]);
+    }
     first = await ask();
   } finally {
     Owner.wake();

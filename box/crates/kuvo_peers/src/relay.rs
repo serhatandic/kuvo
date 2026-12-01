@@ -16,7 +16,7 @@ use kuvo_wire::{
 };
 use tokio::{
     net::TcpStream,
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{self, Instant},
 };
@@ -32,6 +32,7 @@ use crate::{
 };
 
 const WELCOME_WITHIN: Duration = Duration::from_secs(15);
+const DELIVERY_RECONNECT_WITHIN: Duration = Duration::from_secs(2);
 // The relay checks for any pong or binary activity every 30 seconds. A self-echo
 // must leave margin for delayed pongs (including when incoming events are backed up).
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
@@ -152,9 +153,19 @@ pub struct RelayHandle {
     pub sender: Sender,
     events: broadcast::WeakSender<Arc<RelayEvent>>,
     seats: SeatReceiverSlot,
+    delivery_pending: watch::Sender<bool>,
 }
 
 impl RelayHandle {
+    /// Only a durable message waiting here calls for the shorter reconnect interval.
+    pub fn delivery_pending(&self, pending: bool) {
+        self.delivery_pending.send_if_modified(|before| {
+            let changed = *before != pending;
+            *before = pending;
+            changed
+        });
+    }
+
     pub fn subscribe(&self) -> Option<broadcast::Receiver<Arc<RelayEvent>>> {
         self.events.upgrade().map(|events| events.subscribe())
     }
@@ -193,6 +204,8 @@ pub enum Error {
     WelcomeTimeout,
     #[error("relay returned an unexpected welcome")]
     WrongWelcome,
+    #[error("computer resumed")]
+    Resumed,
     #[error("relay heartbeat timed out")]
     HeartbeatTimeout,
     #[error("relay write timed out")]
@@ -219,7 +232,7 @@ enum MailRoute {
 enum Command {
     RemovalCompletion(Address, Vec<u8>, Reply<()>),
     Mail(Host, Envelope, MailRoute, Reply<()>),
-    MemoryMail(Host, Vec<Envelope>, Option<oneshot::Sender<()>>, Reply<()>),
+    FencedMail(Host, Vec<Envelope>, Option<oneshot::Sender<()>>, bool, Reply<()>),
     Installer(Host, Vec<u8>, Reply<()>),
     Start(Host, ClientHello, Reply<Id>),
     Send(Id, session::Message, Reply<()>),
@@ -236,7 +249,7 @@ impl Command {
         match self {
             Self::Mail(_, _, _, reply)
             | Self::RemovalCompletion(_, _, reply)
-            | Self::MemoryMail(_, _, _, reply)
+            | Self::FencedMail(_, _, _, _, reply)
             | Self::Installer(_, _, reply)
             | Self::Send(_, _, reply)
             | Self::Close(_, reply) => {
@@ -291,7 +304,19 @@ impl Sender {
         envelopes: Vec<Envelope>,
         failed: Option<oneshot::Sender<()>>,
     ) -> Result<(), Error> {
-        self.request(|reply| Command::MemoryMail(to, envelopes, failed, reply))
+        self.request(|reply| Command::FencedMail(to, envelopes, failed, true, reply))
+            .await
+    }
+
+    /// A durable owner request gets its own correlated relay failure, without
+    /// suppressing ordinary reach observations for that computer.
+    pub(crate) async fn owner_mail(
+        &self,
+        to: Host,
+        envelopes: Vec<Envelope>,
+        failed: oneshot::Sender<()>,
+    ) -> Result<(), Error> {
+        self.request(|reply| Command::FencedMail(to, envelopes, Some(failed), false, reply))
             .await
     }
 
@@ -377,10 +402,13 @@ impl Relay {
         let (observations, _) = broadcast::channel(128);
         let sender = Sender(commands);
         let seats = Arc::new(std::sync::OnceLock::new());
+        let (delivery_pending, pending) = watch::channel(false);
+        let resumes = kuvo_os::power::watch_resumes();
         let handle = RelayHandle {
             sender: sender.clone(),
             events: observations.downgrade(),
             seats: seats.clone(),
+            delivery_pending,
         };
         let endpoint = Endpoint {
             address: address_of(&config.secret),
@@ -399,7 +427,7 @@ impl Relay {
                 work_queue_parts: WorkQueueParts::default(),
                 quiet: Fences::default(),
             }
-            .run(),
+            .run(resumes, pending),
         );
         Self {
             sender,
@@ -432,13 +460,18 @@ struct Owner {
 }
 
 impl Owner {
-    async fn run(mut self) {
+    async fn run(mut self, mut resumes: watch::Receiver<u64>, mut pending: watch::Receiver<bool>) {
         let mut attempts = 0;
         loop {
             let url = self.config.url.clone();
             let opening = time::timeout(WELCOME_WITHIN, connect(&url, self.config.secret));
             let mut since = None;
-            let reason = match self.while_offline(opening).await {
+            let opened = tokio::select! {
+                biased;
+                Ok(()) = resumes.changed() => Some(Ok(Err(Error::Resumed))),
+                opened = self.while_offline(opening) => opened,
+            };
+            let reason = match opened {
                 None => return,
                 Some(Ok(Ok(mut socket))) => {
                     since = Some(Instant::now());
@@ -449,7 +482,12 @@ impl Owner {
                     {
                         return;
                     }
-                    match self.serve(&mut socket).await {
+                    let served = tokio::select! {
+                        biased;
+                        Ok(()) = resumes.changed() => Err(Error::Resumed),
+                        result = self.serve(&mut socket) => result,
+                    };
+                    match served {
                         Err(reason) => reason,
                         Ok(()) => return,
                     }
@@ -474,17 +512,26 @@ impl Owner {
                     return;
                 }
             }
+            let resumed = matches!(reason, Error::Resumed);
             if self.emit_wait(Event::Disconnected(reason)).await.is_err() {
                 return;
             }
             let healthy = since.is_some_and(|since| since.elapsed() >= Duration::from_secs(60));
+            if resumed {
+                attempts = 0;
+                continue;
+            }
             let wait = next_try(&mut attempts, healthy);
-            if self
-                .while_offline(timer_fires::sleep(Timer::RelayReconnect, wait))
-                .await
-                .is_none()
-            {
-                return;
+            let has_delivery = *pending.borrow_and_update();
+            let wait = if has_delivery { wait.min(DELIVERY_RECONNECT_WITHIN) } else { wait };
+            tokio::select! {
+                biased;
+                Ok(()) = resumes.changed() => attempts = 0,
+                // A new delivery while disconnected needn't wait out the idle backoff.
+                () = delivery_waiting(&mut pending), if !has_delivery => {},
+                waited = self.while_offline(timer_fires::sleep(Timer::RelayReconnect, wait)) => {
+                    if waited.is_none() { return; }
+                }
             }
         }
     }
@@ -700,7 +747,7 @@ impl Owner {
                 }
                 let _ = reply.send(Ok(()));
             }
-            Command::MemoryMail(host, envelopes, failure, reply) => {
+            Command::FencedMail(host, envelopes, failure, quiet, reply) => {
                 let sealed = envelopes
                     .into_iter()
                     .map(|envelope| envelope.seal(&self.config.key, &host.key))
@@ -714,7 +761,7 @@ impl Owner {
                 };
                 // One command owns the entire interval, so a concurrent tracked
                 // send to this computer cannot consume its reach result.
-                let (before, after) = self.quiet.pair(host.address, failure);
+                let (before, after) = self.quiet.pair(host.address, failure, quiet);
                 let own = address_of(&self.config.secret);
                 write(socket, relay_send(&own, &before)).await?;
                 for payload in sealed {
@@ -885,6 +932,12 @@ impl Owner {
         if self.observations.receiver_count() > 0 {
             let _ = self.observations.send(Arc::new(RelayEvent::from(event)));
         }
+    }
+}
+
+async fn delivery_waiting(pending: &mut watch::Receiver<bool>) {
+    if pending.wait_for(|waiting| *waiting).await.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 

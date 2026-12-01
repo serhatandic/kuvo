@@ -1,14 +1,14 @@
-//! Conversation activity: a column beside the conversation (a tab of the side panel), opened and
-//! closed by its toolbar's button, with the sections chosen (Customize, kept by this computer's
-//! box). The chat narrows to make room for it, and it stays open while you read, scroll, type and
-//! click in the chat. The activity feeds stay live while it's closed.
+//! Conversation activity: a column of its own right of the chat, opened and closed only by its
+//! header button, holding one floating card of the sections chosen (Customize, kept by this
+//! computer's box). The chat narrows to make room for it, and it stays open while you read,
+//! scroll, type and click in the chat. The activity feeds stay live while it's closed.
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, WeakEntity,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -38,8 +38,7 @@ pub type GroupOpener = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 /// Opens what the side panel shows for this conversation: a process's output, its subagents, a side
 /// chat (the workspace's, handed in).
 pub type PanelOpener = Rc<dyn Fn(crate::panel::Arrival, &mut Window, &mut App)>;
-/// Opens the Activity column beside the conversation, or closes it where it shows (the
-/// workspace's, handed in).
+/// Opens the Activity column right of the chat, or closes it (the workspace's, handed in).
 pub type ActivityToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) type BotLook = Rc<dyn Fn(&str, &App) -> Option<(String, Look)>>;
 
@@ -225,7 +224,7 @@ impl WorkBars {
         self.toggle = Some(toggle);
     }
 
-    /// Its Activity column is on screen, or not (the side panel says, as its tab shows).
+    /// Its Activity column is on screen, or not (the window says, as its column shows).
     pub(crate) fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
@@ -857,6 +856,8 @@ pub(crate) fn provider_from_model_state(state: &kuvo_box::models::ModelState) ->
     resolve_session_provider(provider_id, model_id, account)
 }
 
+/// The Sessions section's words from the box's counts ("3 working · 1 waiting for you"). The box
+/// should send them (#5293); until then, written here and only here.
 fn sessions_label(working: usize, asking: usize) -> String {
     match (working, asking) {
         (0, n) => format!("{n} waiting for you"),
@@ -875,7 +876,8 @@ impl Render for WorkBars {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.is_running();
         let c = cx.theme().colors.clone();
-        let dot = running.then(|| div().absolute().top(px(3.)).right(px(3.))
+        // (Something runs: a dot on the button, while the column that shows it is closed.)
+        let dot = (running && !self.shown).then(|| div().absolute().top(px(3.)).right(px(3.))
             .debug_selector(|| "conversation-activity-running".into()).child(status_dot(c.accent)));
         let toggle = self.toggle.clone();
         let button = Button::icon_only(
@@ -888,12 +890,15 @@ impl Render for WorkBars {
             .selected(self.shown)
             .track_focus(self.trigger_focus.clone())
             .on_click(move |_, window, cx| if let Some(toggle) = &toggle { toggle(window, cx) });
+        // (Pressed while its column is open: tests find that by its mark.)
+        let pressed = self.shown.then(|| div().absolute().inset_0().debug_selector(|| "conversation-activity-open".into()));
         div()
             .debug_selector(|| "conversation-activity-button".into())
             .relative()
             .flex_none()
             .child(button)
             .children(dot)
+            .children(pressed)
             .into_any_element()
     }
 }
@@ -953,8 +958,31 @@ enum Drilldown {
     FinishedSessions,
 }
 
+/// The Activity column's width beside the chat, as it opens, and the narrowest it gives way to
+/// before the chat goes under its own narrowest.
+pub const COLUMN_WIDTH: Pixels = px(340.);
+pub const COLUMN_NARROWEST: Pixels = px(280.);
+
+/// The Activity column, `width` wide right of the chat: the window's own background with the card
+/// floating at its top, as tall as what it holds (scrolling within past the column's height). No
+/// tab, no `+`, no ×, no frame: only its header button closes it.
+pub fn column(card: &Entity<ActivityCard>, width: Pixels) -> AnyElement {
+    div()
+        .id("activity-column")
+        .debug_selector(|| "activity-column".into())
+        .flex_none()
+        .w(width)
+        .h_full()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .p(space::S3)
+        .child(card.clone())
+        .into_any_element()
+}
+
 impl WorkBars {
-    /// Its Activity column's view, made for the side panel's tab: it shows while the tab does.
+    /// Its Activity card, made as its column shows it.
     pub fn column(bars: &Entity<WorkBars>, cx: &mut App) -> Entity<ActivityCard> {
         cx.new(|cx| ActivityCard::new(bars, cx))
     }
@@ -1000,9 +1028,10 @@ impl ActivityCard {
 }
 
 const STRIP_IMAGES: usize = 3;
-/// The most pictures the Pictures section shows before how many more, and each one's tile.
+/// The most pictures the Pictures section shows before how many more.
 const PICTURES_SHOWN: usize = 8;
-const PICTURE_TILE: f32 = 56.;
+/// A picture's or an image output's small tile, as D1 draws them.
+const TILE: (f32, f32) = (64., 44.);
 /// The most subagent marks in the Subagents row, each once.
 const SUBAGENT_MARKS: usize = 4;
 const GRID_THUMB_LIMIT: usize = 24;
@@ -1222,6 +1251,10 @@ impl ActivityCard {
             wake_schedule: None,
             wake_source,
             _activity_subscription: cx.observe(activity, |this: &mut ActivityCard, activity, cx| {
+                // (Kept for its conversation while another's shows: it reads nothing meanwhile.)
+                if this.paused {
+                    return;
+                }
                 let bars = activity.read(cx);
                 let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
                 this.wake_source = bars.wake_source();
@@ -1287,7 +1320,7 @@ impl ActivityCard {
             let id = thread.id.clone();
             let mut row = TextRow::truncated(format!("activity-side-chat-{id}"), thread.title.clone())
                 .debug_selector(format!("activity-side-chat-{id}"))
-                .leading(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon));
+                .leading(slot(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)));
             if thread.answering {
                 row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Answering…"));
             }
@@ -1335,12 +1368,12 @@ impl ActivityCard {
         });
         if done > 0 { words.push(format!("{done} done")); }
         let label = words.join(" · ");
-        let icons = div().flex().flex_none().items_center().gap(px(6.)).children(marks.into_iter().map(|mark| {
+        let icons = div().flex().flex_none().items_center().gap(px(2.)).children(marks.into_iter().map(|mark| {
             let (selector, face) = match mark.as_deref().and_then(session_mark) {
                 Some((service, path, color)) => (format!("activity-subagents-mark-{service}"), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element()),
                 None => ("activity-subagents-mark-unknown".to_owned(), Icon::new(IconName::Bot).size(IconSize::Nav).color(c.icon).into_any_element()),
             };
-            div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(px(16.)).child(face)
+            div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(px(20.)).child(face)
         }));
         let hover = c.hover;
         let row = div()
@@ -1348,7 +1381,7 @@ impl ActivityCard {
             .debug_selector(|| "activity-subagents-row".into())
             .w_full()
             .min_w_0()
-            .h(px(28.))
+            .h(px(30.))
             .px(space::S2)
             .flex()
             .items_center()
@@ -1362,7 +1395,7 @@ impl ActivityCard {
             .child(icons)
             .child({
                 let selector = format!("activity-subagents-label-{label}");
-                div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted)
+                div().debug_selector(move || selector).flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text)
                     .child(kuvo_ui::small::status_words(label, attention, cx))
             })
             .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
@@ -1370,7 +1403,8 @@ impl ActivityCard {
                 this.open_in_panel(crate::panel::Arrival::Subagents(None), window, cx);
             }))
             .into_any_element();
-        Some(self.section(bars, Section::Subagents, None, None, vec![row], cx))
+        let meta = (working > 0).then(|| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{working} working")).into_any_element());
+        Some(self.section(bars, Section::Subagents, meta, None, vec![row], cx))
     }
 
     fn show_outputs_kind(&mut self, kind: OutputKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1679,11 +1713,19 @@ impl ActivityCard {
         if self.paused != !on {
             self.paused = !on;
             if on {
+                if let Some(activity) = self.activity.upgrade() {
+                    let bars = activity.read(cx);
+                    let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
+                    self.wake_source = bars.wake_source();
+                    self.read_providers(client, live, &sessions, &recent, cx);
+                }
                 self.follow_shown(cx);
             } else {
                 self._outputs = None;
                 self._side = None;
                 self._subagents = None;
+                self.wake_schedule = None;
+                self._wake_read = None;
             }
         }
         self.activity.update(cx, |bars, cx| bars.set_shown(on, cx)).ok();
@@ -1714,12 +1756,12 @@ impl ActivityCard {
             let selector = format!("activity-context-words-{words}");
             div()
                 .debug_selector(move || selector)
-                .text_mono(TypeSize::Caption)
+                .text_ui(TypeSize::Caption)
                 .text_color(if near { c.warning } else { c.text_faint })
                 .child(words)
         });
-        // (A quiet heading, as every section's.)
-        let top = div().h(px(24.)).min_w_0().flex().items_center().gap(space::S1_5)
+        // (A quiet title, as every section's, and how full it is at the right.)
+        let top = div().h(px(24.)).min_w_0().flex().items_center().justify_between().gap(space::S1_5)
             .child(div().flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(Section::Context.title()))
             .children(figures);
         // (Where the box doesn't offer the point to pick, near it says so on a line of its own.)
@@ -1811,192 +1853,77 @@ impl ActivityCard {
         let hidden_data = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Data).count();
         let hidden_code = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Code).count();
         let has_hidden_files = hidden_docs + hidden_data + hidden_code > 0;
-        let can_see_all = more_images > 0 || has_hidden_files || has_next || (!images.is_empty() && !files.is_empty());
+        // ("View all" only where there's more than the card shows.)
+        let can_see_all = more_images > 0 || has_hidden_files || has_next;
 
         let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(artifacts.len().to_string()).into_any_element();
-        let see_all = can_see_all.then(|| {
-                let hover = c.hover;
-                div()
-                    .id("activity-see-all-outputs")
-                    .debug_selector(|| "activity-see-all-outputs".into())
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .px(px(4.))
-                    .py(px(1.))
-                    .rounded(radius::SMALL)
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(hover))
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.accent)
-                    .child("All")
-                    .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.accent))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_outputs_kind(OutputKind::All, window, cx);
-                    }))
-                    .into_any_element()
-            });
+        let hover = c.hover;
 
+        // Its latest images as small tiles, and how many more in an outlined one.
         let visible_images: Vec<&Artifact> = images.iter().take(STRIP_IMAGES).copied().collect();
-        let captions = strip_captions(&visible_images.iter().map(|a| a.name.as_str()).collect::<Vec<_>>());
         let show_more_images_tile = more_images > 0 || (has_next && images.len() >= STRIP_IMAGES);
         let media_strip = (!visible_images.is_empty()).then(|| {
-            let hover = c.hover;
-            let thumb_w = if show_more_images_tile { px(90.) } else { px(112.) };
             div()
                 .debug_selector(|| "activity-media-strip".into())
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(space::S1_5)
-                .px(space::S1)
+                .px(space::S2)
                 .pt(space::S1)
-                .pb(space::S1)
-                .children(visible_images.into_iter().zip(captions).map(|(artifact, caption)| {
+                .pb(space::S1_5)
+                .children(visible_images.into_iter().map(|artifact| {
                     let selector = format!("activity-output-{}", artifact.id);
-                    let caption_selector = format!("activity-output-caption-{caption}");
-                    let group: SharedString = format!("output-tile-{}", artifact.id).into();
                     let full_name = artifact.name.clone();
-                    let preview = match self.thumbnails.get(&artifact.id).and_then(|(_, img)| img.as_ref()) {
-                        Some(image) => gpui::img(image.clone())
-                            .size_full()
-                            .rounded(radius::NAV - px(1.))
-                            .object_fit(gpui::ObjectFit::Cover)
-                            .into_any_element(),
-                        None => div()
-                            .size_full()
-                            .bg(c.sunken)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::Image).size(IconSize::Medium).color(c.icon))
-                            .into_any_element(),
-                    };
+                    let thumb = self.thumbnails.get(&artifact.id).and_then(|(_, img)| img.clone());
                     let clicked = artifact.clone();
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .group(group.clone())
-                        .flex_none()
-                        .w(thumb_w)
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.))
-                        .cursor_pointer()
-                        .tab_index(0)
+                    tile(selector, thumb, cx)
                         .tooltip(move |_, cx| Tooltip::new(full_name.clone()).build(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_output(&clicked, window, cx)))
-                        .child(
-                            div()
-                                .relative()
-                                .w(thumb_w)
-                                .h(px(56.))
-                                .rounded(radius::NAV)
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(c.border)
-                                .child(preview)
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(px(4.))
-                                        .right(px(4.))
-                                        .size(px(18.))
-                                        .rounded(radius::SMALL)
-                                        .bg(gpui::black().opacity(0.64))
-                                        .opacity(0.)
-                                        .group_hover(group, |s| s.opacity(1.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(Icon::new(IconName::ExpandEditor).size(IconSize::Indicator).color(gpui::white())),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(move || caption_selector)
-                                .w(thumb_w)
-                                .truncate()
-                                .text_ui(TypeSize::Caption)
-                                .text_color(c.text_muted)
-                                .child(caption),
-                        )
                 }))
                 .children(show_more_images_tile.then(|| {
-                    let count_text = if more_images > 0 { format!("+{more_images}") } else { "More".into() };
-                    let noun = if more_images == 1 { "image" } else { "images" };
-                    div()
-                        .id("activity-more-images")
-                        .debug_selector(|| "activity-more-images".into())
-                        .flex_1()
-                        .min_w(px(54.))
-                        .h(px(56.))
-                        .rounded(radius::NAV)
-                        .bg(c.sunken)
-                        .border_1()
-                        .border_color(c.border)
+                    let words = if more_images > 0 { format!("+{more_images}") } else { "More".into() };
+                    more_tile("activity-more-images", words, cx)
                         .cursor_pointer()
                         .hover(move |d| d.bg(hover))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(count_text))
-                        .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(noun))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_outputs_kind(OutputKind::Images, window, cx);
-                        }))
+                        .tooltip(|_, cx| Tooltip::new("All images").build(cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_outputs_kind(OutputKind::Images, window, cx)))
                 }))
         });
 
-        let mut kind_pills: Vec<AnyElement> = Vec::new();
-        if hidden_docs > 0 {
-            let label = format!("+{hidden_docs} {}", if hidden_docs == 1 { "doc" } else { "docs" });
-            kind_pills.push(self.kind_more_pill("activity-more-docs", label, IconName::File, OutputKind::Docs, cx));
+        // "View all", a muted row saying what else there is ("41 more docs · 96 code").
+        let mut rest: Vec<String> = [(hidden_docs, "doc", "docs"), (hidden_data, "data", "data"), (hidden_code, "code", "code")]
+            .into_iter()
+            .filter(|(n, _, _)| *n > 0)
+            .map(|(n, one, many)| format!("{n} {}", if n == 1 { one } else { many }))
+            .collect();
+        if let Some(first) = rest.first_mut() {
+            *first = first.replacen(' ', " more ", 1);
         }
-        if hidden_data > 0 {
-            let label = format!("+{hidden_data} data");
-            kind_pills.push(self.kind_more_pill("activity-more-data", label, IconName::Chart, OutputKind::Data, cx));
-        }
-        if hidden_code > 0 {
-            let label = format!("+{hidden_code} code");
-            kind_pills.push(self.kind_more_pill("activity-more-code", label, IconName::Terminal, OutputKind::Code, cx));
-        }
-        if kind_pills.is_empty() && has_next && !files.is_empty() {
-            kind_pills.push(self.kind_more_pill("activity-more-files", "More files…".into(), IconName::File, OutputKind::All, cx));
-        }
+        let view_all = can_see_all.then(|| {
+            let mut row = TextRow::truncated("activity-see-all-outputs", "View all")
+                .debug_selector("activity-see-all-outputs")
+                .text_color(c.text_faint)
+                .leading(slot(Icon::new(IconName::List).size(IconSize::Nav).color(c.text_faint)));
+            if !rest.is_empty() {
+                row = row.trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(rest.join(" · ")));
+            }
+            popover_row(row, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.show_outputs_kind(OutputKind::All, window, cx)))
+                .into_any_element()
+        });
 
         let folders = telling_folders(artifacts);
-        let files_block = (!files.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .children(files.iter().take(RECENT_FILES).map(|artifact| {
-                    self.file_row(artifact, &folders, cx)
-                }))
-                .when(!kind_pills.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "activity-more-files".into())
-                            .px(space::S2)
-                            .pt(space::S1)
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(space::S1_5)
-                            .children(kind_pills),
-                    )
-                })
-        });
-
         let body = media_strip.map(IntoElement::into_any_element).into_iter()
-            .chain(files_block.map(IntoElement::into_any_element))
+            .chain(files.iter().take(RECENT_FILES).map(|artifact| self.file_row(artifact, &folders, cx).into_any_element()))
+            .chain(view_all)
             .collect();
-        Some(self.section(bars, Section::Outputs, Some(count), see_all, body, cx))
+        Some(self.section(bars, Section::Outputs, Some(count), None, body, cx))
     }
 
-    /// One of the card's sections: its quiet heading folds it away and back (a chevron beside it,
-    /// as Codex's does), with `meta` after the chevron and `trailing` at its end; folded, only the
-    /// heading stays, its counts still saying what's under it. Kept as the user left it.
+    /// One of the card's sections: a quiet title with what's in it said once beside it (`meta`,
+    /// faint), `trailing` at its end. A click on the title folds it away and back (a chevron shows
+    /// as you point at it); folded, only the title stays, its words still saying what's under it.
+    /// Kept as the user left it.
     fn section(
         &self,
         bars: &WorkBars,
@@ -2009,34 +1936,37 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let (key, title) = (section.id(), section.title());
         let collapsed = bars.is_folded(Fold::Section(section), cx);
-        let hover = c.hover;
         let fold_id = format!("activity-fold-{key}");
         let fold_selector = fold_id.clone();
         let header_selector = format!("activity-{key}-header");
         let selector = format!("activity-{key}");
+        let group: SharedString = format!("activity-fold-{key}-group").into();
         let toggle = div()
             .id(SharedString::from(fold_id))
             .debug_selector(move || fold_selector)
+            .group(group.clone())
             .flex_1()
             .min_w_0()
             .h(px(24.))
             .flex()
             .items_center()
-            .gap(space::S1)
+            .gap(space::S1_5)
             .px(space::S2)
             .rounded(radius::NAV)
             .tab_index(0)
             .cursor_pointer()
-            .hover(move |d| d.bg(hover))
-            .focus_visible(|d| d.bg(hover).border_1().border_color(c.accent))
+            .hover(|d| d.bg(c.hover))
+            .focus_visible(|d| d.bg(c.hover).border_1().border_color(c.accent))
             .tooltip(move |_, cx| Tooltip::new(if collapsed { format!("Show {title}") } else { format!("Hide {title}") }).build(cx))
             .child(div().debug_selector(move || format!("activity-{key}-title-{title}")).flex_none().text_ui(TypeSize::Small).text_color(c.text_muted).child(title))
+            .children(meta.map(|meta| div().min_w_0().truncate().child(meta)))
             .child(
-                Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                    .size(IconSize::XSmall)
-                    .color(c.text_faint),
+                div().flex_none().invisible().group_hover(group, |d| d.visible()).when(collapsed, |d| d.visible()).child(
+                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                        .size(IconSize::XSmall)
+                        .color(c.text_faint),
+                ),
             )
-            .children(meta.map(|meta| div().ml(px(2.)).min_w_0().truncate().child(meta)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.activity.update(cx, |bars, cx| bars.fold(Fold::Section(section), cx)).ok();
                 cx.notify();
@@ -2072,46 +2002,12 @@ impl ActivityCard {
         let clicked = artifact.clone();
         let mut row = TextRow::truncated(selector.clone(), middle_trim(&artifact.name, 34))
             .debug_selector(selector)
-            .leading(Icon::new(output_icon(artifact)).size(IconSize::Nav).color(c.icon))
-            .trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(ext_tag(&artifact.name)));
+            .leading(slot(Icon::new(output_icon(artifact)).size(IconSize::Nav).color(c.icon)))
+            .trailing(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(ext_tag(&artifact.name)));
         if let Some(folder) = folders.get(&artifact.id) {
             row = row.secondary(folder.clone(), false, Some(c.text_faint)).secondary_size(TypeSize::Caption);
         }
         popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| this.open_output(&clicked, window, cx)))
-    }
-
-    fn kind_more_pill(
-        &self,
-        id: &'static str,
-        label: String,
-        icon: IconName,
-        kind: OutputKind,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let c = &cx.theme().colors;
-        let hover = c.hover;
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .px(space::S2)
-            .py(px(3.))
-            .rounded(radius::PILL)
-            .bg(c.sunken)
-            .border_1()
-            .border_color(c.border)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .text_ui(TypeSize::Caption)
-            .text_color(c.text_muted)
-            .child(Icon::new(icon).size(IconSize::Indicator).color(c.icon))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.show_outputs_kind(kind, window, cx);
-            }))
-            .into_any_element()
     }
 
     fn all_outputs_view(&self, active_kind: OutputKind, cx: &Context<Self>) -> AnyElement {
@@ -2130,42 +2026,16 @@ impl ActivityCard {
             other => artifacts.iter().filter(|a| output_kind(a) == other).collect(),
         };
 
-        let tabs = [OutputKind::All, OutputKind::Images, OutputKind::Docs, OutputKind::Data, OutputKind::Code]
-            .into_iter()
-            .filter(|&k| k == OutputKind::All || k == active_kind || count_of(k) > 0)
-            .map(|kind| {
-                let selected = kind == active_kind;
-                let count = count_of(kind);
-                let hover = c.hover;
-                let sel = format!("activity-outputs-tab-{}", kind.slug());
-                div()
-                    .id(SharedString::from(sel.clone()))
-                    .debug_selector(move || sel)
-                    .px(space::S2)
-                    .py(px(3.))
-                    .rounded(radius::PILL)
-                    .bg(if selected { c.primary } else { c.sunken })
-                    .border_1()
-                    .border_color(if selected { c.primary } else { c.border })
-                    .cursor_pointer()
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_ui(TypeSize::Caption)
-                    .text_color(if selected { c.text_on_primary } else { c.text_muted })
-                    .child(kind.label())
-                    .child(
-                        div()
-                            .text_mono(TypeSize::Caption)
-                            .text_color(if selected { c.text_on_primary.opacity(0.8) } else { c.text_faint })
-                            .child(count.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_outputs_kind(kind, window, cx);
-                    }))
-                    .into_any_element()
-            });
+        let tabs = segmented(
+            [OutputKind::All, OutputKind::Images, OutputKind::Docs, OutputKind::Data, OutputKind::Code]
+                .into_iter()
+                .filter(|&k| k == OutputKind::All || k == active_kind || count_of(k) > 0)
+                .map(|kind| (format!("activity-outputs-tab-{}", kind.slug()), kind.label(), count_of(kind), kind))
+                .collect(),
+            active_kind,
+            |this, kind, window, cx| this.show_outputs_kind(kind, window, cx),
+            cx,
+        );
 
         let body: AnyElement = if active_kind == OutputKind::Images {
             let names: Vec<&str> = filtered.iter().map(|a| a.name.as_str()).collect();
@@ -2177,7 +2047,7 @@ impl ActivityCard {
                 .w_full()
                 .min_w_0()
                 .border_t_1()
-                .border_color(c.border)
+                .border_color(c.border_strong)
                 .pt(space::S2)
                 .flex()
                 .flex_col()
@@ -2230,13 +2100,15 @@ impl ActivityCard {
                                         .border_color(c.border)
                                         .child(preview),
                                 )
-                                .child(
+                                .child({
+                                    let selector = format!("activity-output-caption-{caption}");
                                     div()
+                                        .debug_selector(move || selector)
                                         .text_ui(TypeSize::Caption)
                                         .text_color(c.text_muted)
                                         .truncate()
-                                        .child(caption.clone()),
-                                )
+                                        .child(caption.clone())
+                                })
                         }))
                         .children((chunk.len()..3).map(|_| div().flex_1().min_w_0()))
                 }))
@@ -2245,7 +2117,7 @@ impl ActivityCard {
                         div()
                             .pt(space::S2)
                             .border_t_1()
-                            .border_color(c.border)
+                            .border_color(c.border_strong)
                             .flex()
                             .items_center()
                             .justify_between()
@@ -2276,7 +2148,7 @@ impl ActivityCard {
                 .w_full()
                 .min_w_0()
                 .border_t_1()
-                .border_color(c.border)
+                .border_color(c.border_strong)
                 .pt(space::S1_5)
                 .flex()
                 .flex_col()
@@ -2330,7 +2202,7 @@ impl ActivityCard {
                             .child(active_kind.count_label(count_of(active_kind))),
                     ),
             )
-            .child(div().px(space::S1).flex().flex_wrap().items_center().gap(space::S1).children(tabs))
+            .child(div().px(space::S1).child(tabs))
             .child(body)
             .into_any_element()
     }
@@ -2354,38 +2226,20 @@ impl ActivityCard {
         let shown_count = filtered.len().min(self.finished_limit);
         let has_more = filtered.len() > shown_count;
 
-        let filter_pill = |id: &'static str, label: &'static str, count: usize, filter: FinishedFilter| {
-            let selected = self.finished_filter == filter;
-            let hover = c.hover;
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .px(space::S2)
-                .py(px(3.))
-                .rounded(radius::PILL)
-                .bg(if selected { c.primary } else { c.sunken })
-                .border_1()
-                .border_color(if selected { c.primary } else { c.border })
-                .cursor_pointer()
-                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .text_ui(TypeSize::Caption)
-                .text_color(if selected { c.text_on_primary } else { c.text_muted })
-                .child(label)
-                .child(
-                    div()
-                        .text_mono(TypeSize::Caption)
-                        .text_color(if selected { c.text_on_primary.opacity(0.8) } else { c.text_faint })
-                        .child(count.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.finished_filter = filter;
-                    this.finished_limit = FINISHED_PAGE_SIZE;
-                    cx.notify();
-                }))
-        };
+        let filter = segmented(
+            vec![
+                ("activity-finished-filter-all".into(), "All", all_recent.len(), FinishedFilter::All),
+                ("activity-finished-filter-failed".into(), "Failed", failed_count, FinishedFilter::Failed),
+                ("activity-finished-filter-stopped".into(), "Stopped", stopped_count, FinishedFilter::Stopped),
+            ],
+            self.finished_filter,
+            |this, filter, _, cx| {
+                this.finished_filter = filter;
+                this.finished_limit = FINISHED_PAGE_SIZE;
+                cx.notify();
+            },
+            cx,
+        );
 
         div()
             .w_full()
@@ -2428,22 +2282,12 @@ impl ActivityCard {
                     .child(Icon::new(IconName::Search).size(IconSize::XSmall).color(c.text_faint))
                     .child(div().flex_1().min_w_0().child(self.finished_search.clone())),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S1)
-                    .child(filter_pill("activity-finished-filter-all", "All", all_recent.len(), FinishedFilter::All))
-                    .child(filter_pill("activity-finished-filter-failed", "Failed", failed_count, FinishedFilter::Failed))
-                    .child(filter_pill("activity-finished-filter-stopped", "Stopped", stopped_count, FinishedFilter::Stopped)),
-            )
+            .child(div().px(space::S1).child(filter))
             .child(
                 div()
                     .id("activity-finished-list")
                     .w_full()
                     .min_w_0()
-                    .border_t_1()
-                    .border_color(c.border)
                     .pt(space::S1)
                     .flex()
                     .flex_col()
@@ -2479,8 +2323,11 @@ impl ActivityCard {
             .into_any_element()
     }
 
+    /// Its agent's mark (a bot's face); at work, with a thin ring turning around it, the only
+    /// sign on its row that it works (the section's title says how many do).
     fn avatar(&self, bars: &WorkBars, session: &SessionRow, location: &str, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
+        let working = session.state == WorkState::Working;
         let provider = session.provider.as_deref().or_else(|| self.providers.get(&session.id).map(String::as_str));
         let bot = bars.bot_look.as_ref().and_then(|lookup| lookup(&session.id, cx));
         let size = px(20.);
@@ -2488,15 +2335,16 @@ impl ActivityCard {
         let (label, face) = if let Some((id, look)) = bot {
             (format!("bot-{id}"), crate::bot_face::still_avatar(&id, &look, kuvo_ui::bot::State::Idle, inner))
         } else if let Some((service, path, color)) = provider.and_then(session_mark) {
-            (service.to_owned(), Mark::new(path).size(px(14.)).color(color.unwrap_or(c.text)).into_any_element())
+            (service.to_owned(), Mark::new(path).size(px(if working { 12. } else { 14. })).color(color.unwrap_or(c.text)).into_any_element())
         } else {
-            ("unknown".into(), Icon::new(IconName::Bot).size(IconSize::Nav).color(c.icon).into_any_element())
+            ("unknown".into(), Icon::new(IconName::Bot).size(if working { IconSize::XSmall } else { IconSize::Nav }).color(c.icon).into_any_element())
         };
         let selector = format!("activity-{location}-avatar-{}-{label}", session.id);
         // (The mark alone, as the usage rings draw it: no disc behind it.)
+        let ring = working.then(|| div().absolute().inset_0().child(kuvo_ui::small::spinner(SharedString::from(format!("activity-working-{}", session.id)), IconSize::Card, c.text_faint)));
         div().debug_selector(move || selector)
-            .flex().flex_none().items_center().justify_center().size(size)
-            .child(face).into_any_element()
+            .relative().flex().flex_none().items_center().justify_center().size(size)
+            .child(face).children(ring).into_any_element()
     }
 
     /// A session's row, opening its conversation (on its computer).
@@ -2507,22 +2355,25 @@ impl ActivityCard {
         let stop = id.clone();
         let computer = session.computer.clone();
         let local = computer.is_none();
-        let (status, status_color) = match session.state {
-            WorkState::Working => ("Working", c.text_faint),
-            WorkState::Asking => ("Waiting for you", c.attention),
-            WorkState::Finished => ("Finished", c.text_faint),
-            WorkState::Failed => ("Failed", c.danger),
-            WorkState::Stopped => ("Stopped", c.warning),
-            _ => ("", c.text_faint),
+        // (Working and waiting say nothing on its row: its ring and its dot do, and the title how
+        // many. How one ended badly still says so.)
+        let status = match session.state {
+            WorkState::Failed => Some(("Failed", c.danger)),
+            WorkState::Stopped => Some(("Stopped", c.text_faint)),
+            _ => None,
         };
         let mut row = TextRow::truncated(format!("activity-session-{id}"), session.title.clone())
             .debug_selector(format!("activity-session-{id}"))
             .leading(avatar);
         if session.state == WorkState::Asking {
-            row = row.trailing(status_dot(c.accent));
+            let selector = format!("activity-session-asking-{id}");
+            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.attention)));
         }
-        row = row.trailing(div().text_ui(TypeSize::Caption).text_color(status_color).child(status));
-        div().w_full().min_w_0().flex().items_center().gap(space::S1)
+        if let Some((status, color)) = status {
+            row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
+        }
+        let group: SharedString = format!("activity-session-{id}-group").into();
+        div().group(group.clone()).relative().w_full().min_w_0().flex().items_center()
             .child(
                 popover_row(row, cx)
                 .flex_1()
@@ -2530,11 +2381,15 @@ impl ActivityCard {
                     this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
                 })),
             )
-            .children((active && local).then(|| Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
+            // (Its stop shows over the row's end as you point at the row, taking no room otherwise,
+            // so the rows' details end on one line; drawn all along, so the keyboard reaches it.)
+            .children((active && local).then(|| div().absolute().top_0().bottom_0().right(px(2.)).flex().items_center()
+                .rounded(radius::NAV).bg(c.elevated).opacity(0.).group_hover(group, |d| d.opacity(1.)).child(
+                Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
                 .size(ButtonSize::Small).disabled(bars.stopping_all || bars.stopping.contains(&stop))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.activity.update(cx, |bars, cx| bars.stop_session(&stop, cx)).ok();
-                }))))
+                })))))
             .into_any_element()
     }
 
@@ -2557,9 +2412,14 @@ impl ActivityCard {
         let working = sessions.len() - asking;
         let can_stop = bars.bot.is_some() && bars.work_fresh && !sessions.is_empty();
 
+        // ("3 working · 1 waiting for you", said once here and on no row: what waits on you in the
+        // attention colour, and its row an attention dot.)
         let meta = (!sessions.is_empty()).then(|| {
-            div().text_ui(TypeSize::Caption).text_color(if asking > 0 { c.attention } else { c.text_faint })
-                .child(sessions_label(working, asking)).into_any_element()
+            let words = sessions_label(working, asking);
+            let attention = (asking > 0).then(|| words.find(" waiting").map(|end| words[..end].rfind(' ').map_or(0, |at| at + 1)..words.len())).flatten();
+            let selector = format!("activity-sessions-words-{words}");
+            div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint)
+                .child(kuvo_ui::small::status_words(words, attention, cx)).into_any_element()
         });
         let stop_all = can_stop.then(|| {
             Button::new("activity-stop-all", "Stop All")
@@ -2580,12 +2440,12 @@ impl ActivityCard {
         let finished_disclosure = (!recent.is_empty()).then(|| {
             let count = recent.len();
             let failed = recent.iter().filter(|s| s.state == WorkState::Failed).count();
-            let label = format!("{count} finished {}", if count == 1 { "session" } else { "sessions" });
+            let label = format!("{count} finished");
             let hover = c.hover;
             div()
                 .id("activity-finished-sessions")
                 .debug_selector(|| "activity-finished-sessions".into())
-                .h(px(28.))
+                .h(px(30.))
                 .px(space::S2)
                 .rounded(radius::NAV)
                 .tab_index(0)
@@ -2612,7 +2472,7 @@ impl ActivityCard {
                                 .size(px(20.))
                                 .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.text_faint)),
                         )
-                        .child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(label)),
+                        .child(div().truncate().text_ui(TypeSize::Small).text_color(c.text_faint).child(label)),
                 )
                 .child(
                     div()
@@ -2641,7 +2501,7 @@ impl ActivityCard {
                 div()
                     .id("activity-toggle-sessions")
                     .debug_selector(|| "activity-toggle-sessions".into())
-                    .h(px(26.))
+                    .h(px(30.))
                     .px(space::S2)
                     .rounded(radius::NAV)
                     .tab_index(0)
@@ -2650,10 +2510,10 @@ impl ActivityCard {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.accent)
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_faint)
                     .child(toggle_label)
-                    .child(Icon::new(if all_active { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.accent))
+                    .child(Icon::new(if all_active { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall).color(c.text_faint))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.activity.update(cx, |bars, cx| bars.fold(Fold::AllSessions, cx)).ok();
                         cx.notify();
@@ -2680,11 +2540,10 @@ impl ActivityCard {
                     )
                     .debug_selector(format!("activity-process-{id}"))
                     .mono(true)
-                    .leading(Icon::new(IconName::TerminalWindow).size(IconSize::Nav).color(c.icon));
+                    .leading(slot(Icon::new(IconName::Terminal).size(IconSize::Nav).color(c.icon)));
                     if let Some(uptime) = uptime {
                         row = row.trailing(div().text_mono(TypeSize::Caption).text_color(c.text_faint).child(uptime));
                     }
-                    row = row.trailing(status_dot(c.success));
                     // Its output, as it prints, in its own tab in the side panel.
                     let (session, opened) = (bars.session.clone(), command.clone());
                     popover_row(row, cx).on_click(cx.listener(move |this, _, window, cx| {
@@ -2709,7 +2568,7 @@ impl ActivityCard {
                     })))
                 .child(div().flex_1().min_w_0().truncate().child(name.to_owned())))
             // (The popover scrolls as one: the preview has no scroll of its own.)
-            .child(div().id("activity-preview-body").border_t_1().border_color(c.border).p(space::S2)
+            .child(div().id("activity-preview-body").border_t_1().border_color(c.border_strong).p(space::S2)
                 .child(match preview {
                     Preview::Text(text) => crate::panel::files::text_preview(name, text, text.lines().count(), cx),
                     Preview::CurrentFile(text) => div().flex().flex_col().gap(space::S2)
@@ -2815,16 +2674,14 @@ impl ActivityCard {
                 }))
                 .children(empty_note);
 
+            // (Hairlines between sections, in the stronger border: the plain one doesn't show on
+            // the card in dark.)
             for (index, section) in sections.into_iter().enumerate() {
-                if index > 0 {
-                    list = list.child(div().my(space::S1_5).h(px(1.)).w_full().bg(c.border));
-                }
-                list = list.child(section);
+                list = list.child(div().pt(px(10.)).pb(space::S2).when(index > 0, |d| d.border_t_1().border_color(c.border_strong)).child(section));
             }
 
-            list.children(bars.failure.clone().map(|why| div().px(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
-                .child(div().my(space::S1_5).h(px(1.)).w_full().bg(c.border))
-                .child(self.customize_row(cx))
+            list.children(bars.failure.clone().map(|why| div().px(space::S2).pb(space::S2).child(kuvo_ui::Notice::said("work-bars-failure", kuvo_ui::Tone::Warning, why))))
+                .child(div().py(space::S1).border_t_1().border_color(c.border_strong).child(self.customize_row(cx)))
                 .into_any_element()
         }
     }
@@ -2840,30 +2697,13 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let more = pictures.len().saturating_sub(PICTURES_SHOWN);
         let tiles = pictures.iter().rev().take(PICTURES_SHOWN).map(|picture| {
-            let selector = format!("activity-picture-{}", picture.id);
             let (id, name) = (picture.id.clone(), picture.name.clone().unwrap_or_else(|| "Picture".into()));
             let view = view.clone();
-            let look = match &picture.thumb {
-                Some(image) => gpui::img(image.clone()).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
-                None => div().size_full().bg(c.sunken).flex().items_center().justify_center()
-                    .child(Icon::new(IconName::Image).size(IconSize::Medium).color(c.icon)).into_any_element(),
-            };
-            div()
-                .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector)
-                .flex_none()
-                .size(px(PICTURE_TILE))
-                .rounded(radius::NAV)
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.border)
-                .cursor_pointer()
-                .tab_index(0)
+            tile(format!("activity-picture-{}", picture.id), picture.thumb.clone(), cx)
                 .tooltip(move |_, cx| Tooltip::new(name.clone()).build(cx))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |view, cx| view.open_picture(&id, window, cx)).ok();
                 })
-                .child(look)
         });
         let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(pictures.len().to_string()).into_any_element();
         let body = div()
@@ -2871,11 +2711,11 @@ impl ActivityCard {
             .flex()
             .flex_wrap()
             .gap(space::S1_5)
-            .px(space::S1)
-            .py(space::S1)
+            .px(space::S2)
+            .pt(space::S1)
+            .pb(space::S1_5)
             .children(tiles)
-            .children((more > 0).then(|| div().debug_selector(move || format!("activity-pictures-more-{more}")).size(px(PICTURE_TILE)).rounded(radius::NAV)
-                .bg(c.sunken).flex().items_center().justify_center().text_ui(TypeSize::Caption).text_color(c.text_muted).child(format!("+{more}"))))
+            .children((more > 0).then(|| more_tile(format!("activity-pictures-more-{more}"), format!("+{more}"), cx)))
             .into_any_element();
         Some(self.section(bars, Section::Pictures, Some(count), None, vec![body], cx))
     }
@@ -2887,7 +2727,7 @@ impl ActivityCard {
         div()
             .id("activity-customize")
             .debug_selector(|| "activity-customize".into())
-            .h(px(28.))
+            .h(px(30.))
             .px(space::S2)
             .flex()
             .items_center()
@@ -2899,7 +2739,7 @@ impl ActivityCard {
             .focus_visible(move |d| d.bg(hover).border_1().border_color(c.accent))
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
-            .child(Icon::new(IconName::Sliders).size(IconSize::Nav).color(c.icon))
+            .child(slot(Icon::new(IconName::Sliders).size(IconSize::Nav).color(c.text_faint)))
             .child("Customize")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.customizing = true;
@@ -2961,8 +2801,9 @@ impl Render for ActivityCard {
         let bars = activity.read(cx);
         let c = cx.theme().colors.clone();
         let content = self.content(bars, cx);
-        // (A column of the side panel: as tall as it is, scrolling within; nothing closes it but
-        // its button or its tab.)
+        let shadow = cx.theme().elevated_shadow();
+        // (One floating card at the top of its column, as tall as what it holds and scrolling
+        // within past the column's height; nothing closes it but its button.)
         div()
             .id("conversation-activity-popover")
             .debug_selector(|| "conversation-activity-popover".into())
@@ -2974,9 +2815,17 @@ impl Render for ActivityCard {
                 }
             }))
             .tab_group()
-            .size_full()
+            .w_full()
+            .flex_none()
+            .max_h_full()
             .overflow_y_scroll()
-            .p(space::S3)
+            .px(space::S1_5)
+            .py(space::S1)
+            .bg(c.elevated)
+            .border_1()
+            .border_color(c.border_strong)
+            .rounded(radius::POPOVER)
+            .shadow(shadow)
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .child(content)
@@ -3046,17 +2895,114 @@ fn context_bar(context: &ContextSize, cx: &App) -> Option<AnyElement> {
         .into_any_element())
 }
 
+/// A row's icon in a slot as wide as an agent's mark with its ring, so every row's name starts
+/// on one line.
+fn slot(icon: impl IntoElement) -> gpui::Div {
+    div().flex().flex_none().items_center().justify_center().size(px(20.)).child(icon)
+}
+
 fn popover_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     row.into_div(cx)
         .flex_none()
-        .h(px(28.))
+        .h(px(30.))
         .px(space::S2)
         .rounded(radius::NAV)
         .tab_index(0)
         .cursor_pointer()
         .hover(|d| d.bg(c.hover))
         .focus_visible(|d| d.bg(c.hover).border_1().border_color(c.accent))
+}
+
+/// A picture's small tile, as D1 draws them: its small copy, or an image mark until it's read.
+fn tile(selector: String, thumb: Option<std::sync::Arc<gpui::Image>>, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let c = &cx.theme().colors;
+    let look = match thumb {
+        Some(image) => gpui::img(image).size_full().rounded(radius::SMALL - px(1.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+        None => div().size_full().bg(c.sunken).flex().items_center().justify_center()
+            .child(Icon::new(IconName::Image).size(IconSize::Nav).color(c.icon)).into_any_element(),
+    };
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .flex_none()
+        .w(px(TILE.0))
+        .h(px(TILE.1))
+        .rounded(radius::SMALL)
+        .overflow_hidden()
+        .border_1()
+        .border_color(c.border)
+        .cursor_pointer()
+        .tab_index(0)
+        .child(look)
+}
+
+/// How many more there are than the tiles shown, in a tile of the same size: outlined, no fill.
+fn more_tile(selector: impl Into<String>, words: String, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let c = &cx.theme().colors;
+    let selector = selector.into();
+    div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .flex_none()
+        .w(px(TILE.0))
+        .h(px(TILE.1))
+        .rounded(radius::SMALL)
+        .border_1()
+        .border_color(c.border_strong)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_ui(TypeSize::Caption)
+        .text_color(c.text_muted)
+        .child(words)
+}
+
+/// A one-size segmented control: every choice as wide and as tall as the others, picked or not
+/// (the picked one lifted on the track); each `(selector, label, count, value)`.
+fn segmented<T: Copy + PartialEq + 'static>(
+    choices: Vec<(String, &'static str, usize, T)>,
+    picked: T,
+    pick: impl Fn(&mut ActivityCard, T, &mut Window, &mut Context<ActivityCard>) + Clone + 'static,
+    cx: &Context<ActivityCard>,
+) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    div()
+        .debug_selector(|| "activity-segmented".into())
+        .w_full()
+        .flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(radius::NAV)
+        .bg(c.sunken)
+        .border_1()
+        .border_color(c.border)
+        .children(choices.into_iter().map(|(selector, label, count, value)| {
+            let on = value == picked;
+            let pick = pick.clone();
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .flex_1()
+                .min_w_0()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .rounded(radius::SMALL)
+                // (The same border either way, so picking one never changes its size.)
+                .border_1()
+                .border_color(if on { c.border_strong } else { gpui::transparent_black() })
+                .when(on, |d| d.bg(c.elevated))
+                .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+                .text_ui(TypeSize::Caption)
+                .text_color(if on { c.text } else { c.text_muted })
+                .child(div().truncate().child(label))
+                .child(div().text_color(c.text_faint).child(count.to_string()))
+                .on_click(cx.listener(move |this, _, window, cx| pick(this, value, window, cx)))
+        }))
+        .into_any_element()
 }
 
 fn format_uptime(started_ms: f64, now_ms: f64) -> Option<String> {

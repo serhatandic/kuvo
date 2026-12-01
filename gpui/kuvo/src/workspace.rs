@@ -373,6 +373,16 @@ pub struct Workspace {
     /// opened as it comes into view.
     panel_shown_later: HashMap<String, Kind>,
     panel_width: Pixels,
+    /// The Activity column beside the conversation, open or closed for the window (its header's
+    /// button toggles it); the conversation's Activity it shows, while it does; and each
+    /// conversation's card, kept paused while the column stays open and its conversation's view
+    /// lives, so going back to it finds it as you left it.
+    activity_open: bool,
+    activity: Option<(gpui::WeakEntity<crate::work_bars::WorkBars>, Entity<crate::work_bars::ActivityCard>)>,
+    activity_cards: Vec<(gpui::WeakEntity<crate::work_bars::WorkBars>, Entity<crate::work_bars::ActivityCard>)>,
+    /// The window's width as last drawn: whether its buttons have room to open the Activity column
+    /// and the side panel side by side.
+    last_wide: Pixels,
     /// Where the conversations open were read up to as last kept (`keep_place`), by session, and
     /// what follows their scrolling to keep it again as it moves on.
     reading_kept: std::collections::BTreeMap<String, crate::yours::ReadAt>,
@@ -657,6 +667,10 @@ impl Workspace {
             panel_open: false,
             panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
+            activity_open: false,
+            activity: None,
+            activity_cards: Vec::new(),
+            last_wide: px(0.),
             reading_kept: Default::default(),
             _open_reading: None,
             _bot_reading: None,
@@ -2570,10 +2584,21 @@ impl Workspace {
         self.panel_width
     }
 
-    /// Opens or closes the side panel; its width stays as it was.
+    /// Opens or closes the side panel from its header button (or the View menu); its width stays as
+    /// it was. In a window without room for it beside the Activity column, opening it closes Activity.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        self.panel_open = !self.panel_open;
-        let open = self.panel_open;
+        if !self.panel_open && self.activity.is_some() && !self.panel_docks(self.last_wide, cx) {
+            self.activity_open = false;
+            self.show_activity(cx);
+        }
+        self.set_panel_open(!self.panel_open, cx);
+    }
+
+    /// The side panel opened or closed, and nothing else: what's opened in it from elsewhere (a
+    /// row of Activity, an agent, a link in the chat) leaves Activity open, the panel over the chat
+    /// where the two don't fit side by side.
+    fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.panel_open = open;
         self.place_panel(cx);
         self.panel.update(cx, |panel, cx| panel.set_shown(open, cx));
         self.keep_place(cx);
@@ -2600,25 +2625,82 @@ impl Workspace {
         self.place_panel(cx);
         self.panel.update(cx, |panel, cx| panel.open(kind, cx));
         if !self.panel_open {
-            self.toggle_panel(cx);
+            self.set_panel_open(true, cx);
         }
     }
 
-    /// The conversation's Activity column, from its header's button: opened beside the
-    /// conversation (a tab of the side panel, which narrows the chat to make room), or closed where
-    /// it shows; with nothing else open in the panel, the panel closes with it.
+    /// The Activity column, from the conversation's header button: opened right of the chat (which
+    /// narrows to make room) or closed, for the window. Nothing else closes it.
+    /// In a window without room for it beside the side panel, opening it closes the panel.
     pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
-        self.place_panel(cx);
-        let showing = self.panel.read(cx).active().filter(|tab| self.panel_open && tab.kind == Kind::Activity).map(|tab| tab.id);
-        match showing {
-            Some(id) => {
-                self.panel.update(cx, |panel, cx| panel.close(id, cx));
-                if self.panel.read(cx).strip().is_some_and(panel::Strip::is_fresh) {
-                    self.toggle_panel(cx);
-                }
-            }
-            None => self.show_panel(Kind::Activity, cx),
+        self.activity_open = !self.activity_open;
+        self.show_activity(cx);
+        // (Closed, every conversation's card goes: opened again, each starts on its sections.)
+        if !self.activity_open {
+            self.activity_cards.clear();
         }
+        if self.activity.is_some() && self.panel_shown(cx) && !self.panel_docks(self.last_wide, cx) {
+            self.set_panel_open(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The conversation in view's Activity, while its column shows.
+    pub fn activity(&self) -> Option<&Entity<crate::work_bars::ActivityCard>> {
+        self.activity.as_ref().map(|(_, card)| card)
+    }
+
+    /// The Activity of the conversation the column goes beside: a bot's in Bots, the open one in
+    /// Sessions (none: no conversation, or one not started yet).
+    fn activity_bars(&self, cx: &App) -> Option<Entity<crate::work_bars::WorkBars>> {
+        (self.panel_here() && !self.client.gate().is_held() && self.sidebar_available(cx) && self.panel_session().is_some())
+            .then(|| self.bot_chat().map(|(_, view)| view).or_else(|| self.conversation()))
+            .flatten()
+            .map(|view| view.read(cx).bars().clone())
+    }
+
+    /// The column shows the conversation in view's Activity while it's open: its card, kept or
+    /// made as it comes into view, and the one before told it's no longer on screen (it follows
+    /// nothing meanwhile).
+    fn show_activity(&mut self, cx: &mut Context<Self>) {
+        let bars = self.activity_open.then(|| self.activity_bars(cx)).flatten();
+        let now = bars.as_ref().map(Entity::downgrade);
+        if self.activity.as_ref().map(|(was, _)| was) == now.as_ref() {
+            return;
+        }
+        if let Some((_, card)) = self.activity.take() {
+            card.update(cx, |card, cx| card.set_shown(false, cx));
+        }
+        // (A card goes with its conversation's view.)
+        self.activity_cards.retain(|(kept, _)| kept.upgrade().is_some());
+        let (Some(bars), Some(now)) = (bars, now) else { return };
+        let card = match self.activity_cards.iter().find(|(kept, _)| *kept == now) {
+            Some((_, card)) => card.clone(),
+            None => {
+                let card = crate::work_bars::WorkBars::column(&bars, cx);
+                self.activity_cards.push((now.clone(), card.clone()));
+                card
+            }
+        };
+        card.update(cx, |card, cx| card.set_shown(true, cx));
+        self.activity = Some((now, card));
+    }
+
+    /// Whether a window `wide` is narrow, the Activity column's room taken from it where it shows:
+    /// the sidebar folds away before the chat goes under its narrowest.
+    fn narrow_at(&self, wide: Pixels) -> bool {
+        let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
+        wide - activity < NARROW
+    }
+
+    /// The Activity column's width in a window `wide`, while it shows: as wide as it's made, giving
+    /// way down to its narrowest before the chat goes under its own (the side panel gives way first).
+    fn activity_width(&self, wide: Pixels, cx: &App) -> Option<Pixels> {
+        self.activity.as_ref()?;
+        let sidebar = self.visible_sidebar_width(wide, cx).unwrap_or(px(0.));
+        let panel = if self.panel_shown(cx) && self.panel_docks(wide, cx) { panel::NARROWEST + CARD_EDGE } else { px(0.) };
+        let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - panel;
+        Some(room.clamp(crate::work_bars::COLUMN_NARROWEST, crate::work_bars::COLUMN_WIDTH))
     }
 
     /// Opens the side panel on what the conversation sent you to (from its Outputs).
@@ -2626,7 +2708,7 @@ impl Workspace {
         self.place_panel(cx);
         self.panel.update(cx, |panel, cx| panel.arrive(arrival, cx));
         if !self.panel_open {
-            self.toggle_panel(cx);
+            self.set_panel_open(true, cx);
         }
     }
 
@@ -2657,19 +2739,17 @@ impl Workspace {
             .map(|view| view.read(cx).client())
             .filter(|client| !client.same_connection(&self.client))
             .cloned();
-        // (Its Activity, for the panel's Activity tab: none for a session not started yet.)
-        let bars = view.filter(|_| key.is_some()).map(|view| view.read(cx).bars().clone());
         let shown = key.as_ref().and_then(|key| self.panel_shown_later.remove(key));
         let bot = self.bot_chat().is_some();
         let shown_opens = shown.is_some();
         self.panel.update(cx, |panel, cx| {
-            panel.set_conversation_on(key, place, elsewhere, bot, bars, cx);
+            panel.set_conversation_on(key, place, elsewhere, bot, cx);
             if let Some(kind) = shown {
                 panel.open(kind, cx);
             }
         });
         if shown_opens && !self.panel_open {
-            self.toggle_panel(cx);
+            self.set_panel_open(true, cx);
         }
     }
 
@@ -3262,7 +3342,7 @@ impl Workspace {
     /// Shows the area's sidebar: unfolded in a wide window, brought out in a narrow one (where it
     /// folds again once the window changes width class).
     fn bring_out_sidebar(&mut self, window: &Window) {
-        self.narrow = window.viewport_size().width < NARROW;
+        self.narrow = self.narrow_at(window.viewport_size().width);
         if self.narrow {
             self.shown_narrow = true;
         } else {
@@ -3274,7 +3354,7 @@ impl Workspace {
     /// one state for every area), a narrow one's comes out with the area's list, as it starts
     /// folded there.
     fn sidebar_for_area(&mut self, window: &Window) {
-        self.narrow = window.viewport_size().width < NARROW;
+        self.narrow = self.narrow_at(window.viewport_size().width);
         if self.narrow {
             self.shown_narrow = true;
         }
@@ -3303,7 +3383,7 @@ impl Workspace {
     /// View › Show Sidebar).
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // (The window as it is now, should it have changed since it was last drawn.)
-        self.narrow = window.viewport_size().width < NARROW;
+        self.narrow = self.narrow_at(window.viewport_size().width);
         if self.narrow {
             self.shown_narrow = !self.shown_narrow;
         } else {
@@ -4577,19 +4657,23 @@ impl Workspace {
     }
 
     fn sidebar_viewport(&self, viewport: Pixels, cx: &App) -> Pixels {
+        let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
         if self.panel_shown(cx) && self.panel_docks(viewport, cx) {
-            viewport - panel::NARROWEST - CARD_EDGE
+            viewport - panel::NARROWEST - CARD_EDGE - activity
         } else {
-            viewport
+            viewport - activity
         }
     }
 
     /// Whether a window `wide` has room for the side panel beside the conversation, each at its
     /// narrowest (the sidebar fit beside them); in one that hasn't, it slides over the conversation.
+    /// The Activity column, where it shows, counts at its narrowest: where the two don't fit side
+    /// by side, the panel slides over them (a header button opening one closes the other instead).
     pub fn panel_docks(&self, wide: Pixels, cx: &App) -> bool {
+        let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
         let shows_sidebar = self.area != Area::Insights && self.sidebar_shown() && self.sidebar_available(cx);
-        let sidebar = if shows_sidebar { self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE, cx) } else { px(0.) };
-        wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - CARD_EDGE >= panel::NARROWEST
+        let sidebar = if shows_sidebar { self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity, cx) } else { px(0.) };
+        wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE >= panel::NARROWEST
     }
 
     fn can_show_bot_strip(&self) -> bool {
@@ -4639,7 +4723,8 @@ impl Workspace {
     /// than its narrowest (the rail, the area's sidebar and the panel's edge apart).
     fn widest_panel(&self, wide: Pixels, cx: &App) -> Pixels {
         let sidebar = self.visible_sidebar_width(wide, cx).unwrap_or(px(0.));
-        let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - CARD_EDGE;
+        let activity = self.activity_width(wide, cx).unwrap_or(px(0.));
+        let room = wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE;
         // Keep the conversation and left sidebar at their minimums. At the smallest
         // window sizes the right panel can render below its usual minimum.
         room.clamp(px(0.), panel::WIDEST)
@@ -4673,8 +4758,11 @@ impl Render for Workspace {
         let theme = cx.theme().clone();
         let c = &theme.colors;
         let viewport = window.viewport_size().width;
+        self.last_wide = viewport;
+        // The Activity column beside the conversation in view, settled before the window's layout.
+        self.show_activity(cx);
         // A narrow window folds its sidebar away until it is brought out again.
-        let narrow = viewport < NARROW;
+        let narrow = self.narrow_at(viewport);
         if self.narrow != narrow {
             self.shown_narrow = false;
         }
@@ -4839,6 +4927,7 @@ impl Render for Workspace {
                 .child(self.sidebar_handle(width, cx))
         });
         let docks = self.panel_docks(viewport, cx);
+        let activity = self.activity.as_ref().zip(self.activity_width(viewport, cx)).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown(cx) && docks).then(|| self.panel_card(window, cx));
         let sheet = (self.panel_shown(cx) && !docks).then(|| self.panel_sheet(viewport, cx));
         div()
@@ -4956,6 +5045,7 @@ impl Render for Workspace {
                         .relative()
                         .children(sidebar)
                         .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content))
+                        .children(activity)
                         .children(panel)
                         .children(sheet)
                         .child(card_corner(c.background)),
