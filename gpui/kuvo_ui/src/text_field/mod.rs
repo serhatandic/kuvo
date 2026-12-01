@@ -448,21 +448,6 @@ impl TextField {
         self.pasted.clone()
     }
 
-    /// Marks these parts of the text as pasted (a draft put back as it was), those that fit.
-    pub fn set_pasted(&mut self, pasted: Vec<Range<usize>>) {
-        let mut after = 0;
-        self.pasted = pasted
-            .into_iter()
-            .filter(|part| {
-                let fits = part.start >= after && part.start < part.end && part.end <= self.content.len() && self.content.is_char_boundary(part.start) && self.content.is_char_boundary(part.end);
-                if fits {
-                    after = part.end;
-                }
-                fits
-            })
-            .collect();
-    }
-
     /// Draws the parts `find` finds as chips (`Atom`), found again as the text changes.
     pub fn set_atoms(&mut self, find: FindAtoms, cx: &mut Context<Self>) {
         self.find_atoms = Some(find);

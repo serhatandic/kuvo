@@ -723,7 +723,7 @@ enum Said {
     /// Words written, its unit's place among the message's selectable text.
     Words { text: String, unit: u32 },
     /// What was pasted (`parts.pasted`, its `part`th): its lines as laid out (the first
-    /// [`output::MOST`], each cut to [`output::LINE_MOST`] characters), and how many it has.
+    /// [`output::MOST`], each whole: they scroll sideways), and how many it has.
     Pasted { text: String, lines: usize, unit: u32, part: usize },
 }
 
@@ -753,7 +753,7 @@ fn said(words: &str, pasted: &[Pasted], label: &dyn Fn(&str) -> String) -> Vec<S
         written(&words[after..each.start], &mut shown, &mut unit);
         let pasted = words[each.range()].trim_matches(['\n', '\r']);
         let lines: Vec<&str> = pasted.split('\n').collect();
-        let text = lines.iter().take(output::MOST).map(|line| output::capped(line)).collect::<Vec<_>>().join("\n");
+        let text = lines.iter().take(output::MOST).copied().collect::<Vec<_>>().join("\n");
         if !text.trim().is_empty() {
             shown.push(Said::Pasted { text, lines: lines.len(), unit: unit(), part });
         }
