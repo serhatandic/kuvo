@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -12,7 +13,7 @@ import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
-import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession } from "./claude.mjs";
+import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
 test("the move driver parks when there are no transfer journals", { timeout: 30000 }, async t => {
@@ -20,6 +21,15 @@ test("the move driver parks when there are no transfer journals", { timeout: 300
 });
 
 const bench = t => conformanceBench(t, { orderedMessages: true });
+// Current conversations live in the agents' portable store, not the retired engine.
+const agentBench = t => conformanceBench(t, { agents: true });
+const agentFolder = computer => path.join(computer.home, "agents/sessions");
+const hasAgentSession = (computer, id) => fs.existsSync(path.join(agentFolder(computer), id, "session.json"));
+const agentSessionIds = computer => fs.existsSync(agentFolder(computer))
+  ? fs.readdirSync(agentFolder(computer)).filter(id => hasAgentSession(computer, id)) : [];
+const agentUsers = async (computer, id) => (await computer.agents.rows(
+  readJSON(path.join(computer.home, "run/serve.json")), id)).filter(row => row.type === "user");
+
 
 test("a restarted computer shows the held copy and answers durable move receipts", { timeout: 45000 }, async t => {
   const { computer } = await bench(t);
@@ -151,7 +161,7 @@ test("an old departure still routes the conversation to its owner", { timeout: 4
 });
 
 test("a newer move announcement leads to the next computer until it expires", { timeout: 65000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("previous-owner"), there = await computer("newest-owner");
   const { main, member, spare, save } = seedPeerSetup(here.home, relay.url, 1, 3);
   seedPeerSetup(there.home, relay.url, 3, 3);
@@ -165,8 +175,8 @@ test("a newer move announcement leads to the next computer until it expires", { 
     { session: expired, key: spare.key, at: now - 3 * 86400000 },
     { session: local, key: spare.key, at: now },
   ] } });
-  here.engine.sessions.push(sessionOf({ id: local, title: "Trip plans", directory: path.join(here.home, "chats") }));
-  there.engine.sessions.push(sessionOf({ id: recent, directory: path.join(there.home, "chats") }));
+  here.agents.seed(local, { title: "Trip plans", directory: path.join(here.home, "chats") });
+  there.agents.seed(recent, { directory: path.join(there.home, "chats") });
   const source = here.start();
   const [resident, target] = await Promise.all([source.ready(), there.start().ready()]);
   const locate = id => request(resident, "GET", "kuvo/sessions/" + id + "/location");
@@ -174,19 +184,19 @@ test("a newer move announcement leads to the next computer until it expires", { 
     const result = await locate(local);
     return result.json?.place && result;
   }, "The resident did not list its own conversation");
-  assert.equal(own.json.place, "engine", own.text);
+  assert.equal(own.json.place, "agents", own.text);
   for (const [id, peer] of [[recent, spare], [expired, member]]) {
     const result = await locate(id);
     assert.equal(result.status, 200, result.text);
     assert.equal(result.json.on?.id, peer.key, result.text);
   }
-  await until(async () => (await request(target, "GET", "api/session/" + recent)).status === 200 &&
+  await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recent)).status === 200 &&
     fs.existsSync(path.join(there.home, "run/peer-agents.json")) &&
     readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === local),
   "The new owner did not learn the letter's sender");
   const letter = path.join(here.home, "run/outbox/sending/ltr_followSecondMove.json");
   write(letter, JSON.stringify({ from: local, to: recent, text: "What changed?", peer: member.key, wait: false, at: Date.now() }));
-  const received = await until(() => there.engine.messages.get(recent), "The letter did not follow the newer announcement", 15000);
+  const received = await until(async () => { const rows = await agentUsers(there, recent); return rows.length && rows; }, "The letter did not follow the newer announcement", 15000);
   assert.equal(received.length, 1);
   assert.match(received[0].text, /^\[Message from Trip plans · ses_localHop\][^\n]*\n\nWhat changed\?$/);
 
@@ -204,7 +214,7 @@ test("a newer move announcement leads to the next computer until it expires", { 
     note: { from: "Its sessions", words, delivery: "queue" },
   }));
   await here.start().ready();
-  await until(() => received.some(prompt => prompt.text === words),
+  await until(async () => (await agentUsers(there, recent)).some(prompt => prompt.text === words),
     "The saved note did not arrive on the learned computer after restart", 18000);
 });
 
@@ -313,23 +323,26 @@ test("a held move fences agent prompt and queue writes after a restart", { timeo
 });
 
 test("a moving or moved conversation fences session actions and live ask replies", { timeout: 45000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("action-fence");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   const moving = "ses_movingAction", gone = "ses_movedGone", stale = "ses_movedStale";
-  here.engine.sessions.push(sessionOf({ id: moving, title: "Moving chat", directory: chats }));
-  here.engine.sessions.push(sessionOf({ id: stale, title: "Stale copy", directory: chats }));
-  here.engine.permissions.set(stale, [{
-    id: "per_movedAsk", action: "edit", resources: [path.join(chats, "note.txt")],
-    message: "Edit note.txt", time: { created: Date.now() },
-  }]);
+  here.agents.seed(moving, { title: "Moving chat", directory: chats });
+  here.agents.seed(stale, { title: "Stale copy", directory: chats, permissions: askFirst });
+  here.agents.script("Ask to edit", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "t_edit", kind: "edit",
+      title: "Edit note.txt", status: "pending", rawInput: { path: path.join(chats, "note.txt") } } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "t_edit" },
+      options: [{ optionId: "yes", kind: "allow_once", name: "Allow" },
+        { optionId: "no", kind: "reject_once", name: "No" }] }] },
+  ]);
   const journal = path.join(here.home, "run/moves/mov_actionHold.json");
   write(journal, JSON.stringify({
     formatVersion: 1, id: "mov_actionHold", kind: "chat", thing: moving, name: "Moving chat",
     from: member.key, to: main.key, peer: member.key, role: "to", stage: "copying",
-    sessions: [moving], started: Date.now(), safeSwitch: true, complete: true, setUpAt: Date.now(),
+    sessions: [moving], started: Date.now(), safeSwitch: true, complete: true, setUpAt: Date.now(), lane: true,
   }));
   const movedPath = path.join(here.home, "run/moves/moved.json");
   write(movedPath, JSON.stringify([
@@ -340,6 +353,7 @@ test("a moving or moved conversation fences session actions and live ask replies
   const menuHeld = "It’s moving to another computer. Try again once it’s there.";
   const elsewhere = { message: `It’s on ${member.name} now. Change it there.`, computer: member.key };
 
+  const originalMoving = readJSON(path.join(agentFolder(here), moving, "session.json"));
   const menu = await request(resident, "GET", `kuvo/sessions/${moving}/actions`);
   assert.equal(menu.status, 200, menu.text);
   assert.equal(menu.json.held, menuHeld);
@@ -353,7 +367,7 @@ test("a moving or moved conversation fences session actions and live ask replies
     assert.equal(refused.status, 409, `${method} ${suffix}: ${refused.text}`);
     assert.equal(refused.json.message, heldNotice);
   }
-  assert.ok(!here.engine.asked.some(call => call.path === `/api/session/${moving}` && ["PATCH", "DELETE"].includes(call.method)));
+  assert.deepEqual(readJSON(path.join(agentFolder(here), moving, "session.json")), originalMoving);
 
   for (const [method, suffix, body] of [
     ["GET", "/actions", undefined],
@@ -367,15 +381,19 @@ test("a moving or moved conversation fences session actions and live ask replies
 
   // A live permission answer must stop once the conversation moves away, and
   // session actions redirect even when a stale local copy remains on disk.
-  here.engine.beforeLivePermission = () => {
-    write(movedPath, JSON.stringify([
-      { formatVersion: 1, session: gone, key: member.key, at: Date.now() },
-      { formatVersion: 1, session: stale, key: member.key, at: Date.now() },
-    ]));
-  };
-  const askReply = await request(resident, "POST", `kuvo/sessions/${stale}/asks/per_movedAsk`, { answer: "once" }, { "x-kuvo-from": "app" });
+  const asked = await request(resident, "POST", `kuvo/agents/api/session/${stale}/prompt`,
+    { id: "msg_movedAsk", text: "Ask to edit" }, agentHeaders);
+  assert.equal(asked.status, 200, asked.text);
+  const card = await until(async () => (await sessionAsks(resident, stale)).find(row => row.kind === "permission"),
+    "The agent never asked to edit");
+  const originalStale = readJSON(path.join(agentFolder(here), stale, "session.json"));
+  write(movedPath, JSON.stringify([
+    { formatVersion: 1, session: gone, key: member.key, at: Date.now() },
+    { formatVersion: 1, session: stale, key: member.key, at: Date.now() },
+  ]));
+  const askReply = await request(resident, "POST", `kuvo/sessions/${stale}/asks/${encodeURIComponent(card.id)}`, { answer: "once" }, { "x-kuvo-from": "app" });
   assert.equal(askReply.status, 409, askReply.text);
-  assert.ok(!here.engine.asked.some(call => call.method === "POST" && call.path.includes("per_movedAsk")));
+  assert.equal(here.agents.heard().filter(line => line.answer).length, 0);
 
   for (const [method, suffix, body] of [
     ["POST", "/archive", { archived: true }],
@@ -385,7 +403,7 @@ test("a moving or moved conversation fences session actions and live ask replies
     assert.equal(redirected.status, 409, `${method} ${suffix}: ${redirected.text}`);
     assert.deepEqual(redirected.json, elsewhere);
   }
-  assert.ok(!here.engine.asked.some(call => call.path === `/api/session/${stale}` && ["PATCH", "DELETE"].includes(call.method)));
+  assert.deepEqual(readJSON(path.join(agentFolder(here), stale, "session.json")), originalStale);
 });
 
 const binary = boxBinary();
@@ -401,8 +419,8 @@ function receiptPeer(t, relay, observer, seed, { sealOneWay, openOneWay, readFra
       const packet = readFrame((await wire.next(12000)).subarray(17));
       return packet?.kind === Frame.mail && JSON.parse(openOneWay(packet.body, secret, key).payload);
     },
-    send(workQueue) {
-      const bytes = Buffer.from(JSON.stringify({ at: Date.now(), workQueue }));
+    send(workQueue, agents) {
+      const bytes = Buffer.from(JSON.stringify({ at: Date.now(), workQueue, agents }));
       wire.send(address, frame(Frame.mail, 0, sealOneWay(bytes, secret, key).message));
     },
   };
@@ -452,12 +470,15 @@ test("receipt pages keep the same cursor while the setup assigns a replacement i
     });
   }
   save("run/peer-agents.json", Object.fromEntries([member, spare].map(peer => [peer.key, {
-    at: Date.now(), heard: Date.now(), list: [], features: ["data.ownership", "typed.submission-recovery", "work-queue.forward.memory"],
+    at: Date.now(), heard: Date.now(), list: [], features: ["data.ownership", "data.owner-request", "typed.submission-recovery", "work-queue.forward.memory"],
   }])));
   const mail = await testMail(t, boxBinary(wireFixture));
   const peers = [receiptPeer(t, relay, main, 2, mail), receiptPeer(t, relay, main, 3, mail)];
   const process = reader.start(), resident = await process.ready();
   await Promise.all(peers.map(peer => until(async () => (await peer.receive())?.agents, "The peer did not see the receipt reader")));
+  const featureList = ["data.ownership", "data.owner-request", "typed.submission-recovery", "work-queue.forward.memory"];
+  for (const peer of peers) peer.send(undefined, { at: Date.now(), list: [], features: featureList });
+  await until(() => [member, spare].every(peer => readJSON(path.join(reader.home, "run/peer-agents.json"))[peer.key]?.features?.includes("typed.submission-recovery")), "The reader did not hear each issuer’s live features");
   await until(() => leases.leaseFor(setup), "The receipt reader did not lease the setup");
   const begin = async (cursor = "") => {
     const path = route + (cursor ? `?after=${encodeURIComponent(cursor)}` : "");
@@ -579,7 +600,7 @@ test("a moved conversation's authoritative absence retires cached pages in reply
 });
 
 test("a conversation read follows a completed move and names the files the owner keeps", { timeout: 90000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const source = await computer("owner-read-source"), destination = await computer("owner-read-destination");
   const { main, member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
@@ -588,12 +609,12 @@ test("a conversation read follows a completed move and names the files the owner
   const headers = { "x-kuvo-from": "app" };
   const chats = path.join(source.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  source.engine.sessions.push(sessionOf({ id, title: "Owner read while moving", directory: chats }));
   const managed = path.join(source.home, "attachments", id, "kept.txt");
   write(managed, "Owner keeps these bytes.");
-  source.engine.messages.set(id, [{ id: message, role: "user", text: "Here is the document.",
-    content: [{ type: "file", filename: "kept.txt", url: pathToFileURL(managed).href }],
-  }]);
+  source.agents.seed(id, { title: "Owner read while moving", directory: chats, messages: [{
+    id: message, type: "user", text: "Here is the document.",
+    files: [{ name: "kept.txt", mime: "text/plain", source: { type: "uri", uri: pathToFileURL(managed).href } }],
+  }] });
   const words = Array.from({ length: 601 }, (_, index) => String(index));
   const text = words.join(" "), edited = words.with(0, "first").with(600, "last").join(" ");
   const revision = "R".repeat(43);
@@ -613,7 +634,7 @@ test("a conversation read follows a completed move and names the files the owner
     assert.equal(reply.status, 200, reply.text);
     return reply.json;
   };
-  await until(async () => (await request(origin, "GET", `kuvo/sessions/${id}/location`)).json?.place === "engine",
+  await until(async () => (await request(origin, "GET", `kuvo/sessions/${id}/location`)).json?.place === "agents",
     "The source did not list the conversation");
   await readyToMove(origin, id, member);
   const before = await read(origin, main.key);
@@ -628,7 +649,7 @@ test("a conversation read follows a completed move and names the files the owner
   assert.equal(remote.owner.key, member.key);
   assert.equal(remote.owner.local, false);
   assert.equal(remote.refresh, "live");
-  assert.equal(remote.data.messages[0].id, message);
+  assert.deepEqual(remote.data.messages.filter(row => row.type === "user").map(row => row.id), [message]);
   assert.deepEqual(remote.unavailable, { files: ["kept.txt"], messages: ["msg_missing"] });
   const local = await read(target, member.key);
   assert.equal(local.owner.local, true);
@@ -642,21 +663,26 @@ test("a conversation read follows a completed move and names the files the owner
 });
 
 test("Stop settles a running conversation so its move preserves the paused queue", { timeout: 90000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const source = await computer("move-stop-source"), destination = await computer("move-stop-destination");
   const { main, member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
   const id = "ses_stopDuringMove", session = `kuvo/sessions/${id}`;
   const chats = path.join(source.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  source.engine.sessions.push(sessionOf({ id, title: "Already working", directory: chats }));
-  source.engine.running.add(id);
-  source.engine.inboxes.set(id, [{ id: "msg_waitingTurn", sessionID: id, type: "user", delivery: "queue",
-    payload: { text: "Keep the old names." } }]);
+  source.agents.seed(id, { title: "Already working", directory: chats });
+  source.agents.script("Hold this turn", ["hang"]);
   const sourceProcess = source.start(), destinationProcess = destination.start();
   const [from, to] = await Promise.all([sourceProcess.ready(), destinationProcess.ready()]);
-  await until(async () => (await request(from, "GET", session + "/location")).json?.place === "engine",
+  await until(async () => (await request(from, "GET", session + "/location")).json?.place === "agents",
     "The source did not list the conversation");
+  const started = await request(from, "POST", `kuvo/agents/api/session/${id}/prompt`,
+    { id: "msg_runningBeforeMove", text: "Hold this turn" }, agentHeaders);
+  assert.equal(started.status, 200, started.text);
+  await until(() => source.agents.prompts().some(text => text.includes("Hold this turn")), "The source did not begin its turn");
+  const waiting = await request(from, "POST", session + "/queue/add", { id: "msg_waitingTurn", text: "Keep the old names.", delivery: "queue" });
+  assert.equal(waiting.status, 200, waiting.text);
+  await until(async () => (await request(from, "GET", session + "/queue?items=1")).json?.items?.some(row => row.id === "msg_waitingTurn"), "The waiting prompt did not enter the agent inbox");
   await readyToMove(from, id, member);
   const begun = await request(from, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
@@ -669,15 +695,14 @@ test("Stop settles a running conversation so its move preserves the paused queue
   const stopped = await request(from, "POST", session + "/stop", {});
   assert.equal(stopped.status, 200, stopped.text);
   assert.equal(stopped.json.paused, true);
-  assert.deepEqual(source.engine.interrupted, [{ session: id, resume: false }]);
-  source.engine.running.delete(id);
-  source.engine.emit({ type: "session.execution.interrupted", data: { sessionID: id, reason: "user" } });
+  await until(() => source.agents.sent("session/cancel").length === 1, "Stop did not cancel its running agent");
   await moveRetired(source, begun.json.move.id, () => sourceProcess.log(), 45000);
   const queue = await request(to, "GET", session + "/queue");
   assert.equal(queue.status, 200, queue.text);
   assert.equal(queue.json.paused, true);
   assert.deepEqual(queue.json.waiting?.map(message => [message.id, message.text]), [["msg_waitingTurn", "Keep the old names."]]);
-  assert.equal(destination.engine.messages.get(id)?.length ?? 0, 0);
+  assert.deepEqual((await agentUsers(destination, id)).map(row => row.id), ["msg_runningBeforeMove"]);
+  assert.equal(destination.agents.prompts().length, 0);
   const read = await request(from, "GET", `kuvo/data/owner?kind=sessionQueue&id=${id}`, undefined, { "x-kuvo-from": "app" });
   assert.equal(read.status, 200, read.text);
   assert.equal(read.json.refresh, "live");
@@ -688,7 +713,7 @@ test("Stop settles a running conversation so its move preserves the paused queue
 test("unlinking a destination with an unheard switch receipt leaves the source held", {
   timeout: 90000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, leases, relay } = await bench(t);
+  const { computer, leases, relay } = await agentBench(t);
   const source = await computer("move-removal-source"), destination = await computer("move-removal-destination");
   const { main, member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
@@ -696,8 +721,7 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   const directory = path.join(source.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
   const session = "ses_removedDestination";
-  source.engine.sessions.push(sessionOf({ id: session, title: "A held source", directory }));
-  source.engine.messages.set(session, [{ id: "msg_original", role: "user", text: "Keep the original until it is safe." }]);
+  source.agents.seed(session, { title: "A held source", directory, messages: [{ id: "msg_original", type: "user", text: "Keep the original until it is safe." }] });
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   let acknowledgement;
   t.after(relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
@@ -712,7 +736,7 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   const sourceProcess = source.start(), targetProcess = destination.start();
   const [origin] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await until(() => leases.leaseFor(setup), "The move source did not lease the setup");
-  await until(async () => (await request(origin, "GET", `kuvo/sessions/${session}/location`)).json?.place === "engine",
+  await until(async () => (await request(origin, "GET", `kuvo/sessions/${session}/location`)).json?.place === "agents",
     "The source did not see its conversation");
   await readyToMove(origin, session, member);
   const move = await request(origin, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
@@ -735,10 +759,10 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   assert.equal(receipt.status, 200, receipt.text);
   assert.equal(receipt.json.state, "moving");
   assert.equal(receipt.json.move.stage, "switching");
-  const blocked = await request(restarted, "POST", `api/session/${session}/prompt`, { text: "Do not run a second copy." });
+  const blocked = await request(restarted, "POST", `kuvo/agents/api/session/${session}/prompt`, { text: "Do not run a second copy." }, agentHeaders);
   assert.equal(blocked.status, 409, blocked.text);
-  assert.deepEqual(source.engine.messages.get(session).map(row => row.id), ["msg_original"]);
-  assert.deepEqual(destination.engine.messages.get(session).map(row => row.id), ["msg_original"]);
+  assert.deepEqual(readJSON(path.join(agentFolder(source), session, "messages.json")).map(row => row.id), ["msg_original"]);
+  assert.deepEqual((await agentUsers(destination, session)).map(row => row.id), ["msg_original"]);
 });
 
 async function readyToMove(resident, session, peer) {
@@ -1154,16 +1178,16 @@ test("a bot moves its workspace, memory and native conversation as one held fami
 test("a resident keeps the saved draft pending while a recovered move holds its session", {
   timeout: 45000, skip: binary.typescript && "The standalone draft outbox is the Rust session worker",
 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await agentBench(t);
   const here = await computer("held-draft");
   const session = "ses_heldDraft";
   const draft = { id: "msg_heldDraft", text: "Keep it until this session can take it.", message: {} };
-  here.engine.sessions.push(sessionOf({ id: session, directory: path.join(here.home, "chats") }));
-  here.engine.sessions.push(sessionOf({ id: "ses_available", directory: path.join(here.home, "chats") }));
+  here.agents.seed(session, { directory: path.join(here.home, "chats") });
+  here.agents.seed("ses_available", { directory: path.join(here.home, "chats") });
   const journal = path.join(here.home, "run/moves/mov_heldDraft.json");
   write(journal, JSON.stringify({ formatVersion: 1, id: "mov_heldDraft", role: "to", stage: "copying", kind: "chat", thing: session,
     from: "other", to: "local", peer: "other", sessions: [session], started: Date.now(), safeSwitch: true,
-    complete: true, setUpAt: Date.now() }));
+    complete: true, setUpAt: Date.now(), lane: true }));
   const first = here.start();
   const headers = { "x-kuvo-from": "app" };
   const answer = await request(await first.ready(), "POST", `kuvo/sessions/${session}/delivery?computer=here`, draft, headers);
@@ -1176,19 +1200,20 @@ test("a resident keeps the saved draft pending while a recovered move holds its 
   assert.equal(other.status, 202, other.text);
   await until(async () => (await request(restarted, "GET", `kuvo/data/messages/${other.json.operation}`, undefined, headers)).json?.status === "committed",
     "The worker did not reach another draft after the held one", 12000);
-  assert.ok(!here.engine.asked.some(call => call.method === "POST" && call.path === `/api/session/${session}/prompt`));
+  assert.ok(!here.agents.prompts().some(text => text.includes(draft.text)));
   const receipt = `kuvo/data/messages/${answer.json.operation}`;
   assert.equal((await request(restarted, "GET", receipt, undefined, headers)).json.status, "pending");
   fs.unlinkSync(journal);
   await until(async () => (await request(restarted, "GET", receipt, undefined, headers)).json?.status === "committed",
     "The saved draft did not reach the released session", 12000);
-  assert.deepEqual(here.engine.messages.get(session).map(row => row.id), [draft.id]);
+  await until(async () => (await agentUsers(here, session)).some(row => row.id === draft.id), "The released agent did not receive the saved draft");
+  assert.deepEqual((await agentUsers(here, session)).map(row => row.id), [draft.id]);
 });
 
 test("a source resumes the original only after the destination proves it dropped its copy", {
   timeout: 60000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("drop-proof-source"), there = await computer("drop-proof-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
@@ -1196,7 +1221,7 @@ test("a source resumes the original only after the destination proves it dropped
   const pause = path.join(here.home, "wakes", session, "paused");
   write(pause, "user-paused");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Trip plans", directory }));
+  here.agents.seed(session, { title: "Trip plans", directory });
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const { sealOneWay, openOneWay, Frame, frame } = await testMail(t, boxBinary(wireFixture));
   const key = peer => Buffer.from(peer.key, "base64url");
@@ -1268,8 +1293,8 @@ test("a source resumes the original only after the destination proves it dropped
   const result = await request(source, "GET", route);
   assert.deepEqual(result.json, { state: "failed", message: "“Trip plans” couldn’t be set up there, so it stayed here. Try again." });
   assert.equal(fs.readFileSync(pause, "utf8"), "user-paused");
-  assert.ok(here.engine.sessions.some(row => row.id === session));
-  await until(() => !there.engine.sessions.some(row => row.id === session), "The destination did not remove the dropped copy");
+  assert.ok(hasAgentSession(here, session));
+  await until(() => !hasAgentSession(there, session), "The destination did not remove the dropped copy");
   const restored = await request(source, "GET", queue);
   assert.equal(restored.json?.paused, true, restored.text);
   assert.deepEqual(restored.json.waiting.map(item => item.id), waiting);
@@ -1279,17 +1304,23 @@ test("a source resumes the original only after the destination proves it dropped
   assert.deepEqual((await request(source, "GET", queue)).json.waiting.map(item => item.id), [waiting[1]]);
 });
 
-test("a destination rolls back the import that lost its engine reply during restart", { timeout: 105000 }, async t => {
-  const { computer, relay } = await bench(t);
+test("a destination rolls back the import that stopped before recording arrival during restart", { timeout: 105000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture" }, async t => {
+  const { computer, relay } = await agentBench(t);
   const source = await computer("aborted-source"), destination = await computer("aborted-destination");
   const { main, member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(destination.home, relay.url, 2);
   const root = "ses_lostImport";
   const chats = path.join(source.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  source.engine.sessions.push(sessionOf({ id: root, directory: chats }));
-  let accepted = false;
-  destination.engine.holdImport = { id: root, accepted: () => { accepted = true; } };
+  source.agents.seed(root, { directory: chats, messages: [{ type: "user", text: "The retained original" }] });
+  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  let accepted;
+  t.after(relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
+    if (packet.payload[0] !== Frame.mail) return false;
+    const move = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url")).payload).move;
+    if (move?.op === "arrived") { accepted = move; return true; }
+    return false;
+  }));
   const srcProcess = source.start(), destinationBefore = destination.start();
   const [src] = await Promise.all([srcProcess.ready(), destinationBefore.ready()]);
   await until(() => {
@@ -1300,34 +1331,44 @@ test("a destination rolls back the import that lost its engine reply during rest
   const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id: root, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const move = begun.json.move.id;
-  await until(() => accepted, "The destination engine did not accept the import before interruption", 12000);
-  assert.ok(destination.engine.sessions.some(row => row.id === root));
+  await until(() => accepted, "The native destination did not install its copy before interruption", 12000);
+  assert.ok(hasAgentSession(destination, root));
   await destinationBefore.stop();
+  // Replay the exact durable native import boundary immediately before the
+  // arrived stamp. The real importer already wrote its own rollback receipt.
+  const journal = path.join(destination.home, "run/moves", move + ".json");
+  const interrupted = readJSON(journal);
+  assert.deepEqual(interrupted.createdSessions, [root]);
+  assert.deepEqual(readJSON(path.join(destination.home, "run/moves", move, "placed-carry", "placed.json")).sessions, [root]);
+  interrupted.setUpSince = interrupted.setUpAt;
+  delete interrupted.setUpAt;
+  write(journal, JSON.stringify(interrupted));
   await destination.start().ready();
-  await until(() => !destination.engine.sessions.some(row => row.id === root), "The interrupted copy is still in the destination engine", 15000);
+  await until(() => !hasAgentSession(destination, root), "The interrupted native copy is still on the destination", 15000);
   const proof = readJSON(path.join(destination.home, "run/moves/decisions", move + ".json"));
   assert.equal(proof.as, "dropped");
   assert.equal(proof.peer, main.key);
   await until(async () => (await request(src, "GET", "kuvo/moves/receipt?id=" + move)).json?.state === "failed",
     "The source did not receive the failed move outcome after retrying arrival", 70000);
-  assert.ok(source.engine.sessions.some(row => row.id === root));
+  assert.ok(hasAgentSession(source, root));
+  assert.deepEqual((await agentUsers(source, root)).map(row => row.text), ["The retained original"]);
 });
 
 test("a restarted source drives a request saved before its first check", { timeout: 45000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("requested-source"), there = await computer("requested-target");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "mov_recentRequest", session = "ses_recentRequest";
   const directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory }));
+  here.agents.seed(session, { directory });
   const destination = await there.start().ready();
   assert.equal((await request(destination, "GET", "kuvo/moves")).status, 200);
   save("run/moves/" + id + ".json", {
     id, thing: session, name: "A saved request", kind: "chat", from: main.key,
     to: member.key, peer: member.key, role: "from", stage: "holding", sessions: [session],
-    step: "check", started: Date.now(), wasPaused: false, tries: 0, twoComputers: true, formatVersion: 1,
+    step: "check", started: Date.now(), wasPaused: false, tries: 0, twoComputers: true, lane: true, formatVersion: 1,
   });
   const source = await here.start().ready();
   const completed = await until(async () => {
@@ -1335,8 +1376,8 @@ test("a restarted source drives a request saved before its first check", { timeo
     return ["done", "failed"].includes(reply.json?.state) && reply.json;
   }, "The resident did not drive the saved request", 20000);
   assert.equal(completed.state, "done", JSON.stringify(completed));
-  assert.ok(there.engine.sessions.some(record => record.id === session));
-  await until(() => !here.engine.sessions.some(record => record.id === session), "The retired source was not removed");
+  assert.ok(hasAgentSession(there, session));
+  await until(() => !hasAgentSession(here, session), "The retired source was not removed");
 });
 
 test("a failed old offer sends only its drop and waits for the destination's receipt", {
@@ -1391,20 +1432,22 @@ test("a failed old offer sends only its drop and waits for the destination's rec
 test("a switched move keeps the original until its backup can be written", {
   timeout: 130000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("cleanup-source"), there = await computer("cleanup-target");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   seedPeerSetup(there.home, relay.url, 2, 3);
   const session = "ses_cleanupBackup", local = "ses_waitingAtSource", directory = path.join(here.home, "chats");
   const probe = "mov_cleanupRound";
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Lead on the move", directory }),
-    sessionOf({ id: local, title: "Work at the source", directory }));
+  here.agents.seed(session, { title: "Lead on the move", directory });
+  here.agents.seed(local, { title: "Work at the source", directory });
   const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const key = Buffer.from(member.key, "base64url"), secret = Buffer.alloc(32, 1);
-  const exports = () => here.engine.asked.filter(call =>
-    call.method === "GET" && call.path === "/api/experimental/session/" + session + "/export").length;
+  // A real filesystem failure stops native backup creation, before any original is retired.
+  const blockedBackup = path.join(here.home, "moved-" + session);
+  const cleanupFailures = () => sourceProcess.log().split("\n").filter(line =>
+    line.includes(blockedBackup) && (line.includes("Keeping the move:") || line.includes("Recovering move "))).length;
   let beforeCleanup, checked = false;
   let arrivedPacket, switchedPacket, permitArrival = false, permitRetirement = false;
   const stop = relay.intercept(to, from, packet => {
@@ -1416,8 +1459,10 @@ test("a switched move keeps the original until its backup can be written", {
       return true;
     }
     if (mail.move?.op === "switched") {
-      beforeCleanup ??= exports();
-      here.engine.refuseExport = session;
+      if (beforeCleanup === undefined) {
+        beforeCleanup = cleanupFailures();
+        write(blockedBackup, "not a directory");
+      }
       if (!permitRetirement) {
         switchedPacket ??= packet;
         return true;
@@ -1447,7 +1492,7 @@ test("a switched move keeps the original until its backup can be written", {
     } }));
     const sealed = sealOneWay(content, Buffer.alloc(32, seed), Buffer.from(main.key, "base64url")).message;
     relay.replay({ from: Buffer.from(computer.address, "base64url"), to: from, payload: frame(Frame.mail, 0, sealed) });
-    return until(() => here.engine.messages.get(local)?.find(message => message.text.endsWith("\n\n" + text)),
+    return until(async () => (await agentUsers(here, local)).find(message => message.text.endsWith("\n\n" + text)),
       "The source did not receive " + id, 15000);
   };
   await until(() => arrivedPacket, "The copy did not reach the destination", 20000);
@@ -1470,30 +1515,57 @@ test("a switched move keeps the original until its backup can be written", {
   assert.equal(outcome.status, 200, outcome.text);
   assert.equal(outcome.json.state, "done", outcome.text);
   assert.equal(outcome.json.note, "The original is retired. Kuvo will try again to clean up its files on the source computer.");
-  assert.ok(here.engine.sessions.some(record => record.id === session));
-  assert.ok(!here.engine.asked.some(call => call.method === "DELETE" && call.path.endsWith("/" + session)));
-  assert.ok(there.engine.sessions.some(record => record.id === session));
+  assert.ok(hasAgentSession(here, session));
+  assert.ok(hasAgentSession(there, session));
   const location = await request(source, "GET", `kuvo/sessions/${session}/location`);
   assert.equal(location.status, 200, location.text);
   assert.equal(location.json.on?.id, member.key, location.text);
 
   const idOfLetter = "ltr_movedLead", reply = path.join(there.home, "run/replies", idOfLetter);
   const words = "How's it going at the source?";
+  const nextPrompt = "A separate question about the weather.", nextId = "msg_00000000000000000000";
+  // Each tool followed by thought starts a separate saved assistant step,
+  // carrying the user's prompt well past the newest transcript page.
+  const tools = Array.from({ length: 40 }, (_, index) => [
+    { update: { sessionUpdate: "tool_call", toolCallId: "cleanup-check-" + index, kind: "other", title: "Check fixture", status: "completed" } },
+    { update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checked." } } },
+  ]).flat();
+  here.agents.script(words, [{ until: "cleanup-long-reply" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I started with the local records." } } },
+    ...tools,
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The checks passed." } } }]);
+  here.agents.script(nextPrompt, [{ until: "cleanup-next-reply" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "An unrelated answer." } } }]);
   write(reply + ".alive", "");
   write(path.join(there.home, "run/outbox/sending", idOfLetter + ".json"), JSON.stringify({
     from: session, to: local, text: words, peer: main.key, wait: true, at: Date.now(),
   }));
-  const sent = await until(() => here.engine.messages.get(local)?.find(message => message.text.endsWith("\n\n" + words)),
+  const sent = await until(async () => (await agentUsers(here, local)).find(message => message.text.endsWith("\n\n" + words)),
     "The moved lead's message did not reach its work at the source", 20000);
   assert.equal(sent.text, `[Message from “Lead on the move” · ${session}] (They're waiting for your reply: just answer, in your words.)\n\n` + words);
   assert.equal(readJSON(journal).stage, "finishing");
-  here.engine.messages.get(local).push({ id: sent.id.slice(0, -1) + "z0", type: "assistant",
-    content: [{ type: "text", text: "The checks passed." }] });
+  const subsequent = await request(source, "POST", `kuvo/agents/api/session/${local}/prompt`,
+    { id: nextId, text: nextPrompt, delivery: "queue" }, agentHeaders);
+  assert.equal(subsequent.status, 200, subsequent.text);
+  here.agents.go("cleanup-long-reply");
+  const followed = await until(async () => {
+    fs.utimesSync(reply + ".alive", new Date(), new Date());
+    const rows = await here.agents.rows(source, local);
+    return rows.some(row => row.id === nextId) && rows;
+  }, "The unrelated next turn did not start after the letter", 15000);
+  const promptAt = followed.findIndex(row => row.id === sent.id), nextAt = followed.findIndex(row => row.id === nextId);
+  assert.ok(nextAt - promptAt > 32, "The reply crosses the transcript page boundary");
+  here.agents.go("cleanup-next-reply");
+  await until(async () => {
+    fs.utimesSync(reply + ".alive", new Date(), new Date());
+    const rows = await here.agents.rows(source, local);
+    return rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "An unrelated answer."));
+  }, "The unrelated next turn did not finish");
   const answer = await until(() => {
     fs.utimesSync(reply + ".alive", new Date(), new Date());
     return fs.existsSync(reply + ".json") && readJSON(reply + ".json");
   }, "The lead on the new computer did not receive its reply", 22000, 500);
-  assert.deepEqual(answer, { from: local, to: session, name: "Work at the source", text: "The checks passed." });
+  assert.deepEqual(answer, { from: local, to: session, name: "Work at the source", text: "I started with the local records.\n\nThe checks passed." });
 
   const pendingNote = path.join(here.home, "run/outbox/sending/ltr_cleanupNote.json");
   const note = "The work at your previous computer finished.";
@@ -1501,8 +1573,9 @@ test("a switched move keeps the original until its backup can be written", {
     note: { from: "Its sessions", words: note, delivery: "queue" } }));
   await until(() => !fs.existsSync(pendingNote), "The new owner did not confirm the note during cleanup", 16000);
   assert.equal(readJSON(journal).stage, "finishing");
-  assert.equal(there.engine.messages.get(session).filter(message => message.text === note).length, 1);
-  assert.ok(!here.engine.messages.get(session)?.some(message => message.text === note));
+  await until(async () => (await agentUsers(there, session)).some(message => message.text === note), "The note did not enter the new owner’s conversation");
+  assert.equal((await agentUsers(there, session)).filter(message => message.text === note).length, 1);
+  assert.ok(!(await agentUsers(here, session)).some(message => message.text === note));
 
   // A later saved request proves the same driver took another look at the
   // move journals. The failed backup should wait for its retry interval.
@@ -1510,18 +1583,18 @@ test("a switched move keeps the original until its backup can be written", {
   write(probeFile, JSON.stringify({
     formatVersion: 1, id: probe, thing: "ses_cleanupProbe", name: "Another request", kind: "chat",
     from: main.key, to: member.key, peer: member.key, role: "from", stage: "holding",
-    sessions: ["ses_cleanupProbe"], step: "check", started: Date.now(), tries: 0, twoComputers: true,
+    sessions: ["ses_cleanupProbe"], step: "check", started: Date.now(), tries: 0, twoComputers: true, lane: true,
   }));
   await until(() => checked, "The source did not reach its next move round");
-  assert.equal(exports() - beforeCleanup, 1, "The next round must not immediately retry the failed export");
+  assert.equal(cleanupFailures() - beforeCleanup, 1, "The next round must not immediately retry the failed backup");
   fs.unlinkSync(probeFile);
-  here.engine.refuseExport = undefined;
+  fs.unlinkSync(blockedBackup);
   await until(() => !fs.existsSync(path.join(here.home, "run/moves", id + ".json")),
     () => "The same resident did not retry the failed backup\n" + sourceProcess.log() + "\n" + targetProcess.log(), 85000);
-  assert.equal(exports() - beforeCleanup, 2);
-  assert.equal(here.engine.sessions.some(record => record.id === session), false);
+  assert.equal(cleanupFailures() - beforeCleanup, 1, "The next backup attempt succeeded");
+  assert.equal(hasAgentSession(here, session), false);
   const backup = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
-  assert.equal(readJSON(path.join(backup.trash, "conversation.json"))[0].info.id, session);
+  assert.equal(readJSON(path.join(backup.trash, "conversation", session, "session.json")).id, session);
   const final = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(final.status, 200, final.text);
   assert.equal(final.json.state, "done", final.text);
@@ -1531,24 +1604,26 @@ test("a switched move keeps the original until its backup can be written", {
 test("retiring a source after a failed deletion keeps its complete backup", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("partly-retired-source"), there = await computer("partly-retired-destination");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const root = "ses_partlyRetired", child = "ses_partlyRetiredChild", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: root, title: "Recover the whole chat", directory }),
-    sessionOf({ id: child, title: "Keep the child", directory, parent: root }));
-  for (const [session, text] of [[root, "Preserve the root"], [child, "Preserve the child"]]) {
-    here.engine.messages.set(session, [{ id: "msg_" + session.slice(4), type: "user", text }]);
-  }
+  here.agents.seed(root, { title: "Recover the whole chat", directory, messages: [{ type: "user", text: "Preserve the root" }] });
+  here.agents.seed(child, { title: "Keep the child", directory, parent: root, messages: [{ type: "user", text: "Preserve the child" }] });
+  // Hold a live writer's lock on the root only. Its child can retire, but the
+  // root cannot, until the lock goes away.
+  const rootLock = path.join(agentFolder(here), "." + root + ".lock");
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const [from, to] = [member, main].map(peer => Buffer.from(peer.address, "base64url"));
   const key = Buffer.from(member.key, "base64url"), secret = Buffer.alloc(32, 1);
   t.after(relay.intercept(from, to, packet => {
     if (packet.payload[0] !== Frame.mail) return false;
     const move = JSON.parse(openOneWay(packet.payload.subarray(5), secret, key).payload).move;
-    if (move?.op === "switched") here.engine.refuseDeletes.add(root);
+    if (move?.op === "switched" && !fs.existsSync(rootLock)) {
+      write(path.join(rootLock, `owner-${process.pid}-0123456789abcdef`), "");
+    }
     return false;
   }));
   const source = here.start(), target = there.start();
@@ -1561,20 +1636,22 @@ test("retiring a source after a failed deletion keeps its complete backup", {
     () => "The source did not save its failed cleanup\n" + source.log() + "\n" + target.log(), 30000);
   const cleanup = await request(resident, "GET", route);
   assert.match(cleanup.json?.note, /original is retired/i);
-  assert.ok(here.engine.sessions.some(row => row.id === root));
-  assert.ok(!here.engine.sessions.some(row => row.id === child));
-  assert.ok(there.engine.sessions.some(row => row.id === root));
-  assert.ok(there.engine.sessions.some(row => row.id === child));
+  assert.ok(hasAgentSession(here, root));
+  assert.ok(!hasAgentSession(here, child));
+  assert.ok(hasAgentSession(there, root));
+  assert.ok(hasAgentSession(there, child));
   await source.stop();
-  here.engine.refuseDeletes.delete(root);
-  here.engine.refuseExport = root;
+  fs.rmSync(rootLock, { recursive: true });
   const restarted = here.start();
   const after = await restarted.ready();
   await moveRetired(here, id, () => restarted.log());
-  assert.deepEqual(here.engine.sessions, []);
+  assert.deepEqual(agentSessionIds(here), []);
   const backup = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
-  const contents = readJSON(path.join(backup.trash, "conversation.json"));
-  assert.deepEqual(contents.map(row => [row.info.id, row.messages[0].text]), [[root, "Preserve the root"], [child, "Preserve the child"]]);
+  const contents = [root, child].map(id => {
+    const folder = path.join(backup.trash, "conversation", id);
+    return [readJSON(path.join(folder, "session.json")).id, readJSON(path.join(folder, "messages.json"))[0].text];
+  });
+  assert.deepEqual(contents, [[root, "Preserve the root"], [child, "Preserve the child"]]);
   assert.equal((await request(after, "GET", route)).json.note, undefined);
 });
 
@@ -1673,10 +1750,10 @@ test("a drop receipt cannot release an older switch in a managed setup", {
   assert.equal(fs.readFileSync(pause, "utf8"), "moving:" + id);
 });
 
-test("a dropped copy stays held through an engine failure and a late switch", {
+test("a dropped copy stays held through a storage failure and a late switch", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("held-drop");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
@@ -1685,24 +1762,25 @@ test("a dropped copy stays held through an engine failure and a late switch", {
   const folder = path.join(here.home, "wakes", session);
   const paused = path.join(folder, "paused");
   write(paused, "moving:" + id);
-  const imported = sessionOf({ id: session, directory: path.join(here.home, "chats") });
-  imported.metadata = { "kuvo.moveImport": `${id}:${generation}:${hash}` };
-  here.engine.sessions.push(imported);
-  here.engine.refuseDeletes.add(session);
+  here.agents.seed(session, { directory: path.join(here.home, "chats") });
+  const placed = path.join(here.home, "run/moves", id, "placed-carry", "placed.json");
+  write(placed, JSON.stringify({ sessions: [session], files: [] }));
+  const blockedLease = path.join(agentFolder(here), ".transcript-readers", session);
+  fs.mkdirSync(blockedLease, { recursive: true });
   save(journal, {
     formatVersion: 1, id, thing: session, name: "Held copy", kind: "chat", from: member.key,
     to: main.key, peer: member.key, role: "to", stage: "copying", sessions: [session],
     started: Date.now(), safeSwitch: true, twoComputers: true, complete: true, setUpAt: Date.now(),
-    generation, hash, createdSessions: [session], placed: true, folder,
+    generation, hash, createdSessions: [session], placed: true, folder, lane: true,
   });
   const process = here.start(), resident = await process.ready();
   const drop = { op: "drop", id, generation, hash };
   const proof = await ask(drop);
   assert.equal(proof.op, "dropped");
   assert.equal(proof.neverSwitched, true);
-  const remove = call => call.method === "DELETE" && call.path === "/api/session/" + session;
-  await until(() => here.engine.asked.some(remove), "The destination did not try to delete the held import");
-  assert.ok(here.engine.sessions.some(record => record.id === session));
+  await until(() => process.log().includes("Is a directory") || process.log().includes("Access is denied"),
+    () => "The destination did not attempt the obstructed native retirement: " + process.log());
+  assert.ok(hasAgentSession(here, session));
   const list = await request(resident, "GET", "kuvo/moves");
   assert.equal(list.status, 200, list.text);
   assert.deepEqual(list.json.moves, []);
@@ -1710,7 +1788,7 @@ test("a dropped copy stays held through an engine failure and a late switch", {
   assert.equal(fs.readFileSync(paused, "utf8"), "moving:" + id);
   assert.deepEqual(await ask({ ...drop, op: "switch", safeSwitch: true }), proof);
   const offer = { ...drop, op: "offer", kind: "chat", thing: session, name: "Held copy",
-    size: 30000, safeSwitch: true, twoComputers: true };
+    size: 30000, safeSwitch: true, twoComputers: true, lane: true };
   const repeated = await ask(offer);
   assert.equal(repeated.op, "refused");
   assert.equal(repeated.message, `An earlier copy of Held copy on ${member.name} couldn’t be let go of yet. Try again in a moment.`);
@@ -1719,14 +1797,14 @@ test("a dropped copy stays held through an engine failure and a late switch", {
   assert.equal(refused.op, "refused");
   assert.equal(refused.message, `An earlier copy of Held copy on ${main.name} couldn’t be let go of yet. Try again in a moment.`);
   assert.equal(fs.existsSync(path.join(here.home, "run/moves", retry + ".json")), false);
-  const blocked = await request(resident, "POST", "api/session/" + session + "/prompt", { text: "Stay held." });
+  const blocked = await request(resident, "POST", "kuvo/agents/api/session/" + session + "/prompt", { id: "msg_stayHeld", text: "Stay held." }, agentHeaders);
   assert.equal(blocked.status, 409, blocked.text);
-  here.engine.refuseDeletes.delete(session);
+  fs.rmdirSync(blockedLease);
   const admitted = await ask({ ...offer, id: retry });
   assert.equal(admitted.op, "ready", JSON.stringify(admitted));
   await until(() => !fs.existsSync(path.join(here.home, journal)) && !fs.existsSync(folder),
     () => "The destination did not clean up the rejected copy\n" + process.log());
-  assert.equal(here.engine.sessions.some(record => record.id === session), false);
+  assert.equal(hasAgentSession(here, session), false);
   assert.deepEqual(await ask(drop), proof);
   assert.equal((await ask({ ...drop, id: retry })).op, "dropped");
 });
@@ -1734,66 +1812,75 @@ test("a dropped copy stays held through an engine failure and a late switch", {
 test("a drop waits for a destination import that has already started", {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
-  const here = await computer("drop-during-import");
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("drop-during-import"), source = await computer("drop-import-source");
   const { main, member } = seedPeerSetup(here.home, relay.url);
-  const ask = await moveMail(t, relay, main);
-  const id = "mov_duringImport", session = "ses_duringImport", name = "Importing chat";
-  const bundle = scratch();
-  t.after(() => fs.rmSync(bundle, { recursive: true, force: true }));
-  write(path.join(bundle, "move.json"), JSON.stringify({
-    formatVersion: 1, kind: "chat", thing: session, name,
-    exports: [{ info: sessionOf({ id: session, directory: path.join(here.home, "chats") }), messages: [] }],
-  }));
-  const file = path.join(bundle, "copy.tgz");
-  const tar = spawnSync("tar", ["-czf", file, "-C", bundle, "move.json"], { encoding: "utf8", timeout: 5000 });
-  assert.equal(tar.status, 0, tar.stderr);
-  const data = fs.readFileSync(file), hash = createHash("sha256").update(data).digest("base64url");
-  const binding = { id, generation: 1, hash };
-  let released = false, working = false, tooSoon = false;
-  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  seedPeerSetup(source.home, relay.url, 2);
+  const session = "ses_duringImport";
+  source.agents.seed(session, {
+    directory: path.join(source.home, "chats"), title: "Importing chat",
+    messages: [{ type: "user", text: "Keep the original" }],
+  });
+  const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const a = Buffer.from(main.address, "base64url"), b = Buffer.from(member.address, "base64url");
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url");
+  let binding, released = false, tooSoon = false, working = false, arrived = false;
+  const proofs = [];
   t.after(relay.intercept(a, b, packet => {
     if (packet.payload[0] !== Frame.mail) return false;
     const move = JSON.parse(openOneWay(packet.payload.subarray(5), secret, key).payload).move;
-    if (move?.id === id && move.op === "working") working = true;
-    if (move?.id === id && move.op === "dropped" && !released) tooSoon = true;
+    if (move?.op === "working") {
+      working = true;
+      binding = { id: move.id, generation: move.generation, hash: move.hash };
+    }
+    if (binding && move?.id === binding.id && move.op === "arrived") {
+      arrived = true;
+      return true; // the source must not send switch while the import is being dropped
+    }
+    if (binding && move?.id === binding.id && move.op === "dropped") {
+      if (!released || !arrived) tooSoon = true;
+      proofs.push(move);
+      return true;
+    }
     return false;
   }));
-  const gate = Promise.withResolvers();
-  t.after(() => gate.resolve());
-  const accepted = Promise.withResolvers();
-  here.engine.holdImport = { id: session, accepted: accepted.resolve, finish: gate.promise };
-  const process = here.start();
-  const resident = await process.ready();
-  await until(async () => (await request(resident, "GET", "api/session")).status === 200,
-    "The destination engine did not become ready");
-  assert.equal((await ask({ ...binding, op: "offer", from: member.key, kind: "chat",
-    thing: session, name, size: data.length, safeSwitch: true, twoComputers: true })).op, "ready");
-  assert.equal((await ask({ ...binding, op: "part", i: 0, of: 1, d: data.toString("base64url") }, "got")).op, "got");
-  await accepted.promise;
-  assert.equal(working, true);
-  const dropping = ask({ ...binding, op: "drop" }, "dropped");
-  const held = await request(resident, "GET", "kuvo/moves");
+  const process = here.start(), sourceProcess = source.start();
+  const [resident, src] = await Promise.all([process.ready(), sourceProcess.ready()]);
+  await readyToMove(src, session, main);
+  const begun = await request(src, "POST", "kuvo/moves", { kind: "chat", id: session, to: main.key, receipt: true });
+  assert.equal(begun.status, 202, begun.text);
+  await until(() => working && binding, "The destination did not start importing");
+  assert.equal(binding.id, begun.json.move.id);
+  const held = await until(async () => {
+    const reply = await request(resident, "GET", "kuvo/moves");
+    return reply.json?.away?.includes(session) && reply;
+  }, "The native import did not hold its conversation");
   assert.ok(held.json.away.includes(session));
+  const ask = op => {
+    const { message } = sealOneWay(Buffer.from(JSON.stringify({ at: Date.now(), move: {
+      ...binding, op, ...(op === "switch" ? { safeSwitch: true } : {}),
+    } })), secret, key);
+    relay.replay({ from: b, to: a, payload: frame(Frame.mail, 0, message) });
+  };
   released = true;
-  gate.resolve();
-  const proof = await dropping;
+  ask("drop");
+  const proof = await until(() => proofs[0], "The destination did not prove its copy was dropped");
   assert.equal(tooSoon, false);
   assert.equal(proof.neverSwitched, true);
-  const journal = path.join(here.home, "run/moves", id + ".json");
-  await until(() => !here.engine.sessions.some(row => row.id === session) && !fs.existsSync(journal),
+  const journal = path.join(here.home, "run/moves", binding.id + ".json");
+  await until(() => !hasAgentSession(here, session) && !fs.existsSync(journal),
     () => "The destination did not remove its interrupted copy\n"
-      + JSON.stringify(fs.existsSync(journal) ? readJSON(journal) : null) + "\n"
-      + JSON.stringify(here.engine.asked.filter(call => call.method === "DELETE")) + "\n" + process.log(), 22000);
-  assert.deepEqual(await ask({ ...binding, op: "switch", safeSwitch: true }, "dropped"), proof);
+      + JSON.stringify(fs.existsSync(journal) ? readJSON(journal) : null) + "\n" + process.log(), 22000);
+  assert.ok(hasAgentSession(source, session));
+  ask("switch");
+  await until(() => proofs.length >= 2, "The destination did not answer the late switch");
+  assert.deepEqual(proofs[1], proof);
 });
 
 test("a second computer cannot take over a held incoming move", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("contended-copy");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   const ask = await moveMail(t, relay, main), other = await moveMail(t, relay, main, 3);
@@ -1801,7 +1888,7 @@ test("a second computer cannot take over a held incoming move", {
   const id = "mov_contendedCopy", next = "mov_contendingCopy", session = "ses_contendedCopy";
   const hash = "A".repeat(43);
   const offer = { op: "offer", id, generation: 1, hash, kind: "chat", thing: session, name: "Notes",
-    size: 30000, safeSwitch: true, twoComputers: true };
+    size: 30000, safeSwitch: true, twoComputers: true, lane: true };
   assert.equal((await ask({ ...offer, from: member.key })).op, "ready");
   const journal = path.join(here.home, "run/moves", id + ".json");
   for (const conflicting of [id, next]) {
@@ -1815,30 +1902,66 @@ test("a second computer cannot take over a held incoming move", {
   await until(() => !fs.existsSync(journal), "The first computer's copy did not retire");
   assert.equal((await other({ ...offer, id: next, from: spare.key })).op, "ready");
   assert.equal(readJSON(path.join(here.home, "run/moves", next + ".json")).peer, spare.key);
-  assert.equal(here.engine.sessions.length, 0);
+  assert.equal(agentSessionIds(here).length, 0);
 
   const local = "ses_alreadyHere", overwrite = "mov_localOverwrite";
-  const kept = sessionOf({ id: local, title: "Local original", directory: path.join(here.home, "chats") });
-  here.engine.sessions.push(kept);
+  here.agents.seed(local, { title: "Local original", directory: path.join(here.home, "chats") });
+  const kept = readJSON(path.join(agentFolder(here), local, "session.json"));
   const refused = await other({ ...offer, from: spare.key, id: overwrite, thing: local });
   assert.equal(refused.op, "refused");
   assert.equal(refused.message, `Notes is on ${main.name} already.`);
   assert.equal(fs.existsSync(path.join(here.home, "run/moves", overwrite + ".json")), false);
-  assert.deepEqual(here.engine.sessions, [kept]);
+  assert.deepEqual(agentSessionIds(here), [local]);
+  assert.deepEqual(readJSON(path.join(agentFolder(here), local, "session.json")), kept);
 });
+
+// Portable move files as carried by a coding-agent conversation. The digest
+// binds the transcript and family headers, just as on the sending computer.
+function portableMoveBundle(folder, thing, tree, { name = "Notes", wake = false, queues } = {}) {
+  const entries = ["move.json", "carry/carry.json"], records = [], said = [];
+  const sessions = tree.map(({ id, parentID, title = id, messages = [] }) => {
+    const root = "sessions/" + id, folderPath = path.join(folder, "carry", root);
+    const header = { id, title, ...(parentID ? { parentID } : {}), location: { directory: folder }, time: { created: 1, updated: 1 } };
+    const transcript = Buffer.from(JSON.stringify(messages));
+    write(path.join(folderPath, "session.json"), JSON.stringify(header));
+    write(path.join(folderPath, "agent.json"), "{}");
+    write(path.join(folderPath, "messages.json"), transcript);
+    for (const file of ["session.json", "agent.json", "messages.json"]) entries.push("carry/" + root + "/" + file);
+    records.push({ path: root + "/messages.json", size: transcript.length, sha256: createHash("sha256").update(transcript).digest("hex") });
+    said.push(JSON.stringify([id, title, null, null]));
+    return { id, ...(parentID ? { parentID } : {}) };
+  });
+  const digest = createHash("sha256");
+  for (const file of records) digest.update(`r ${file.path} ${file.size} ${file.sha256}\n`);
+  for (const line of said) digest.update(`s ${line}\n`);
+  write(path.join(folder, "carry/carry.json"), JSON.stringify({ root: thing, sessions, records, lanes: [], digest: digest.digest("base64url") }));
+  write(path.join(folder, "move.json"), JSON.stringify({
+    formatVersion: 1, kind: "chat", thing, name, exports: [],
+    lane: { root: thing, sessions: sessions.map(row => row.id) },
+    ...(wake ? { folder: thing } : {}), ...(queues ? { queues } : {}),
+  }));
+  if (wake) {
+    write(path.join(folder, thing, "wakes.json"), "[]");
+    entries.push(thing);
+  }
+  const archive = path.join(folder, "copy.tgz");
+  const packed = spawnSync("tar", ["-czf", archive, "-C", folder, ...entries], { encoding: "utf8", timeout: 5000 });
+  assert.equal(packed.status, 0, packed.stderr);
+  return fs.readFileSync(archive);
+}
 
 test("incoming bundles keep independent conversations and import a repeated part only once", {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("owned-import");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const local = "ses_importIndependent", directory = path.join(here.home, "chats");
-  const original = sessionOf({ id: local, title: "Original chat", directory });
-  here.engine.sessions.push(original);
+  here.agents.seed(local, { title: "Original chat", directory });
+  const original = fs.readFileSync(path.join(agentFolder(here), local, "session.json"));
   const resident = await here.start().ready();
-  await until(async () => (await request(resident, "GET", "api/session/" + local)).status === 200,
+  await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
     "The original conversation did not become ready");
   const records = scratch();
   t.after(() => fs.rmSync(records, { recursive: true, force: true }));
@@ -1849,84 +1972,97 @@ test("incoming bundles keep independent conversations and import a repeated part
     ["mov_badCycle", "ses_badCycle", [{ id: "ses_badCycle", parentID: "ses_cycleChild" },
       { id: "ses_cycleChild", parentID: "ses_badCycle" }]],
   ];
-  async function offer(id, thing, tree, wake = false) {
+  async function offer(id, thing, tree, wake = false, queues) {
     const name = "Notes";
-    write(path.join(records, "move.json"), JSON.stringify({
-      formatVersion: 1, kind: "chat", thing, name, ...(wake ? { folder: thing } : {}),
-      exports: tree.map(({ id, parentID }) => ({ info: sessionOf({ id, directory, parent: parentID }), messages: [] })),
-    }));
-    if (wake) write(path.join(records, thing, "wakes.json"), "[]");
-    const archive = path.join(records, id + ".tgz");
-    const packed = spawnSync("tar", ["-czf", archive, "-C", records, "move.json", ...(wake ? [thing] : [])],
-      { encoding: "utf8", timeout: 5000 });
-    assert.equal(packed.status, 0, packed.stderr);
-    const bundle = fs.readFileSync(archive);
+    const folder = path.join(records, id);
+    const bundle = portableMoveBundle(folder, thing, tree, { name, wake, queues });
     assert.ok(bundle.length < 30000);
     const identity = { id, hash: createHash("sha256").update(bundle).digest("base64url"), generation: 1 };
     assert.equal((await ask({ ...identity, op: "offer", from: member.key, kind: "chat", thing, name,
-      size: bundle.length, safeSwitch: true, twoComputers: true })).op, "ready");
+      size: bundle.length, safeSwitch: true, twoComputers: true, lane: true })).op, "ready");
     return { identity, part: { ...identity, op: "part", i: 0, of: 1, d: bundle.toString("base64url") } };
   }
+  const assertOriginal = () => assert.deepEqual(fs.readFileSync(path.join(agentFolder(here), local, "session.json")), original);
   for (const [id, thing, tree] of cases) {
     const { identity, part } = await offer(id, thing, tree);
     assert.equal((await ask(part)).op, "got");
     const failed = await ask({ ...identity, op: "arrive" }, "failed");
     assert.equal(failed.op, "failed", JSON.stringify(failed));
-    assert.deepEqual(here.engine.sessions, [original]);
+    assert.deepEqual(agentSessionIds(here), [local]);
+    assertOriginal();
   }
-  for (const fault of ["lookup", "conflict", "lostReply"]) {
+  for (const fault of ["lookup", "conflict", "lateQueue"]) {
     const root = "ses_root" + fault, child = "ses_child" + fault;
-    const other = sessionOf({ id: child, title: "An independent conversation", directory });
     const folder = path.join(here.home, "wakes", root);
-    let placed = false;
-    const { identity, part } = await offer("mov_import" + fault, root, [{ id: root }, { id: child, parentID: root }], true);
-    here.engine.beforeImport = id => {
-      if (id !== root) return;
-      placed = fs.existsSync(path.join(folder, "wakes.json"));
-      if (fault === "conflict") here.engine.sessions.push(other);
-    };
-    if (fault === "lookup") {
-      here.engine.sessions.push(other);
-      here.engine.refuseLookup = child;
-    } else if (fault === "lostReply") {
-      here.engine.loseImportReply = child;
+    const childFolder = path.join(agentFolder(here), child);
+    const childHeader = path.join(childFolder, "session.json");
+    let originalChild;
+    if (fault !== "lateQueue") {
+      here.agents.seed(child, { title: "An independent conversation", directory });
+      originalChild = fs.readFileSync(childHeader);
+      write(path.join(childFolder, "independent.txt"), "Keep these independent files.");
+      if (fault === "lookup") write(childHeader, "not a readable header");
+      else fs.unlinkSync(childHeader); // address lookup sees no header, but the directory is independently owned
     }
-    const before = here.engine.asked.length;
-    assert.equal((await ask(part, "got")).op, "got");
-    const failed = await ask({ ...identity, op: "arrive" }, "failed");
-    assert.equal(failed.op, "failed", fault);
-    await until(() => !fs.existsSync(path.join(here.home, "run/moves", identity.id + ".json")),
-      "The destination did not clean up after " + fault);
-    assert.deepEqual(here.engine.sessions, fault === "lostReply" ? [original] : [original, other]);
-    assert.equal(placed, fault !== "lookup");
-    assert.ok(!fs.existsSync(folder));
-    const imports = here.engine.asked.slice(before).filter(call => call.path === "/api/experimental/session/import");
-    assert.deepEqual(imports.map(call => call.json.info.id), fault === "lookup" ? [] : [root, child]);
-    here.engine.sessions = [original];
-    here.engine.refuseLookup = null;
-    here.engine.beforeImport = null;
+    // The native carrier verifies its entire family before writing. An
+    // invalid carried queue, checked after placement, exercises rollback of
+    // both newly installed records rather than a retired HTTP import reply.
+    const queues = fault === "lateQueue" ? { [child]: { paused: true, held: ["msg_missing"], waiting: [] } } : undefined;
+    const { identity, part } = await offer("mov_import" + fault, root, [{ id: root }, { id: child, parentID: root }], true, queues);
+    const wakeRoot = path.dirname(folder);
+    fs.mkdirSync(wakeRoot, { recursive: true });
+    let placed = false;
+    const watcher = fs.watch(wakeRoot, (_, file) => { if (file === root) placed = true; });
+    try {
+      assert.equal((await ask(part, "got")).op, "got");
+      const failed = await ask({ ...identity, op: "arrive" }, "failed");
+      assert.equal(failed.op, "failed", fault);
+      await until(() => !fs.existsSync(path.join(here.home, "run/moves", identity.id + ".json")),
+        "The destination did not clean up after " + fault);
+      if (fault !== "lookup") await until(() => placed, "The import never installed its held wake folder");
+      assert.equal(placed, fault !== "lookup");
+      assert.ok(!fs.existsSync(folder));
+      assert.ok(!fs.existsSync(path.join(agentFolder(here), root)));
+      if (fault !== "lateQueue") {
+        assert.equal(fs.readFileSync(path.join(childFolder, "independent.txt"), "utf8"), "Keep these independent files.");
+        if (fault === "lookup") assert.equal(fs.readFileSync(childHeader, "utf8"), "not a readable header");
+        else assert.ok(!fs.existsSync(childHeader));
+        write(childHeader, originalChild);
+        assert.deepEqual(fs.readFileSync(childHeader), originalChild);
+        assert.deepEqual(agentSessionIds(here).sort(), [local, child].sort());
+        fs.rmSync(childFolder, { recursive: true });
+      } else {
+        assert.ok(!fs.existsSync(childFolder));
+      }
+      assert.deepEqual(agentSessionIds(here), [local]);
+      assertOriginal();
+    } finally { watcher.close(); }
   }
   const moved = "ses_duplicatePart";
   const { identity, part } = await offer("mov_duplicatePart", moved, [{ id: moved }]);
-  const imports = () => here.engine.asked.filter(call =>
-    call.method === "POST" && call.path === "/api/experimental/session/import" && call.json.info?.id === moved).length;
+  const placed = path.join(here.home, "run/moves", identity.id, "placed-carry", "placed.json");
+  const movedFolder = path.join(agentFolder(here), moved);
+  const header = () => fs.readFileSync(path.join(movedFolder, "session.json"));
   await ask(part, false);
   assert.equal((await ask(part, "got")).op, "got");
   assert.equal((await ask({ ...identity, op: "arrive" }, "arrived")).op, "arrived");
-  assert.equal(imports(), 1);
+  assert.deepEqual(readJSON(placed).sessions, [moved]);
+  const kept = header();
   assert.ok((await request(resident, "GET", "kuvo/moves")).json.away.includes(moved));
   const switching = { ...identity, op: "switch", safeSwitch: true };
   const switched = await ask(switching, "switched");
   await ask(part, false);
   assert.deepEqual(await ask(switching, "switched"), switched);
-  assert.equal(imports(), 1);
+  assert.deepEqual(agentSessionIds(here).sort(), [local, moved].sort());
+  assert.deepEqual(header(), kept);
+  assertOriginal();
   assert.ok(!(await request(resident, "GET", "kuvo/moves")).json.away.includes(moved));
 });
 
 test("a source can replace its partial offer but must explicitly drop a complete copy", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("replaced-offer");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
@@ -1934,10 +2070,8 @@ test("a source can replace its partial offer but must explicitly drop a complete
   const hash = "A".repeat(43), generation = 1;
   const movement = id => ({ id, hash, generation });
   const offer = (id, size = 60000, bound = hash) => ({ ...movement(id), hash: bound, op: "offer", from: member.key,
-    kind: "chat", thing, name, size, safeSwitch: true, twoComputers: true });
-  const resident = await here.start().ready();
-  await until(async () => (await request(resident, "GET", "api/session")).status === 200,
-    "The destination engine did not become ready");
+    kind: "chat", thing, name, size, safeSwitch: true, twoComputers: true, lane: true });
+  await here.start().ready();
 
   const initial = "mov_partialOriginal", newer = "mov_newOffer";
   assert.equal((await ask(offer(initial))).op, "ready");
@@ -1950,34 +2084,28 @@ test("a source can replace its partial offer but must explicitly drop a complete
 
   const files = scratch();
   t.after(() => fs.rmSync(files, { recursive: true, force: true }));
-  write(path.join(files, "move.json"), JSON.stringify({ formatVersion: 1, kind: "chat", thing, name,
-    exports: [{ info: sessionOf({ id: session, directory: path.join(here.home, "chats") }), messages: [] }] }));
-  const tgz = path.join(files, "copy.tgz");
-  const built = spawnSync("tar", ["-czf", tgz, "-C", files, "move.json"], { encoding: "utf8", timeout: 5000 });
-  assert.equal(built.status, 0, built.stderr);
-  const data = fs.readFileSync(tgz), verified = createHash("sha256").update(data).digest("base64url");
+  const data = portableMoveBundle(files, thing, [{ id: session }], { name });
+  const verified = createHash("sha256").update(data).digest("base64url");
   const complete = "mov_completeOriginal", replacement = "mov_completeReplacement";
   const current = { id: complete, generation, hash: verified };
   assert.equal((await ask(offer(complete, data.length, verified))).op, "ready");
   assert.equal((await ask({ ...current, op: "part", i: 0, of: 1, d: data.toString("base64url") }, "got")).op, "got");
   assert.equal((await ask({ ...current, op: "arrive" }, "arrived")).op, "arrived");
   assert.equal((await ask(offer(replacement))).op, "refused");
-  assert.ok(here.engine.sessions.some(row => row.id === session));
+  assert.ok(hasAgentSession(here, session));
   assert.equal((await ask({ ...current, op: "drop" }, "dropped")).neverSwitched, true);
   assert.equal((await ask(offer(replacement))).op, "ready");
-  assert.ok(!here.engine.sessions.some(row => row.id === session));
+  assert.ok(!hasAgentSession(here, session));
 });
 
 test("incoming archive links cannot touch files outside the move", {
   timeout: 55000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("archive-links");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
-  const resident = await here.start().ready();
-  await until(async () => (await request(resident, "GET", "api/session")).status === 200,
-    "The destination engine did not become ready");
+  await here.start().ready();
   const retained = path.join(here.home, "private-chat.txt");
   write(retained, "PRIVATE-ef3e retained here");
 
@@ -2003,7 +2131,7 @@ test("incoming archive links cannot touch files outside the move", {
   };
   const manifest = session => JSON.stringify({
     formatVersion: 1, kind: "chat", thing: session, name: "Notes", folder: session,
-    exports: [{ info: sessionOf({ id: session, directory: path.join(here.home, "chats") }), messages: [] }],
+    exports: [], lane: { root: session, sessions: [session] },
   });
   const cases = [
     ["ManifestLink", () => [["move.json", "2", retained]], /isn’t a move/],
@@ -2016,16 +2144,17 @@ test("incoming archive links cannot touch files outside the move", {
   ];
   for (const [label, entries, reason] of cases) {
     const session = "ses_" + label;
-    const bytes = tar(entries(session));
+    // Supply the current companion-file marker; this fixture tests the existing wake-folder checks.
+    const bytes = tar([...entries(session), ["carry/carry.json", "0", "{}"]]);
     const identity = { id: "mov_" + label, generation: 1, hash: createHash("sha256").update(bytes).digest("base64url") };
     assert.equal((await ask({ ...identity, op: "offer", from: member.key, kind: "chat",
-      thing: session, name: "Notes", size: bytes.length, safeSwitch: true, twoComputers: true })).op, "ready");
+      thing: session, name: "Notes", size: bytes.length, safeSwitch: true, twoComputers: true, lane: true })).op, "ready");
     assert.equal((await ask({ ...identity, op: "part", i: 0, of: 1, d: bytes.toString("base64url") }, "got")).op, "got");
     const failed = await ask({ ...identity, op: "arrive" }, "failed");
     assert.match(failed.message, reason, label);
     assert.doesNotMatch(failed.message, /PRIVATE-ef3e/);
     assert.equal(fs.readFileSync(retained, "utf8"), "PRIVATE-ef3e retained here");
-    assert.ok(!here.engine.sessions.some(row => row.id === session));
+    assert.ok(!hasAgentSession(here, session));
     assert.ok(!fs.existsSync(path.join(here.home, "wakes", session)));
   }
 });
@@ -2033,7 +2162,7 @@ test("incoming archive links cannot touch files outside the move", {
 test("the week-long cleanup warning dates from the drop and keeps the copy held", {
   timeout: 40000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("expired-drop");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
@@ -2043,15 +2172,17 @@ test("the week-long cleanup warning dates from the drop and keeps the copy held"
     [stuck, "mov_stuckDrop", "Week-old cleanup", starting],
     [fresh, "mov_freshDrop", "New cleanup", Date.now()],
   ]) {
-    const imported = sessionOf({ id: session, directory: path.join(here.home, "chats") });
-    imported.metadata = { "kuvo.moveImport": `${id}:${generation}:${hash}` };
-    here.engine.sessions.push(imported);
-    here.engine.refuseDeletes.add(session);
+    here.agents.seed(session, { directory: path.join(here.home, "chats") });
+    const placed = path.join(here.home, "run/moves", id, "placed-carry", "placed.json");
+    write(placed, JSON.stringify({ sessions: [session], files: [] }));
+    // A crash left the real native placement receipt; an obstructed lease
+    // directory means retirement cannot obtain exclusive transcript access.
+    fs.mkdirSync(path.join(agentFolder(here), ".transcript-readers", session), { recursive: true });
     save("run/moves/" + id + ".json", {
       formatVersion: 1, id, thing: session, name, kind: "chat", from: member.key, to: main.key,
       peer: member.key, role: "to", stage: "copying", sessions: [session], createdSessions: [session],
       started: starting, dropSince, complete: true, setUpAt: starting, dropping: true, safeSwitch: true,
-      twoComputers: true, generation, hash,
+      twoComputers: true, generation, hash, lane: true,
     });
   }
   const process = here.start(), resident = await process.ready();
@@ -2062,18 +2193,18 @@ test("the week-long cleanup warning dates from the drop and keeps the copy held"
   assert.deepEqual(listing.json.moves, []);
   assert.ok(!process.log().includes("a copy of New cleanup"));
   assert.equal(process.log().match(warning).length, 1);
-  here.engine.refuseDeletes.clear();
+  for (const session of [stuck, fresh]) fs.rmdirSync(path.join(agentFolder(here), ".transcript-readers", session));
   for (const id of ["mov_stuckDrop", "mov_freshDrop"]) {
     assert.equal((await ask({ op: "drop", id, generation, hash })).op, "dropped");
   }
-  await until(() => here.engine.sessions.length === 0, "The held copies were not removed once the engine recovered");
+  await until(() => agentSessionIds(here).length === 0, "The held copies were not removed once retirement recovered");
   assert.equal(process.log().match(warning).length, 1);
 });
 
 test("a retired backup waits for its new owner's first run and any move back", {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("retired-backup");
   const { main, member, save } = seedPeerSetup(here.home, relay.url, 1, 3);
   const owner = await moveMail(t, relay, main), other = await moveMail(t, relay, main, 3);
@@ -2091,8 +2222,6 @@ test("a retired backup waits for its new owner's first run and any move back", {
   const rows = () => readJSON(path.join(here.home, left));
   const processBox = here.start();
   const resident = await processBox.ready();
-  await until(async () => (await request(resident, "GET", "api/session")).status === 200,
-    "The destination's engine did not become ready");
   await other({ id: old, op: "ran", at }, false);
   assert.equal((await other({ id: "mov_unrelatedCheck", op: "arrive", generation: 1, hash: "A".repeat(43) })).op, "failed");
   assert.equal(rows().find(row => row.id === old).ranAt, undefined);
@@ -2100,7 +2229,7 @@ test("a retired backup waits for its new owner's first run and any move back", {
 
   const move = { id: "mov_returningBackup", generation: 1, hash: Buffer.alloc(32, 1).toString("base64url") };
   const offer = { ...move, op: "offer", kind: "chat", thing: session, name: "Returning chat",
-    size: 30000, safeSwitch: true, twoComputers: true };
+    size: 30000, safeSwitch: true, twoComputers: true, lane: true };
   const offered = await owner(offer);
   assert.equal(offered.op, "ready", JSON.stringify(offered));
   await owner({ id: old, op: "ran", at }, false);
@@ -2129,7 +2258,7 @@ test("a retired backup waits for its new owner's first run and any move back", {
 test("a destination reports its first local reply after the carried transcript", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("first-run");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
@@ -2139,24 +2268,36 @@ test("a destination reports its first local reply after the carried transcript",
     [id]: { as: "switched", peer: member.key, at, last: "msg_carriedLast" },
     [gone]: { as: "switched", peer: member.key, at },
   });
-  here.engine.sessions.push(sessionOf({ id: session, directory: path.join(here.home, "chats") }));
-  const message = (id, type, created) => ({ id, type, time: { created }, text: id });
-  const history = [message("msg_carriedLast", "assistant", at + 5_000_000)];
-  here.engine.messages.set(session, history);
+  const message = (id, type, created) => ({ id, type, time: { created },
+    ...(type === "assistant" ? { content: [{ type: "text", text: id }] } : { text: id }) });
+  here.agents.seed(session, { directory: path.join(here.home, "chats"),
+    messages: [message("msg_carriedLast", "assistant", at + 5_000_000)] });
   const resident = await here.start().ready();
-  await until(async () => (await request(resident, "GET", "api/session/" + session)).status === 200,
-    "The destination's engine did not become ready");
-  const askRun = { op: "ran?", id, session };
-  const reads = () => here.engine.asked.filter(call => call.method === "GET"
-    && call.path === "/api/session/" + session + "/message").length;
-  const before = reads();
+  const askRun = { op: "ran?", id, session, lane: true };
+  // A following request drains the first query without a ran reply.
+  let premature = false;
+  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  t.after(relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
+    if (packet.payload[0] === Frame.mail) {
+      const move = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), Buffer.from(main.key, "base64url")).payload).move;
+      if (move?.op === "ran" && move.id === id) premature = true;
+    }
+    return false;
+  }));
   await ask(askRun, false);
-  await until(() => reads() > before, "The destination did not check the imported transcript");
-  history.push(message("msg_localQuestion", "user", at + 50), message("msg_localFirst", "assistant", at + 100),
-    message("msg_localSecond", "assistant", at + 500));
+  assert.equal((await ask({ op: "arrive", id: "mov_firstRunBarrier", generation: 1, hash: "A".repeat(43) })).op, "failed");
+  assert.equal(premature, false, "A carried reply must not start the retention clock");
+  const rows = [message("msg_localQuestion", "user", at + 50), message("msg_localFirst", "assistant", at + 100),
+    message("msg_localSecond", "assistant", at + 500)];
+  const db = new DatabaseSync(path.join(agentFolder(here), session, "messages-v1.sqlite"));
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    const add = db.prepare("INSERT INTO message(position,id,body) SELECT coalesce(max(position),0)+1,?,? FROM message");
+    for (const row of rows) add.run(row.id, JSON.stringify(row));
+  } finally { db.close(); }
   assert.deepEqual(await ask(askRun), { id, op: "ran", at: at + 100 });
   const checkedAt = Date.now();
-  const absent = await ask({ op: "ran?", id: gone, session: "ses_absentFirstRun" });
+  const absent = await ask({ op: "ran?", id: gone, session: "ses_absentFirstRun", lane: true });
   assert.equal(absent.op, "ran");
   assert.ok(absent.at >= checkedAt, "A conversation that no longer lives here starts the retention clock");
 });
@@ -2244,13 +2385,13 @@ test("a destination refuses an oversized offer before creating a copy", {
 test("the source keeps a conversation whose wake-up folder is too large to move", {
   timeout: 45000, skip: process.platform === "win32" && "The fixture uses a Unix sparse file",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("large-source"), there = await computer("large-target");
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_largeWake", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Trip plans", directory }));
+  here.agents.seed(session, { title: "Trip plans", directory });
   const wake = path.join(here.home, "wakes", session);
   const recording = path.join(wake, "recording.mov");
   write(recording, "");
@@ -2267,8 +2408,8 @@ test("the source keeps a conversation whose wake-up folder is too large to move"
     state: "failed",
     message: "“Trip plans” is more than 1 GB, too big to move to another computer, so it stays where it is.",
   });
-  assert.ok(here.engine.sessions.some(record => record.id === session));
-  assert.equal(there.engine.sessions.length, 0);
+  assert.ok(hasAgentSession(here, session));
+  assert.equal(agentSessionIds(there).length, 0);
   assert.equal(fs.statSync(recording).size, 1_100_000_000);
   assert.equal(fs.existsSync(path.join(wake, "paused")), false);
   assert.equal(fs.existsSync(path.join(there.home, "run/moves", id + ".json")), false);
@@ -2277,16 +2418,14 @@ test("the source keeps a conversation whose wake-up folder is too large to move"
 test("a move recovers when every part in its first window is lost", {
   timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("lost-window-source"), there = await computer("lost-window-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_lostInitialWindow", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Long conversation", directory }));
   const bytes = Buffer.concat(Array.from({ length: 18_000 }, (_, index) => createHash("sha256").update(String(index)).digest()));
-  here.engine.messages.set(session, [{ id: "msg_lostWindow", type: "user", text: bytes.toString("base64"),
-    content: [{ type: "text", text: bytes.toString("base64") }] }]);
+  here.agents.seed(session, { title: "Long conversation", directory, messages: [{ id: "msg_lostWindow", type: "user", text: bytes.toString("base64") }] });
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const first = new Set(), retries = [];
   const a = Buffer.from(main.address, "base64url"), b = Buffer.from(member.address, "base64url");
@@ -2308,25 +2447,25 @@ test("a move recovers when every part in its first window is lost", {
   const begun = await request(resident, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   await until(() => first.size === 16, "The source did not fill the first window");
-  assert.equal(there.engine.sessions.length, 0);
+  assert.equal(agentSessionIds(there).length, 0);
   await until(() => retries.length >= 8, "The source did not retry its lost parts", 30000);
   assert.deepEqual(retries.slice(0, 8), [0, 1, 2, 3, 4, 5, 6, 7]);
   await moveRetired(here, begun.json.move.id, () => source.log() + "\n" + destination.log());
   const outcome = await request(resident, "GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
   assert.equal(outcome.json?.state, "done", outcome.text);
-  assert.equal(there.engine.messages.get(session)[0].text, bytes.toString("base64"));
+  assert.equal((await agentUsers(there, session))[0].text, bytes.toString("base64"));
 });
 
 test("a one-part move waits for the acknowledgement of part zero", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("one-part-source"), there = await computer("one-part-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_onePart", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory }));
+  here.agents.seed(session, { directory });
   const { openOneWay, sealOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
@@ -2374,19 +2513,19 @@ test("a one-part move waits for the acknowledgement of part zero", {
     assert.notEqual(reply.json?.state, "failed", reply.text);
     return reply.json?.state === "done";
   }, "The move did not finish after the real acknowledgement");
-  assert.ok(there.engine.sessions.some(record => record.id === session));
+  assert.ok(hasAgentSession(there, session));
 });
 
 test("a brief relay drop during a move neither marks the peer away nor sends a duplicate offer", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("brief-drop-source"), there = await computer("brief-drop-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_briefDrop", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory }));
+  here.agents.seed(session, { directory });
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const [sourceKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
@@ -2444,19 +2583,19 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
     assert.notEqual(reply.json?.state, "failed", reply.text);
     return reply.json?.state === "done";
   }, "The move did not finish after releasing the held offer");
-  assert.ok(there.engine.sessions.some(record => record.id === session));
+  assert.ok(hasAgentSession(there, session));
 });
 
 test("a destination resumes a partial move after restarting", {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("partial-source"), there = await computer("partial-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_partialCopy", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory }));
+  here.agents.seed(session, { directory });
   const bytes = Buffer.concat(Array.from({ length: 1300 }, (_, index) =>
     createHash("sha256").update(String(index)).digest()));
   const folder = path.join("wakes", session);
@@ -2490,7 +2629,7 @@ test("a destination resumes a partial move after restarting", {
   assert.equal(firstAck.id, id);
   assert.equal(remaining.move.of, 2);
   assert.equal(remaining.move.i, 1);
-  assert.equal(there.engine.sessions.length, 0);
+  assert.equal(agentSessionIds(there).length, 0);
   for (const [resident, place, progress] of [
     [source, member.name, "Moving to " + member.name + "…"],
     [target, main.name, "Moving to this computer…"],
@@ -2514,20 +2653,20 @@ test("a destination resumes a partial move after restarting", {
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json.state, "done", receipt.text);
-  assert.equal(there.engine.sessions.filter(record => record.id === session).length, 1);
+  assert.equal(agentSessionIds(there).filter(id => id === session).length, 1);
   assert.deepEqual(fs.readFileSync(path.join(there.home, folder, "wake.txt")), bytes);
 });
 
 test("a move carries replay evidence saved after the first offer", {
   timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("evidence-source"), there = await computer("evidence-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_lateEvidence", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory }));
+  here.agents.seed(session, { directory });
   const setup = readJSON(path.join(here.home, "run/link.json")).setup.id;
   const draft = "msg_lateEvidence";
   const address = createHash("sha256").update(JSON.stringify(["typed-draft", setup, session, draft])).digest("base64url");
@@ -2580,14 +2719,14 @@ test("a move carries replay evidence saved after the first offer", {
 });
 
 test("a moved conversation's submitted-message receipt stays with its original issuer", { timeout: 90000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("receipt-issuer"), there = await computer("receipt-new-owner");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_submittedBeforeMove", message = "msg_beforeHandoff";
   const directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Notes for the move", directory }));
+  here.agents.seed(session, { title: "Notes for the move", directory });
   const source = here.start(), destination = there.start();
   const [original, current] = await Promise.all([source.ready(), destination.ready()]);
   const route = `kuvo/sessions/${session}`, desktop = { "x-kuvo-from": "app" };
@@ -2600,9 +2739,15 @@ test("a moved conversation's submitted-message receipt stays with its original i
   const sent = await request(original, "POST", route + "/submit", body, desktop);
   assert.equal(sent.status, 200, sent.text);
   assert.equal(sent.json.message, message, sent.text);
+  await until(async () => {
+    const rows = await here.agents.rows(original, session);
+    return rows.some(row => row.id === message) && rows.at(-1)?.type === "idle";
+  }, "The submitted turn did not finish");
   const moving = await request(original, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(moving.status, 202, moving.text);
   await moveRetired(here, moving.json.move.id, () => source.log() + "\n" + destination.log());
+  const movedReceipt = await request(original, "GET", "kuvo/moves/receipt?id=" + moving.json.move.id);
+  assert.equal(movedReceipt.json?.state, "done", movedReceipt.text);
 
   const receipt = await until(async () => {
     const read = await request(original, "GET", route + "/submissions/" + submission, undefined, desktop);
@@ -2618,21 +2763,21 @@ test("a moved conversation's submitted-message receipt stays with its original i
   assert.deepEqual(otherReader.json.outcomes, [], "The other computer cannot impersonate the submitter");
   const oldDraft = await request(current, "POST", route + "/draft", { id: message, text: body.text, message: {} }, desktop);
   assert.equal(oldDraft.status, 409, oldDraft.text);
-  assert.deepEqual(there.engine.messages.get(session).map(row => row.id), [message]);
-  assert.ok(!there.engine.asked.some(row => row.method === "POST" && row.path === `/api/session/${session}/prompt`));
+  assert.deepEqual((await agentUsers(there, session)).map(row => row.id), [message]);
+  assert.ok(there.agents.sent("session/prompt").length === 0);
 });
 
 test("a cold move receipt index resumes its bounded scan after a restart", {
   timeout: 90000, skip: binary.typescript && "The TypeScript reference checks its cold index in owner-mutations.test.js",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("move-receipt-index"), there = await computer("move-index-destination");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const setup = readJSON(path.join(here.home, "run/link.json")).setup.id;
   const session = "ses_indexedMove", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Indexed chat", directory }));
+  here.agents.seed(session, { title: "Indexed chat", directory });
   const key = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
   const store = path.join(here.home, "run/owned-data/mutations");
   for (let index = 0; index < 135; index++) {
@@ -2658,8 +2803,8 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
   const outcome = await settled(first.json.move.id);
   assert.equal(outcome.state, "failed", JSON.stringify(outcome));
   assert.match(outcome.message, /Receipt evidence is still being indexed/);
-  assert.ok(here.engine.sessions.some(each => each.id === session));
-  assert.ok(!there.engine.sessions.some(each => each.id === session));
+  assert.ok(hasAgentSession(here, session));
+  assert.ok(!hasAgentSession(there, session));
 
   await source.stop();
   await until(() => !relay.has(Buffer.from(main.address, "base64url")), "The old source did not disconnect");
@@ -2674,7 +2819,7 @@ test("a cold move receipt index resumes its bounded scan after a restart", {
 });
 
 test("handoff preserves a settled forwarding decision and rejects a conflicting one", { timeout: 60000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("handoff-source"), there = await computer("handoff-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
@@ -2687,7 +2832,7 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
   ];
   for (const entry of cases) {
     const { session, operation, conflict } = entry;
-    here.engine.sessions.push(sessionOf({ id: session, directory }));
+    here.agents.seed(session, { directory });
     const address = createHash("sha256").update(JSON.stringify(["scoped-forward", setup, operation])).digest("base64url");
     const file = "run/owned-data/mutations/" + address + ".json";
     const record = { formatVersion: 1, digest: "A".repeat(43), at: 1, forward: {
@@ -2716,8 +2861,8 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
     assert.equal(result.status, 200, result.text);
     assert.equal(result.json.state, conflict ? "failed" : "done", result.text);
     assert.deepEqual(readJSON(path.join(there.home, file)), settled);
-    assert.equal(here.engine.sessions.some(row => row.id === session), conflict);
-    await until(() => there.engine.sessions.some(row => row.id === session) === !conflict,
+    assert.equal(hasAgentSession(here, session), conflict);
+    await until(() => hasAgentSession(there, session) === !conflict,
       "The destination kept the wrong conversation after handoff");
   }
 });
@@ -2725,15 +2870,14 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
 test("a conversation that keeps changing stays with its source after three offers", {
   timeout: 110000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("changing-source"), there = await computer("changing-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_changing", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "A changing chat", directory }));
-  const messages = [{ id: "msg_original", type: "user", content: [{ type: "text", text: "Original." }] }];
-  here.engine.messages.set(session, messages);
+  const messages = [{ id: "msg_original", type: "user", time: { created: 1 }, text: "Original." }];
+  here.agents.seed(session, { title: "A changing chat", directory, messages });
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
   const generations = new Set();
@@ -2743,7 +2887,14 @@ test("a conversation that keeps changing stays with its source after three offer
     const move = JSON.parse(payload).move;
     if (move?.op === "offer" && !generations.has(move.generation)) {
       generations.add(move.generation);
-      messages.push({ id: "msg_during" + move.generation, type: "user", content: [{ type: "text", text: "And this." }] });
+      messages.push({ id: "msg_during" + move.generation, type: "user", time: { created: move.generation + 1 }, text: "And this." });
+      const row = messages.at(-1);
+      const db = new DatabaseSync(path.join(agentFolder(here), session, "messages-v1.sqlite"));
+      try {
+        db.exec("PRAGMA busy_timeout=5000");
+        db.prepare("INSERT INTO message(position,id,body) SELECT coalesce(max(position),0)+1,?,? FROM message")
+          .run(row.id, JSON.stringify(row));
+      } finally { db.close(); }
     }
     return false;
   }));
@@ -2759,9 +2910,9 @@ test("a conversation that keeps changing stays with its source after three offer
   assert.equal(receipt.json.state, "failed", receipt.text);
   assert.match(receipt.json.message, /kept getting messages while it moved, so it stayed where it is/);
   assert.deepEqual([...generations], [1, 2, 3]);
-  assert.ok(here.engine.sessions.some(row => row.id === session));
-  assert.equal(here.engine.messages.get(session).length, 4);
-  assert.ok(!there.engine.sessions.some(row => row.id === session));
+  assert.ok(hasAgentSession(here, session));
+  assert.equal((await agentUsers(here, session)).length, 4);
+  assert.ok(!hasAgentSession(there, session));
 });
 
 test("an older incoming copy without import proof stays held after a drop", {
@@ -2799,8 +2950,8 @@ test("an older incoming copy without import proof stays held after a drop", {
 });
 
 for (const reverse of binary.typescript ? [false] : [false, true]) {
-  test(`a live chat, a held queue, and letters ${reverse ? "move back" : "move to the other computer"}`, { timeout: 240000 }, async t => {
-    const { computer, relay } = await bench(t);
+  test(`a live chat, a held queue, and letters ${reverse ? "move back" : "move to the other computer"}`, { timeout: 360000 }, async t => {
+    const { computer, relay } = await agentBench(t);
     const source = await computer("live-source");
     const destination = await computer("live-destination");
     const { main, member } = seedPeerSetup(source.home, relay.url, reverse ? 2 : 1);
@@ -2812,13 +2963,13 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
     const job = "ses_liveChat", child = "ses_liveChild", waiting = "msg_pausedMessage";
     const chats = path.join(source.home, "chats");
     fs.mkdirSync(chats, { recursive: true });
-    source.engine.sessions.push(sessionOf({ id: job, title: "Live transfer", directory: chats }));
-    source.engine.sessions.push(sessionOf({ id: child, title: "Live child", directory: chats, parent: job }));
+
+    source.agents.seed(child, { title: "Live child", directory: chats, parent: job });
     const siblings = Array.from({length: 100}, (_, index) => `ses_liveSibling${index}`);
-    for (const id of siblings) source.engine.sessions.push(sessionOf({ id, directory: chats, parent: job }));
-    const transcript = [{ id: "msg_originalMessage", type: "user", content: [{ type: "text", text: "Keep this conversation." }] }];
+    for (const id of siblings) source.agents.seed(id, { directory: chats, parent: job });
+    const transcript = [{ id: "msg_originalMessage", type: "user", text: "Keep this conversation.", time: { created: 1 } }];
     const queued = { id: waiting, text: "Wait for a resume after the move.", delivery: "queue" };
-    source.engine.messages.set(job, transcript);
+    source.agents.seed(job, { title: "Live transfer", directory: chats, messages: transcript });
     write(path.join(source.home, "run/queues.json"), JSON.stringify({
       [job]: { formatVersion: 1, paused: true, held: [], userPaused: true, waiting: [{ id: waiting, text: queued.text, at: 1 }] },
     }));
@@ -2876,17 +3027,17 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
       assert.equal(answer.status, 200, answer.text);
       assert.notEqual(answer.json.state, "failed", JSON.stringify(answer.json) + "\n" + srcProcess.log() + "\n" + destProcess.log());
       return answer.json.state === "done" && answer.json;
-    }, () => "The transfer did not finish\n" + srcProcess.log() + "\n" + destProcess.log(), cuts ? 70000 : 22000);
+    }, () => "The transfer did not finish\n" + srcProcess.log() + "\n" + destProcess.log(), cuts ? 70000 : 90000);
     assert.equal(completed.message, `Moved to ${to.name}.`);
     const decision = readJSON(path.join(destination.home, "run/moves/decisions", id + ".json"));
     assert.equal(decision.as, "switched");
     assert.equal(decision.peer, from.key);
     assert.equal(decision.generation, 1);
     assert.match(decision.hash, /^[A-Za-z0-9_-]{43}$/);
-    assert.deepEqual(destination.engine.messages.get(job), transcript);
-    assert.equal(destination.engine.sessions.find(each => each.id === child)?.parentID, job);
-    assert.deepEqual(destination.engine.sessions.filter(each => siblings.includes(each.id)).map(each => each.id).sort(), siblings.sort());
-    await until(() => source.engine.sessions.length === 0, () => "The retired original was not removed\n" + srcProcess.log());
+    assert.deepEqual((await agentUsers(destination, job)).map(({id, text}) => ({id, text})), transcript.map(({id, text}) => ({id, text})));
+    assert.equal(readJSON(path.join(agentFolder(destination), child, "session.json")).parentID, job);
+    assert.deepEqual(agentSessionIds(destination).filter(each => siblings.includes(each)).sort(), siblings.sort());
+    await until(() => agentSessionIds(source).length === 0, () => "The retired original was not removed\n" + srcProcess.log());
     assert.deepEqual(readJSON(path.join(destination.home, `run/waiting/${waiting}.json`)), { ...queued, formatVersion: 1 });
     assert.equal(readJSON(path.join(destination.home, "run/queues.json"))[job].userPaused, true);
     assert.deepEqual(readJSON(path.join(destination.home, noteFile)), {
@@ -2896,18 +3047,19 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
     assert.ok(readJSON(path.join(source.home, "run/moves/moved.json")).some(row => row.session === job && row.key === to.key));
     const resume = await request(dest, "POST", `kuvo/sessions/${job}/queue/resume`, {}).catch(error => { throw new Error("Resuming the moved chat's queue: " + destProcess.log(), { cause: error }); });
     assert.equal(resume.status, 200, resume.text);
-    await until(() => destination.engine.messages.get(job).some(each => each.id === waiting), "The held message did not go after resume");
+    await until(async () => (await agentUsers(destination, job)).some(each => each.id === waiting), "The held message did not go after resume");
 
     // Its former owner is recorded in the envelope. The source's move
     // journal must resolve the new owner, and delivery uses the usual inbox.
     const text = "The sender on its earlier computer reached this moved chat.";
     write(path.join(source.home, "run/outbox/sending/liveLetter.json"), JSON.stringify({ to: job, text, at: Date.now(), peer: from.key, wait: false }));
-    await until(() => destination.engine.messages.get(job).some(each => each.text?.includes(text)), "The letter never reached the moved chat", 17000);
-    assert.equal(destination.engine.messages.get(job).filter(each => each.text?.includes(text)).length, 1);
+    await until(async () => (await agentUsers(destination, job)).some(each => each.text?.includes(text)), "The letter never reached the moved chat", 17000);
+    assert.equal((await agentUsers(destination, job)).filter(each => each.text?.includes(text)).length, 1);
     if (!binary.typescript && !reverse) {
       const left = path.join(source.home, "run/moves/left.json");
       const backup = readJSON(left).find(each => each.id === id);
       assert.ok(fs.existsSync(backup.trash));
+      await until(async () => (await destination.agents.rows(dest, job)).at(-1)?.type === "idle", "The delivered letter did not finish");
       await readyToMove(dest, job, from);
       const returning = await request(dest, "POST", "kuvo/moves", { kind: "chat", id: job, to: from.key, receipt: true });
       assert.equal(returning.status, 202, returning.text);
@@ -2915,23 +3067,23 @@ for (const reverse of binary.typescript ? [false] : [false, true]) {
         const result = await request(dest, "GET", "kuvo/moves/receipt?id=" + returning.json.move.id);
         assert.notEqual(result.json?.state, "failed", result.text);
         return result.json?.state === "done";
-      }, "The moved chat did not return to its first computer", 22000);
+      }, () => "The moved chat did not return to its first computer\n" + srcProcess.log() + "\n" + destProcess.log(), 90000);
       assert.ok(!fs.existsSync(backup.trash));
       assert.ok(!fs.existsSync(left) || !readJSON(left).some(each => each.id === id));
-      assert.ok(source.engine.messages.get(job).some(each => each.text?.includes(text)));
-      assert.equal(source.engine.sessions.find(each => each.id === child)?.parentID, job);
+      assert.ok((await agentUsers(source, job)).some(each => each.text?.includes(text)));
+      assert.equal(readJSON(path.join(agentFolder(source), child, "session.json")).parentID, job);
     }
   });
 }
 
 test("move destinations show the other computer and wait for a running turn", { timeout: 45000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("places-source"), there = await computer("places-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_movePlaces", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id, title: "Trip plans", directory: chats }));
+  here.agents.seed(id, { title: "Trip plans", directory: chats });
   const from = here.start(), to = there.start();
   let [source] = await Promise.all([from.ready(), to.ready()]);
   const places = session => request(source, "GET", "kuvo/moves/places?kind=chat&id=" + session);
@@ -2941,17 +3093,18 @@ test("move destinations show the other computer and wait for a running turn", { 
     return reply.json.places[0]?.ok && reply.json;
   }, "The destination did not become available", 15000);
   const intro = "Its conversation and wake-ups move with it.";
-  const end = `New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo Code’s trash folder on ${main.name}.`;
+  const end = `New messages and wake-ups wait during the move. Grok starts a new conversation there with what was said so far. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo Code’s trash folder on ${main.name}.`;
   const destination = message => ({ places: [{ key: member.key, name: member.name, kind: "machine", ok: true,
-    confirm: { title: `Move “Trip plans” to ${member.name}?`, label: "Move", message } }] });
+    confirm: { title: `Move “Trip plans” to ${member.name}?`, label: "Move", message } }], stays: { startsOver: "Grok" } });
   assert.deepEqual(ready, destination(intro + " " + end));
-  here.engine.running.add(id);
+  await here.agents.holdTurn(id);
   const busy = await places(id);
   assert.deepEqual(busy.json, destination(intro + " A turn is running. The move waits up to a minute for it to finish. " + end));
   const missing = await places("ses_doesNotExist");
   assert.equal(missing.status, 404);
   assert.deepEqual(missing.json, { message: "It isn’t on this computer any more." });
 
+  await here.agents.finishTurn(id);
   await Promise.all([from.stop(), to.stop()]);
   const reach = JSON.stringify({ [member.key]: Date.now() });
   write(path.join(here.home, "run/peer-reach.json"), reach);
@@ -2960,22 +3113,22 @@ test("move destinations show the other computer and wait for a running turn", { 
   const away = await places(id);
   assert.equal(away.status, 200, away.text);
   assert.deepEqual(away.json, { places: [{ key: member.key, name: member.name, kind: "machine", ok: false,
-    why: `${member.name} isn’t connected. Connect to it, then try again.`, note: "Can’t be reached" }] });
+    why: `${member.name} isn’t connected. Connect to it, then try again.`, note: "Can’t be reached" }], stays: { startsOver: "Grok" } });
 });
 
 test("a computer that predates moves is listed as needing an update and refuses admission", { timeout: 35000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("new-move-source");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const id = "ses_needsMoveSupport", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id, title: "Trip plans", directory }));
+  here.agents.seed(id, { title: "Trip plans", directory });
   save("run/peer-agents.json", { [member.key]: { at: Date.now(), kind: "machine", list: [], features: ["sessions", "bots"] } });
   const old = relay.device(Buffer.alloc(32, 52));
   t.after(() => old.leave());
   const source = await here.start().ready();
   await until(() => relay.has(Buffer.from(main.address, "base64url")), "The source did not join the relay");
-  await until(async () => (await request(source, "GET", "api/session/" + id)).status === 200,
+  await until(async () => (await request(source, "GET", "kuvo/agents/api/session/" + id)).status === 200,
     "The local conversation did not become ready");
   const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
   const message = `${member.name} needs a newer Kuvo Code before things can move to or from it.`;
@@ -2985,24 +3138,23 @@ test("a computer that predates moves is listed as needing an update and refuses 
   const refused = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
   assert.equal(refused.status, 409, refused.text);
   assert.deepEqual(refused.json, { message });
-  assert.equal(here.engine.sessions[0].id, id);
+  assert.equal(agentSessionIds(here)[0], id);
 });
 
 test("move choices say which delegated work and unanswered questions stay home", { timeout: 45000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("stays-source"), there = await computer("stays-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_staysLead", first = "ses_staysWork", second = "ses_staysGrandchild", unrelated = "ses_staysOther";
   const directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  const work = (job, startedBy) => ({
-    ...sessionOf({ id: job, title: "Delegated work", directory }),
-    metadata: { kuvo: { startedBy } },
-  });
-  here.engine.sessions.push(sessionOf({ id, title: "Trip plans", directory }),
-    work(first, id), work(second, first), sessionOf({ id: unrelated, title: "Other plans", directory }),
-    { ...work("ses_archivedWork", id), metadata: { "kuvo.archived": true, kuvo: { startedBy: id } } });
+  here.agents.seed(id, { title: "Trip plans", directory });
+  here.agents.seed(first, { title: "Delegated work", directory, metadata: { kuvo: { startedBy: id } } });
+  here.agents.seed(second, { title: "Delegated work", directory, metadata: { kuvo: { startedBy: first } } });
+  here.agents.seed(unrelated, { title: "Other plans", directory });
+  here.agents.seed("ses_archivedWork", { title: "Delegated work", directory,
+    metadata: { "kuvo.archived": true, kuvo: { startedBy: id } } });
   const ask = { id: "ask_stays", action: "makeProject", session: id, name: "Trip plans",
     project: "trip", folderName: "trip", folder: null, at: Date.now(), given: { name: "trip" } };
   write(path.join(here.home, "run/work/asks.json"), JSON.stringify({ asks: [ask, {
@@ -3018,19 +3170,19 @@ test("move choices say which delegated work and unanswered questions stay home",
   }, () => "The source did not publish its delegated sessions and one unanswered question\n" + observed?.text);
   const message = choices.json.places.find(place => place.key === member.key).confirm.message;
   assert.ok(message.includes(`Sessions it started stay on ${main.name}. It can still reach them from ${member.name}. Its unanswered questions stay on ${main.name}.`));
-  assert.equal((await request(source, "GET", pathFor(unrelated))).json.stays, undefined);
+  assert.deepEqual((await request(source, "GET", pathFor(unrelated))).json.stays, { startsOver: "Grok" });
 });
 
 test("a waiting move reports an unanswered destination as unavailable", {
   timeout: 110000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("unanswered-move-source"), there = await computer("unanswered-move-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_unansweredMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, directory: chats }));
+  here.agents.seed(session, { directory: chats });
   const pause = path.join(here.home, "wakes", session, "paused");
   write(pause, "user-paused");
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
@@ -3051,21 +3203,20 @@ test("a waiting move reports an unanswered destination as unavailable", {
   assert.equal(checked, true);
   assert.equal(refused.status, 503, refused.text);
   assert.deepEqual(refused.json, { message: `${member.name} isn’t connected. Connect to it, then try again.` });
-  assert.equal(here.engine.sessions[0]?.id, session);
-  assert.equal(there.engine.sessions.length, 0);
+  assert.equal(agentSessionIds(here)[0], session);
+  assert.equal(agentSessionIds(there).length, 0);
   assert.equal(fs.readFileSync(pause, "utf8"), "user-paused");
 });
 
 test("a conversation stays home while its background work is running", { timeout: 55000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("background-source"), there = await computer("background-target");
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_backgroundMove", child = "ses_backgroundChild", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id, title: "Trip plans", directory }), sessionOf({ id: child, directory, parent: id }));
-  here.engine.shells = [{ id: "cmd_background", status: "running", command: "npm run dev", folder: directory,
-    metadata: { sessionID: id }, time: { started: Date.now() } }];
+  here.agents.seed(id, { title: "Trip plans", directory });
+  here.agents.seed(child, { directory, parent: id });
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
   await readyToMove(source, id, member);
   const working = path.join(here.home, "run/work/background.json");
@@ -3075,7 +3226,7 @@ test("a conversation stays home while its background work is running", { timeout
     fixture: { sessions: { [session]: { commands: [{ id: "cmd_background", command: "npm run dev", started }],
       subagents: [], tasks: [] } }, folders: [] },
   });
-  here.engine.emit({ type: "shell.created", data: { info: { cwd: directory } }, location: { directory } });
+  write(working, JSON.stringify(running(id, Date.now())));
   const why = "“Trip plans” has a command running. Wait for it to finish, or stop it, then move “Trip plans”.";
   const places = await until(async () => {
     const reply = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
@@ -3093,10 +3244,6 @@ test("a conversation stays home while its background work is running", { timeout
   const moves = path.join(here.home, "run/moves");
   assert.ok(!fs.existsSync(moves) || !fs.readdirSync(moves).some(name => /^mov_/.test(name)));
 
-  here.engine.shells = [];
-  here.engine.emit({ type: "shell.exited", data: { info: { cwd: directory } }, location: { directory } });
-  await until(() => fs.existsSync(working) && !readJSON(working).engine?.sessions?.[id],
-    "The engine must finish its own background projection before another publisher writes.");
   const rootOld = running(id, Date.now() - 7 * 3600_000);
   Object.assign(rootOld.fixture.sessions, running(child, Date.now()).fixture.sessions);
   write(working, JSON.stringify({ ...readJSON(working), ...rootOld }));
@@ -3106,23 +3253,27 @@ test("a conversation stays home while its background work is running", { timeout
   await until(() => fs.existsSync(file), "The source did not finish checking its child's background work");
   const outcome = await request(source, "GET", "kuvo/moves/receipt?id=" + started.json.move.id);
   assert.deepEqual(outcome.json, { state: "failed", message: why });
-  assert.deepEqual(here.engine.sessions.map(row => row.id), [id, child]);
-  assert.equal(there.engine.sessions.length, 0);
+  assert.deepEqual(agentSessionIds(here).sort(), [id, child].sort());
+  assert.equal(agentSessionIds(there).length, 0);
 });
 
 test("an unavailable destination or missing sign-in refuses before work is held", {
-  timeout: 85000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 180000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("account-source"), there = await computer("account-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_accountMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  here.engine.sessions.push({ ...sessionOf({ id, title: "Account chat", directory: chats }),
-    model: { providerID: "needs-sign-in", id: "model" } });
-  there.engine.providers.push({ id: "another-account" });
-  const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
+  here.agents.seed(id, { title: "Account chat", directory: chats });
+  const executable = path.join(there.env.PATH.split(path.delimiter)[0], process.platform === "win32" ? "grok.cmd" : "grok");
+  fs.renameSync(executable, executable + ".off");
+  const auth = path.join(there.env.GROK_HOME, "auth.json");
+  const credentials = fs.readFileSync(auth);
+  fs.unlinkSync(auth);
+  const targetProcess = there.start();
+  const [source] = await Promise.all([here.start().ready(), targetProcess.ready()]);
   await until(() => {
     try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.check"); }
     catch { return false; }
@@ -3139,19 +3290,34 @@ test("an unavailable destination or missing sign-in refuses before work is held"
       assert.equal(reply.status, 200, reply.text);
       assert.notEqual(reply.json.state, "done", "The chat moved despite a destination refusal");
       return reply.json.state === "failed" && reply.json;
-    }, "The destination did not refuse the move", 15000);
+    }, "The destination did not refuse the move within its 45-second check budget", 50000);
     assert.deepEqual(failed, { state: "failed", message });
-    assert.ok(here.engine.sessions.some(session => session.id === id));
-    assert.equal(there.engine.sessions.length, 0);
+    assert.ok(hasAgentSession(here, id));
+    assert.equal(agentSessionIds(there).length, 0);
     assert.ok(!fs.existsSync(path.join(here.home, "wakes", id, "paused")));
     await until(() => !fs.existsSync(path.join(here.home, "run/moves", moveId + ".json")),
       "The refused move did not release its reservation");
   }
   const place = member.name;
-  there.engine.refuseActive = true;
-  await refuses(`The engine on ${place} isn’t running. Try again once it is.`);
-  there.engine.refuseActive = false;
-  await refuses(`“Account chat”’s model needs a sign-in on ${place}. Sign in to it in Settings › Accounts there, or choose another model, then move “Account chat”.`);
+  await refuses(`“Account chat” talks with Grok, which isn’t installed on ${place}. Install it in Settings › Accounts there, then move “Account chat”.`);
+  await targetProcess.stop();
+  await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The first destination did not disconnect");
+  fs.renameSync(executable + ".off", executable);
+  const signedOutAt = Date.now();
+  const signedOut = there.start();
+  await signedOut.ready();
+  await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
+  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
+  await readyToMove(source, id, member);
+  await refuses(`“Account chat” talks with Grok, which isn’t signed in on ${place}. Sign in to it in Settings › Accounts there, then move “Account chat”.`);
+  await signedOut.stop();
+  await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not disconnect");
+  write(auth, credentials);
+  const signedInAt = Date.now();
+  await there.start().ready();
+  await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
+  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
+  await readyToMove(source, id, member);
 
   const { sealOneWay, openOneWay, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const note = `On ${place}, Account chat uses the account signed in there.`;
@@ -3167,14 +3333,13 @@ test("an unavailable destination or missing sign-in refuses before work is held"
     relay.replay({ ...packet, payload: frame(Frame.mail, 0, message) });
     return true;
   }));
-  there.engine.providers.push({ id: "needs-sign-in" });
   const retry = await move();
   assert.equal(retry.status, 202, retry.text);
   await moveRetired(here, retry.json.move.id, () => "The provider check warned: " + note, 45000);
   const moved = await status(retry.json.move.id);
   assert.equal(moved.json?.state, "done", moved.text);
   assert.equal(moved.json.note, note);
-  assert.equal(there.engine.sessions.find(session => session.id === id)?.id, id);
+  assert.equal(hasAgentSession(there, id), true);
 });
 
 test("a restart restores legacy wake-up holds without releasing another move", { timeout: 45000 }, async t => {
@@ -3205,7 +3370,7 @@ test("a restart restores legacy wake-up holds without releasing another move", {
 test("a chat's wake-up folder stays held until its new computer owns it", {
   timeout: 90000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("wake-source"), there = await computer("wake-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
@@ -3215,8 +3380,9 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   const target = path.join(there.home, "wakes", session);
   const sourceChats = path.join(path.dirname(here.home), "My chats");
   fs.mkdirSync(sourceChats, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Wake-up chat", directory: sourceChats }),
-    sessionOf({ id: caller, title: "Reader", directory: sourceChats }));
+  here.agents.seed(session, { title: "Wake-up chat", directory: sourceChats, metadata: { kuvo: { chat: sourceChats } } });
+  here.agents.seed(caller, { title: "Reader", directory: sourceChats });
+  here.agents.script("Are the wake-ups here?", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "They’re here." } } }]);
   const savedPause = "user-paused\n", wake = "Keep the existing wake-up.\n";
   write(path.join(folder, "paused"), savedPause);
   write(path.join(folder, "directory"), sourceChats);
@@ -3260,7 +3426,7 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   const left = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
   assert.ok(!fs.existsSync(folder));
   assert.equal(fs.readFileSync(path.join(left.trash, "wake.txt"), "utf8"), wake);
-  assert.equal(readJSON(path.join(left.trash, "conversation.json"))[0].info.id, session);
+  assert.equal(readJSON(path.join(left.trash, "conversation", session, "session.json")).id, session);
   assert.equal(fs.readFileSync(path.join(target, "wake.txt"), "utf8"), wake);
   assert.equal(fs.readFileSync(path.join(target, "directory"), "utf8"), path.join(there.home, "chats"));
   assert.equal(fs.readFileSync(path.join(target, "paused"), "utf8"), savedPause);
@@ -3281,7 +3447,7 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
     from: null, to: session, text: asked, at: Date.now(), peer: main.key, wait: false,
     note: { from: "Your answer", words, line, delivery: "queue" },
   }));
-  const savedNote = await until(() => there.engine.messages.get(session)?.find(row => row.text === sentNote?.text),
+  const savedNote = await until(async () => (await agentUsers(there, session)).find(row => row.text === sentNote?.text),
     "The former computer's note did not reach the new owner", 15000);
   assert.equal(sentNote.note.from, "Your answer");
   assert.equal(sentNote.note.delivery, "queue");
@@ -3292,14 +3458,12 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
     assert.ok(part.startsWith(prefix) && part.endsWith("😀") && whole.startsWith(part));
     assert.ok(Buffer.byteLength(part) <= 24000);
   }
-  assert.equal(savedNote.delivery, "queue");
   assert.deepEqual(savedNote.metadata.kuvo.note, { from: "Your answer", line: sentNote.note.line });
-  assert.equal(here.engine.messages.has(session), false);
+  assert.equal(hasAgentSession(here, session), false);
   stopWatchingNote();
 
-  // The original computer must learn the imported session from its event
-  // even while it cannot refresh the full engine list.
-  here.engine.refuseWholeList = true;
+  // The original computer must learn the imported conversation on return.
+  await until(async () => (await there.agents.rows(destination, session)).at(-1)?.type === "idle", "The new owner did not finish its note");
   let returnSwitch;
   const releaseReturn = relay.intercept(to, from, packet => {
     if (packet.payload[0] !== Frame.mail) return false;
@@ -3352,13 +3516,11 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
   write(path.join(sending, letter + ".json"), JSON.stringify({
     from: caller, to: session, text: "Are the wake-ups here?", peer: member.key, wait: true, at: Date.now(),
   }));
-  const conversation = await until(() => here.engine.messages.get(session)?.some(row => row.text?.includes("Are the wake-ups here?")) && here.engine.messages.get(session),
+  const conversation = await until(async () => { const rows = await agentUsers(here, session); return rows.some(row => row.text?.includes("Are the wake-ups here?")) && rows; },
     "The old outbox address did not resolve to the local conversation", 15000);
   assert.equal(conversation.length, 2);
   const question = conversation.at(-1);
   assert.equal(question.text, `[Message from Reader · ${caller}] (They're waiting for your reply: just answer, in your words.)\n\nAre the wake-ups here?`);
-  conversation.push({ id: question.id.slice(0, -1) + "z0", type: "assistant",
-    content: [{ type: "text", text: "They’re here." }] });
   const reply = await until(() => {
     fs.utimesSync(tool + ".alive", new Date(), new Date());
     return fs.existsSync(tool + ".json") && readJSON(tool + ".json");
@@ -3370,58 +3532,40 @@ test("a chat's wake-up folder stays held until its new computer owns it", {
     to: session, text: news, at: Date.now(), peer: member.key, wait: false,
     note: { from: "Its sessions", words: "“Sign-in” finished", line: "“Sign-in” finished", delivery: "queue" },
   }));
-  const localNote = await until(() => conversation.find(row => row.text === news), "The returned conversation did not receive its local note");
-  assert.equal(localNote.delivery, "queue");
+  const localNote = await until(async () => (await agentUsers(here, session)).find(row => row.text === news), "The returned conversation did not receive its local note");
   assert.deepEqual(localNote.metadata.kuvo.note, { from: "Its sessions", line: "“Sign-in” finished" });
-  assert.ok(!there.engine.sessions.some(row => row.id === session));
-  assert.ok(!there.engine.messages.get(session)?.some(row => row.text === news));
+  assert.ok(!hasAgentSession(there, session));
 });
 
 test("a transcript read returns to its tool without prompting the conversation", { timeout: 90000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("read-source"), there = await computer("read-owner");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const sender = "ses_readSender", recipient = "ses_readTarget", archivedSession = "ses_readArchived";
-  here.engine.sessions.push(sessionOf({ id: sender, title: "Reader", directory: path.join(here.home, "chats") }));
-  there.engine.sessions.push({
-    ...sessionOf({ id: recipient, title: "Reservations", directory: path.join(there.home, "chats") }),
-    revert: { messageID: "msg_undoBoundary" },
-  });
-  there.engine.sessions.push(sessionOf({ id: archivedSession, title: "Archived trip", archived: true,
-    directory: path.join(there.home, "chats") }));
+  here.agents.seed(sender, { title: "Reader", directory: path.join(here.home, "chats") });
+  there.agents.seed(recipient, { title: "Reservations", directory: path.join(there.home, "chats"), messages: [
+    { id: "msg_readQuestion", type: "user", text: "Can you book a table?" },
+    { id: "msg_readAnswer", type: "assistant", content: [{ type: "text", text: "The café is booked." }] },
+    { id: "msg_undoBoundary", type: "user", text: "Undo this café detail." },
+  ] });
+  // The original query must find the earlier answer, but not the undone row.
+  const headerFile = path.join(agentFolder(there), recipient, "session.json");
+  write(headerFile, JSON.stringify({ ...readJSON(headerFile), revert: { messageID: "msg_undoBoundary" } }));
+  there.agents.seed(archivedSession, { title: "Archived trip", metadata: { "kuvo.archived": true },
+    directory: path.join(there.home, "chats") });
   const startedByReader = "ses_readOwnArchivedWork";
-  there.engine.sessions.push({
-    ...sessionOf({ id: startedByReader, title: "Archived work", directory: path.join(there.home, "chats") }),
+  there.agents.seed(startedByReader, { title: "Archived work", directory: path.join(there.home, "chats"),
     metadata: { "kuvo.archived": true, kuvo: { startedBy: sender } },
+    messages: [{ id: "msg_answered", type: "user", text: "[The user answered] Use the window table." }],
   });
-  there.engine.messages.set(startedByReader, [
-    { id: "msg_answered", type: "user", text: "[The user answered] Use the window table." },
-  ]);
-  there.engine.messagePages = new Map([[recipient, new Map([
-    [null, { data: [{ id: "msg_undoBoundary", type: "user", text: "Undo this café detail." }],
-      cursor: { next: "page/2" } }],
-    ["page/2", { data: [
-      { id: "msg_readAnswer", type: "assistant", content: [{ type: "text", text: "The café is booked." }] },
-      { id: "msg_readQuestion", type: "user", text: "Can you book a table?" },
-    ] }],
-  ])]]);
-  there.engine.refuseMessagePage = { session: recipient, cursor: "page/2" };
-  const listEntered = Promise.withResolvers(), releaseList = Promise.withResolvers();
-  t.after(() => releaseList.resolve());
-  // An archived transcript has an authenticated waiter even while Rust's own
-  // directory cannot publish. The TypeScript reference reads the same pages.
-  if (!binary.typescript) {
-    there.engine.holdWholeList = { entered: listEntered.resolve, finish: releaseList.promise };
-  }
   const sourceProcess = here.start(), targetProcess = there.start();
   const [source, target] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await Promise.all([[source, sender], [target, recipient]].map(([resident, session]) =>
-    until(async () => (await request(resident, "GET", "api/session/" + session)).status === 200,
-      "The conversation's engine did not become ready")));
+    until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
+      "The conversation's agent did not become ready")));
   await until(() => [main, member].every(peer => relay.has(Buffer.from(peer.address, "base64url"))),
     "The computers did not join the relay");
-  if (!binary.typescript) await listEntered.promise;
   async function read(id, to, read) {
     const tool = path.join(here.home, "run/replies", id);
     write(tool + ".alive", "");
@@ -3445,30 +3589,39 @@ test("a transcript read returns to its tool without prompting the conversation",
   assert.deepEqual(await read("ltr_readItsOwnWork", startedByReader, {}), {
     read: true, text: "# Archived work\n\n**Your answer**\n\n[The user answered] Use the window table.\n",
   });
-  assert.ok(!there.engine.asked.some(call => call.method === "POST" && call.path.endsWith("/prompt")));
-  assert.equal(here.engine.messages.has(sender), false);
+  assert.deepEqual(there.agents.prompts(), []);
+  assert.deepEqual(await agentUsers(here, sender), []);
 });
 
-test("a tool that gives up leaves its letter on the way without waiting", { timeout: 35000 }, async t => {
-  const { computer, relay } = await bench(t);
+test("a tool that gives up leaves its letter on the way without waiting", { timeout: 35000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture" }, async t => {
+  const { computer, relay } = await agentBench(t);
   const here = await computer("gave-up-source"), there = await computer("gave-up-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const sender = "ses_gaveUpSender", recipient = "ses_gaveUpTarget", readTarget = "ses_gaveUpRead";
-  here.engine.sessions.push(sessionOf({ id: sender, title: "Reader", directory: path.join(here.home, "chats") }));
-  there.engine.sessions.push(sessionOf({ id: recipient, title: "Reservations", directory: path.join(there.home, "chats") }));
-  there.engine.sessions.push(sessionOf({ id: readTarget, title: "Unopened transcript", directory: path.join(there.home, "chats") }));
+  here.agents.seed(sender, { title: "Reader", directory: path.join(here.home, "chats") });
+  there.agents.seed(recipient, { title: "Reservations", directory: path.join(there.home, "chats") });
+  there.agents.seed(readTarget, { title: "Unopened transcript", directory: path.join(there.home, "chats") });
   const sourceProcess = here.start(), targetProcess = there.start();
   const [source, target] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   const logs = () => sourceProcess.log() + "\n" + targetProcess.log();
   await Promise.all([[source, sender], [target, recipient]].map(([resident, session]) =>
-    until(async () => (await request(resident, "GET", "api/session/" + session)).status === 200,
-      "The conversation's engine did not become ready")));
+    until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
+      "The conversation's agent did not become ready")));
   await until(() => {
     try { return readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === sender); }
     catch { return false; }
   }, "The destination did not learn the letter's sender");
   const id = "ltr_leaveWithoutWaiting", read = "ltr_cancelRead";
+  const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
+  let cancelledReadSent = false;
+  t.after(relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
+    if (packet.payload[0] === Frame.mail) {
+      const mail = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), Buffer.from(main.key, "base64url")).payload);
+      cancelledReadSent ||= mail.letter?.id === read;
+    }
+    return false;
+  }));
   const tool = path.join(here.home, "run/replies");
   const pending = path.join(here.home, "run/outbox/sending");
   const letter = { from: sender, to: recipient, text: "Is the table booked?", peer: member.key, wait: true, at: Date.now() };
@@ -3476,7 +3629,7 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
     write(path.join(pending, letterId + ".json"), JSON.stringify(contents));
     write(path.join(tool, letterId + ".gaveup"), "");
   }
-  const prompts = await until(() => there.engine.messages.get(recipient),
+  const prompts = await until(async () => { const rows = await agentUsers(there, recipient); return rows.length && rows; },
     () => "The letter never reached the destination\n" + logs(), 15000);
   assert.equal(prompts.length, 1);
   assert.equal(prompts[0].text, `[Message from Reader · ${sender}] (To answer, use send_message to ${sender}.)\n\nIs the table booked?`);
@@ -3485,11 +3638,11 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
     assert.equal(fs.existsSync(path.join(tool, letterId + ".wait")), false);
     assert.equal(fs.existsSync(path.join(tool, letterId + ".gaveup")), false);
   }
-  assert.ok(!there.engine.asked.some(call => call.path === "/api/session/" + readTarget + "/message"));
+  assert.equal(cancelledReadSent, false, "the cancelled read never crossed the relay");
   // A finished tool can also leave a reply without writing a marker.
   const left = path.join(tool, "ltr_uncollectedAnswer.json");
   write(left, JSON.stringify({ to: sender, from: recipient, name: "Reservations", text: "Yes, it's booked." }));
-  const recovered = await until(() => here.engine.messages.get(sender), "The late reply did not reach the local conversation");
+  const recovered = await until(async () => { const rows = await agentUsers(here, sender); return rows.length && rows; }, "The late reply did not reach the local conversation");
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].text, `[Message from Reservations · ${recipient}] (To answer, use send_message to ${recipient}.)\n\nYes, it's booked.`);
   assert.ok(!fs.existsSync(left));
@@ -3498,13 +3651,17 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
 test("a letter that waits hears the authenticated answer after the sender restarts", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("waiting-letter-source"), there = await computer("waiting-letter-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const sender = "ses_waitingSender", recipient = "ses_waitingRecipient";
-  here.engine.sessions.push(sessionOf({ id: sender, title: "Trip plans", directory: path.join(here.home, "chats") }));
-  there.engine.sessions.push(sessionOf({ id: recipient, title: "Reservations", directory: path.join(there.home, "chats") }));
+  here.agents.seed(sender, { title: "Trip plans", directory: path.join(here.home, "chats") });
+  there.agents.seed(recipient, { title: "Reservations", directory: path.join(there.home, "chats") });
+  there.agents.script("Is the train booked?", [
+    { until: "reply-after-restart" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "The train is booked." } } },
+  ]);
   const source = here.start();
   const target = there.start();
   const [src, dst] = await Promise.all([source.ready(), target.ready()]);
@@ -3514,11 +3671,11 @@ test("a letter that waits hears the authenticated answer after the sender restar
   };
   await until(() => listed(here, member, recipient) && listed(there, main, sender),
     "The computers did not hear about the other conversations", 15000);
-  // Wait until both residents can actually read their engine, as well as
+  // Wait until both residents can actually read their conversation, as well as
   // having a saved announcement. An early retry can otherwise take a minute.
   await Promise.all([[src, sender], [dst, recipient]].map(([resident, session]) =>
-    until(async () => (await request(resident, "GET", "api/session/" + session)).status === 200,
-      "The conversation's engine did not become ready")));
+    until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
+      "The conversation's agent did not become ready")));
   const letter = "ltr_waitForReservations";
   const tool = path.join(here.home, "run/replies", letter);
   const file = path.join(here.home, "run/outbox/sending", letter + ".json");
@@ -3533,7 +3690,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   }));
   write(tool + ".alive", "");
   write(file, JSON.stringify({ from: sender, to: recipient, text: "Is the train booked?", peer: member.key, wait: true, at: Date.now() }));
-  const conversation = await until(() => there.engine.messages.get(recipient),
+  const conversation = await until(async () => { const rows = await agentUsers(there, recipient); return rows.length && rows; },
     () => "The letter never reached the other computer\n" + source.log() + "\n" + target.log(), 14000);
   assert.equal(conversation.length, 1);
   assert.match(conversation[0].text, /They're waiting for your reply/);
@@ -3544,8 +3701,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   await restarted.ready();
   await until(() => relay.has(address), () => "The sender did not rejoin the relay\n" + restarted.log());
   fs.utimesSync(tool + ".alive", new Date(), new Date());
-  conversation.push({ id: conversation[0].id.slice(0, -1) + "z0", type: "assistant",
-    content: [{ type: "text", text: "The train is booked." }] });
+  there.agents.go("reply-after-restart");
   const answer = await until(() => {
     const now = new Date();
     fs.utimesSync(tool + ".alive", now, now);
@@ -3554,7 +3710,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   assert.deepEqual(answer, { text: "The train is booked.", to: sender, from: recipient, name: "Reservations" });
   assert.ok(!fs.existsSync(tool + ".wait"));
   assert.ok(!fs.existsSync(file));
-  assert.equal(here.engine.messages.has(sender), false);
+  assert.deepEqual(await agentUsers(here, sender), []);
 
   assert.ok(sent, "The original letter crossed the relay");
   relay.replay(sent);
@@ -3566,8 +3722,12 @@ test("a letter that waits hears the authenticated answer after the sender restar
   const notAnswerable = await until(() => fs.existsSync(unknownReply) && readJSON(unknownReply),
     "The unlisted sender did not hear that it couldn't receive a reply", 15000);
   assert.deepEqual(notAnswerable, { note: "Its answer can't come back to you: it doesn't know who you are." });
-  assert.equal(conversation.length, 3, "Replaying the first letter does not start another turn");
-  assert.equal(conversation.at(-1).text, `[Message from an agent on ${main.name} · unknown] (It can't be answered: who sent it isn't known.)\n\nIs lunch booked?`);
+  const receivedUnknown = await until(async () => {
+    const users = await agentUsers(there, recipient);
+    return users.length >= 2 && users;
+  }, "The unknown sender’s letter did not arrive");
+  assert.equal(receivedUnknown.length, 2, "Replaying the first letter does not start another turn");
+  assert.equal(receivedUnknown.at(-1).text, `[Message from an agent on ${main.name} · unknown] (It can't be answered: who sent it isn't known.)\n\nIs lunch booked?`);
 
   const route = `kuvo/sessions/${recipient}`;
   const stopped = await request(dst, "POST", route + "/stop", {});
@@ -3577,35 +3737,35 @@ test("a letter that waits hears the authenticated answer after the sender restar
   const waitingReply = path.join(here.home, "run/replies", waitingID + ".json");
   write(waitingReply.replace(/\.json$/, ".alive"), "");
   write(path.join(here.home, "run/outbox/sending", waitingID + ".json"), JSON.stringify({
-    from: sender, to: recipient, text: "Tell me when dinner is booked.", peer: member.key, wait: true, at: Date.now(),
+    from: sender, to: recipient, text: "Tell me when dinner is booked.", peer: member.key, wait: true, delivery: "queue", at: Date.now(),
   }));
   const paused = await until(() => fs.existsSync(waitingReply) && readJSON(waitingReply),
     "The sender did not hear that the recipient's conversation is stopped", 15000);
   assert.deepEqual(paused, { note: "That conversation is stopped: the user paused it. Your message waits there and goes once they resume it; its answer, if it writes one, comes to you as a message." });
-  assert.equal(conversation.length, 3, "The stopped conversation did not start another turn");
+  assert.equal((await agentUsers(there, recipient)).length, 2, "The stopped conversation did not start another turn");
   const queue = await request(dst, "GET", route + "/queue");
   assert.deepEqual(queue.json.waiting.map(row => [row.from, row.text]), [["Trip plans", "Tell me when dinner is booked."]]);
   const resume = await request(dst, "POST", route + "/queue/resume", {});
   assert.equal(resume.status, 200, resume.text);
-  const received = await until(() => conversation.find(row => row.text?.endsWith("Tell me when dinner is booked.")),
+  const received = await until(async () => (await agentUsers(there, recipient)).find(row => row.text?.endsWith("Tell me when dinner is booked.")),
     "The recipient did not receive the saved letter after resuming");
   assert.equal(received.text, `[Message from Trip plans · ${sender}] (To answer, use send_message to ${sender}.)\n\nTell me when dinner is booked.`);
 });
 
 test("pending letters reach a peer in creation order", { timeout: 40000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("ordered-letter-source"), there = await computer("ordered-letter-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const recipient = "ses_orderedRecipient";
-  there.engine.sessions.push(sessionOf({ id: recipient, title: "Reservations", directory: path.join(there.home, "chats") }));
+  there.agents.seed(recipient, { title: "Reservations", directory: path.join(there.home, "chats") });
   const target = await there.start().ready();
-  await until(async () => (await request(target, "GET", "api/session/" + recipient)).status === 200,
-    "The destination's engine did not become ready");
+  await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
+    "The destination's agent did not become ready");
   const now = Date.now(), folder = path.join(here.home, "run/outbox/sending");
   for (const [index, name] of ["third", "second", "first"].entries()) {
     write(path.join(folder, "ltr_order_" + index + ".json"), JSON.stringify({
-      to: recipient, text: name, peer: member.key, wait: false, at: now - (index + 1) * 1000,
+      to: recipient, text: name, peer: member.key, wait: false, delivery: "queue", at: now - (index + 1) * 1000,
     }));
   }
   const aged = now - 3 * 86400_000;
@@ -3630,27 +3790,27 @@ test("pending letters reach a peer in creation order", { timeout: 40000 }, async
   }, "The expired letter did not finish while the relay was down", 15000);
   assert.deepEqual(expired, { failed: "It couldn't get there in two days of trying." });
   assert.ok(fs.existsSync(noteFile));
-  assert.equal(there.engine.messages.has(recipient), false);
+  assert.deepEqual(await agentUsers(there, recipient), []);
   reconnect();
-  const messages = await until(() => {
-    const prompts = there.engine.messages.get(recipient);
+  const messages = await until(async () => {
+    const prompts = await agentUsers(there, recipient);
     return prompts?.length === 4 && prompts;
   }, "The ordered letters did not all arrive", 18000);
-  assert.deepEqual(messages.map(prompt => prompt.text.split("\n\n").at(-1)), [note, "first", "second", "third"]);
+  assert.deepEqual(messages.map(prompt => prompt.text.split("\n\n").at(-1)), [note, "first", "second", "third"], JSON.stringify(there.agents.prompts()));
 });
 
 test("a letter waits until the recipient is told of its fresh sender", {
   timeout: 75000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("fresh-letter-source"), there = await computer("fresh-letter-destination");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const recipient = "ses_freshLetterTarget";
-  there.engine.sessions.push(sessionOf({ id: recipient, directory: path.join(there.home, "chats") }));
+  there.agents.seed(recipient, { directory: path.join(there.home, "chats") });
   const target = await there.start().ready();
-  await until(async () => (await request(target, "GET", "api/session/" + recipient)).status === 200,
-    "The destination's engine did not become ready");
+  await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
+    "The destination's agent did not become ready");
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const sentBefore = new Map(), sent = new Set(), sourceAddress = Buffer.from(main.address, "base64url");
   const sourceKey = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
@@ -3670,31 +3830,30 @@ test("a letter waits until the recipient is told of its fresh sender", {
     const sender = `ses_freshLetter${trial}`, id = `ltr_freshLetter${trial}`;
     const names = [];
     sentBefore.set(sender, names);
-    here.engine.sessions.push(sessionOf({ id: sender, title: `Fresh sender ${trial}`, directory: path.join(here.home, "chats"), updated: Date.now() }));
-    const entered = Promise.withResolvers(), release = Promise.withResolvers();
-    t.after(() => release.resolve());
-    here.engine.holdWholeList = { entered: entered.resolve, finish: release.promise };
-    if (trial === 2) here.engine.refuseLookup = sender;
+    const options = { title: `Fresh sender ${trial}`, directory: path.join(here.home, "chats"), created: Date.now(), updated: Date.now() };
+    const header = path.join(agentFolder(here), sender, "session.json");
+    if (trial === 1) here.agents.seed(sender, options);
+    else write(header, "{unreadable while being replaced");
     const words = `Can you check build ${trial}?`;
     write(path.join(here.home, "run/outbox/sending", id + ".json"), JSON.stringify({
       from: sender, to: recipient, text: words, peer: member.key, wait: false, at: Date.now(),
     }));
     const source = here.start();
     await source.ready();
-    await entered.promise;
-    // A later letter that needs no introduction observes the outbox round.
-    const round = `ltr_freshRound${trial}`;
-    write(path.join(here.home, "run/outbox/sending", round + ".json"), JSON.stringify({
-      to: recipient, text: "A message with no sender.", peer: member.key, wait: false, at: Date.now(),
-    }));
-    await until(() => sent.has(round), "The outbox did not run while the engine list was held", 18000);
-    assert.deepEqual(names, [], `Sender ${trial} must wait for the list`);
-    here.engine.holdWholeList = null;
-    here.engine.refuseLookup = null;
-    release.resolve();
+    if (trial === 2) {
+      // A later senderless letter observes the outbox round while the current
+      // conversation's header is unreadable. Repair the header only afterwards.
+      const round = `ltr_freshRound${trial}`;
+      write(path.join(here.home, "run/outbox/sending", round + ".json"), JSON.stringify({
+        to: recipient, text: "A message with no sender.", peer: member.key, wait: false, at: Date.now(),
+      }));
+      await until(() => sent.has(round), "The outbox did not run while the agent record was unreadable", 18000);
+      assert.deepEqual(names, [], `Sender ${trial} must wait for the list`);
+      here.agents.seed(sender, options);
+    }
     await until(() => names.includes("letter"), "The letter did not follow the sender announcement", 18000);
     assert.equal(names[0], "sender");
-    const message = await until(() => there.engine.messages.get(recipient)?.find(row => row.text.endsWith(words)),
+    const message = await until(async () => (await agentUsers(there, recipient)).find(row => row.text.endsWith(words)),
       "The letter did not reach its conversation", 15000);
     assert.ok(message.text.startsWith(`[Message from Fresh sender ${trial} · ${sender}]`), message.text);
     await source.stop();
@@ -3705,22 +3864,21 @@ test("a letter waits until the recipient is told of its fresh sender", {
 test("only its lead can address an old conversation that is no longer listed", {
   timeout: 45000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("older-letter-target");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const lead = "ses_remoteLead", unrelated = "ses_remoteOther", old = "ses_olderChat", latest = "ses_newestChat";
   const arrived = "ses_unlistedArrival", at = Date.now();
   const directory = path.join(here.home, "chats");
-  here.engine.sessions.push({
-    ...sessionOf({ id: old, title: "Older delegated conversation", directory }),
+  here.agents.seed(old, { title: "Older delegated conversation", directory,
     metadata: { kuvo: { startedBy: lead, depth: 1 } },
   });
-  here.engine.sessions.push(sessionOf({ id: arrived, title: "Recently moved conversation", directory }));
+  here.agents.seed(arrived, { title: "Recently moved conversation", directory });
   save("run/moves/ended.json", { mov_unlistedArrival: { as: "switched", at, peer: member.key, sessions: [arrived] } });
   save("run/moves/moved.json", [{ session: arrived, key: main.key, at, arrived: true }]);
   for (let index = 2; index <= 126; index++) {
     const id = index === 126 ? latest : "ses_filler" + index;
-    here.engine.sessions.push(sessionOf({ id, title: "Recent conversation " + index, directory, updated: index }));
+    here.agents.seed(id, { title: "Recent conversation " + index, directory, created: index, updated: index });
   }
   const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const secret = Buffer.alloc(32, 2), key = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
@@ -3760,21 +3918,21 @@ test("only its lead can address an old conversation that is no longer listed", {
   assert.deepEqual(await letter("ltr_allowedOld", lead, old), { id: "ltr_allowedOld", ok: true });
   assert.deepEqual(await letter("ltr_allowedRecent", unrelated, latest), { id: "ltr_allowedRecent", ok: true });
   assert.deepEqual(await letter("ltr_allowedArrival", unrelated, arrived), { id: "ltr_allowedArrival", ok: true });
-  assert.deepEqual(here.engine.messages.get(old).map(row => row.text), [
+  assert.deepEqual((await until(async () => { const rows = await agentUsers(here, old); return rows.length && rows; }, "The lead’s letter did not arrive")).map(row => row.text), [
     `[Message from Lead · ${lead}] (To answer, use send_message to ${lead}.)\n\nHow is it going?`,
   ]);
-  assert.equal(here.engine.messages.get(latest).length, 1);
-  assert.equal(here.engine.messages.get(arrived).length, 1);
+  assert.equal((await until(async () => { const rows = await agentUsers(here, latest); return rows.length && rows; }, "The recent conversation did not receive its letter")).length, 1);
+  assert.equal((await until(async () => { const rows = await agentUsers(here, arrived); return rows.length && rows; }, "The moved conversation did not receive its letter")).length, 1);
 });
 
 test("an authenticated note's address survives restart and routes later notes", {
   timeout: 50000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("noted-owner");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   const local = "ses_noteReceiver", remote = "ses_unannouncedHome";
-  here.engine.sessions.push(sessionOf({ id: local, title: "Reservations", directory: path.join(here.home, "chats") }));
+  here.agents.seed(local, { title: "Reservations", directory: path.join(here.home, "chats") });
   const { sealOneWay, openOneWay, readFrame, frame, Frame } = await testMail(t, boxBinary(wireFixture));
   const address = Buffer.from(main.address, "base64url"), localKey = Buffer.from(main.key, "base64url");
   const memberDevice = relay.device(Buffer.alloc(32, 52)), spareDevice = relay.device(Buffer.alloc(32, 53));
@@ -3792,7 +3950,7 @@ test("an authenticated note's address survives restart and routes later notes", 
   const first = here.start();
   const resident = await first.ready();
   await until(() => relay.has(address), "The note receiver did not connect");
-  await until(async () => (await request(resident, "GET", "api/session/" + local)).status === 200,
+  await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
     "The local conversation did not become ready");
   const now = Date.now(), note = { from: "The computer", words: "Work is on this computer.", delivery: "queue", about: [remote] };
   const sendNote = async (device, secret, id, made) => {
@@ -3836,15 +3994,15 @@ test("an authenticated note's address survives restart and routes later notes", 
   await until(() => !fs.existsSync(pending), "The forwarded note's receipt was not accepted");
 });
 
-test("a letter survives a failed lookup and a restart after engine acceptance", {
+test("a letter survives a failed lookup and a restart after agent acceptance", {
   timeout: 60000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("unconfirmed-letter-source"), there = await computer("unconfirmed-letter-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const sender = "ses_unconfirmedSender", recipient = "ses_unconfirmedTarget";
-  here.engine.sessions.push(sessionOf({ id: sender, title: "Reader", directory: path.join(here.home, "chats") }));
+  here.agents.seed(sender, { title: "Reader", directory: path.join(here.home, "chats") });
   const id = "ltr_unconfirmedAcceptance";
   const pending = path.join(here.home, "run/outbox/sending", id + ".json");
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
@@ -3852,7 +4010,7 @@ test("a letter survives a failed lookup and a restart after engine acceptance", 
   const unpack = (packet, peer, secret) =>
     packet.payload[0] === Frame.mail && JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, secret),
       Buffer.from(peer.key, "base64url")).payload);
-  let first, retry, lastReceipt, announced = false;
+  let first, retry, lastReceipt, announced = false, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     if (unpack(packet, main, 2)?.letter?.id === id) first = packet;
     return false;
@@ -3864,62 +4022,66 @@ test("a letter survives a failed lookup and a restart after engine acceptance", 
     if (receipt?.id === id) {
       lastReceipt = receipt;
       if (receipt.retry) retry = receipt;
+      if (receipt.ok && blockAccepted) return true;
     }
     return false;
   }));
   const sourceProcess = here.start(), targetProcess = there.start();
   const [source, target] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await Promise.all([
-    until(async () => (await request(source, "GET", "api/session/" + sender)).status === 200, "The sender did not become ready"),
-    until(async () => (await request(target, "GET", "api/session")).status === 200, "The destination's engine did not become ready"),
+    until(async () => (await request(source, "GET", "kuvo/agents/api/session/" + sender)).status === 200, "The sender did not become ready"),
+    until(async () => (await request(target, "GET", "kuvo/info")).status === 200, "The destination did not become ready"),
   ]);
-  there.engine.refuseLookup = recipient;
+  // The requested conversation has not arrived on the destination yet.
   write(pending, JSON.stringify({ from: sender, to: recipient, text: "Check the live build.", wait: false, peer: member.key, at: Date.now() }));
   await until(() => retry, () => "No retry receipt after a failed lookup " + JSON.stringify(lastReceipt)
     + "\n" + sourceProcess.log() + "\n" + targetProcess.log(), 20000);
   assert.equal(retry.ok, false);
   assert.ok(fs.existsSync(pending));
-  assert.ok(!there.engine.messages.has(recipient));
+  assert.equal(hasAgentSession(there, recipient), false);
 
-  there.engine.refuseLookup = null;
   const directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  const made = sessionOf({ id: recipient, title: "Reservations", directory, updated: Date.now() });
-  here.engine.sessions.push(made);
-  here.engine.emit({ type: "session.created", data: { sessionID: recipient, info: made } });
+  here.agents.seed(recipient, { title: "Reservations", directory, created: Date.now(), updated: Date.now() });
   await readyToMove(source, recipient, member);
   const move = await request(source, "POST", "kuvo/moves", { kind: "chat", id: recipient, to: member.key, receipt: true });
   assert.equal(move.status, 202, move.text);
   await moveRetired(here, move.json.move.id, () => sourceProcess.log() + "\n" + targetProcess.log());
-  assert.ok(there.engine.sessions.some(session => session.id === recipient));
-  const accepted = new Promise(resolve => { there.engine.holdPrompt = { session: recipient, accepted: resolve }; });
+  assert.equal(hasAgentSession(there, recipient), true);
+  // The agent has accepted the input and the recipient's success receipt is
+  // lost on the relay: no acknowledgment can reach the source before restart.
   relay.replay(first);
-  await accepted;
-  const conversation = there.engine.messages.get(recipient);
+  await until(() => lastReceipt?.ok, "The destination did not accept the retried letter");
+  const conversation = await until(async () => {
+    const rows = await agentUsers(there, recipient);
+    return rows.length && rows;
+  }, "The accepted letter did not reach the agent");
+  assert.ok(fs.existsSync(pending), "The success receipt must be lost before the sender retires its letter");
   assert.equal(conversation.length, 1);
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
   announced = false;
+  blockAccepted = false;
   const restarted = there.start();
   await restarted.ready();
   await until(() => announced, () => "The restarted destination did not announce its conversation\n" + restarted.log(), 15000);
   relay.replay(first);
   await until(() => !fs.existsSync(pending), () => "The retried letter was not acknowledged " + JSON.stringify(lastReceipt)
     + "\n" + restarted.log(), 15000);
-  assert.equal(conversation.length, 1);
-  const prompts = there.engine.asked.filter(call => call.method === "POST" && call.path === "/api/session/" + recipient + "/prompt");
-  assert.deepEqual([...new Set(prompts.map(call => call.json.id))], [conversation[0].id]);
+  const after = await agentUsers(there, recipient);
+  assert.deepEqual(after.map(row => row.id), [conversation[0].id]);
+  assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
 });
 
 test("temporary refusals leave a peer's letter allowance intact", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("letter-budget");
   const { main, member, save } = seedPeerSetup(here.home, relay.url);
   const held = "ses_budgetHeld", recipient = "ses_budgetRecipient", unavailable = "ses_budgetUnavailable";
   for (const id of [held, recipient]) {
-    here.engine.sessions.push(sessionOf({ id, title: "Reservations", directory: path.join(here.home, "chats") }));
+    here.agents.seed(id, { title: "Reservations", directory: path.join(here.home, "chats") });
   }
   const move = "mov_budgetHold";
   save("run/moves/" + move + ".json", {
@@ -3932,8 +4094,8 @@ test("temporary refusals leave a peer's letter allowance intact", {
   const wire = relay.device(Buffer.alloc(32, 52));
   t.after(() => wire.leave());
   const resident = await here.start().ready();
-  await until(async () => (await request(resident, "GET", "api/session/" + recipient)).status === 200,
-    "The letter target's engine did not become ready");
+  await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + recipient)).status === 200,
+    "The letter target's agent did not become ready");
   await until(() => relay.has(address), "The target did not connect");
   const send = async (id, to) => {
     const now = Date.now();
@@ -3946,32 +4108,32 @@ test("temporary refusals leave a peer's letter allowance intact", {
       return receipt?.id === id && receipt;
     }, "The recipient did not answer " + id, 12000);
   };
-  here.engine.refuseLookup = unavailable;
+  // The unavailable conversation has no readable header yet.
   for (let attempt = 0; attempt < 12; attempt++) {
     for (const [id, to] of [["ltr_budgetHeld", held], ["ltr_budgetEngine", unavailable]]) {
       const receipt = await send(id, to);
       assert.deepEqual([receipt.ok, receipt.retry], [false, true], JSON.stringify(receipt));
     }
   }
-  here.engine.refuseLookup = null;
   for (let index = 0; index < 20; index++) assert.equal((await send("ltr_budgetRun" + index, recipient)).ok, true);
   const limited = await send("ltr_budgetExhausted", recipient);
   assert.deepEqual([limited.ok, limited.retry], [false, true]);
   assert.match(limited.why, /sent a lot of messages/);
-  assert.equal(here.engine.messages.get(recipient).length, 20);
-  assert.ok(!here.engine.messages.has(held));
+  const delivered = await until(async () => { const rows = await agentUsers(here, recipient); return rows.length === 20 && rows; }, "The twenty accepted letters did not all arrive");
+  assert.equal(delivered.length, 20);
+  assert.deepEqual(await agentUsers(here, held), []);
 });
 
 test("a refused letter becomes one queued note to the conversation that sent it", {
   timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("refused-letter-source"), there = await computer("refused-letter-target");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
   seedPeerSetup(there.home, relay.url, 2, 3);
   const sender = "ses_letterSender", recipient = "ses_letterRecipient";
-  here.engine.sessions.push(sessionOf({ id: sender, directory: path.join(here.home, "chats") }));
-  there.engine.sessions.push(sessionOf({ id: recipient, archived: true, directory: path.join(there.home, "chats") }));
+  here.agents.seed(sender, { directory: path.join(here.home, "chats") });
+  there.agents.seed(recipient, { metadata: { "kuvo.archived": true }, directory: path.join(there.home, "chats") });
   const id = "ltr_refusedByOwner", sending = path.join(here.home, "run/outbox/sending");
   const file = path.join(sending, id + ".json");
   const { sealOneWay, openOneWay, Frame, frame } = await testMail(t, boxBinary(wireFixture));
@@ -3992,8 +4154,8 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   const hereProcess = here.start(), targetProcess = there.start();
   const [source, target] = await Promise.all([hereProcess.ready(), targetProcess.ready()]);
   await Promise.all([[source, sender], [target, recipient]].map(([resident, session]) =>
-    until(async () => (await request(resident, "GET", "api/session/" + session)).status === 200,
-      "The conversation's engine did not become ready")));
+    until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
+      "The conversation's agent did not become ready")));
   write(file, JSON.stringify({ from: sender, to: recipient, text: "Hello", peer: member.key, wait: false, at: Date.now() }));
   await until(() => receipt, "The owner did not refuse the letter", 18000);
 
@@ -4009,33 +4171,49 @@ test("a refused letter becomes one queued note to the conversation that sent it"
 
   const notice = await until(() => fs.readdirSync(sending).find(name =>
     name.endsWith(".json") && name !== path.basename(file)), "No notice was saved for the held sender");
-  assert.match(readJSON(path.join(sending, notice)).text, /That conversation doesn't take messages/);
-  const prompts = () => here.engine.messages.get(sender) ?? [];
-  assert.equal(prompts().length, 0);
+  const savedNotice = readJSON(path.join(sending, notice));
+  assert.match(savedNotice.text, /That conversation doesn't take messages/);
+  assert.equal(savedNotice.note.delivery, "queue");
+  const prompts = () => agentUsers(here, sender);
+  assert.equal((await prompts()).length, 0);
   await hereProcess.stop();
   fs.unlinkSync(journal);
-  await here.start().ready();
-  await until(() => prompts().length, "The sender never heard the reason its letter was refused", 18000);
+  const restarted = here.start();
+  const listener = await restarted.ready();
+  let queue, location, moves;
+  await until(async () => {
+    queue = await request(listener, "GET", "kuvo/sessions/" + sender + "/queue");
+    location = await request(listener, "GET", "kuvo/sessions/" + sender + "/location");
+    moves = await request(listener, "GET", "kuvo/moves");
+    return (await prompts()).length;
+  }, () => "The sender never heard the reason its letter was refused: " + queue?.text + "\n" +
+    location?.text + "\n" + moves?.text + "\n" +
+    JSON.stringify(fs.readdirSync(sending).filter(name => name.endsWith(".json")).map(name => readJSON(path.join(sending, name)))) + "\n" + restarted.log(), 18000);
   const line = `Your message to that chat on ${member.name} wasn't delivered`;
-  assert.equal(prompts()[0].text, `[Not delivered] ${line}: ${member.name} said "That conversation doesn't take messages."`);
-  assert.deepEqual(prompts()[0].metadata.kuvo.note, { from: "Your other computers", line });
-  assert.equal(prompts()[0].delivery, "queue");
+  const rows = await prompts();
+  assert.equal(rows[0].text, `[Not delivered] ${line}: ${member.name} said "That conversation doesn't take messages."`);
+  assert.deepEqual(rows[0].metadata.kuvo.note, { from: "Your other computers", line });
   assert.ok(!fs.existsSync(file));
-  assert.equal(prompts().length, 1);
-  assert.equal(there.engine.messages.has(recipient), false);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(await agentUsers(there, recipient), []);
 });
 
 test("an answer left by a tool reaches the new owner once", {
   timeout: 80000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("late-answer-source"), there = await computer("late-answer-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_lateAnswer", responder = "ses_lateLocalResponder", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Trip plans", directory }));
-  here.engine.sessions.push(sessionOf({ id: responder, title: "Ada", directory }));
+  here.agents.seed(session, { title: "Trip plans", directory });
+  here.agents.seed(responder, { title: "Ada", directory });
+  const localAnswer = "The table is reserved.";
+  here.agents.script("Is the table reserved?", [
+    { until: "respond-to-moved-conversation" },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: localAnswer } } },
+  ]);
   const { openOneWay, Frame } = await testMail(t, boxBinary(wireFixture));
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
   const sender = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
@@ -4079,7 +4257,7 @@ test("an answer left by a tool reaches the new owner once", {
   write(path.join(sending, local + ".json"), JSON.stringify({
     from: session, to: responder, text: "Is the table reserved?", wait: true, at: Date.now(),
   }));
-  const conversation = await until(() => here.engine.messages.get(responder), "The local letter did not reach Ada");
+  const conversation = await until(async () => { const rows = await agentUsers(here, responder); return rows.length && rows; }, "The local letter did not reach Ada");
   assert.match(conversation[0].text, /They're waiting for your reply/);
   write(localTool + ".gaveup", "");
   const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
@@ -4101,9 +4279,7 @@ test("an answer left by a tool reaches the new owner once", {
     write(path.join(sending, id + ".json"), JSON.stringify({ to: session, text, note, wait: false, at: Date.now() }));
   }
   await until(() => !fs.existsSync(abandonedRead), "The resident did not process abandoned tool replies");
-  const localAnswer = "The table is reserved.";
-  conversation.push({ id: conversation[0].id.slice(0, -1) + "z0", type: "assistant",
-    content: [{ type: "text", text: localAnswer }] });
+  here.agents.go("respond-to-moved-conversation");
   await until(() => [keptReplies, sending].some(folder => fs.readdirSync(folder).some(name => {
     if (!name.endsWith(".json")) return false;
     try { return readJSON(path.join(folder, name)).text === localAnswer; }
@@ -4112,46 +4288,53 @@ test("an answer left by a tool reaches the new owner once", {
   assert.equal(readJSON(reply + ".json").text, answer, "The reply is kept while its conversation is held");
   for (const [id] of heldNotes) {
     assert.ok(fs.existsSync(path.join(sending, id + ".json")), "The note stays pending during the hold");
+    assert.equal(readJSON(path.join(sending, id + ".json")).note.delivery, "queue");
   }
-  assert.equal(here.engine.messages.has(session), false);
-  assert.deepEqual(there.engine.messages.get(session) ?? [], []);
+  assert.deepEqual(hasAgentSession(here, session) ? await agentUsers(here, session) : [], []);
+  assert.deepEqual(await agentUsers(there, session), []);
   assert.deepEqual(sentNotes, []);
   release();
   relay.replay(switching);
   await moveRetired(here, begun.json.move.id, logs);
-  await until(() => !fs.existsSync(reply + ".json") &&
-    there.engine.messages.get(session)?.some(message => message.text?.includes(answer)),
+  await until(async () => !fs.existsSync(reply + ".json") &&
+    (await agentUsers(there, session)).some(message => message.text?.includes(answer)),
   "The late answer did not follow the moved chat", 17000);
-  const received = there.engine.messages.get(session).filter(message => message.text?.includes(answer));
+  const received = (await agentUsers(there, session)).filter(message => message.text?.includes(answer));
   assert.equal(received.length, 1);
   assert.match(received[0].text, /^\[Message from Scout · ses_scout\][^\n]*\n\nThe venue is booked\.$/);
-  await until(() => there.engine.messages.get(session)?.some(message => message.text?.includes(localAnswer)),
+  await until(async () => (await agentUsers(there, session)).some(message => message.text?.includes(localAnswer)),
     "Ada's answer did not follow the moved conversation", 18000);
-  const replies = there.engine.messages.get(session).filter(message => message.text?.includes(localAnswer));
+  const replies = (await agentUsers(there, session)).filter(message => message.text?.includes(localAnswer));
   assert.equal(replies.length, 1);
   assert.equal(replies[0].text, `[Message from Ada · ${responder}] (To answer, use send_message to ${responder}.)\n\n${localAnswer}`);
   for (const [id, text, note] of heldNotes) {
     await until(() => !fs.existsSync(path.join(sending, id + ".json")),
       () => `The new computer did not acknowledge ${id}\n${JSON.stringify(noteReceipts)}\n${logs()}`);
-    const delivered = there.engine.messages.get(session).filter(message => message.text === text);
+    // A receipt proves the note is in the destination's durable queue;
+    // its agent may still be finishing the previous note.
+    const delivered = await until(async () => {
+      const rows = (await agentUsers(there, session)).filter(message => message.text === text);
+      return rows.length && rows;
+    }, `The accepted note ${id} did not reach the conversation`);
     assert.equal(delivered.length, 1);
-    assert.equal(delivered[0].delivery, "queue");
     assert.deepEqual(delivered[0].metadata.kuvo.note, { from: note.from, line: note.line });
   }
-  assert.equal(here.engine.messages.has(session), false);
+  assert.deepEqual(hasAgentSession(here, session) ? await agentUsers(here, session) : [], []);
   assert.ok(!fs.existsSync(reply + ".gaveup"));
 });
 
 test("a paused queue moves with its messages in order and resumes the first one", {
-  timeout: 65000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
+  timeout: 65000, skip: (!boxBinary().typescript && process.platform === "win32" && "The native write gate uses a Unix FIFO") || (!fs.existsSync(wireFixture) && "Build the reference peer mail fixture"),
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const typescript = boxBinary().typescript;
+  const { computer, relay } = await (typescript ? bench(t) : agentBench(t));
   const here = await computer("paused-queue-source"), there = await computer("paused-queue-destination");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_pausedQueueMove", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Paused queue", directory }));
+  if (typescript) here.engine.sessions.push(sessionOf({ id: session, title: "Paused queue", directory }));
+  else here.agents.seed(session, { title: "Paused queue", directory });
   const first = "msg_pausedQueueFirst", second = "msg_pausedQueueSecond";
   const heading = "The build is green.", next = "Then read the notes.";
   const queue = "kuvo/sessions/" + session + "/queue";
@@ -4183,23 +4366,38 @@ test("a paused queue moves with its messages in order and resumes the first one"
     id: second, text: next, before: "msg_notPresent",
     files: [{ name: "notes.txt", uri: "data:text/plain;base64,RG9jcyBmaXJzdC4=" }],
   };
-  const typescript = boxBinary().typescript;
+  const blocked = path.join(here.home, "run/waiting", second + ".json");
+  let writer;
   if (!typescript) {
     // Leave a real prompt claim whose queue write failed. The retry checks
     // that message ID in the engine after admission.
-    const blocked = path.join(here.home, "run/waiting", second + ".json");
     fs.mkdirSync(blocked, { recursive: true });
     const failed = await request(a, "POST", queue + "/add", draft);
     assert.equal(failed.status, 500, failed.text);
     assert.deepEqual(failed.json, { message: "This computer couldn’t save the message. Try sending it again." });
     fs.rmdirSync(blocked);
+    // Hold the real queue file's read after the request has registered its
+    // durable write admission. A pipe reader cannot finish until we supply
+    // the old file's bytes and close our end.
+    const made = spawnSync("mkfifo", [blocked], { encoding: "utf8", timeout: 5000 });
+    assert.equal(made.status, 0, made.stderr);
+    t.after(() => {
+      if (writer !== undefined) { try { fs.closeSync(writer); } catch {} }
+    });
+  } else {
+    const engineRead = `/api/session/${session}/inbox`;
+    here.engine.holdQueueRead = { path: engineRead, entered: entered.resolve, finish: resumeWrite.promise };
   }
-  const engineRead = `/api/session/${session}/` + (typescript ? "inbox" : `message/${second}`);
-  here.engine.holdQueueRead = { path: engineRead, entered: entered.resolve, finish: resumeWrite.promise };
   let finishedWrite = false;
   const pending = request(a, "POST", queue + "/add", draft)
     .then(response => { finishedWrite = true; return response; });
-  await Promise.race([entered.promise, pending.then(response => assert.fail("The admitted write did not reach the gate: " + response.text))]);
+  const gate = typescript ? entered.promise : until(() => {
+    try {
+      writer = fs.openSync(blocked, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+      return true;
+    } catch (error) { if (error.code !== "ENXIO") throw error; return false; }
+  }, "The admitted queue write did not open its waiting file");
+  await Promise.race([gate, pending.then(response => assert.fail("The admitted write did not reach the gate: " + response.text))]);
   const move = await request(a, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(move.status, 202, move.text);
   const journal = path.join(here.home, "run/moves", move.json.move.id + ".json");
@@ -4208,11 +4406,20 @@ test("a paused queue moves with its messages in order and resumes the first one"
     return row.stage === "holding" && row.step !== "check";
   }, "The source did not hold the conversation");
   const late = request(a, "POST", queue + "/add", { id: "msg_queueTooLate", text: "Keep this on the source." });
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(finishedWrite, false, "The admitted queue write was not held in the engine");
+  // A real admission marker exists while the native file read is outstanding.
+  if (!typescript) {
+    assert.ok(fs.readdirSync(path.join(here.home, "run/move-prompt-writes")).some(name => name.startsWith(createHash("sha256").update(session).digest("hex") + "-")));
+  }
+  assert.equal(finishedWrite, false, "The admitted queue write was not held at its read");
   assert.equal(offeredEarly, false, "The source offered a copy before the admitted write finished");
   released = true;
-  resumeWrite.resolve();
+  if (typescript) resumeWrite.resolve();
+  else {
+    fs.unlinkSync(blocked);
+    fs.writeSync(writer, JSON.stringify({ id: second, text: next, delivery: "queue" }));
+    fs.closeSync(writer);
+    writer = undefined;
+  }
   const [kept, rejected] = await Promise.all([pending, late]);
   assert.equal(kept.json?.waits, true, kept.text);
   assert.equal(rejected.status, 409, rejected.text);
@@ -4229,34 +4436,45 @@ test("a paused queue moves with its messages in order and resumes the first one"
   const saved = readJSON(path.join(there.home, "run/waiting", second + ".json"));
   assert.ok(saved.text.includes(path.join(there.home, "attachments")));
   assert.ok(!saved.text.includes(path.join(here.home, "attachments")));
-  assert.ok(!there.engine.messages.get(session)?.length);
-  there.engine.runAfterPrompt = first;
+  if (typescript) {
+    assert.ok(!there.engine.messages.get(session)?.length);
+    there.engine.runAfterPrompt = first;
+  } else {
+    assert.deepEqual(await agentUsers(there, session), []);
+    there.agents.script("[Letter] " + heading, [{ until: "first-resumed" }]);
+  }
   const resumed = await request(b, "POST", queue + "/resume", {});
   assert.equal(resumed.status, 200, resumed.text);
-  await until(() => there.engine.messages.get(session)?.some(message => message.id === first),
-    "The first held message did not resume");
-  assert.deepEqual(there.engine.messages.get(session).map(message => message.text), ["[Letter] " + heading]);
+  if (typescript) {
+    await until(() => there.engine.messages.get(session)?.some(message => message.id === first), "The first held message did not resume");
+    assert.deepEqual(there.engine.messages.get(session).map(message => message.text), ["[Letter] " + heading]);
+  } else {
+    await until(async () => (await agentUsers(there, session)).some(message => message.id === first), "The first held message did not resume");
+    assert.deepEqual((await agentUsers(there, session)).map(message => message.text), ["[Letter] " + heading]);
+  }
   const after = await request(b, "GET", queue);
   assert.deepEqual(after.json?.waiting?.map(item => item.id), [second]);
+  if (!typescript) there.agents.go("first-resumed");
 });
 
-test("a paused engine inbox moves in delivery order with its file", { timeout: 65000 }, async t => {
-  const { computer, relay } = await bench(t);
+test("a paused agent inbox moves in delivery order with its file", { timeout: 65000 }, async t => {
+  const { computer, relay } = await agentBench(t);
   const here = await computer("held-inbox-source"), there = await computer("held-inbox-destination");
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const session = "ses_heldInboxMove", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
-  here.engine.sessions.push(sessionOf({ id: session, title: "Held work", directory }));
+  here.agents.seed(session, { title: "Held work", directory });
   const steer = "msg_inboxSteer", queued = "msg_inboxQueued", waiting = "msg_waitBehindInbox";
   const letter = "[Message from Ada · ses_ada] (To answer, use send_message to ses_ada.)\n\nThe build is green.";
   const data = "data:text/plain;base64,b2s=";
-  here.engine.inboxes.set(session, [
-    { id: queued, sessionID: session, type: "user", delivery: "queue", payload: {
-      text: "Also run the tests.", files: [{ data: "b2s=", mime: "text/plain", source: { type: "uri", uri: "file:///gone/log.txt" }, name: "log.txt" }],
-    } },
-    { id: steer, sessionID: session, type: "user", delivery: "steer", payload: { text: letter } },
-  ]);
+  write(path.join(agentFolder(here), session, "agent.json"), JSON.stringify({
+    inbox: [
+      { id: queued, delivery: "queue", text: "Also run the tests.", files: [{ data: "b2s=", mime: "text/plain", source: { type: "uri", uri: "file:///gone/log.txt" }, name: "log.txt" }] },
+      { id: steer, delivery: "steer", text: letter },
+    ],
+    inboxHeld: [steer, queued], inboxInTurn: true,
+  }));
   const source = here.start(), destination = there.start();
   const [a, b] = await Promise.all([source.ready(), destination.ready()]);
   await readyToMove(a, session, member);
@@ -4273,25 +4491,35 @@ test("a paused engine inbox moves in delivery order with its file", { timeout: 6
     [queued, null, "Also run the tests.", ["log.txt"]],
     [waiting, null, "Then the docs.", []],
   ]);
-  assert.ok(!there.engine.messages.get(session)?.length);
+  assert.deepEqual(await agentUsers(there, session), []);
   const copied = readJSON(path.join(there.home, "run/waiting", queued + ".json"));
   assert.deepEqual(copied.files, [{ name: "log.txt", uri: data }]);
   const added = readJSON(path.join(there.home, "run/waiting", waiting + ".json"));
   for (const [index, id] of [steer, queued, waiting].entries()) {
     const resumed = await request(b, "POST", queue + "/resume", {});
     assert.equal(resumed.status, 200, resumed.text);
-    await until(() => there.engine.messages.get(session)?.[index]?.id === id,
-      () => "The moved inbox did not resume " + id + "\n" + JSON.stringify(there.engine.messages.get(session)), 15000);
+    await until(async () => (await agentUsers(there, session))[index]?.id === id,
+      "The moved inbox did not resume " + id, 15000);
   }
-  const prompts = there.engine.messages.get(session);
+  const prompts = await agentUsers(there, session);
   assert.deepEqual(prompts.map(prompt => [prompt.id, prompt.text]), [[steer, letter], [queued, "Also run the tests."], [waiting, added.text]]);
-  assert.deepEqual(prompts[1].files, [{ name: "log.txt", uri: data }]);
+  assert.equal(prompts[1].files.length, 1);
+  const file = prompts[1].files[0];
+  assert.equal(file.name, "log.txt");
+  const uri = file.source?.uri ?? file.uri;
+  if (uri?.startsWith("file:")) {
+    const opened = await request(b, "GET", "kuvo/file?withMode=1&uri=" + encodeURIComponent(uri));
+    assert.equal(opened.status, 200, opened.text);
+    assert.deepEqual(opened.bytes, Buffer.from("ok"));
+  } else {
+    assert.equal(uri, data);
+  }
 });
 
 test("a missing or unreadable queued payload leaves the conversation on its source", {
   timeout: 125000, skip: !fs.existsSync(wireFixture) && "Build the reference peer mail fixture",
 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const here = await computer("queue-payload-source"), there = await computer("queue-payload-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
@@ -4319,9 +4547,7 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
   const [resident] = await Promise.all([source.ready(), destination.ready()]);
   for (const early of [true, false]) {
     const id = early ? "ses_queuePayloadGone" : "ses_queuePayloadCorrupt";
-    const session = sessionOf({ id, title: "Queued move", directory, updated: Date.now() });
-    here.engine.sessions.push(session);
-    here.engine.emit({ type: "session.created", data: { sessionID: id, info: session } });
+    here.agents.seed(id, { title: "Queued move", directory, updated: Date.now() });
     await readyToMove(resident, id, member);
     const base = "kuvo/sessions/" + id, item = early ? "msg_deletedPayload" : "msg_corruptPayload";
     const stopped = await request(resident, "POST", base + "/stop");
@@ -4343,58 +4569,47 @@ test("a missing or unreadable queued payload leaves the conversation on its sour
       if (early) assert.equal(outcome.message, "A message waiting for “Queued move” couldn’t be read. The move stopped. Check the queue before trying again.");
       else assert.ok(outcome.message);
       assert.deepEqual([frames.includes("offer"), frames.includes("switch")], [!early, false]);
-      assert.ok(here.engine.sessions.some(session => session.id === id));
+      assert.ok(hasAgentSession(here, id));
       assert.deepEqual((await request(resident, "GET", base + "/queue")).json.waiting.map(item => item.id), [item]);
     } finally {
       fs.writeFileSync(selected, original);
     }
   }
   const root = "ses_childInboxRoot", child = "ses_childInboxChild";
-  for (const row of [
-    sessionOf({ id: root, title: "A conversation with a child", directory, updated: Date.now() }),
-    sessionOf({ id: child, title: "Child with queued work", parent: root, directory, updated: Date.now() }),
-  ]) {
-    here.engine.sessions.push(row);
-    here.engine.emit({ type: "session.created", data: { sessionID: row.id, info: row } });
-  }
+  here.agents.seed(root, { title: "A conversation with a child", directory, updated: Date.now() });
+  here.agents.seed(child, { title: "Child with queued work", parent: root, directory, updated: Date.now() });
   await readyToMove(resident, root, member);
-  const item = { id: "msg_childInbox", sessionID: child, type: "user", delivery: "queue", payload: { text: "Keep the child busy." } };
-  here.engine.inboxes.set(child, [item]);
+  const item = { id: "msg_childInbox", text: "Keep the child busy.", delivery: "queue" };
+  const childState = path.join(agentFolder(here), child, "agent.json");
   for (const fault of ["unpaused", "unavailable"]) {
-    here.engine.refuseInbox = fault === "unavailable" ? child : null;
+    const inbox = fault === "unavailable" ? [null] : [item];
+    write(childState, JSON.stringify({ inbox, inboxHeld: [item.id], inboxInTurn: true }));
     frames = [];
-    const before = here.engine.asked.length;
     const move = await request(resident, "POST", "kuvo/moves", { kind: "chat", id: root, to: member.key, receipt: true });
     assert.equal(move.status, 202, move.text);
     const id = move.json.move.id;
-    const readChild = call => call.method === "GET" && call.path === "/api/session/" + child + "/inbox";
-    await until(() => here.engine.asked.slice(before).some(readChild),
-      () => "The source did not try the child's inbox during " + fault + "\n"
-        + JSON.stringify(here.engine.asked.slice(before).filter(call => call.path.includes("ses_"))) + "\n"
-        + source.log() + "\n" + destination.log(), 35000);
-    assert.equal(frames.includes("offer"), false, fault);
-    here.engine.refuseInbox = child;
     await moveRetired(here, id, () => source.log() + "\n" + destination.log(), 80000);
     const canceled = await request(resident, "GET", "kuvo/moves/receipt?id=" + id);
     assert.equal(canceled.json?.state, "failed", canceled.text);
     assert.equal(frames.includes("offer"), false, fault);
-    assert.ok(here.engine.sessions.some(row => row.id === root));
-    assert.ok(here.engine.sessions.some(row => row.id === child));
-    assert.ok(!there.engine.sessions.some(row => row.id === root || row.id === child));
-    assert.deepEqual(here.engine.inboxes.get(child), [item]);
+    assert.ok(hasAgentSession(here, root));
+    assert.ok(hasAgentSession(here, child));
+    assert.ok(!hasAgentSession(there, root) && !hasAgentSession(there, child));
+    assert.deepEqual(readJSON(childState).inbox, inbox);
   }
+
 });
 
 test("a managed attachment moves with both its typed references and its receipt", { timeout: 90000 }, async t => {
-  const { computer, relay } = await bench(t);
+  const { computer, relay } = await agentBench(t);
   const source = await computer("attachment-source"), target = await computer("attachment-target");
   const { member } = seedPeerSetup(source.home, relay.url);
   seedPeerSetup(target.home, relay.url, 2);
   const session = "ses_attachmentMove", child = "ses_attachmentChild", message = "msg_attachedFile";
   const chats = path.join(source.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
-  source.engine.sessions.push(sessionOf({ id: session, directory: chats }));
-  source.engine.sessions.push(sessionOf({ id: child, directory: chats, parent: session }));
+  source.agents.seed(session, { directory: chats });
+  source.agents.seed(child, { directory: chats, parent: session });
   const original = path.join(source.home, "attachments", session, "proof space.txt");
   const duplicate = path.join(source.home, "attachments", session, "second", "proof space.txt");
   const macAttachments = path.join(path.dirname(source.home), "Mac Attachments");
@@ -4403,16 +4618,29 @@ test("a managed attachment moves with both its typed references and its receipt"
   const heading = "Open these attached files with your tools if you need them:";
   const block = (...files) => `Here is the file.\n<attached-files>\n${heading}\n${files.join("\n")}\n</attached-files>`;
   const fileUrl = file => pathToFileURL(file).href + "?version=1#page";
+  const seedRows = (id, rows) => {
+    const folder = path.join(agentFolder(source), id);
+    const dbFile = path.join(folder, "messages-v1.sqlite");
+    if (!fs.existsSync(dbFile)) {
+      write(path.join(folder, "messages.json"), JSON.stringify(rows));
+      return;
+    }
+    const db = new DatabaseSync(dbFile);
+    try {
+      db.exec("PRAGMA busy_timeout=5000; BEGIN; DELETE FROM message;");
+      const add = db.prepare("INSERT INTO message(position,id,body) VALUES (?,?,?)");
+      rows.forEach((row,index) => add.run(index + 1, row.id, JSON.stringify(row)));
+      db.exec("COMMIT");
+    } finally { db.close(); }
+  };
+  const nativeFile = file => ({ name: path.basename(file), mime: "text/plain",
+    source: { type: "uri", uri: fileUrl(file) } });
   const seedReference = (paths, childFile = paths[0]) => {
-    source.engine.messages.set(session, [
-      { id: "msg_quotedAttachment", type: "assistant", content: [{ type: "text", text: block(...paths) }] },
-      { id: message, type: "user", content: [
-      { type: "text", text: block(...paths) },
-      ...paths.map(file => ({ type: "file", mime: "text/plain", filename: path.basename(file), url: fileUrl(file) })),
-    ] }]);
-    source.engine.messages.set(child, [{ id: "msg_childAttachment", type: "user", content: [
-      { type: "file", mime: "text/plain", filename: path.basename(childFile), url: fileUrl(childFile) },
-    ] }]);
+    seedRows(session, [
+      { id: "msg_quotedAttachment", type: "assistant", time: { created: 1 }, content: [{ type: "text", text: block(...paths) }] },
+      { id: message, type: "user", time: { created: 2 }, text: block(...paths), files: paths.map(nativeFile) },
+    ]);
+    seedRows(child, [{ id: "msg_childAttachment", type: "user", time: { created: 3 }, files: [nativeFile(childFile)] }]);
   };
   write(outside, "This file stays with the source.");
   seedReference([outside]);
@@ -4443,8 +4671,8 @@ test("a managed attachment moves with both its typed references and its receipt"
   const refused = await outcome(await begin("expired attachment"));
   assert.equal(refused.state, "failed");
   assert.match(refused.message, /attachment.*missing|attachment.*unreadable/i);
-  assert.ok(source.engine.sessions.some(each => each.id === session));
-  assert.equal(target.engine.sessions.length, 0);
+  assert.ok(hasAgentSession(source, session));
+  assert.equal(agentSessionIds(target).length, 0);
 
   const payloads = [[original, bytes, session], [duplicate, "Same name, different contents.\n", session],
     [macOnly, "Keep the child's separate attachment.\n", child]];
@@ -4479,19 +4707,17 @@ test("a managed attachment moves with both its typed references and its receipt"
     assert.equal(opened.status, 200, opened.text);
     assert.equal(opened.text, payloads[index][1]);
   }
-  const copied = target.engine.messages.get(session).find(entry => entry.id === message);
-  assert.equal(copied.content[0].text, block(first, second));
-  assert.deepEqual(copied.content.slice(1).map(part => part.url), [fileUrl(first), fileUrl(second)]);
-  assert.equal(target.engine.messages.get(session)[0].content[0].text, block(original, duplicate));
-  assert.equal(target.engine.messages.get(child)[0].content[0].url, fileUrl(third));
+  const copied = (await agentUsers(target, session)).find(entry => entry.id === message);
+  assert.equal(copied.text, block(first, second));
+  assert.deepEqual(copied.files.map(part => part.source.uri), [fileUrl(first), fileUrl(second)]);
+  assert.equal((await target.agents.rows(reopened, session)).find(row => row.id === "msg_quotedAttachment").content[0].text, block(original, duplicate));
+  assert.equal((await agentUsers(target, child))[0].files[0].source.uri, fileUrl(third));
   const saved = readJSON(path.join(target.home, "run/waiting", waiting + ".json"));
   assert.equal(saved.text, block(first, second));
   assert.deepEqual(saved.files.map(file => file.uri), payloads.slice(0, 2).map(([, contents]) =>
     "data:text/plain;base64," + Buffer.from(contents).toString("base64")));
   assert.deepEqual(saved.metadata.kuvo.parts.paths, [first, second]);
-  assert.ok(target.engine.asked.some(call => call.method === "PUT"
-    && call.path.endsWith("/instructions/entries/kuvo.moved")
-    && call.json?.value.includes(`The attachment at ${original} is at ${first} now.`)));
+  assert.ok(readJSON(path.join(agentFolder(target), session, "agent.json")).kuvoInstructions["kuvo.moved"].includes("The attachment at " + original + " is at " + first + " now."));
 });
 
 test("both residents create and clear the same peer reach files", {
