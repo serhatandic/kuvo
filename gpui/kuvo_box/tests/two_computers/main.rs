@@ -335,3 +335,24 @@ fn bs_settings_are_read_and_changed_from_the_app_on_a() {
     assert_eq!(mode_of(&two.on_b().settings_page("permissions").expect("B's page, on B")), Some(json!("acceptEdits")));
     assert_eq!(mode_of(&two.app().settings_page("permissions").expect("A's own page")), Some(json!("askFirst")));
 }
+
+/// Settings' search (#5285): each computer's box finds what's on its own settings, and B's is
+/// asked from A as Settings reaches it.
+#[test]
+fn bs_settings_are_searched_by_b_from_the_app_on_a() {
+    let two = TwoComputers::start();
+    std::fs::create_dir_all(two.b.home.join("box")).unwrap();
+    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    let b = two.b_from_a();
+    b.connect().expect("B's kuvo/info, from A");
+    let searched = until("B to find its agent", Duration::from_secs(30), || b.settings_search("reviews CHANGES").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "agents")));
+    let found = searched.found.unwrap();
+    let agent = found.iter().find(|found| found.section == "agents").unwrap();
+    assert!(agent.line.as_deref().is_some_and(|line| line.ends_with("Reviews changes on the second computer.")), "{agent:?}");
+    assert!(agent.row.is_some(), "{agent:?}");
+    // A's own box finds nothing of B's, and a section by its own words.
+    let here = two.app().settings_search("reviews changes").expect("A's search");
+    assert_eq!(here.found, Some(Vec::new()));
+    let mode = two.app().settings_search("full access").expect("A's search");
+    assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
+}

@@ -79,6 +79,8 @@ pub struct Settings {
     pub analytics_unnoted: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
+    /// It answers a search with its sections alone, as a box that doesn't search.
+    pub no_search: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
     /// Its MCP servers (`kuvo/settings/mcp`), listed once it's on.
@@ -319,6 +321,7 @@ impl Default for Settings {
             analytics_off: false,
             analytics_unnoted: false,
             pages_down: false,
+            no_search: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),
             agent_settings: agents::Agents::default(),
@@ -486,7 +489,7 @@ impl Settings {
         if let Some(answer) = self.vault_answer(method, &segments, body) {
             return Some(answer);
         }
-        if let Some(answer) = self.pages_answer(method, &segments, body, name, here) {
+        if let Some(answer) = self.pages_answer(method, &segments, query("q").as_deref(), body, name, here) {
             return Some(answer);
         }
         let agents_side = route.starts_with("kuvo/agents/api/");
