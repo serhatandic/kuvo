@@ -117,6 +117,10 @@ pub struct Counts {
     pub computers: HashMap<String, usize>,
     #[serde(default)]
     pub removed: usize,
+    /// When each Needs you item on the box asked last changed (ms), all of them, not only those
+    /// listed: what the queue's badge counts. None from a box that doesn't say.
+    #[serde(default, rename = "needsYouAt")]
+    pub needs_you_at: Option<Vec<i64>>,
 }
 
 /// Who did something (`created.by`, a note's `by`): you, a session by its name, or another shape
@@ -335,6 +339,10 @@ pub struct Item {
     pub done_at: Option<f64>,
     #[serde(default)]
     pub removed: Option<Stamp>,
+    /// A change made on this computer waits for the main computer (by name), away now: made there
+    /// once it's back.
+    #[serde(default, rename = "waitingFor")]
+    pub waiting_for: Option<String>,
     /// A sub-item's parent, by id (on a list's rows).
     #[serde(default)]
     pub parent: Option<String>,
