@@ -1251,8 +1251,8 @@ fn write_messages_retaining(
                  WHERE body <> excluded.body OR insight IS NOT excluded.insight OR artifacts IS NOT excluded.artifacts",
             )
             .map_err(io::Error::other)?;
-        let mut kept_starts = transaction.prepare_cached(
-            "SELECT json_extract(body, '$.metadata.kuvo.startedSessions') FROM message WHERE id = ?1 AND json_type(body, '$.metadata.kuvo.startedSessions') = 'object' ORDER BY position DESC LIMIT 1"
+        let mut kept_marks = transaction.prepare_cached(
+            "SELECT json_extract(body, '$.metadata.kuvo') FROM message WHERE id = ?1 AND json_type(body, '$.metadata.kuvo') = 'object' ORDER BY position DESC LIMIT 1"
         ).map_err(io::Error::other)?;
         for mut body in rows {
             let id = body["id"]
@@ -1265,16 +1265,19 @@ fn write_messages_retaining(
             // the agent was still running, including multiple calls in the same row.
             if body["type"] == "assistant" {
                 use rusqlite::OptionalExtension;
-                let prior: Option<String> = kept_starts.query_row([&id], |row| row.get(0))
+                let prior: Option<String> = kept_marks.query_row([&id], |row| row.get(0))
                     .optional().map_err(io::Error::other)?.flatten();
                 if let Some(prior) = prior {
-                    let mut marks: Map<String, Value> = serde_json::from_str(&prior)?;
-                    if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
-                    if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }
-                    if let Some(new) = body["metadata"]["kuvo"]["startedSessions"].as_object_mut() {
-                        marks.append(new);
+                    let mut metadata: Map<String, Value> = serde_json::from_str(&prior)?;
+                    for key in ["startedSessions", "answeredSessions"] {
+                        let Some(Value::Object(mut marks)) = metadata.remove(key) else { continue; };
+                        if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
+                        if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }
+                        if let Some(new) = body["metadata"]["kuvo"][key].as_object_mut() {
+                            marks.append(new);
+                        }
+                        body["metadata"]["kuvo"][key] = Value::Object(marks);
                     }
-                    body["metadata"]["kuvo"]["startedSessions"] = Value::Object(marks);
                 }
             }
             write

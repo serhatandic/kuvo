@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
+import { offShape } from "./match.mjs";
 import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -441,4 +442,158 @@ test("an older stored start step names its started session",{timeout:60000,skip}
   const steps=rows.find(row=>row.id==="msg_start").content;
   assert.deepEqual(steps[0].startedSession,{session:"ses_child",title:'Fix the "profile" form',computer:{id:key,name:"Lab"}});
   assert.equal(steps[1].startedSession,undefined);
+});
+
+// The news message id is tied to the actual pending ask, not to the latest news of that session.
+test("waiting question news and answered session steps are exact on both computers", { timeout: 180000, skip }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {computer,leases}=await bench(t,{agents:true});
+  const lab=await computer("Lab"), studio=await computer("Studio");
+  const botFolder=path.join(lab.home,"bots","bot_foreman");
+  const dir=path.join(botFolder,"workspace");
+  fs.mkdirSync(dir,{recursive:true});
+  lab.agents.seed("ses_lead",{directory:dir,title:"Foreman"});
+  write(path.join(botFolder,"bot.json"),JSON.stringify({kuvo:1,id:"bot_foreman",name:"Foreman",model:{providerID:"grok-cli",id:"acp-test"},created:"2026-10-22T08:00:00Z"}));
+  for(const [file,value] of [["directory",dir],["session","ses_lead"],["via","bridge"],["MEMORY.md",""]]) write(path.join(botFolder,file),value);
+  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",by:{bot:"bot_foreman",name:"Foreman"},line:["ses_lead"],wake:["asks"],depth:1}}});
+  const record=await lab.start().ready(), ask=lab.connect(record);
+  const setup=await ask("GET","kuvo/setup");
+  const key=setup.json.you.key;
+  const invite=await ask("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Lab never claimed its lease.");
+  const joined=await studio.join(invite.json.code); assert.equal(joined.code,0,joined.log);
+  const there=studio.connect(await studio.start().ready());
+  const activity=async (call,route="kuvo/work/background/ses_lead")=>{
+    const reply=await call("GET",route);
+    assert.equal(reply.status,200,reply.text);
+    assert.equal(offShape("GET",route,reply),null);
+    return reply.json.activity?.sessions?.find(row=>row.session==="ses_child");
+  };
+  const news=async question=>(await lab.agents.rows(record,"ses_lead")).find(row=>row.metadata?.kuvo?.news?.some(card=>card.session==="ses_child"&&card.status==="asks")&&row.text?.includes(question));
+  let prior;
+  for(const number of [1,2]){
+    const question="Which color "+number+"?";
+    const prompt="Ask question "+number;
+    lab.agents.script(prompt,[
+      {ask:["_x.ai/ask_user_question",{toolCallId:"q"+number,questions:[{id:"color",question,options:[{label:"Red"},{label:"Blue"}]}]}]},
+    ]);
+    const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_child"+number,text:prompt},{"x-kuvo-from":"app"});
+    assert.equal(sent.status,200,sent.text);
+    const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
+    const before=await until(async()=>{const row=await activity(ask);return row?.state==="asking"&&row;},"Child never showed as asking.");
+    if(prior) assert.notEqual(before.asking?.messageID,prior,"the old question must not reopen");
+    const message=await until(()=>news(question),"The question's news never reached the lead.",30000);
+    assert.notEqual(message.id,prior);
+    await t.test("question "+number+" has the exact news message locally",async()=>{
+      await until(async()=> (await activity(ask))?.asking?.messageID===message.id,"Local Activity did not name "+message.id,10000);
+    });
+    await t.test("question "+number+" has the exact news message in bot work",async()=>{
+      await until(async()=> (await activity(ask,"kuvo/work?bot=bot_foreman"))?.asking?.messageID===message.id,"Bot work did not name "+message.id,10000);
+    });
+    await t.test("question "+number+" has the exact news message on the peer",async()=>{
+      await until(async()=> (await activity(there))?.asking?.messageID===message.id,"Peer Activity did not name "+message.id,10000);
+    });
+    const args={session:"ses_child",ask:pending.id,answer:"Blue",reason:"Chosen"};
+    await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
+    const answer=await ask("POST","kuvo/agent-tools",{name:"answer_ask",session:"ses_lead",arguments:args,operation:"answer-"+number});
+    assert.equal(answer.status,200,answer.text);
+    assert.equal(answer.json.isError,false,answer.text);
+    await lab.agents.finishTurn("ses_lead");
+    const steps=(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+    await t.test("answer by address "+number+" names the target",()=>{
+      assert.deepEqual(steps.at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
+    });
+    for(const call of [ask,there]) await until(async()=>{const row=await activity(call);return !row?.asking&&row?.state!=="asking";},"Answered question stayed pending.");
+    prior=message.id;
+  }
+});
+
+test("a remote answer step names the computer that answered", { timeout: 120000, skip }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {computer,leases}=await bench(t,{agents:true});
+  const studio=await computer("Studio"),lab=await computer("Lab");
+  studio.agents.seed("ses_lead",{directory:studio.home,title:"Foreman"});
+  const record=await studio.start().ready(), ask=studio.connect(record);
+  const setup=await ask("GET","kuvo/setup");
+  const invite=await ask("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Studio never claimed its lease.");
+  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",line:["ses_lead"],depth:1}}});
+  write(path.join(lab.home,"run","work","homes.json"),JSON.stringify({ses_lead:{key:setup.json.you.key,at:Date.now()}}));
+  const there=lab.connect(await lab.start().ready());
+  const key=(await there("GET","kuvo/setup")).json.you.key;
+  for(const [number,target] of [[1,"ses_child"],[2,"Child"]]){
+    await t.test("answer remotely by "+target,async()=>{
+      const prompt="Ask remotely "+number;
+      lab.agents.script(prompt,[{ask:["_x.ai/ask_user_question",{toolCallId:"q"+number,questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+      const sent=await there("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_remoteask"+number,text:prompt},{"x-kuvo-from":"app"});
+      assert.equal(sent.status,200,sent.text);
+      const pending=await until(async()=>(await there("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
+      await until(async()=>{const answer=await ask("POST","kuvo/agent-tools",{name:"list_sessions",session:"ses_lead",arguments:{}});return answer.json?.text?.includes("ses_child");},"The remote child was never listed.",60000);
+      const args={session:target,ask:pending.id,answer:"Blue",reason:"Chosen"};
+      await studio.agents.holdTurn("ses_lead",{name:"answer_ask",args});
+      const answer=await ask("POST","kuvo/agent-tools",{name:"answer_ask",session:"ses_lead",arguments:args});
+      assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
+      await studio.agents.finishTurn("ses_lead");
+      await until(async()=>!(await there("GET","kuvo/sessions/ses_child/asks")).json?.asks?.length,"The remote child still waits.");
+      const steps=(await studio.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+      assert.deepEqual(steps.at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
+    });
+  }
+});
+
+test("an answer step resolves a session name", { timeout: 90000, skip }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const lab=await computer("Lab");
+  lab.agents.seed("ses_lead",{directory:lab.home,title:"Foreman"});
+  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",line:["ses_lead"],depth:1}}});
+  const record=await lab.start().ready(),ask=lab.connect(record);
+  const key=(await ask("GET","kuvo/setup")).json.you.key;
+  lab.agents.script("Ask by name",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+  const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_namedask",text:"Ask by name"},{"x-kuvo-from":"app"});
+  assert.equal(sent.status,200,sent.text);
+  const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
+  const args={session:"Child",ask:pending.id,answer:"Blue",reason:"Chosen"};
+  await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
+  const call={name:"answer_ask",session:"ses_lead",arguments:args,operation:"named-answer"};
+  const answer=await ask("POST","kuvo/agent-tools",call);
+  assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
+  await lab.agents.finishTurn("ses_lead");
+  const rows=()=>lab.agents.rows(record,"ses_lead");
+  const steps=async()=>(await rows()).flatMap(row=>row.content??[]).filter(step=>step.name==="kuvo-browser_answer_ask");
+  assert.deepEqual((await steps()).at(-1).answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
+  // A retry belongs to the original step, not an identical call now running.
+  await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
+  assert.deepEqual((await ask("POST","kuvo/agent-tools",call)).json,answer.json);
+  assert.equal((await steps()).at(-1).answeredSession,undefined);
+  await lab.agents.finishTurn("ses_lead");
+});
+
+test("a late answer step recovers its exact identity without guessing the title", { timeout: 90000, skip }, async t => {
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const lab=await computer("Lab");
+  lab.agents.seed("ses_lead",{directory:lab.home,title:"Foreman"});
+  lab.agents.seed("ses_child",{directory:lab.home,title:"Child",metadata:{kuvo:{startedBy:"ses_lead",line:["ses_lead"],depth:1}}});
+  const record=await lab.start().ready(),ask=lab.connect(record);
+  const key=(await ask("GET","kuvo/setup")).json.you.key;
+  lab.agents.script("Ask for delayed tool",[{ask:["_x.ai/ask_user_question",{toolCallId:"q1",questions:[{id:"color",question:"Which color?",options:[{label:"Red"},{label:"Blue"}]}]}]}]);
+  const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_delayedask",text:"Ask for delayed tool"},{"x-kuvo-from":"app"});
+  assert.equal(sent.status,200,sent.text);
+  const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
+  const args={session:"ses_child",ask:pending.id,answer:"Blue",reason:"Chosen"};
+  const answer=await ask("POST","kuvo/agent-tools",{name:"answer_ask",session:"ses_lead",arguments:args});
+  assert.equal(answer.status,200,answer.text);assert.equal(answer.json.isError,false,answer.text);
+  // Some native transcripts show the tool only after the result is returned.
+  lab.agents.script("Record delayed answer step",[
+    {update:{sessionUpdate:"tool_call",toolCallId:"late",kind:"other",title:"mcp__kuvo-browser__answer_ask",status:"in_progress",rawInput:args}},
+    {update:{sessionUpdate:"tool_call_update",toolCallId:"late",status:"completed",content:[{type:"content",content:{type:"text",text:answer.json.text}}]}},
+  ]);
+  const projected=await ask("POST","kuvo/agents/api/session/ses_lead/prompt",{id:"msg_projectlate",text:"Record delayed answer step"},{"x-kuvo-from":"app"});
+  assert.equal(projected.status,200,projected.text);
+  const step=await until(async()=>(await lab.agents.rows(record,"ses_lead")).flatMap(row=>row.content??[]).find(step=>step.name==="kuvo-browser_answer_ask"&&step.state.status==="completed"),"The late tool step did not appear.");
+  assert.deepEqual(step.answeredSession,{session:"ses_child",title:"Child",computer:{id:key,name:"Lab"}});
 });

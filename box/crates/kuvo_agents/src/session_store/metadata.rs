@@ -443,7 +443,7 @@ impl SessionStore {
                     *kuvo = Value::Object(Map::new());
                 }
                 let kuvo = kuvo.as_object_mut().expect("an object");
-                if key == "startedSessions" {
+                if matches!(key.as_str(), "startedSessions" | "answeredSessions") {
                     let starts = kuvo.entry(key).or_insert_with(|| serde_json::json!({}));
                     if !starts.is_object() { *starts = serde_json::json!({}); }
                     if let Value::Object(mark) = mark {
