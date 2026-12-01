@@ -4643,8 +4643,14 @@ impl Workspace {
             && (self.area == Area::Settings || self.blocked(cx).is_none_or(|blocked| blocked.kind != "held"))
     }
 
+    /// Whether the page shown has a sidebar to show or hide (Insights has none; nor has a window
+    /// still setting up or waiting on its computer): the title bar's toggle is only there then.
+    pub fn sidebar_here(&self, cx: &App) -> bool {
+        self.area != Area::Insights && self.sidebar_available(cx)
+    }
+
     fn visible_sidebar_width(&self, viewport: Pixels, cx: &App) -> Option<Pixels> {
-        (self.area != Area::Insights && self.sidebar_shown() && self.sidebar_available(cx)).then(|| self.sidebar_width(viewport, cx))
+        (self.sidebar_here(cx) && self.sidebar_shown()).then(|| self.sidebar_width(viewport, cx))
     }
 
     fn compact_sidebar_visible(&self, viewport: Pixels, cx: &App) -> bool {
@@ -4671,7 +4677,7 @@ impl Workspace {
     /// by side, the panel slides over them (a header button opening one closes the other instead).
     pub fn panel_docks(&self, wide: Pixels, cx: &App) -> bool {
         let activity = if self.activity.is_some() { crate::work_bars::COLUMN_NARROWEST } else { px(0.) };
-        let shows_sidebar = self.area != Area::Insights && self.sidebar_shown() && self.sidebar_available(cx);
+        let shows_sidebar = self.sidebar_here(cx) && self.sidebar_shown();
         let sidebar = if shows_sidebar { self.sidebar_width_within(wide - panel::NARROWEST - CARD_EDGE - activity, cx) } else { px(0.) };
         wide - rail::WIDTH - CARD_EDGE - sidebar - panel::CONVERSATION_NARROWEST - activity - CARD_EDGE >= panel::NARROWEST
     }
