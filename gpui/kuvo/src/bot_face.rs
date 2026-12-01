@@ -131,7 +131,12 @@ impl SidebarMark {
     }
 
     pub(crate) fn tooltip(&self, name: &str) -> String {
-        let words = match self {
+        format!("{name} · {}", self.words())
+    }
+
+    /// What it means, in a few words: what its mark says on hover beside the bot's name.
+    pub(crate) fn words(&self) -> &str {
+        match self {
             Self::NeedsYou => "Waiting on you",
             Self::Unread => "New reply",
             Self::AtWork => "At work",
@@ -139,8 +144,7 @@ impl SidebarMark {
             Self::Blocked => "Blocked",
             Self::Offline => "Offline",
             Self::ChangeWaiting(words) | Self::ChangeRefused(words) => words.as_str(),
-        };
-        format!("{name} · {words}")
+        }
     }
 
     pub(crate) fn detail_color(&self, colors: &Colors) -> Hsla {
@@ -151,8 +155,19 @@ impl SidebarMark {
         }
     }
 
-    /// Small status mark aligned in the trailing column on the right of a full sidebar row.
-    pub(crate) fn trailing(&self, colors: &Colors, cx: &App) -> AnyElement {
+    /// Small status mark aligned in the trailing column on the right of a full sidebar row; it
+    /// says what it means on hover (the row already names the bot). `id` is the bot's.
+    pub(crate) fn trailing(&self, id: &str, colors: &Colors, cx: &App) -> AnyElement {
+        let words = self.words().to_owned();
+        div()
+            .id(SharedString::from(format!("bot-{id}-mark")))
+            .flex_none()
+            .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
+            .child(self.trailing_mark(colors, cx))
+            .into_any_element()
+    }
+
+    fn trailing_mark(&self, colors: &Colors, cx: &App) -> AnyElement {
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())

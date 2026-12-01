@@ -140,9 +140,14 @@ fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> O
 fn area_button(area: Area, selected: bool, dot: Option<Dot>, cx: &mut Context<Workspace>) -> AnyElement {
     let (name, keys) = (area.name(), area.keys());
     let icon = if selected { area.icon_filled() } else { area.icon() };
+    // (A dot on it says what it means beside the area's name: "Bots · Waiting on you".)
+    let said: SharedString = match dot {
+        Some(dot) => format!("{name} · {}", dot.words()).into(),
+        None => name.into(),
+    };
     button(SharedString::from(format!("rail-{}", area.slug())), icon, selected, dot, cx)
         // (Its id says whether it's open, so a tooltip from before doesn't linger: Zed's.)
-        .tooltip(move |_, cx| Tooltip::new(name).shortcut(keys).build(cx))
+        .tooltip(move |_, cx| Tooltip::new(said.clone()).shortcut(keys).build(cx))
         .on_click(cx.listener(move |this, _, window, cx| this.rail_pressed(area, window, cx)))
         .into_any_element()
 }

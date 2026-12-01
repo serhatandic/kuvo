@@ -61,7 +61,15 @@ impl SettingsView {
             let name = if computer.here { here.clone() } else { computer.name.clone() };
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
-            let dot = div().debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") }).size(px(7.)).rounded(radius::PILL).bg(if reached { c.success } else { c.text_faint });
+            // (What its dot means on hover, as the computer's own dot says it.)
+            let words = if reached { "Connected".to_owned() } else { crate::computers::dot_words(&computer) };
+            let dot = div()
+                .id(SharedString::from(format!("{selector}-dot-mark")))
+                .debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") })
+                .size(px(7.))
+                .rounded(radius::PILL)
+                .bg(if reached { c.success } else { c.text_faint })
+                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx));
             let row = NavRow::new(SharedString::from(selector.clone()), name)
                 .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
                 .muted(!reached)

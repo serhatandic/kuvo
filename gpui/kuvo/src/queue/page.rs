@@ -895,6 +895,10 @@ impl QueueView {
                     .border_color(if on { c.text } else { gpui::transparent_black() })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))
+                    .tooltip({
+                        let named = super::marks::color_name(&color);
+                        move |_, cx| Tooltip::new(named.clone()).build(cx)
+                    })
                     .child(div().size(px(16.)).rounded(radius::PILL).bg(look_tint(&color)))
                     .when(on, |d| {
                         let selector = format!("color-{color}-on");

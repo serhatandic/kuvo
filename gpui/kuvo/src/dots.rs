@@ -31,6 +31,14 @@ impl Dot {
         }
     }
 
+    /// What it means, in a few words: what it says on hover.
+    pub fn words(self) -> &'static str {
+        match self {
+            Dot::New => "Something new",
+            Dot::NeedsYou => "Waiting on you",
+        }
+    }
+
     /// A row's dot.
     pub fn row(self, cx: &App) -> AnyElement {
         let color = self.color(cx);
