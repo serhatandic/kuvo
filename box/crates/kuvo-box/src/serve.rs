@@ -264,7 +264,7 @@ pub async fn run(
             .ok()
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
-    );
+    ).with_server(opencode.clone());
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -900,10 +900,12 @@ pub async fn run(
     );
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
+    let info_home = home.to_path_buf();
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let info = info.clone();
-        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await))) }
+        let home = info_home.clone();
+        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await, &home))) }
     });
     let dispatcher = routes.build(LineTiming::default());
     #[cfg(debug_assertions)]
@@ -1279,13 +1281,13 @@ fn info(
         answer["pieces"] = json!({
             "link": resident,
             "agents": {"running": null, "current": VERSION, "behind": false, "renewal": null, "waits": null},
-            "engine": {"running": null, "current": kuvo_engine::pinned_version(), "behind": false},
+            "engine": {"running": null, "current": kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)), "behind": false},
         });
     }
     Ok(serde_json::from_value(answer)?)
 }
 
-fn engine_info(mut info: info::Status200, state: State) -> info::Status200 {
+fn engine_info(mut info: info::Status200, state: State, home: &std::path::Path) -> info::Status200 {
     let (state, version, started) = match state {
         State::Idle => (EngineState::Idle, None, None),
         State::Starting => (EngineState::Starting, None, None),
@@ -1310,6 +1312,7 @@ fn engine_info(mut info: info::Status200, state: State) -> info::Status200 {
             machine.engine = version.map_or(Nullable::Null(Null), Nullable::Value);
             if let Some(pieces) = &mut machine.pieces {
                 pieces.engine.running = machine.engine.clone();
+                pieces.engine.current = kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)).map_or(Nullable::Null(Null), Nullable::Value);
             }
         }
     }

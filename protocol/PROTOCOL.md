@@ -639,8 +639,7 @@ Every route that needs the coding agents' bridge answers from one state the box 
 
 - **Releases.** A box takes only releases signed by a key pinned in `kuvo-link.js` (`UPDATE_KEYS`).
   `boxes.json` is `{manifest, signature, key}`: an Ed25519 signature over `"kuvo-box v1\n"`
-  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256, plus `engines`
-  and `downgradeSafe`. A box holds the newest signed release and passes it on to its peers
+  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256. A box holds the newest signed release and passes it on to its peers
   (`release` mail, in 30,000-byte parts), checked against the signed hash.
 - **Prepared everywhere, switched together** (`update.fleet`). The main picks the target. Each
   computer prepares it beside the running release, checks the staged pieces, and reports `staged`
@@ -663,7 +662,26 @@ Every route that needs the coding agents' bridge answers from one state the box 
   one replays them into the same sessions. Turns that can't transfer wait for a quiet moment. A
   restart never cuts a turn.
 
-### A new engine
+### OpenCode program updates
+
+The Rust box lists OpenCode under Coding Agents (`opencode-agent`), separately from its provider
+sign-ins, with the same version, update and install actions as other agents. It updates from
+OpenCode's own releases, not a Kuvo release. The legacy `kuvo/info` engine pieces are
+installed/running versions, not a release target; Accounts supplies update availability.
+Only one server uses its data: active operations
+finish before the next installed version is started.
+
+**Compatibility only:** `engine`, `engines`, `downgradeSafe` and the per-system engine build
+catalogue in `box.json` / `boxes.json`, plus the accepted `selftest --engine <version>` invocation,
+remain for updates from older Rust releases and the TypeScript bridge (which still need the
+historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
+catalogue. Remove these fields and the obsolete invocation when updates from those readers are
+no longer supported. Historical Mac import reads the 2.2.6 schema as data.
+The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
+OpenCode installation for that copy. Older senders omit it and retain the original ready
+handshake; older receivers ignore it.
+
+### A new engine (legacy TypeScript boxes only)
 
 Two engines never run on one box's data, and a turn can't move between engines, so a newer engine
 takes over between turns. The release check makes sure the previous engine can open what the new one

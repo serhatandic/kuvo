@@ -3,8 +3,7 @@
 // (`kuvo/agents/api/kuvo/updates`), the update notices, and the agents' events on the line
 // (`kuvo/agents/api/event`). Real: each box, its sessions and its records. Stand-ins: Codex,
 // Claude Code, Grok and Antigravity (`agy`) (their versions and own updaters, finished when the
-// case says) and npm's registry (the newest). Cursor (Bun SDK, no installed CLI yet) and OpenCode
-// (pinned with each box release under `engine/<version>/`) do not update through this path.
+// case says), OpenCode's native releases, and npm's registry. Cursor uses a Bun SDK, not a CLI.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -524,3 +523,87 @@ for (const { label, name, providerId, program, grokNative } of [
     }
   });
 }
+
+// OpenCode's own release archive is the only stand-in. The shared Accounts and update routes
+// install it, offer its next version, and persist the independently installed program.
+test("OpenCode installs and updates through Accounts, independently of a Kuvo release", {
+  skip: boxBinary().typescript || process.platform === "win32",
+  timeout: 90000,
+}, async () => {
+  const { createHash } = await import("node:crypto");
+  const { execFileSync } = await import("node:child_process");
+  const box = await scriptedCodex();
+  let latest = "2.2.6";
+  const packageName = `@opencode%2Fcli-${process.platform === "darwin" ? "darwin" : "linux"}-${process.arch === "arm64" ? "arm64" : "x64"}`;
+  const archive = (version) => {
+    const source = path.join(box.root, "fixture", version);
+    const executable = path.join(source, "package", "bin", "opencode");
+    write(executable, `#!/bin/sh\n[ "$1" = --version ] || exit 2\nprintf '%s\\n' '${version}'\n`, { mode: 0o700 });
+    return execFileSync("tar", ["-czf", "-", "-C", source, "package"]);
+  };
+  const releases = new Map(["2.2.6", "2.4.3", "2.4.4", "2.4.5"].map(version => [version, archive(version)]));
+  const downloads = [];
+  let registry;
+  registry = http.createServer((ask, answer) => {
+    const version = ask.url === `/${packageName}/latest` ? latest :
+      ask.url.startsWith(`/${packageName}/`) ? ask.url.split("/").at(-1) : undefined;
+    if (version && releases.has(version)) {
+      const integrity = "sha512-" + createHash("sha512").update(releases.get(version)).digest("base64");
+      answer.setHeader("content-type", "application/json");
+      answer.end(JSON.stringify({ version, dist: { tarball: `http://127.0.0.1:${registry.address().port}/archive/${version}`, integrity } }));
+    } else if (ask.url.startsWith("/archive/") && releases.has(ask.url.split("/").at(-1))) {
+      const version = ask.url.split("/").at(-1);
+      downloads.push(version);
+      answer.end(version === "2.4.5" ? Buffer.from("damaged package") : releases.get(version));
+    } else {
+      answer.writeHead(404); answer.end("{}");
+    }
+  });
+  await new Promise(resolve => registry.listen(0, "127.0.0.1", resolve));
+  try {
+    box.env.KUVO_TEST_NPM_REGISTRY = `http://127.0.0.1:${registry.address().port}`;
+    const listener = await box.start();
+    const ask = async (method, route, body) => {
+      const reply = await request(listener, method, route, body, headers, 30000);
+      assert.equal(reply.status, 200, reply.text);
+      return reply.json;
+    };
+    const account = async () => (await ask("GET", "kuvo/accounts/catalog?fresh=1")).agents.find(row => row.id === "opencode-agent");
+    const row = async fresh => (await ask("GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""))).data.find(row => row.id === "opencode-agent")?.metadata;
+    assert.equal((await account())?.state, "notInstalled");
+    assert.deepEqual((await account()).actions.map(action => action.id), ["install"]);
+    assert.deepEqual((await ask("POST", "kuvo/agents/api/integration/opencode-agent/install", {})).data, { installed: true, version: "2.2.6" });
+    latest = "2.4.3";
+    await row(true);
+    await until(async () => (await row()).latestVersion === latest, "OpenCode's update wasn't offered.");
+    const before = await row();
+    assert.equal(before.version, "2.2.6");
+    assert.equal(before.outdated, true);
+    assert.equal(before.updateAll, true);
+    assert.deepEqual((await account()).actions, [{ id: "update", label: "Update to 2.4.3" }]);
+    assert.deepEqual((await ask("POST", updates, {})).data, { updating: ["opencode"] });
+    await until(async () => (await row()).programUpdate?.state === "updated", "OpenCode's update didn't finish.", 30000);
+    assert.equal((await row()).version, "2.4.3");
+    assert.equal((await row()).outdated, false);
+    assert.deepEqual(downloads, ["2.2.6", "2.4.3"]);
+    latest = "2.4.4";
+    write(path.join(box.home, "box", "agents-update-themselves.json"), "true");
+    await row(true);
+    await until(async () => { const now = await row(); return now.version === latest && now.programUpdate?.state === "updated"; }, "The automatic agent update didn't finish.", 30000);
+    assert.deepEqual(downloads, ["2.2.6", "2.4.3", "2.4.4"]);
+    assert.equal(fs.existsSync(path.join(box.home, "engine", latest, "opencode")), true);
+    assert.equal(fs.existsSync(path.join(box.home, "engine", "2.2.6")), false, "A retired managed version is removed after the server is idle.");
+    assert.equal(fs.existsSync(path.join(box.home, "engine", "2.4.3", "opencode")), true, "The predecessor stays available.");
+    latest = "2.4.5";
+    await row(true);
+    await until(async () => (await row()).programUpdate?.state === "failed", "The damaged download wasn't refused.", 30000);
+    assert.equal((await row()).version, "2.4.4");
+    await row(true);
+    await row(true);
+    assert.deepEqual(downloads, ["2.2.6", "2.4.3", "2.4.4", "2.4.5"], "A failed automatic attempt is not immediately retried by Accounts.");
+    assert.equal(fs.existsSync(path.join(box.home, "engine", latest)), false);
+  } finally {
+    await box.close();
+    await new Promise(resolve => registry.close(resolve));
+  }
+});

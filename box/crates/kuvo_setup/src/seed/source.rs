@@ -248,7 +248,7 @@ pub(crate) async fn capture_ssh(
     };
     let (settings, integrations) = starting_settings(files, &keys);
     let settings = encode_seed(
-        json!({"formatVersion": 1, "settings": settings, "keys": keys, "integrations": integrations}),
+        json!({"formatVersion": 1, "settings": settings, "keys": keys, "integrations": integrations, "openCodeSignIns": !credentials.is_empty()}),
     )?;
     let sign_ins = encode_seed(json!({"formatVersion": 1, "credentials": credentials}))?;
     Ok(SshSeed {
