@@ -2,11 +2,16 @@
 
 import type { Config } from "./config.ts";
 import { LICENCE, PLANS, type PlanId } from "./plans.ts";
+import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
 
 export interface Mail {
   to: string;
   subject: string;
   text: string;
+  /** The same message for mail apps that show HTML; `text` is always there too. */
+  html?: string;
+  /** Headers of its own, such as List-Unsubscribe. */
+  headers?: Record<string, string>;
 }
 
 export interface Mailer {
@@ -22,14 +27,6 @@ export function signInCodeMail(to: string, code: string): Mail {
   };
 }
 
-export function confirmWaitlistMail(to: string, plan: PlanId, link: string): Mail {
-  return {
-    to,
-    subject: "Confirm your place on Kuvo's sandbox waitlist",
-    text: `Someone asked to hear when a Kuvo ${PLANS[plan].name} sandbox is available, for this address.\n\nTo get that mail, confirm here:\n${link}\n\nIf it wasn't you, ignore this mail and nothing more will be sent.\n`,
-  };
-}
-
 export function roomOnWaitlistMail(to: string, plan: PlanId): Mail {
   const name = PLANS[plan].name;
   return {
@@ -39,20 +36,85 @@ export function roomOnWaitlistMail(to: string, plan: PlanId): Mail {
   };
 }
 
-/** `what`: what the list waits for, as release-lists.ts names it ("Kuvo", "Kuvo for Windows"). */
-export function confirmReleaseListMail(to: string, what: string, link: string): Mail {
-  return {
-    to,
-    subject: `Confirm you'd like to hear when ${what} is out`,
-    text: `Someone asked us to mail this address once, when ${what} is out.\n\nTo get that mail, confirm here:\n${link}\n\nIf it wasn't you, ignore this mail and nothing more will be sent.\n`,
-  };
+/** Where a list's mail sends people: the website's download page for that release. */
+const DOWNLOAD_PATHS: Record<ReleaseList, string> = { launch: "/download/", windows: "/download/windows/", linux: "/download/linux/" };
+
+/** What each list's mail says, after its subject (`<what> is out`). */
+const RELEASE_NEWS: Record<ReleaseList, string> = {
+  launch: "You asked us to tell you when Kuvo was ready, and it is.",
+  windows: "You asked us to tell you when Kuvo ran on Windows, and now it does.",
+  linux: "You asked us to tell you when Kuvo ran on Linux, and now it does.",
+};
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-export function alreadyOnReleaseListMail(to: string, what: string): Mail {
+/**
+ * The one mail a release list gets, when its release is out: what's out, where to get it, and how
+ * to unsubscribe (a link, and List-Unsubscribe headers for the mail app's own button, RFC 8058).
+ * `website`: the website's origin; `unsubscribe`: this address's link (release-lists.ts).
+ * Rendering only: sending it to a list isn't built yet.
+ */
+export function releaseOutMail(to: string, list: ReleaseList, links: { website: URL; unsubscribe: string }): Mail {
+  const what = RELEASE_LISTS[list];
+  const download = new URL(DOWNLOAD_PATHS[list], links.website).toString();
+  const icon = new URL("/code/icon.png", links.website).toString();
+  const news = RELEASE_NEWS[list];
+  const pitch = "All your agents, all your computers, one app. Free for personal use.";
+  const help = "Questions, or something not working? Write to hello@kuvo.run.";
+  const why = "You signed up at kuvo.run for this one mail.";
+
+  const text = [
+    `${what} is out.`,
+    `${news} ${pitch}`,
+    `Download it:\n${download}`,
+    `Thanks for waiting. ${help}`,
+    `Kuvo`,
+    `--\n${why} To unsubscribe and have your address deleted from this list:\n${links.unsubscribe}`,
+  ].join("\n\n");
+
+  const e = escapeHtml;
+  const font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif";
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>${e(what)} is out</title>
+</head>
+<body style="margin:0;padding:0;background:#f5f5f7;">
+<div style="display:none;max-height:0;overflow:hidden;">${e(news)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f7;">
+<tr><td align="center" style="padding:40px 16px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border:1px solid #e4e4e9;border-radius:14px;">
+<tr><td style="padding:36px 36px 8px;font-family:${font};color:#111114;">
+<img src="${e(icon)}" width="44" height="44" alt="Kuvo" style="display:block;border:0;border-radius:10px;">
+<h1 style="margin:24px 0 0;font-size:24px;line-height:1.25;font-weight:650;letter-spacing:-0.01em;">${e(what)} is out.</h1>
+<p style="margin:14px 0 0;font-size:15.5px;line-height:1.55;color:#3f3f46;">${e(news)} ${e(pitch)}</p>
+</td></tr>
+<tr><td style="padding:24px 36px 4px;">
+<a href="${e(download)}" style="display:inline-block;padding:11px 20px;border-radius:8px;background:#0a7aff;color:#ffffff;font-family:${font};font-size:15px;font-weight:600;text-decoration:none;">Download ${e(what)}</a>
+</td></tr>
+<tr><td style="padding:24px 36px 36px;font-family:${font};font-size:15px;line-height:1.55;color:#3f3f46;">
+<p style="margin:0;">Thanks for waiting. Questions, or something not working? Write to <a href="mailto:hello@kuvo.run" style="color:#0a7aff;text-decoration:none;">hello@kuvo.run</a>.</p>
+<p style="margin:16px 0 0;color:#111114;">Kuvo</p>
+</td></tr>
+</table>
+<p style="max-width:520px;margin:18px auto 0;font-family:${font};font-size:12.5px;line-height:1.5;color:#868694;">${e(why)} <a href="${e(links.unsubscribe)}" style="color:#868694;text-decoration:underline;">Unsubscribe</a> and we'll delete your address from this list.</p>
+</td></tr>
+</table>
+</body>
+</html>
+`;
+
   return {
     to,
-    subject: `You're already on the list for ${what}`,
-    text: `This address is already on the list: we'll mail you once, when ${what} is out.\n\nIf you didn't ask, you can ignore this mail.\n`,
+    subject: `${what} is out`,
+    text,
+    html,
+    headers: { "List-Unsubscribe": `<${links.unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
   };
 }
 
@@ -104,7 +166,7 @@ export class ResendMailer implements Mailer {
     const response = await fetch(this.#endpoint, {
       method: "POST",
       headers: { authorization: `Bearer ${this.#apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ from: this.#from, to: [mail.to], subject: mail.subject, text: mail.text }),
+      body: JSON.stringify({ from: this.#from, to: [mail.to], subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers }),
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) throw new Error(`Resend refused the mail: ${response.status} ${(await response.text()).slice(0, 200)}`);

@@ -9,9 +9,8 @@ const FIFTEEN_MINUTES = 15 * 60_000;
 
 export const RATE_RULES = {
   signin_start_email: { limit: 5, windowMs: FIFTEEN_MINUTES },
-  // From however many IPs the asks come, one inbox gets at most this many codes or links a day.
+  // From however many IPs the asks come, one inbox gets at most this many codes a day.
   signin_start_email_day: { limit: 10, windowMs: DAY },
-  waitlist_confirm_email: { limit: 3, windowMs: DAY },
   signin_start_ip: { limit: 20, windowMs: FIFTEEN_MINUTES },
   signin_check_ip: { limit: 30, windowMs: FIFTEEN_MINUTES },
   waitlist_join_ip: { limit: 10, windowMs: FIFTEEN_MINUTES },
@@ -21,11 +20,6 @@ export const RATE_RULES = {
 export type RateRule = keyof typeof RATE_RULES;
 
 const LONGEST_WINDOW_MS = Math.max(...Object.values(RATE_RULES).map((r) => r.windowMs));
-
-/** Counts one use against `rule` for `subject`; false once the window's limit is passed. */
-export function trySpend(deps: Deps, rule: RateRule, subject: string): boolean {
-  return count(deps, rule, subject).within;
-}
 
 /** Counts one use against `rule` for `subject`; refuses with rate_limited once the window's limit is passed. */
 export function spend(deps: Deps, rule: RateRule, subject: string): void {

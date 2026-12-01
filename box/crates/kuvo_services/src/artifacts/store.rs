@@ -96,6 +96,8 @@ struct StoreInner {
     policy: CopyPolicy,
     key: [u8; 32],
     artifacts: ArtifactIndex,
+    next_compaction: usize,
+    journal_consistent: bool,
     copies: HashMap<String, CopyEntry>,
     copy_bytes: u64,
     waiting: HashMap<String, VecDeque<Waiting>>,
@@ -200,6 +202,8 @@ impl ArtifactStore {
             policy: self.policy.clone(),
             key,
             artifacts,
+            next_compaction: 0,
+            journal_consistent: true,
             copies: HashMap::new(),
             copy_bytes: 0,
             waiting: HashMap::new(),
@@ -520,9 +524,23 @@ impl StoreInner {
         let encoded = encode_journal_line(&artifact.header, version)?;
         let log_file = self.root.join("log").join(format!("{}.jsonl", &stamp(self.now())[..7]));
         let mut file = OpenOptions::new().create(true).append(true).open(&log_file)?;
-        writeln!(file, "{encoded}")?;
+        if let Err(error) = writeln!(file, "{encoded}") {
+            self.journal_consistent = false;
+            return Err(error);
+        }
         drop(file);
-        self.artifacts.appended(artifact)?;
+        let lines = match self.artifacts.appended(artifact, version, self.journal_consistent) {
+            Ok(lines) => lines,
+            Err(error) => {
+                // Journal is authoritative. Never claim that the index covers
+                // a missed append or compact from it until replay on restart.
+                self.journal_consistent = false;
+                return Err(error);
+            }
+        };
+        if self.journal_consistent && lines >= self.next_compaction {
+            self.check_compaction(lines);
+        }
         if !self.files.contains_key(&artifact.id)
             && let Some(real) = real_of(Path::new(&artifact.path))
         {

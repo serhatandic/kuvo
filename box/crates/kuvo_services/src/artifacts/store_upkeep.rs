@@ -47,31 +47,59 @@ impl StoreInner {
         }
     }
 
-    pub(super) fn compact(&mut self, months: &[String]) {
+    /// Check occasionally during a long-running resident, not only on restart.
+    /// Amortize the full checkpoint against obsolete journal entries.
+    pub(super) fn check_compaction(&mut self, lines: usize) {
+        const INTERVAL: usize = 8192;
+        self.next_compaction = lines.saturating_add(INTERVAL);
+        let Ok(live) = self.artifacts.live_lines() else { return };
+        if lines > live.saturating_mul(2).saturating_add(INTERVAL)
+            && self.compact(&self.artifacts.months())
+        {
+            self.next_compaction = live.saturating_add(INTERVAL);
+        }
+    }
+
+    pub(super) fn compact(&mut self, months: &[String]) -> bool {
         let (file, tmp) = (self.root.join("log/0000-00.jsonl"), self.root.join("log/0000-00.jsonl.new"));
         let res = (|| -> io::Result<()> {
             let mut out = File::create(&tmp)?;
             let mut lines = 0usize;
-            for artifact in self.artifacts.values(&Scope::default(), false) {
-                if artifact.versions.is_empty() {
-                    writeln!(out, "{}", encode_journal_line(&artifact.header, None)?)?;
-                    lines += 1;
-                } else {
-                    for version in &artifact.versions {
-                        writeln!(out, "{}", encode_journal_line(&artifact.header, Some(version))?)?;
+            let mut after = String::new();
+            loop {
+                let batch = self.artifacts.page_checked(&after)?;
+                let Some((last, _)) = batch.last() else { break };
+                after = last.clone();
+                for (_, body) in batch {
+                    let artifact: Artifact = serde_json::from_str(&body).map_err(io::Error::other)?;
+                    if artifact.versions.is_empty() {
+                        writeln!(out, "{}", encode_journal_line(&artifact.header, None)?)?;
                         lines += 1;
+                    } else {
+                        for version in &artifact.versions {
+                            writeln!(out, "{}", encode_journal_line(&artifact.header, Some(version))?)?;
+                            lines += 1;
+                        }
                     }
                 }
             }
-            out.flush()?;
+            out.sync_all()?;
             drop(out);
             fs::rename(&tmp, &file)?;
+            kuvo_store::files::sync_parent(&file)?;
             for month in months.iter().filter(|m| m.as_str() != "0000-00.jsonl") {
-                let _ = fs::remove_file(self.root.join("log").join(month));
+                // Remove oldest to newest. If removal fails, the surviving
+                // suffix still replays to the current state.
+                kuvo_store::files::remove_file_synced(&self.root.join("log").join(month))?;
             }
+            kuvo_store::files::sync_parent(&file)?;
             self.artifacts.compacted(lines)
         })();
-        if res.is_err() { let _ = fs::remove_file(&tmp); }
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+            self.journal_consistent = false;
+        }
+        res.is_ok()
     }
 
     pub(super) fn load(&mut self, shown: &[ShownCitation]) -> Result<(), StoreError> {
@@ -89,18 +117,7 @@ impl StoreInner {
                     let decoded = ARTIFACT_INDEX_FORMAT.decode(saved)?;
                     let Ok(line) = serde_json::from_value::<JournalLine>(Value::Object(decoded.fields)) else { continue };
                     if line.a.id.is_empty() { continue; }
-                    let mut artifact = match index.get(&line.a.id) {
-                        Some(mut existing) => { existing.header = line.a; existing }
-                        None => Artifact::from_header(line.a, Vec::new()),
-                    };
-                    if let Some(version) = line.v {
-                        match artifact.versions.iter().position(|v| v.n >= version.n) {
-                            Some(pos) if artifact.versions[pos].n == version.n => artifact.versions[pos] = version,
-                            Some(pos) => artifact.versions.insert(pos, version),
-                            None => artifact.versions.push(version),
-                        }
-                    }
-                    index.put(&artifact)?;
+                    index.put_entry(line.a, line.v)?;
                 }
             }
             Ok(total_lines)
@@ -159,8 +176,11 @@ impl StoreInner {
             })?;
         }
         for (hash, size) in copy_uses { self.use_copy(&hash, size, 1); }
+        self.next_compaction = lines.saturating_add(8192);
         if any || (lines > 1000 && lines > versions_count * 2) {
-            self.compact(&months);
+            if self.compact(&months) {
+                self.next_compaction = versions_count.saturating_add(8192);
+            }
         } else {
             for id in marked {
                 if let Some(artifact) = self.artifacts.get(&id) { let _ = self.write_entry(&artifact, None); }

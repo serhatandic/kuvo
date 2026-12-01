@@ -1,10 +1,11 @@
 //! Account usage counts retained from local event observations, in UTC
 //! quarter-hours. Only aggregate rows are decoded to answer a client's zone.
 use super::{
-    native_index,
     native_logs::{Kind, Observation},
     pricing::Pricing,
 };
+#[path = "history_slots.rs"]
+mod history_slots;
 use jiff::{Span, Timestamp, tz::TimeZone};
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -125,7 +126,8 @@ pub fn schema(db: &Connection) -> rusqlite::Result<()> {
     super::cursor_history_store::schema(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS native_price(source TEXT NOT NULL,position INTEGER NOT NULL,ordinal INTEGER NOT NULL,model TEXT,tokens INTEGER NOT NULL,cost REAL,unknown INTEGER NOT NULL,fallback TEXT,
           PRIMARY KEY(source,position,ordinal));
-          ")
+          ")?;
+    history_slots::schema(db)
 }
 #[allow(clippy::too_many_arguments)]
 pub fn put(
@@ -383,12 +385,11 @@ pub fn own(
     identities: &BTreeMap<String, String>,
 ) -> Result<Vec<Account>> {
     let mut records = BTreeMap::<String, Slots>::new();
-    let query = format!(
-        "SELECT n.provider,n.at/{SLOT}*{SLOT},p.model,COALESCE(SUM(CASE WHEN p.cost IS NOT NULL THEN p.tokens ELSE 0 END),0),kuvo_wire_sum(p.cost ORDER BY nf.source_order,n.position,n.ordinal),MAX(p.unknown),MAX(p.fallback) FROM native_call n JOIN native_file nf ON nf.source=n.source JOIN native_price p ON p.source=n.source AND p.position=n.position AND p.ordinal=n.ordinal WHERE n.at>=? AND ({}) GROUP BY n.provider,n.at/{SLOT},p.model ORDER BY n.provider,MIN(nf.source_order||char(1)||printf('%016x%08x',n.position,n.ordinal))",
-        native_index::CANONICAL
-    );
+    let cutoff = now - 35 * DAY;
+    history_slots::refresh(db, cutoff)?;
+    let query = history_slots::query();
     let mut statement = db.prepare(&query)?;
-    let mut rows = statement.query([now - 35 * DAY])?;
+    let mut rows = statement.query(params![cutoff / SLOT, cutoff, history_slots::bounds(cutoff / SLOT).1])?;
     while let Some(row) = rows.next()? {
         let provider: String = row.get(0)?;
         let at: i64 = row.get(1)?;

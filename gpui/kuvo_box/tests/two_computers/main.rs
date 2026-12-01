@@ -134,6 +134,140 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
     });
 }
 
+// MARK: What a bot on B is doing, live in the app on A without opening it (#5296)
+
+/// How soon what B's bot does shows on A once B itself says it: about 2 s, with room for a busy
+/// test machine (while its turn is held nothing else changes on B, so a lag shows however long).
+const SHOWS_WITHIN: Duration = Duration::from_secs(5);
+
+/// A bot's state on A's list of B's bots, and on A's list of sessions whether its conversation's
+/// turn runs: the app on A follows both, as its sidebar does, and never opens the conversation.
+struct Watched {
+    bots: kuvo_box::Follow<kuvo_box::follow::Followed<kuvo_box::bots::BotsSaid>>,
+    sessions: kuvo_box::Follow<kuvo_box::follow::ListUpdate>,
+    bot: Option<kuvo_box::areas::BotNow>,
+    running: Option<bool>,
+}
+
+impl Watched {
+    fn take(&mut self, id: &str, session: &str) {
+        while let Ok(update) = self.bots.updates().try_recv() {
+            if let kuvo_box::follow::Followed::Now(said) = update {
+                self.bot = said.elsewhere.into_iter().find(|bot| bot.id == id).and_then(|bot| bot.now);
+            }
+        }
+        while let Ok(update) = self.sessions.updates().try_recv() {
+            if let kuvo_box::follow::ListUpdate::Listing(listing) = update {
+                self.running = listing.facts(session).map(|facts| facts.is_running());
+            }
+        }
+    }
+
+    fn working(&self) -> bool {
+        self.bot.as_ref().is_some_and(|now| now.state == kuvo_box::areas::BotState::Working && now.working > 0)
+    }
+}
+
+/// A scripted agent's words.
+fn words(text: &str) -> serde_json::Value {
+    json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } })
+}
+
+/// A bot that lives on B, its conversation where B keeps conversations.
+fn a_bot_on_b(two: &TwoComputers, id: &str, session: &str) {
+    let folder = two.b.home.join("bots").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = "2026-10-01T09:00:00Z";
+    let look = json!({ "color": "sky", "shape": "gem", "face": "wink" });
+    std::fs::write(folder.join("bot.json"), json!({ "kuvo": 1, "id": id, "name": "VPS Manager", "job": "Looks after the server", "look": look, "created": at, "updated": at }).to_string()).unwrap();
+    std::fs::write(folder.join("session"), session).unwrap();
+    std::fs::write(folder.join("MEMORY.md"), "# VPS Manager's memory\n").unwrap();
+    std::fs::write(folder.join("via"), "bridge").unwrap();
+    two.agents("B", "agents.seed", json!([session, { "title": "VPS Manager", "directory": folder, "metadata": { "kuvo": { "bot": id } } }]));
+}
+
+/// The app on A follows its bots and sessions, as its sidebar does, until it lists B's bot `id`
+/// and the conversation `session`, the bot not at work.
+fn watched_on_a(two: &TwoComputers, id: &str, session: &str) -> Watched {
+    let app = two.app();
+    let mut watched = Watched { bots: app.follow_bots(), sessions: app.follow_sessions(FollowTiming::default()), bot: None, running: None };
+    until("A to list B's bot, and the conversation", Duration::from_secs(60), || {
+        watched.take(id, session);
+        (watched.bot.is_some() && watched.running.is_some()).then_some(())
+    });
+    assert!(!watched.working(), "it isn't at work yet: {:?}", watched.bot);
+    watched
+}
+
+/// A turn started on `client`'s own computer in `session`, as a wake-up or an app there starts one.
+fn start_turn(client: &BoxClient, session: &str, text: &str) {
+    client.connect().expect("its kuvo/info");
+    let delivery = DeliveryBox::new(client.clone(), None).expect("it delivers to its own conversations");
+    delivery.send(session, &Draft::new(BoxClient::new_id(), text), None).expect("sent");
+}
+
+/// B's bot, as B itself says it.
+fn state_on_b(on_b: &BoxClient, id: &str) -> Option<kuvo_box::areas::BotState> {
+    on_b.bots_said().ok()?.bots.into_iter().find(|bot| bot.id == id).map(|bot| bot.now.state)
+}
+
+#[test]
+fn a_bot_on_b_shows_working_in_the_app_on_a_while_its_turn_runs_and_idle_after_without_being_opened() {
+    use kuvo_box::areas::BotState as State;
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_vpsmanager1", "ses_botvpsmanager1");
+    a_bot_on_b(&two, id, session);
+    // (Held until told to go, so nothing else on B's list changes meanwhile.)
+    two.agents("B", "agents.script", json!(["harden the server", [{ "until": "b-hardened" }, words("Hardened.")]]));
+    let mut watched = watched_on_a(&two, id, session);
+
+    // A turn starts on B: nothing on A opens it.
+    let on_b = two.on_b();
+    start_turn(&on_b, session, "harden the server");
+    until("B to say its bot is at work", Duration::from_secs(30), || (state_on_b(&on_b, id) == Some(State::Working)).then_some(()));
+    until("A's list of bots and of sessions to show B's bot at work", SHOWS_WITHIN, || {
+        watched.take(id, session);
+        (watched.working() && watched.running == Some(true)).then_some(())
+    });
+
+    // The turn ends on B: idle (or done, as a finished turn you haven't seen is) on A too.
+    two.agents("B", "agents.go", json!(["b-hardened"]));
+    until("B to say its bot's turn ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
+    until("A's lists to show B's bot no longer at work", SHOWS_WITHIN, || {
+        watched.take(id, session);
+        let still = watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Idle | State::Done) && now.working == 0);
+        (still && watched.running == Some(false)).then_some(())
+    });
+}
+
+/// B's bot at work in a session on A (one it started there): B counts it, and tells your other
+/// computers so, though nothing on B's own list changed.
+#[test]
+fn a_bot_on_b_at_work_on_a_shows_working_in_the_app_on_a_and_idle_after() {
+    use kuvo_box::areas::BotState as State;
+    let two = TwoComputers::start();
+    let (id, session, there) = ("bot_vpsmanager2", "ses_botvpsmanager2", "ses_hardenonA");
+    a_bot_on_b(&two, id, session);
+    two.agents("A", "agents.seed", json!([there, { "title": "Hardening", "directory": two.a.home, "metadata": { "kuvo": { "bot": id } } }]));
+    two.agents("A", "agents.script", json!(["harden this one", [{ "until": "a-hardened" }, words("Hardened.")]]));
+    let mut watched = watched_on_a(&two, id, there);
+
+    let on_b = two.on_b();
+    start_turn(&two.app(), there, "harden this one");
+    until("B to say its bot is at work", Duration::from_secs(30), || (state_on_b(&on_b, id) == Some(State::Working)).then_some(()));
+    until("A's list of bots to show B's bot at work", SHOWS_WITHIN, || {
+        watched.take(id, there);
+        watched.working().then_some(())
+    });
+
+    two.agents("A", "agents.go", json!(["a-hardened"]));
+    until("B to say its bot's work ended", Duration::from_secs(30), || state_on_b(&on_b, id).filter(|state| !matches!(state, State::Working | State::Thinking)));
+    until("A's list of bots to show B's bot no longer at work", SHOWS_WITHIN, || {
+        watched.take(id, there);
+        watched.bot.as_ref().is_some_and(|now| matches!(now.state, State::Idle | State::Done) && now.working == 0).then_some(())
+    });
+}
+
 // MARK: A half-made bot on B, deleted from the app on A (#5227)
 
 #[test]

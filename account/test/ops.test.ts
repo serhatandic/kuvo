@@ -125,6 +125,10 @@ describe("mail through Resend", () => {
         auth: "Bearer re_test_not_a_real_key",
         body: { from: "Kuvo <no-reply@mail.kuvo.run>", to: ["ada@example.com"], subject: "Hello", text: "Body" },
       });
+      // A list's mail: its HTML and List-Unsubscribe headers go too.
+      const headers = { "List-Unsubscribe": "<https://api.kuvo.run/v1/unsubscribe?token=t>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" };
+      await mailer.send({ to: "ada@example.com", subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
+      assert.deepEqual(received[1]!.body, { from: "Kuvo <no-reply@mail.kuvo.run>", to: ["ada@example.com"], subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
       status = 422;
       await assert.rejects(mailer.send({ to: "ada@example.com", subject: "Hello", text: "Body" }), /Resend refused the mail: 422/);
     } finally {
@@ -169,9 +173,60 @@ describe("migrations", () => {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "old@example.com");
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_a"]);
-        assert.equal(db.get<{ confirmed_at: number }>("SELECT confirmed_at FROM waitlist")?.confirmed_at, 5);
+        assert.deepEqual({ ...db.get<object>("SELECT email, plan, created_at FROM waitlist") }, { email: "wait@example.com", plan: "pro", created_at: 5 });
         assert.equal(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'signup_sources'")?.n, 0);
         assert.equal(db.get<{ journal_mode: string }>("PRAGMA journal_mode")?.journal_mode, "wal");
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("single opt-in: entries still waiting for their confirmation link count, with their place, and the links' columns go", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = join(scratch, "account.sqlite");
+      const old = new DatabaseSync(path);
+      const before = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).sort().slice(0, 4);
+      for (const file of before) old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", file), "utf8"));
+      old.exec(`PRAGMA user_version = 4;
+        INSERT INTO waitlist (email, plan, created_at, confirmed_at, confirm_hash, confirm_sent_at, pending_plan) VALUES
+          ('done@example.com', 'pro', 1, 2, NULL, NULL, NULL),
+          ('pending@example.com', 'starter', 3, NULL, 'h1', 3, 'starter'),
+          ('asked@example.com', 'starter', 4, 4, 'h2', 5, 'max');
+        INSERT INTO release_lists (email, list, created_at, confirmed_at, confirm_hash, confirm_sent_at) VALUES
+          ('done@example.com', 'launch', 1, 2, NULL, NULL),
+          ('pending@example.com', 'launch', 3, NULL, 'h3', 3),
+          ('pending@example.com', 'windows', 4, NULL, 'h4', 4);`);
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        // Everyone counts, in the same order; a plan only asked for from the website isn't taken.
+        assert.deepEqual(
+          db.all("SELECT * FROM waitlist ORDER BY position").map((r) => ({ ...(r as object) })),
+          [
+            { position: 1, email: "done@example.com", plan: "pro", created_at: 1, notified_at: null },
+            { position: 2, email: "pending@example.com", plan: "starter", created_at: 3, notified_at: null },
+            { position: 3, email: "asked@example.com", plan: "starter", created_at: 4, notified_at: null },
+          ],
+        );
+        assert.deepEqual(
+          db.all("SELECT * FROM release_lists ORDER BY email, list").map((r) => ({ ...(r as object) })),
+          [
+            { email: "done@example.com", list: "launch", created_at: 1 },
+            { email: "pending@example.com", list: "launch", created_at: 3 },
+            { email: "pending@example.com", list: "windows", created_at: 4 },
+          ],
+        );
+        // Still one entry per address and list.
+        assert.throws(() => db.run("INSERT INTO release_lists (email, list, created_at) VALUES ('done@example.com', 'launch', 9)"));
+        // A new waitlist entry still goes at the back.
+        db.run("INSERT INTO waitlist (email, plan, created_at) VALUES ('new@example.com', 'max', 9)");
+        assert.equal(db.get<{ position: number }>("SELECT position FROM waitlist WHERE email = 'new@example.com'")?.position, 4);
       } finally {
         db.close();
       }
