@@ -187,6 +187,8 @@ enum Row {
     /// Nothing to list, in a line.
     Empty(String),
     Note { key: String, words: String, busy: bool },
+    /// The end of what a group lists so far, with more to come: drawn, it asks for them.
+    More { key: String },
     End,
 }
 
@@ -208,10 +210,16 @@ pub struct QueueView {
     /// for: drawn only while they're what's searched for.
     found: Reading<QueueSaid>,
     found_for: String,
+    /// The route of that view's first page: what it's narrowed by, however far down it was read.
+    found_first: String,
     /// The narrowed view being asked for now (its route): one at a time.
     narrow_flying: Option<String>,
     /// Asked for again while one was on its way: asked when it answers.
     narrow_again: bool,
+    /// How far down each group it's been scrolled, past the box's first page (by status id, or
+    /// `removed`), and the view that's for (what narrows it, its first page's route).
+    further: std::collections::BTreeMap<String, usize>,
+    further_for: String,
     /// Changes to an item sent and not answered yet, and the latest wanted while one is on its
     /// way (sent when it answers), by the item's id.
     flying: HashMap<String, ItemChange>,
@@ -348,8 +356,11 @@ impl QueueView {
             query: String::new(),
             found: Reading::NotYet,
             found_for: String::new(),
+            found_first: String::new(),
             narrow_flying: None,
             narrow_again: false,
+            further: Default::default(),
+            further_for: String::new(),
             flying: HashMap::new(),
             waiting: HashMap::new(),
             text_focus: None,
@@ -521,11 +532,16 @@ impl QueueView {
         if let Shown::List(Scope::Label(id)) = &self.shown {
             by.labels.push(id.clone());
         }
+        // (Scrolled down a group of this same view: further down it.)
+        if self.further_for == by.first_page() {
+            by.more = self.further.clone();
+        }
         by
     }
 
     /// What the list is drawn from: the box's view, or, while anything narrows it, the view the
-    /// box narrowed by exactly that.
+    /// box narrowed by exactly that. Further down a group is the same view: what's listed stays
+    /// while the rest comes.
     fn view(&self) -> Option<&QueueSaid> {
         let by = self.narrowing();
         if by.is_empty() {
@@ -533,14 +549,42 @@ impl QueueView {
         }
         match &self.found {
             Reading::Ready(found) if self.found_for == by.route() => Some(found),
+            Reading::Ready(found) if self.found_first == by.first_page() => Some(found),
+            _ if !by.filters() => self.queue(),
             _ => None,
         }
     }
 
-    /// Whether the box is yet to answer for what narrows the list now.
+    /// Whether the box is yet to answer for what narrows the list now, with nothing to draw till then.
     pub fn searching(&self) -> bool {
         let by = self.narrowing();
-        !by.is_empty() && self.found_for != by.route()
+        !by.is_empty() && self.view().is_none() && self.found_for != by.route()
+    }
+
+    /// Whether group `key`, listing `listed`, has more to list: said by the box, and either on its
+    /// way or yet to be asked for (one that brought fewer than asked can't be read further now).
+    fn lists_further(&self, said: &QueueSaid, key: &str, listed: usize) -> bool {
+        let asked = self.narrowing().more.get(key).copied().unwrap_or(0).max(kuvo_box::work_queue::PAGE);
+        said.more.get(key).is_some_and(|more| *more > 0) && (listed >= asked || self.narrow_flying.is_some())
+    }
+
+    /// Lists group `key` (a status's id, or `removed`) a page further down, once what it lists
+    /// now reaches as far as was asked: drawn as its end comes into view.
+    fn further_down(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(said) = self.view() else { return };
+        let listed = if key == "removed" { said.removed.len() } else { said.items.iter().filter(|item| item.status == key).count() };
+        let asked = self.narrowing().more.get(key).copied().unwrap_or(0).max(kuvo_box::work_queue::PAGE);
+        // (Fewer than asked for, with more said: they can't be read now. Not asked for again.)
+        if listed < asked || said.more.get(key).copied().unwrap_or(0) == 0 {
+            return;
+        }
+        let first = self.narrowing().first_page();
+        if self.further_for != first {
+            self.further.clear();
+            self.further_for = first;
+        }
+        self.further.insert(key.to_owned(), listed + kuvo_box::work_queue::PAGE);
+        self.search(cx);
     }
 
     /// The page's line saying a save was refused as the item changed meanwhile, if it shows.
@@ -557,6 +601,7 @@ impl QueueView {
         if by.is_empty() {
             self.found = Reading::NotYet;
             self.found_for.clear();
+            self.found_first.clear();
             return;
         }
         let route = by.route();
@@ -574,6 +619,7 @@ impl QueueView {
                 this.narrow_flying = None;
                 // Still what narrows the list: taken. Narrowed otherwise meanwhile: dropped.
                 if this.narrowing().route() == route {
+                    this.found_first = this.narrowing().first_page();
                     this.found_for = route;
                     this.found = match read {
                         Ok(found) => Reading::Ready(found),
@@ -603,6 +649,8 @@ impl QueueView {
                 self.scope = scope.clone();
             }
             self.shown = shown;
+            // (Shown again, a list starts at its first page.)
+            self.further.clear();
             self.problem = None;
             self.sheet = None;
             self.return_to_draft = None;
@@ -728,6 +776,11 @@ impl QueueView {
         said.items.iter().chain(&said.removed).find(|item| item.id == id)
     }
 
+    /// Whether item `id` is among the list's rows now (drawn or scrolled past).
+    pub fn lists(&self, id: &str) -> bool {
+        self.rows.iter().any(|row| matches!(row, Row::Item { item, .. } if item.id == id))
+    }
+
     /// The box's view as it's drawn now (with what a change answered since it was read).
     pub fn said(&self) -> &Reading<QueueSaid> {
         &self.said
@@ -790,7 +843,8 @@ impl QueueView {
             Reading::Failed(why) => return Some(vec![Row::Note { key: "queue-failed".into(), words: format!("The Work Queue couldn’t be read: {why}"), busy: false }, Row::End]),
             Reading::Ready(_) => {}
         }
-        if self.narrowing().is_empty() {
+        // (Further down a group, what's listed stays while the rest comes.)
+        if self.narrowing().is_empty() || self.view().is_some() {
             return None;
         }
         // (What the box answered for other words or filters is never drawn under these.)
@@ -832,7 +886,11 @@ impl QueueView {
                 rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, add: true });
             }
             if !folded {
+                let listed = items.len();
                 rows.extend(self.nested(items));
+                if self.lists_further(said, &status.id, listed) {
+                    rows.push(Row::More { key: status.id.clone() });
+                }
             }
         }
         // An item in a status the view doesn't list (kept as it came from a newer box) isn't hidden:
@@ -873,6 +931,9 @@ impl QueueView {
                 rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: counted.then_some(said.counts.removed), folded, add: false });
                 if !folded {
                     rows.extend(removed.into_iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id) }));
+                    if self.lists_further(said, "removed", said.removed.len()) {
+                        rows.push(Row::More { key: "removed".into() });
+                    }
                 }
             }
         }

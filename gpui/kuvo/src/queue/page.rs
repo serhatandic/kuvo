@@ -176,6 +176,14 @@ impl QueueView {
                 .text_color(c.text_muted)
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
+            Row::More { key } => {
+                // (In view: the next page of its group is asked for, once this is drawn.)
+                let this = cx.entity().downgrade();
+                let group = key.clone();
+                cx.defer(move |cx| drop(this.update(cx, |this, cx| this.further_down(&group, cx))));
+                div().debug_selector(move || format!("queue-more-{key}")).pt(space::S2)
+                    .child(kuvo_ui::small::LoadingLabel::new("queue-more", "Loading more…").compact()).into_any_element()
+            }
             Row::End => div().h(space::S10).into_any_element(),
         };
         // (Bands and rows run the list's whole width.)
@@ -1029,7 +1037,8 @@ impl Render for QueueView {
             div().debug_selector({ let key = key.clone(); move || key }).size_full().flex().items_center().justify_center()
                 .child(kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words)).into_any_element()
         } else {
-            list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full().into_any_element()
+            div().debug_selector(|| "queue-list".into()).size_full()
+                .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).into_any_element()
         };
         let problem = self.problem.clone().map(|problem| {
             // (In the page's flow, above the tabs: it covers nothing.)

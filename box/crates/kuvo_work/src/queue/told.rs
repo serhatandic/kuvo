@@ -29,29 +29,34 @@ use std::{
 
 const FORMAT: ObjectFormat = ObjectFormat::additive("Work Queue peer summary");
 pub(super) use kuvo_peers::WORK_QUEUE_SNAPSHOTS as FEATURE;
-pub(super) const MOST_ITEMS: usize = 1500;
-pub(super) const MOST_DONE: usize = 100;
-
-pub(super) type StatusCounts = BTreeMap<String, usize>;
+/// How much of a computer's queue its summary for the others holds, in bytes of rows: what they
+/// show of it while it's away, and find references in. It's never what a list of it is cut to:
+/// while it answers, a list or a tool asks it for exactly what it shows (pages.rs). Rows left out
+/// are counted (`untold`), so a list read from the summary says it's partial.
+const SUMMARY_BYTES: usize = 1_000_000;
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Told {
     pub id: String,
     pub at: i64,
     pub items: Vec<Value>,
-    // Counts of live rows excluded from the summary, not the rows themselves.
-    #[serde(
-        default,
-        rename = "omittedByStatus",
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub omitted_by_status: StatusCounts,
+    /// How many of its live and deleted rows the summary leaves out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub untold: usize,
+    /// A digest of every item's last change, told or not: any change makes a new edition, so
+    /// another computer knows to ask again for what it shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed: Option<Vec<Value>>,
     pub owners: Vec<Value>,
     pub labels: Vec<kuvo_setup::QueueLabel>,
     #[serde(flatten)]
     pub numbering: Numbering,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Deserialize, Serialize)]
@@ -92,6 +97,13 @@ fn path(store: &Store, sender: &ComputerKey) -> PathBuf {
 fn read(store: &Store, sender: &ComputerKey) -> Result<Option<Kept>, Error> {
     Ok(store::read(&path(store, sender), FORMAT)?
         .and_then(|fields| serde_json::from_value(Value::Object(fields)).ok()))
+}
+
+/// When a computer's summary was last kept here, and its size: it changes whenever that computer
+/// tells of a change (any of its items', told or not), or one of its items is changed from here.
+pub(super) fn edition(store: &Store, sender: &ComputerKey) -> Option<(u64, std::time::SystemTime)> {
+    let kept = std::fs::metadata(path(store, sender)).ok()?;
+    Some((kept.len(), kept.modified().ok()?))
 }
 
 /// Numbers in the saved views are used to distinguish a prior import from a collision.
@@ -209,7 +221,6 @@ fn incoming(raw: &Value, now: i64) -> Option<Told> {
     let mut rows = |array: &[Value], removed: bool| {
         array
             .iter()
-            .take(MOST_ITEMS)
             .filter_map(|item| summary(item, at, removed))
             .filter(|item| {
                 item["id"]
@@ -222,7 +233,6 @@ fn incoming(raw: &Value, now: i64) -> Option<Told> {
     let removed = raw["removed"].as_array().map(|removed| rows(removed, true));
     let owners = store::array(raw.get("owners"))
         .iter()
-        .take(MOST_ITEMS)
         .filter_map(owner)
         .collect();
     let labels = incoming_labels
@@ -255,14 +265,20 @@ fn incoming(raw: &Value, now: i64) -> Option<Told> {
         id: id.into(),
         at,
         items,
-        omitted_by_status: status::STATUSES
-            .iter()
-            .filter_map(|status| {
-                let count = raw["omittedByStatus"][status.id].as_u64()?;
-                (count > 0 && count <= u32::MAX as u64)
-                    .then(|| (status.id.to_owned(), count as usize))
+        untold: raw["untold"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            // Compatibility: a Rust box from before #5334 counts what its copy left out by status
+            // (`omittedByStatus`). Remove once no computer sends it.
+            .or_else(|| {
+                let omitted = raw["omittedByStatus"].as_object()?;
+                Some(omitted.values().filter_map(Value::as_u64).map(|count| count.min(u32::MAX as u64) as usize).sum())
             })
-            .collect(),
+            .unwrap_or_default(),
+        edition: raw["edition"]
+            .as_str()
+            .filter(|edition| (1..=64).contains(&edition.len()))
+            .map(str::to_owned),
         removed,
         owners,
         labels,
@@ -295,7 +311,7 @@ fn words(value: &Value, max: usize) -> String {
     store::limit(&store::plain_name(value.as_str().unwrap_or_default()), max)
 }
 
-fn owner(raw: &Value) -> Option<Value> {
+pub(super) fn owner(raw: &Value) -> Option<Value> {
     let id = raw["owner"].as_str().filter(|id| store::owner_id(id))?;
     let kind = raw["kind"]
         .as_str()
@@ -336,7 +352,7 @@ fn stamp(raw: &Value) -> Value {
     json!({"at":at(&raw["at"]),"by":by})
 }
 
-fn summary(raw: &Value, latest: i64, removed: bool) -> Option<Value> {
+pub(super) fn summary(raw: &Value, latest: i64, removed: bool) -> Option<Value> {
     let id = raw["id"].as_str().filter(|id| store::item_id(id))?;
     let owner = raw["owner"].as_str().filter(|id| store::owner_id(id))?;
     if raw["removed"].is_object() != removed {
@@ -498,9 +514,12 @@ pub(super) struct Elsewhere {
     pub labels: Vec<kuvo_setup::QueueLabel>,
     pub computers: Vec<Value>,
     pub pending: Vec<Value>,
-    pub omitted_by_computer: BTreeMap<String, StatusCounts>,
+    /// The computers that answered for what's shown (by key), with their counts of all of it:
+    /// their rows here are the page they answered, filtered there.
+    pub answered: BTreeMap<String, super::pages::Totals>,
 }
 
+/// Every other computer's items as each last told them (its summary).
 pub(super) fn items_elsewhere(
     store: &Store,
     local: &[store::Item],
@@ -509,6 +528,22 @@ pub(super) fn items_elsewhere(
     sessions: &super::sessions::Sessions,
     retired_labels: &[String],
     now: i64,
+) -> Result<Elsewhere, Error> {
+    shown_elsewhere(store, local, view, owner_id, sessions, retired_labels, now, &super::pages::Answered::new())
+}
+
+/// Every other computer's items: the page each that answered gave for what's shown (`answered`),
+/// else, as each last told them, its summary.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn shown_elsewhere(
+    store: &Store,
+    local: &[store::Item],
+    view: &View,
+    owner_id: &str,
+    sessions: &super::sessions::Sessions,
+    retired_labels: &[String],
+    now: i64,
+    answered: &super::pages::Answered,
 ) -> Result<Elsewhere, Error> {
     let live: HashSet<_> = local
         .iter()
@@ -526,32 +561,47 @@ pub(super) fn items_elsewhere(
     let mut labels = HashSet::new();
     let mut index = HashMap::new();
     let mut items: Vec<(i64, Value)> = Vec::new();
+    let mut answering = HashSet::new();
+    let mut answered_owners = HashSet::new();
     for other in &view.roster.members {
-        let Some(kept) = read(store, &other.key)? else {
+        let page = answered.get(&other.key);
+        let kept = read(store, &other.key)?;
+        if kept.is_none() && page.is_none() {
             continue;
-        };
+        }
         seen.insert(other.key);
         let key = encode(&other.key);
         let computer = json!({"key":key,"name":other.name,"kind":other.kind});
         // A Mac's or machine's roster name follows accepted setup changes rather than the cached row.
         let standing = view.standing(other.key, now);
         let mut copy = computer.clone();
-        copy["at"] = kept.told.at.into();
+        copy["at"] = kept.as_ref().map_or(now, |kept| kept.told.at).into();
         if let Standing::Away { last_seen } = standing {
-            copy["away"] = last_seen.unwrap_or(kept.heard).into();
+            copy["away"] = last_seen
+                .or(kept.as_ref().map(|kept| kept.heard))
+                .unwrap_or(now)
+                .into();
         }
+        let (rows, owner_rows, label_rows) = match (page, kept) {
+            (Some(page), _) => {
+                answering.insert(key.clone());
+                merged.answered.insert(key.clone(), page.totals.clone());
+                answered_owners.extend(page.owners.iter().filter_map(|row| row["owner"].as_str().map(str::to_owned)));
+                let rows: Vec<_> = page.items.iter().chain(&page.removed).cloned().collect();
+                (rows, page.owners.clone(), page.labels.clone())
+            }
+            (None, Some(kept)) => {
+                if kept.told.untold > 0 {
+                    copy["untold"] = kept.told.untold.into();
+                }
+                let rows = kept.told.items.into_iter().chain(kept.told.removed.into_iter().flatten()).collect();
+                (rows, kept.told.owners, kept.told.labels)
+            }
+            (None, None) => unreachable!("one or the other, checked above"),
+        };
+        let told_at = copy["at"].as_i64().unwrap_or(now);
         merged.computers.push(copy);
-        if owner_id == "all" && !kept.told.omitted_by_status.is_empty() {
-            merged
-                .omitted_by_computer
-                .insert(key, kept.told.omitted_by_status);
-        }
-        for mut item in kept
-            .told
-            .items
-            .into_iter()
-            .chain(kept.told.removed.into_iter().flatten())
-        {
+        for mut item in rows {
             let Some(id) = item["id"].as_str() else {
                 continue;
             };
@@ -577,16 +627,16 @@ pub(super) fn items_elsewhere(
             }
             if let Some(&position) = index.get(&id) {
                 let (at, item_at): &mut (i64, Value) = &mut items[position];
-                if newer(&item, kept.told.at, item_at, *at) {
-                    *at = kept.told.at;
+                if newer(&item, told_at, item_at, *at) {
+                    *at = told_at;
                     *item_at = item;
                 }
             } else {
                 index.insert(id, items.len());
-                items.push((kept.told.at, item));
+                items.push((told_at, item));
             }
         }
-        for owner in kept.told.owners {
+        for owner in owner_rows {
             if let Some(id) = owner["owner"]
                 .as_str()
                 .filter(|id| owners.insert(id.to_string()))
@@ -595,14 +645,16 @@ pub(super) fn items_elsewhere(
                 merged.owners.push(owner);
             }
         }
-        for label in kept.told.labels {
+        for label in label_rows {
             if !retired_labels.contains(&label.id) && labels.insert(label.id.clone()) {
                 merged.labels.push(label);
             }
         }
     }
+    // (A page is the view its computer was asked for: whose it is was settled there.)
     let locally_visible = |item: &Value| {
         owner_id == "all"
+            || item["computer"]["key"].as_str().is_some_and(|key| answering.contains(key))
             || item["owner"] == owner_id
             || item["handedBy"] == owner_id
             || store::array(item.get("handedFrom"))
@@ -631,9 +683,11 @@ pub(super) fn items_elsewhere(
             merged.items.push(item);
         }
     }
-    merged
-        .owners
-        .retain(|row| row["owner"].as_str().is_some_and(|id| named.contains(id)));
+    // (A computer that answered names the owners of all of what matched there, listed or not.)
+    merged.owners.retain(|row| {
+        row["owner"].as_str().is_some_and(|id| named.contains(id))
+            || row["owner"].as_str().is_some_and(|id| answered_owners.contains(id))
+    });
     merged.pending = view
         .pending(FEATURE, |key| seen.contains(key))
         .into_iter()
@@ -813,29 +867,36 @@ fn fitted(told: &Told, now: i64) -> Option<Vec<kuvo_wire::mail::Envelope>> {
     if let Some(full) = send(&body) {
         return Some(full);
     }
-    if let Some(removed) = &told.removed {
-        for most in [500, 100, 20, 0]
-            .into_iter()
-            .filter(|most| *most < removed.len())
-        {
-            if most == 0 {
-                body.as_object_mut()?.remove("removed");
-            } else {
-                body["removed"] = json!(&removed[..most]);
-            }
-            if let Some(fitted) = send(&body) {
-                return Some(fitted);
-            }
+    // (The summary is kept well under a mail's limit; should it still not fit, it's told with
+    // fewer rows, and says how many it left out.)
+    let removed = told.removed.as_deref().unwrap_or_default();
+    for most in [500, 100, 20, 0]
+        .into_iter()
+        .filter(|most| *most < removed.len())
+    {
+        if most == 0 {
+            body.as_object_mut()?.remove("removed");
+        } else {
+            body["removed"] = json!(&removed[..most]);
+        }
+        body["untold"] = json!(told.untold + removed.len() - most);
+        if let Some(fitted) = send(&body) {
+            return Some(fitted);
         }
     }
+    let removed_left = removed.len().min(
+        body["removed"]
+            .as_array()
+            .map_or(0, Vec::len),
+    );
     for most in [1000, 500, 200, 50]
         .into_iter()
         .filter(|most| *most < told.items.len())
     {
         body["items"] = json!(&told.items[..most]);
-        let mut omitted = told.omitted_by_status.clone();
-        count_omitted(&mut omitted, &told.items[most..]);
-        body["omittedByStatus"] = json!(omitted);
+        body["untold"] = json!(
+            told.untold + (removed.len() - removed_left) + (told.items.len() - most)
+        );
         if let Some(fitted) = send(&body) {
             return Some(fitted);
         }
@@ -843,12 +904,55 @@ fn fitted(told: &Told, now: i64) -> Option<Vec<kuvo_wire::mail::Envelope>> {
     None
 }
 
-fn count_omitted<'a>(counts: &mut StatusCounts, rows: impl IntoIterator<Item = &'a Value>) {
-    for row in rows {
-        if let Some(status) = row["status"].as_str() {
-            *counts.entry(status.to_owned()).or_default() += 1;
-        }
+/// An item as another computer is told it: what a list shows of it, without what only this
+/// computer's own clients are told (what they may do to it, how its day stands here).
+pub(super) fn shared_row(
+    item: &store::Item,
+    today: jiff::civil::Date,
+    refs: &super::refs::References,
+    seen: &super::github::Seen,
+    sessions: &super::sessions::Sessions,
+    owners: &super::assignees::Assignees,
+) -> Value {
+    let mut row = super::view::summary(item, today, refs, seen, sessions, owners);
+    if row.get("seen").is_some()
+        && let Some(checked) = item
+            .source()
+            .and_then(|source| seen.last_checked(refs, source))
+    {
+        row["seen"]["checked"] = checked;
     }
+    let fields = row.as_object_mut().expect("queue summary");
+    for local in ["can", "overdue", "doneAs", "struck", "closesOn"] {
+        fields.remove(local);
+    }
+    if let Some(assignee) = fields.get_mut("assignee").and_then(Value::as_object_mut) {
+        assignee.remove("look");
+    }
+    if let Some(note) = fields.get_mut("lastNote").and_then(Value::as_object_mut)
+        && let Some(text) = note["text"].as_str()
+    {
+        note.insert("text".into(), store::limit(text, 500).into());
+    }
+    let mut handed_from = HashSet::new();
+    let handed: Vec<_> = item
+        .handed
+        .iter()
+        .filter_map(|hand| hand["from"].as_str())
+        .filter(|id| handed_from.insert(*id))
+        .collect();
+    if !handed.is_empty() {
+        fields.insert("handedFrom".into(), json!(handed));
+    }
+    let mention_targets = store::array(
+        item.saved
+            .get("mentionIndex")
+            .and_then(|index| index.get("targets")),
+    );
+    if !mention_targets.is_empty() {
+        fields.insert("mentionTargets".into(), json!(mention_targets));
+    }
+    row
 }
 
 pub(super) fn outgoing(
@@ -859,11 +963,7 @@ pub(super) fn outgoing(
     setup: Option<&kuvo_setup::QueueSetup>,
     now: i64,
 ) -> Result<Told, Error> {
-    use super::{
-        assignees::Assignees,
-        github::Seen,
-        view::{owner, summary},
-    };
+    use super::{assignees::Assignees, github::Seen, view::owner};
     use sha2::{Digest, Sha256};
     let all = store.shared_items()?;
     let owners = Assignees::read(store);
@@ -872,45 +972,12 @@ pub(super) fn outgoing(
     let mut open = Vec::new();
     let mut done = Vec::new();
     let mut removed = Vec::new();
+    let mut edition = Sha256::new();
     for item in all.iter() {
-        let mut row = summary(item, now_date, refs, &seen, sessions, &owners);
-        if row.get("seen").is_some()
-            && let Some(checked) = item
-                .source()
-                .and_then(|source| seen.last_checked(refs, source))
-        {
-            row["seen"]["checked"] = checked;
-        }
-        let fields = row.as_object_mut().expect("queue summary");
-        for local in ["can", "overdue", "doneAs", "struck", "closesOn"] {
-            fields.remove(local);
-        }
-        if let Some(assignee) = fields.get_mut("assignee").and_then(Value::as_object_mut) {
-            assignee.remove("look");
-        }
-        if let Some(note) = fields.get_mut("lastNote").and_then(Value::as_object_mut)
-            && let Some(text) = note["text"].as_str()
-        {
-            note.insert("text".into(), store::limit(text, 500).into());
-        }
-        let mut handed_from = HashSet::new();
-        let handed: Vec<_> = item
-            .handed
-            .iter()
-            .filter_map(|hand| hand["from"].as_str())
-            .filter(|id| handed_from.insert(*id))
-            .collect();
-        if !handed.is_empty() {
-            fields.insert("handedFrom".into(), json!(handed));
-        }
-        let mention_targets = store::array(
-            item.saved
-                .get("mentionIndex")
-                .and_then(|index| index.get("targets")),
-        );
-        if !mention_targets.is_empty() {
-            fields.insert("mentionTargets".into(), json!(mention_targets));
-        }
+        edition.update(item.id.as_bytes());
+        edition.update(item.updated.at.to_be_bytes());
+        edition.update(item.removed.as_ref().map_or(0.0, |stamp| stamp.at).to_be_bytes());
+        let row = shared_row(item, now_date, refs, &seen, sessions, &owners);
         if let Some(removed_at) = item.removed.as_ref().map(|stamp| stamp.at) {
             removed.push((removed_at, row));
         } else if row["status"].as_str().is_some_and(status::closed) {
@@ -922,26 +989,31 @@ pub(super) fn outgoing(
     open.sort_by(|a, b| b.0.total_cmp(&a.0));
     done.sort_by(|a, b| b.0.total_cmp(&a.0));
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let most_open = MOST_ITEMS - done.len().min(MOST_DONE);
-    let mut omitted_by_status = StatusCounts::new();
-    count_omitted(
-        &mut omitted_by_status,
-        open.iter()
-            .skip(most_open)
-            .chain(done.iter().skip(MOST_DONE))
-            .map(|(_, row)| row),
-    );
-    let items = open
-        .into_iter()
-        .take(most_open)
-        .chain(done.into_iter().take(MOST_DONE))
-        .map(|(_, row)| row)
-        .collect::<Vec<_>>();
+    // What's open first, then what closed and was deleted latest, as much as the summary holds.
+    let mut room = SUMMARY_BYTES;
+    let mut untold = 0;
+    let mut fits = |row: &Value| {
+        let size = serde_json::to_vec(row).map_or(usize::MAX, |bytes| bytes.len());
+        if room >= size {
+            room -= size;
+            true
+        } else {
+            untold += 1;
+            false
+        }
+    };
+    let mut items = Vec::new();
+    for (_, row) in open.into_iter().chain(done) {
+        if fits(&row) {
+            items.push(row);
+        }
+    }
     let removed = removed
         .into_iter()
-        .take(MOST_ITEMS)
         .map(|(_, row)| row)
+        .filter(|row| fits(row))
         .collect::<Vec<_>>();
+    let edition = encode(&edition.finalize())[..22].to_owned();
     let mut named = HashSet::new();
     let owner_rows = items
         .iter()
@@ -1025,7 +1097,8 @@ pub(super) fn outgoing(
         id: String::new(),
         at: now,
         items,
-        omitted_by_status,
+        untold,
+        edition: Some(edition),
         removed,
         owners: owner_rows,
         labels,
@@ -1063,7 +1136,6 @@ pub(super) fn apply_reply(
     sender: &ComputerKey,
     item: &Value,
     deleted: bool,
-    before: &Value,
 ) -> Result<(), Error> {
     let Some(fresh) = summary(item, i64::MAX, deleted) else {
         return Ok(());
@@ -1091,27 +1163,6 @@ pub(super) fn apply_reply(
     if previous.is_some_and(|previous| changed(previous) > changed(&fresh)) {
         return Ok(());
     }
-    // A direct lookup can reach rows that were counted but not listed. Move
-    // such a row out of the aggregate when adding its acknowledged summary.
-    let mut omitted = fields
-        .get("omittedByStatus")
-        .and_then(|value| serde_json::from_value::<StatusCounts>(value.clone()).ok())
-        .unwrap_or_default();
-    if previous.is_none() && !omitted.is_empty() {
-        let snapshot_at = at(fields.get("at").unwrap_or(&Value::Null));
-        if changed(&fresh) <= snapshot_at {
-            return Ok(());
-        }
-        if before.get("removed").is_none()
-            && changed(before) <= snapshot_at
-            && let Some(count) = before["status"]
-                .as_str()
-                .and_then(|status| omitted.get_mut(status))
-        {
-            *count = count.saturating_sub(1);
-        }
-        omitted.retain(|_, count| *count > 0);
-    }
     let mut items: Vec<_> = formerly
         .iter()
         .filter(|item| item["id"] != id)
@@ -1124,7 +1175,6 @@ pub(super) fn apply_reply(
         .collect();
     if deleted {
         removed.insert(0, fresh);
-        removed.truncate(MOST_ITEMS);
     } else if let Some(previous) = previous.and_then(Value::as_object) {
         let mut kept = previous.clone();
         let unchanged = |key: &str| {
@@ -1145,11 +1195,6 @@ pub(super) fn apply_reply(
     }
     fields.insert("items".into(), json!(items));
     fields.insert("removed".into(), json!(removed));
-    if omitted.is_empty() {
-        fields.remove("omittedByStatus");
-    } else {
-        fields.insert("omittedByStatus".into(), json!(omitted));
-    }
     let bytes = serde_json::to_vec(&FORMAT.encode(fields)).map_err(io::Error::other)?;
     files::write_secret(&file, &bytes)?;
     Ok(())

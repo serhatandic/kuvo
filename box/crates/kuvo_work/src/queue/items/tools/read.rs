@@ -1,140 +1,121 @@
 //! Text projections for the queue tools, with the keeper's read path for remote items.
 use super::*;
-use crate::queue::{github::Seen, sessions::Sessions};
+use crate::queue::{labels, sessions::Sessions};
 use std::collections::HashMap;
 
+/// How many items a page of queue_list lists.
+const LIST_PAGE: usize = 200;
+
 impl Writer {
+    /// The Work Queue across your computers, as the list shows it (each other computer that
+    /// answers asked for its own part, filtered there): open items unless `done`, a page of
+    /// [`LIST_PAGE`] at a time, and where the next page is when there's more.
     pub(super) async fn list_words(&self, args: Value, owner: String) -> Result<Value, Refusal> {
+        let qs = given(&args, "query").trim().to_owned();
+        let owner_filter = given(&args, "owner").trim().to_owned();
+        let status_filter = match given(&args, "status").trim() {
+            "" => None,
+            status => Some(status_of(&status.into())?),
+        };
+        let wanted_label = given(&args, "label").trim().to_owned();
+        let page = match &args["page"] {
+            Value::Null => 1,
+            given => given
+                .as_u64()
+                .filter(|page| *page >= 1)
+                .and_then(|page| usize::try_from(page).ok())
+                .ok_or_else(|| bad("page is a whole number, from 1."))?,
+        };
+        let closed = args["done"] == true || status_filter.is_some_and(status::closed);
+        let writer = self.clone();
+        let label_filter = tokio::task::spawn_blocking(move || {
+            if wanted_label.is_empty() {
+                return Ok(None);
+            }
+            let mut known = labels::shown(&writer.store, writer.setup.queue_setup().as_ref())
+                .map_err(storage_refusal)?;
+            let all = writer.store.items().map_err(storage_refusal)?;
+            known.extend(
+                told::items_elsewhere(
+                    &writer.store,
+                    &all,
+                    &writer.peers.view(),
+                    "all",
+                    &Sessions::default(),
+                    &[],
+                    writer.peers.now(),
+                )
+                .map_err(storage_refusal)?
+                .labels,
+            );
+            known
+                .iter()
+                .find(|label| {
+                    label.id.eq_ignore_ascii_case(&wanted_label)
+                        || label.name.to_lowercase() == wanted_label.to_lowercase()
+                })
+                .map(|label| Some(label.id.clone()))
+                .ok_or_else(|| bad(format!("There's no label {wanted_label}: queue_labels lists them.")))
+        })
+        .await
+        .map_err(internal)??;
+        let statuses: Vec<&'static str> = STATUSES
+            .iter()
+            .filter(|state| status_filter.is_none_or(|status| status == state.id))
+            .filter(|state| closed || !state.closed)
+            .map(|state| state.id)
+            .collect();
+        let asked = {
+            let mut asked = url::form_urlencoded::Serializer::new(String::from("?"));
+            asked.append_pair("owner", "all");
+            asked.append_pair("counts", "1");
+            asked.append_pair("glance", "1");
+            asked.append_pair("newest", "1");
+            if !qs.is_empty() {
+                asked.append_pair("q", &qs);
+            }
+            if !owner_filter.is_empty() {
+                asked.append_pair("owners", &owner_filter);
+            }
+            if let Some(label) = &label_filter {
+                asked.append_pair("labels", label);
+            }
+            asked.finish()
+        };
+        // (Each status it lists as far down as this page reaches, the rest not at all.)
+        let reach = page.saturating_mul(LIST_PAGE);
+        let query = view::Query::read(&asked)
+            .paged(0, statuses.iter().map(|status| ((*status).to_owned(), reach)));
+        let answered = self.reads.pages.ask(&query).await;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
-            let setup = writer.setup.queue_setup();
-            let peers = writer.peers.view();
-            let sessions = Sessions::read(&writer.sessions);
-            let all = writer.store.items().map_err(storage_refusal)?;
-            let seen = Seen::read(&writer.store).map_err(storage_refusal)?;
-            let people = Assignees::read(&writer.store);
+            let key = writer
+                .peers
+                .view()
+                .roster
+                .here
+                .map_or_else(String::new, |key| kuvo_wire::keys::encode(&key));
             let list = view::list(
                 &writer.store,
-                &view::Query::read("?owner=all"),
-                "",
+                &query,
+                &key,
                 &writer.refs,
-                &sessions,
-                setup.as_ref(),
-                &peers,
+                &Sessions::read(&writer.sessions),
+                writer.setup.queue_setup().as_ref(),
+                &writer.peers.view(),
+                &answered,
             )
             .map_err(storage_refusal)?;
             let names = names(&list["labels"]);
-            let qs = given(&args, "query").trim().to_lowercase();
-            let owner_filter = given(&args, "owner").trim();
-            let status_filter = match given(&args, "status").trim() {
-                "" => None,
-                status => Some(status_of(&status.into())?),
-            };
-            let label_filter = match given(&args, "label").trim() {
-                "" => None,
-                label => Some(
-                    names
-                        .iter()
-                        .find_map(|(id, name)| {
-                            (id.eq_ignore_ascii_case(label)
-                                || name.to_lowercase() == label.to_lowercase())
-                            .then_some(*id)
-                        })
-                        .ok_or_else(|| {
-                            bad(format!(
-                                "There's no label {}: queue_labels lists them.",
-                                args["label"].as_str().unwrap_or_default()
-                            ))
-                        })?,
-                ),
-            };
-            let closed = args["done"] == true || status_filter.is_some_and(status::closed);
-            let includes = |row_owner: &str, labels: &[Value]| {
-                (owner_filter.is_empty() || row_owner == owner_filter)
-                    && label_filter.is_none_or(|wanted| labels.iter().any(|id| *id == wanted))
-            };
-            let says = |text: Vec<&str>| {
-                let text = text.join("\n").to_lowercase();
-                qs.split_whitespace().all(|word| text.contains(word))
-            };
-            let now = Timestamp::now().as_millisecond() as f64;
-            let mut rows = Vec::new();
-            for item in &all {
-                if item.removed.is_some()
-                    || (!owner_filter.is_empty() && item.owner != owner_filter)
-                    || label_filter.is_some_and(|label| !item.labels.iter().any(|id| id == label))
-                {
-                    continue;
-                }
-                let matches = std::iter::once(item.title.as_str())
-                    .chain(std::iter::once(item.body.as_str()))
-                    .chain(item.notes.iter().filter_map(|note| note["text"].as_str()))
-                    .collect();
-                if says(matches) {
-                    rows.push(view::summary(
-                        item,
-                        jiff::Zoned::now().date(),
-                        &writer.refs,
-                        &seen,
-                        &sessions,
-                        &people,
-                    ));
-                }
-            }
-            let mut sections = Vec::new();
             let titles = labels_or_titles(&list["owners"], "owner", "title");
-            for state in STATUSES {
-                if status_filter.is_some_and(|status| status != state.id)
-                    || (state.closed && !closed)
-                {
-                    continue;
-                }
-                let mut each = rows
-                    .iter()
-                    .filter(|item| item["status"] == state.id)
-                    .collect::<Vec<_>>();
-                if each.is_empty() {
-                    continue;
-                }
-                if state.closed {
-                    each.sort_by(|a, b| number(b, "doneAt").total_cmp(&number(a, "doneAt")));
-                    each.truncate(30);
-                } else {
-                    each.sort_by(|a, b| number(a, "order").total_cmp(&number(b, "order")));
-                }
-                let lines = each
-                    .into_iter()
-                    .map(|row| line(row, &owner, &titles, &names, now))
-                    .collect::<Vec<_>>();
-                sections.push(format!("{}:\n{}", state.name, lines.join("\n")));
-            }
-            let mut remote = store::array(list.get("items"))
+            let now = Timestamp::now().as_millisecond() as f64;
+            let rows = store::array(list.get("items"));
+            let counts = &list["counts"];
+            let total: usize = statuses
                 .iter()
-                .filter(|row| {
-                    row.get("computer").is_some()
-                        && includes(given(row, "owner"), store::array(row.get("labels")))
-                        && (closed || !status::closed(given(row, "status")))
-                        && status_filter.is_none_or(|wanted| row["status"] == wanted)
-                        && says(vec![
-                            given(row, "title"),
-                            given(row, "body"),
-                            given(&row["lastNote"], "text"),
-                        ])
-                })
-                .collect::<Vec<_>>();
-            remote.sort_by(|a, b| number(a, "order").total_cmp(&number(b, "order")));
-            let remote_len = remote.len();
-            if remote_len != 0 {
-                let lines = remote
-                    .into_iter()
-                    .map(|row| line(row, &owner, &titles, &names, now))
-                    .collect::<Vec<_>>();
-                sections.push(format!(
-                    "On your other computers (as each last told it; changed there):\n{}",
-                    lines.join("\n")
-                ));
-            }
-            if sections.is_empty() {
+                .map(|status| counts["statuses"][*status].as_u64().unwrap_or_default() as usize)
+                .sum();
+            if total == 0 {
                 let filtered = !owner_filter.is_empty()
                     || !qs.is_empty()
                     || status_filter.is_some()
@@ -145,26 +126,55 @@ impl Writer {
                     "The Work Queue is empty. Add items with queue_add."
                 }));
             }
-            let open = rows
-                .iter()
-                .filter(|row| !status::closed(given(row, "status")))
-                .count();
+            let first = (page - 1).saturating_mul(LIST_PAGE);
+            if first >= total {
+                let pages = total.div_ceil(LIST_PAGE);
+                return Err(bad(format!(
+                    "There's no page {page}: what it lists is {total} items, {pages} {}.",
+                    if pages == 1 { "page" } else { "pages" }
+                )));
+            }
+            // Every status's items in its place, those on your other computers after this one's.
+            let mut at = 0;
+            let mut sections = Vec::new();
+            for state in STATUSES.iter().filter(|state| statuses.contains(&state.id)) {
+                let lines: Vec<_> = rows
+                    .iter()
+                    .filter(|row| row["status"] == state.id)
+                    .filter(|_| {
+                        at += 1;
+                        (first..first + LIST_PAGE).contains(&(at - 1))
+                    })
+                    .map(|row| line(row, &owner, &titles, &names, now))
+                    .collect();
+                if !lines.is_empty() {
+                    sections.push(format!("{}:\n{}", state.name, lines.join("\n")));
+                }
+            }
+            let open = counts["open"].as_u64().unwrap_or_default();
             let waiting = rows
                 .iter()
-                .filter(|row| row["numberPending"] == true)
+                .filter(|row| row.get("computer").is_none() && row["numberPending"] == true)
                 .count();
             let waiting = if waiting == 0 {
                 String::new()
             } else {
                 format!(", {waiting} waiting for a number")
             };
-            let remote = if remote_len == 0 {
-                String::new()
+            let last = (first + LIST_PAGE).min(total);
+            let more = if last < total {
+                format!(
+                    "\n\nItems {}–{last} of {total}. For the next ones, call queue_list again with page: {}.",
+                    first + 1,
+                    page + 1
+                )
+            } else if page > 1 {
+                format!("\n\nItems {}–{last} of {total}: the last page.", first + 1)
             } else {
-                format!(", {remote_len} more on your other computers")
+                String::new()
             };
             Ok(said(format!(
-                "Work Queue ({open} open{waiting}{remote}):\n\n{}",
+                "Work Queue ({open} open{waiting}):\n\n{}{more}",
                 sections.join("\n\n")
             )))
         })
@@ -623,6 +633,12 @@ fn details(row: &Value, now: f64) -> Vec<String> {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        // (The latest 20: how many there are in all is said, the rest read on the item's page.)
+        let label = if first > 0 {
+            format!("{label} (the latest 20 of {})", entries.len())
+        } else {
+            label.to_owned()
+        };
         result.push(format!("\n{label}:\n{text}"));
     }
     result
