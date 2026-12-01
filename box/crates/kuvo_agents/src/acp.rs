@@ -267,9 +267,12 @@ impl Agent for Acp {
                 .drain()
                 .map(|(_, thread)| thread)
                 .collect();
-            join_all(threads.iter().map(Conversation::handover)).await;
+            let result = join_all(threads.iter().map(Conversation::handover))
+                .await
+                .into_iter()
+                .find_map(Result::err);
             self.shared.detach().await;
-            Ok(())
+            result.map_or(Ok(()), Err)
         })
     }
 

@@ -23,7 +23,7 @@ use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Value, json};
 
 pub use projects::{
-    ChangeFailed, ProjectNames, Tidied, Unsupported, change_projects, read_projects, tidy_once,
+    ChangeFailed, ProjectNames, Tidied, Unsupported, change_projects, read_projects_for_edit, read_projects, tidy_once,
 };
 use trees::LinkedTrees;
 
@@ -127,6 +127,7 @@ pub fn register(
             let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
             let also: Vec<_> = body["folders"].as_array().into_iter().flatten().filter_map(Value::as_str)
                 .filter(|s| projects::absolute(s)).map(str::to_owned).collect();
+            projects::read_projects_for_edit(&home).map_err(unsupported)?;
             let listed = projects::listed(&home, &linked).map_err(unsupported)?;
             let filed = listed["worktrees"].as_object().cloned().unwrap_or_default();
             let (sessions, kept) = engine.archive_project_sessions(&folder, &filed, &also, &call.cancel).await?;
@@ -158,8 +159,11 @@ pub fn register(
     });
 }
 
-/// A record written by a newer box, refused as the TS box refuses it.
+/// A record we cannot read: preserve the newer-format refusal, and report a damaged file as a read error.
 fn unsupported(error: projects::Unsupported) -> Refusal {
+    if !matches!(error, kuvo_store::format::Error::Unsupported { .. }) {
+        return Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+    }
     Refusal::unsupported_record(UnsupportedFormatVersion {
         code: FormatRefusalCode::UnsupportedFormatVersion,
         message: error.to_string(),
