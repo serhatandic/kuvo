@@ -88,6 +88,21 @@ fn said(stand_in: &StandIn) -> Value {
     serde_json::from_slice(&kuvo_box::transport::Transport::send(stand_in, &kuvo_box::transport::Request::get("kuvo/bots")).expect("answered").body).expect("JSON")
 }
 
+/// The bots as the sidebar lists them, as what's picked names them: this computer's, then those
+/// on your other computers.
+fn sidebar_bots(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Shown> {
+    workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
+        kuvo::areas::Reading::Ready(bots) => bots.bots.iter().map(|bot| Shown::Bot(bot.id.clone())).chain(bots.there().into_iter().map(|there| Shown::Elsewhere(there.id))).collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// What deleting `gone` should pick: the bot below it in the sidebar, or above where it's last.
+fn after(listed: &[Shown], gone: &Shown) -> Shown {
+    let at = listed.iter().position(|each| each == gone).expect("listed");
+    listed.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| listed.get(above))).cloned().unwrap_or(Shown::Nothing)
+}
+
 /// The bot shown, as the page has it from the box.
 fn name_and_job(page: &Entity<BotsView>, cx: &mut VisualTestContext) -> (String, String, String) {
     page.read_with(cx, |page, _| page.bot().map(|bot| (bot.name.clone(), bot.job.clone(), bot.job_details.clone())).expect("a bot shown"))
@@ -688,17 +703,39 @@ fn deleting_a_bot_is_asked_first(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert!(stand_in.seen_at("DELETE", "kuvo/bots/bot_docs").is_empty() && shown(cx, "bot-sheet"));
+    let next = after(&sidebar_bots(&workspace, cx), &Shown::Bot("bot_docs".into()));
+    // (Docs is the last here: the one below it is the first on your other computers.)
     click(cx, "sheet-save");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/bots/bot_docs").len(), 1);
-    assert!(!shown(cx, "bot-bot_docs") && shown(cx, "bots-empty"), "gone from the list, nothing picked");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Bots"));
+    // Its page doesn't stay on it: the bot below it in the sidebar is picked (#5335).
+    assert!(!shown(cx, "bot-bot_docs") && !shown(cx, "bots-empty") && !shown(cx, "elsewhere-done"), "gone from the list, its page with it");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), next);
+    let head = match &next { Shown::Elsewhere(id) => format!("elsewhere-head-{id}"), _ => "bot-head".to_owned() };
+    assert!(shown(cx, &head), "its page");
     // Back doesn't come back to a page for a bot that's gone: it passes over it.
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    assert!(!shown(cx, "bot-head") && !shown(cx, "bot-gone"));
-    // (Before its page the window was where it is now, Bots with nothing picked: so on back, to
-    // where it was before that.)
-    assert_eq!(workspace.read_with(cx, |workspace, _| (workspace.area(), workspace.is_landing())), (Area::Sessions, true));
+    assert!(!shown(cx, "bot-gone") && title(&workspace, cx).as_deref() != Some("Docs"));
+}
+
+/// Deleting each of this computer's bots in turn, from the last, picks the one below it in the
+/// sidebar (the first on your other computers, for the last of this one's), never a page for one
+/// that's gone (#5335).
+#[gpui::test]
+fn deleting_bots_one_after_another_always_picks_the_next_in_the_sidebar(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    loop {
+        let listed = sidebar_bots(&workspace, cx);
+        let Some(Shown::Bot(last)) = listed.iter().filter(|each| matches!(each, Shown::Bot(_))).last().cloned() else { break };
+        let expected = after(&listed, &Shown::Bot(last.clone()));
+        let page = bot(&workspace, cx, &last);
+        click(cx, "bot-delete-button");
+        click(cx, "sheet-save");
+        assert!(!shown(cx, &format!("bot-{last}")) && !shown(cx, "elsewhere-done"), "{last} gone, its page with it");
+        assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), expected, "after {last}");
+    }
 }
 
 #[gpui::test]
