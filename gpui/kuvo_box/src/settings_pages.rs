@@ -649,6 +649,11 @@ impl Page {
     pub fn row(&self, id: &str) -> Option<&Row> {
         self.groups.iter().flat_map(|group| &group.rows).flat_map(|row| std::iter::once(row).chain(&row.items)).find(|row| row.id == id)
     }
+
+    /// Its rows, a list's items too.
+    pub fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.groups.iter().flat_map(|group| &group.rows).flat_map(|row| std::iter::once(row).chain(&row.items))
+    }
 }
 
 /// What a change or an action came to.

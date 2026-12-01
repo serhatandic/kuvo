@@ -7,7 +7,7 @@
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
 use kuvo_agents::tool_relay::{
-    AgentTools, EngineApi, ServerHost, ServerKind, SettingsServers, ToolPlaces, ToolRelay,
+    AgentTools, EngineApi, ServerHost, ServerKind, SettingsServers, ToolPlaces, ToolRelay, sign_ins,
 };
 use serde_json::{Value, json};
 use std::{
@@ -181,6 +181,25 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
             "POST /api/experimental/mcp/linear/connect",
         ]
     );
+}
+
+/// A server you sign in to through OpenCode that turned its sign-in down for an agent wants signing
+/// in (Your Servers offers it, #5310) until you sign in again; one with its own key doesn't.
+#[tokio::test]
+async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again() {
+    let (home, folder, database) = machine();
+    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()), None);
+    host.servers(&folder, false).await;
+    assert_eq!(sign_ins::integration_id("linear", "https://linear.example/mcp"), LINEAR);
+    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR));
+    host.reconnect(&folder, "linear").await;
+    host.reconnect(&folder, "marketplace-kept").await;
+    assert!(sign_ins::wants_sign_in(home.path(), LINEAR));
+    assert_eq!(sign_ins::turned_down(home.path()).keys().collect::<Vec<_>>(), [LINEAR], "only one you sign in to through OpenCode");
+    // Signed in since, in OpenCode: it doesn't any more.
+    sign_in(&database, "new", now_ms() + 3_600_000.0);
+    rusqlite::Connection::open(&database).unwrap().execute("UPDATE credential SET time_updated = ?1 WHERE id = 'now'", [now_ms() as i64 + 1]).unwrap();
+    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR));
 }
 
 #[tokio::test]
