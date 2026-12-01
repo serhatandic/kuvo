@@ -84,7 +84,7 @@ mod tests {
     fn unavailable_settings_retain_the_last_complete_set_and_first_use_defaults() {
         use crate::approval::Approvals;
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("box/opencode.json");
+        let path = home.path().join(kuvo_store::settings::FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let approvals = Approvals::new(home.path(), false);
         let own = || {

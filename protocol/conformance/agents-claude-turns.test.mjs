@@ -980,7 +980,7 @@ describe("Claude Code's permissions", { skip }, () => {
   });
 
   test("your Blocks refuse a tool before it runs, under Approve All too: any command in a line counts, and Claude Code is told why", async () => {
-    const settings = path.join(box.claude.home, "box", "opencode.json");
+    const settings = path.join(box.claude.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
     fs.writeFileSync(settings, JSON.stringify({ policies: [{ action: "tool.use", resource: "shell:rm *", effect: "deny" }] }));
     try {
       const { id } = await box.begin([

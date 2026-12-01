@@ -239,16 +239,8 @@ async fn create_as(
             .filter(|agent| *agent != "plan"),
     };
 
-    let config = if engine.is_mac_box().await {
-        "config/opencode/opencode.json"
-    } else {
-        "box/opencode.json"
-    };
-    let settings = disk::read::<Value>(&engine.home.join(config))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+        .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let approval_file = engine.home.join("box/approval.json");
     let approvals = disk::read::<Value>(&approval_file)
         .await
@@ -1378,16 +1370,8 @@ impl Engine {
     }
 
     async fn make_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let config = if self.is_mac_box().await {
-            "config/opencode/opencode.json"
-        } else {
-            "box/opencode.json"
-        };
-        let settings = disk::read::<Value>(&self.home.join(config))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let settings = kuvo_store::settings::value_async(&self.home, self.is_mac_box().await).await
+            .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
         make_tree(self, &settings, project)
             .await
             .map(|tree| tree.record)

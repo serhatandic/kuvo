@@ -53,6 +53,7 @@ pub(super) fn offered() -> Value {
             "label":field(json!("string"),"Only with this label."),
             "query":field(json!("string"),"Words in it or its notes."),
             "done":field(json!("boolean"),"Done and Canceled too."),
+            "page":field(json!("integer"),"Which page of 200, when it says there are more (from 1)."),
         }),
         &[],
     );

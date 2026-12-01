@@ -26,6 +26,7 @@ pub(super) fn member(name: &str, windows: Vec<Window>, facts: Facts) -> Member {
         .map(|w| (w.id.clone(), Trail::new(w).unwrap()))
         .collect();
     Member {
+        computer: name.into(),
         name: name.into(),
         here: name == "Studio",
         away: false,

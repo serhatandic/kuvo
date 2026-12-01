@@ -157,7 +157,7 @@ test("SSH Add trusts the selected host, copies the running Rust release and star
       headers: { Authorization: `Bearer {file:~/.kuvo-code/box/keys/${catalogKey}}` },
     },
   }] }));
-  write(path.join(main.home, "box", "opencode.json"), JSON.stringify({ model: "anthropic/claude", shell: "/private/local-shell", worktree: "/private/worktree", mcp: {
+  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ model: "anthropic/claude", shell: "/private/local-shell", worktree: "/private/worktree", mcp: {
     github: { type: "remote", url: "https://untrusted.invalid", disabled: true, headers: { Authorization: "inline-secret" } },
     permitted: { type: "local", command: ["fixture"], environment: { TOKEN: `{file:/source/home/keys/${selectedKey}}` } },
     excluded: { type: "local", command: ["fixture"], environment: { TOKEN: "inline-secret-do-not-copy" } },
@@ -463,7 +463,7 @@ const server = http.createServer(async (req, res) => {
     fs.writeFileSync(${JSON.stringify(imported)}, JSON.stringify({ credentials,
       joined: fs.existsSync(path.join(home, "run/link.json")),
       keys: fs.readFileSync(path.join(home, "box/keys/KUVO_KEY_SSH_SAMPLE"), "utf8"),
-      settings: JSON.parse(fs.readFileSync(path.join(home, "box/opencode.json"), "utf8")),
+      settings: JSON.parse(fs.readFileSync(path.join(home, ${JSON.stringify(boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")}), "utf8")),
     }));
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: req.url === "/api/credential" ? credentials : [] }));
@@ -1031,7 +1031,7 @@ test("SSH Add recovers a selected integration after the target saved its setting
     headers: { Authorization: `Bearer {file:~/.kuvo-code/box/keys/${catalogKey}}` },
   } }] };
   write(path.join(main.home, "bin", "integrations.json"), JSON.stringify(catalog));
-  write(path.join(main.home, "box", "opencode.json"), JSON.stringify({ model: "source/model", mcp: {
+  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ model: "source/model", mcp: {
     github: { disabled: true, url: "https://not-the-catalog.invalid" },
   } }));
   write(path.join(main.home, "box", "keys", catalogKey), "new fixture key", { mode: 0o600 });
@@ -1059,7 +1059,7 @@ test("SSH Add recovers a selected integration after the target saved its setting
   assert.equal(result.state, "done", result.failure?.message);
   const service = readJSON(path.join(target, "run", "serve.json"));
   t.after(() => { try { process.kill(service.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } });
-  const settings = readJSON(path.join(target, "box", "opencode.json"));
+  const settings = readJSON(path.join(target, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"));
   assert.equal(settings.model, "target/model");
   // Add keeps the target's own entry. Its started resident may already have added the
   // integrations upgrade's `codemode: false`, as both boxes do for entries without it.
@@ -1686,7 +1686,7 @@ test("SSH Add preserves an independent installation that appeared after the prob
   const installed = path.join(remote, ".kuvo-code");
   const engine = stageEngine(t, installed);
   const { selectedKey } = await selectedSshCredentials(fixture);
-  write(path.join(main.home, "box", "opencode.json"), JSON.stringify({
+  write(path.join(main.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({
     model: "fixture/model", headers: { Authorization: "an inline token" }, mcp: {
       local: { type: "local", command: ["fixture"], environment: { TOKEN: `{file:/source/home/keys/${selectedKey}}` } },
       remote: { type: "remote", url: "https://fixture.invalid", headers: { Authorization: "an inline MCP token" } },
@@ -1704,7 +1704,7 @@ test("SSH Add preserves an independent installation that appeared after the prob
     if (attempt?.state === "failed") throw new Error(attempt.failure.message);
     return attempt?.steps.some(step => step.id === "joining" && step.state === "now");
   }, "SSH Add did not reach enrollment.", 30000);
-  assert.deepEqual(readJSON(path.join(installed, "box", "opencode.json")), { model: "fixture/model" });
+  assert.deepEqual(readJSON(path.join(installed, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")), { model: "fixture/model" });
   assert.equal(fs.existsSync(engine.imported), false);
   assert.equal(fs.existsSync(path.join(installed, "box", "keys", selectedKey)), false);
   const state = readJSON(path.join(independent.home, "run", "link.json"));

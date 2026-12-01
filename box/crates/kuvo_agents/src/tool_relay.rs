@@ -17,7 +17,7 @@ pub mod sign_ins;
 
 pub use places::{TOOL_SERVER_NAME, ToolPlaces};
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
-pub use settings_servers::{EngineApi, Sandbox, SettingsServers};
+pub use settings_servers::{EngineApi, SettingsServers};
 
 use futures_util::{StreamExt, future::join_all};
 use http::{HeaderValue, Method, Request, Response, StatusCode, header, request::Parts};
@@ -81,6 +81,7 @@ pub trait NativeTools: Send + Sync + 'static {
     fn request<'a>(
         &'a self,
         session: Option<&'a str>,
+        session_bound: bool,
         message: Value,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
@@ -753,7 +754,7 @@ impl ToolRelay {
                 }
                 let _guard = NativeCall { relay: self.clone(), key, cancel: cancel.clone() };
                 let caller = if session == ENGINE_SESSION { message["params"]["_meta"]["ai.opencode/sessionID"].as_str().filter(|id| id.strip_prefix("ses_").is_some_and(|rest| (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()))).map(str::to_owned) } else { Some(session.to_owned()) };
-                let answer = native.request(caller.as_deref(), message, cancel.clone());
+                let answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone());
                 tokio::pin!(answer);
                 tokio::select! {
                     result = &mut answer => (!cancel.is_cancelled()).then_some(result),

@@ -508,11 +508,50 @@ impl BackupFences {
     }
 }
 
+// Unlike ownership listings, retention must refuse an unreadable record: files
+// might belong to the conversation which that record would have protected.
+fn retention_journals(run: &Path) -> io::Result<Vec<Journal>> {
+    let entries = match std::fs::read_dir(run.join("moves")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json"))
+            .filter(|id| move_id(id).is_some())
+        else {
+            continue;
+        };
+        let record = JOURNAL.read(&entry.path()).map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing move journal."))?;
+        let record: Journal = serde_json::from_value(record.fields.into())?;
+        if !record.id.is_empty() && record.id != id {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Mismatched move journal."));
+        }
+        records.push(record);
+    }
+    Ok(records)
+}
+
+fn retention_departures(run: &Path) -> io::Result<Vec<Departure>> {
+    let Some(bytes) = files::read(&run.join("moves/moved.json"))? else {
+        return Ok(Vec::new());
+    };
+    let entries: Vec<Value> = serde_json::from_slice(&bytes)?;
+    entries.into_iter().map(|entry| {
+        let decoded = DEPARTURE.decode(entry).map_err(io::Error::other)?;
+        Ok(serde_json::from_value(decoded.fields.into())?)
+    }).collect()
+}
+
 /// Active moves, recent departures, and recently dropped copies keep their
 /// attachments on disk until retention can see the whole picture. Fail closed
 /// if the move records cannot be read.
 pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
-    let Ok(active) = journals(run) else {
+    let Ok(active) = retention_journals(run) else {
         return true;
     };
     if active.into_iter().filter(Journal::live).any(|movement| {
@@ -521,7 +560,7 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
     }) {
         return true;
     }
-    let Ok(moved) = departures(run) else {
+    let Ok(moved) = retention_departures(run) else {
         return true;
     };
     if moved.into_iter().any(|record| {

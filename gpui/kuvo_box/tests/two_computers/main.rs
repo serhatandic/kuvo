@@ -580,3 +580,73 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
         queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
     });
 }
+
+// MARK: Nothing in another computer's Work Queue is cut (#5334)
+
+/// B keeps 300 Done items labelled X and 2,000 open ones. The app on A lists every one of the Done
+/// ones in X's list, a page at a time as it's scrolled (asked of B, filtered and sorted there,
+/// never a copy of B's whole queue), and its counts are B's real ones: 300 Done, 2,000 open.
+#[test]
+fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
+    use std::collections::HashSet;
+    use kuvo_box::work_queue::{Narrow, PAGE};
+    let two = TwoComputers::start();
+    let on_b = two.on_b();
+    let (_, made) = on_b.add_label("X", None).expect("a label made on B");
+    let label = made.expect("B names the label it made").id;
+    until("B to list label X", Duration::from_secs(30), || on_b.work_queue_view().ok()?.labels.iter().any(|each| each.id == label).then_some(()));
+
+    two.stop_box("B");
+    let stamp = |at: u64| json!({ "at": 1_760_000_000_000u64 + at, "by": { "user": true } });
+    let items: Vec<_> = (0..2_300u64).map(|at| {
+        let done = at < 300;
+        let mut item = json!({
+            "id": format!("wqi_{at:020}"), "owner": "usr_you", "number": 5_001 + at,
+            // (Long titles: more than B's summary for your other computers holds, so what A lists
+            // of them is asked of B.)
+            "title": format!("{} item {at} {}", if done { "Done" } else { "Open" }, "of a long list ".repeat(11)),
+            "status": if done { "done" } else { "todo" }, "priority": "normal", "order": at,
+            "labels": if done { json!([label]) } else { json!([]) },
+            "created": stamp(at), "updated": stamp(at),
+        });
+        if done {
+            item["doneAt"] = json!(1_760_000_000_000u64 + at);
+        }
+        item
+    }).collect();
+    let queues = two.b.home.join("run/work-queue/queues");
+    std::fs::create_dir_all(&queues).expect("B's queues");
+    std::fs::write(queues.join("usr_you.json"), json!({ "formatVersion": 1, "owner": "usr_you", "items": items }).to_string()).expect("B's queue written");
+    two.start_box("B");
+
+    let app = two.app();
+    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.computer.as_ref().is_some_and(|there| there.key == two.b.key)).count();
+    // The whole queue on A: B's open items counted whole, though the first page lists 100.
+    let mut last = None;
+    let whole = until("A to count B's queue", Duration::from_secs(120), || {
+        let said = app.work_queue_view().ok()?;
+        last = Some((said.counts.open, said.counts.statuses.get("done").copied()));
+        (from_b(&said.items) > 0 && said.counts.open == 2_000).then_some(said)
+    });
+    assert_eq!(whole.counts.statuses.get("todo"), Some(&2_000), "B's open items, counted on A (last {last:?})");
+    assert_eq!(whole.counts.statuses.get("done"), Some(&300), "B's Done items, counted on A");
+    assert_eq!(whole.counts.labels.get(&label), Some(&300), "X's count on A");
+    assert_eq!(whole.items.iter().filter(|item| item.status == "todo").count(), PAGE, "a page of what's open");
+    assert_eq!(whole.more.get("todo"), Some(&(2_000 - PAGE)), "the rest of what's open, said");
+
+    // X's list on A: every Done item, a page at a time.
+    let mut by = Narrow { labels: vec![label.clone()], ..Narrow::default() };
+    let mut said = app.work_queue_narrowed(&by).expect("X's list on A");
+    assert_eq!(said.counts.statuses.get("done"), Some(&300), "X's Done count on A");
+    let mut seen = HashSet::new();
+    loop {
+        let done: Vec<_> = said.items.iter().filter(|item| item.status == "done").collect();
+        assert!(done.iter().all(|item| item.labels.contains(&label)), "only X's items");
+        seen.extend(done.iter().map(|item| item.id.clone()));
+        let Some(more) = said.more.get("done").copied().filter(|more| *more > 0) else { break };
+        assert_eq!(done.len() + more, 300, "what's listed and what's said to be more are all of it");
+        by.more.insert("done".into(), done.len() + PAGE);
+        said = app.work_queue_narrowed(&by).expect("X's list further down");
+    }
+    assert_eq!(seen.len(), 300, "every Done item of X's, listed on A");
+}

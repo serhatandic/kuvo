@@ -6,6 +6,7 @@ use super::{
     sessions::Sessions,
     status::{self, PRIORITIES, STATUSES},
     store::{COLORS, Error, Item, Store, array, limit, positive_integer},
+    pages::{Answered, Totals},
     told,
 };
 use icu_collator::{Collator, options::CollatorOptions};
@@ -23,6 +24,12 @@ pub(super) struct Query {
     pub glance: bool,
     search: String,
     filters: BTreeMap<String, Vec<String>>,
+    /// How far down each status (and Deleted) is listed (`rows`): all of it when not said.
+    rows: Option<usize>,
+    /// Further down for some (`more=done:300,removed:100`): what's been scrolled to.
+    further: BTreeMap<String, usize>,
+    /// What's closed, the latest closed first on each computer (`newest=1`), not in its place.
+    newest: bool,
 }
 
 impl Query {
@@ -39,6 +46,19 @@ impl Query {
                 "counts" => query.counts = value == "1",
                 "glance" => query.glance = value == "1",
                 "q" => query.search = limit(value.trim(), 200),
+                "rows" => query.rows = value.parse().ok(),
+                "newest" => query.newest = value == "1",
+                "more" => {
+                    query.further = value
+                        .split(',')
+                        .filter_map(|pair| {
+                            let (status, rows) = pair.trim().split_once(':')?;
+                            (!status.is_empty() && status.len() <= 40)
+                                .then_some((status.to_owned(), rows.parse().ok()?))
+                        })
+                        .take(20)
+                        .collect();
+                }
                 "computers" | "sources" | "owners" | "labels" => {
                     let mut names = HashSet::new();
                     let values = value
@@ -58,6 +78,61 @@ impl Query {
             }
         }
         query
+    }
+
+    /// How far down status `status` (or `removed`) is listed: everything, if it isn't said.
+    fn window(&self, status: &str) -> Option<usize> {
+        let rows = self.rows?;
+        Some(self.further.get(status).map_or(rows, |further| rows.max(*further)))
+    }
+
+    /// Whether it lists a long way down some status (or all of it): an answer that takes longer.
+    pub(super) fn deep(&self) -> bool {
+        self.rows.is_none_or(|rows| rows.max(self.further.values().copied().max().unwrap_or(0)) > 1_000)
+    }
+
+    /// Whether the view lists what's on the computer with this key.
+    pub(super) fn asks(&self, key: &str) -> bool {
+        self.filters
+            .get("computers")
+            .is_none_or(|keys| keys.iter().any(|each| each == key))
+    }
+
+    /// The view as asked of another computer, for its own items there.
+    pub(super) fn wire(&self) -> String {
+        let mut wire = url::form_urlencoded::Serializer::new(String::new());
+        wire.append_pair("owner", &self.owner);
+        if !self.search.is_empty() {
+            wire.append_pair("q", &self.search);
+        }
+        for (filter, names) in self.filters.iter().filter(|(filter, _)| *filter != "computers") {
+            wire.append_pair(filter, &names.join(","));
+        }
+        if self.newest {
+            wire.append_pair("newest", "1");
+        }
+        if let Some(rows) = self.rows {
+            wire.append_pair("rows", &rows.to_string());
+        }
+        if !self.further.is_empty() {
+            let further = self.further.iter().map(|(status, rows)| format!("{status}:{rows}"));
+            wire.append_pair("more", &further.collect::<Vec<_>>().join(","));
+        }
+        wire.finish()
+    }
+
+    /// Asked by another computer: its own items, whichever computer they're on there.
+    pub(super) fn here_only(&mut self) {
+        self.filters.remove("computers");
+        self.counts = true;
+        self.glance = true;
+    }
+
+    /// The same view, every status listed as far as `rows` (and as far as it was already).
+    pub(super) fn paged(mut self, rows: usize, further: impl IntoIterator<Item = (String, usize)>) -> Self {
+        self.rows = Some(rows);
+        self.further.extend(further);
+        self
     }
 
     pub(super) fn visible(&self, item: &Item, sessions: &Sessions) -> bool {
@@ -207,6 +282,8 @@ pub(super) fn owner<'a>(
     }
 }
 
+/// A view across your computers: this one's items, and each other's as it answered for the view
+/// (`answered`), else as it last told them.
 pub(super) fn list(
     store: &Store,
     query: &Query,
@@ -215,6 +292,38 @@ pub(super) fn list(
     sessions: &Sessions,
     setup: Option<&QueueSetup>,
     peers: &View,
+    answered: &Answered,
+) -> Result<Value, Error> {
+    listed(store, query, key, references, sessions, setup, peers, Some(answered))
+}
+
+/// A view of this computer's items alone, as another computer asked for it: with its counts.
+pub(super) fn list_here(
+    store: &Store,
+    query: &Query,
+    references: &References,
+    sessions: &Sessions,
+    setup: Option<&QueueSetup>,
+    peers: &View,
+) -> Result<Value, Error> {
+    let mut answer = listed(store, query, "", references, sessions, setup, peers, None)?;
+    let fields = answer.as_object_mut().expect("a view");
+    for local in ["assignees", "colors", "computers", "pendingComputers", "statuses", "priorities", "new", "today"] {
+        fields.remove(local);
+    }
+    Ok(answer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn listed(
+    store: &Store,
+    query: &Query,
+    key: &str,
+    references: &References,
+    sessions: &Sessions,
+    setup: Option<&QueueSetup>,
+    peers: &View,
+    answered: Option<&Answered>,
 ) -> Result<Value, Error> {
     let all = store.items()?;
     let moving = store.move_fences().ok();
@@ -245,8 +354,19 @@ pub(super) fn list(
     let retired = setup
         .and_then(|setup| setup.labels.as_ref())
         .map_or(&[][..], |accepted| accepted.library.removed.as_slice());
-    let mut elsewhere =
-        told::items_elsewhere(store, &all, peers, &query.owner, sessions, retired, now)?;
+    let elsewhere = match answered {
+        Some(answered) => told::shown_elsewhere(
+            store,
+            &all,
+            peers,
+            &query.owner,
+            sessions,
+            retired,
+            now,
+            answered,
+        )?,
+        None => told::Elsewhere::default(),
+    };
     for label in elsewhere.labels {
         if !labels.iter().any(|mine| mine.id == label.id) {
             labels.push(label);
@@ -327,7 +447,15 @@ pub(super) fn list(
         }
         row
     };
-    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(row, key);
+    // (A computer that answered searched its own items, their notes and descriptions too.)
+    let answered_by = |row: &Value| {
+        row["computer"]["key"]
+            .as_str()
+            .is_some_and(|key| elsewhere.answered.contains_key(key))
+    };
+    let keep_remote = |row: &Value| {
+        (answered_by(row) || query.finds_told(row, &labels)) && query.includes(row, key)
+    };
     items.extend(elsewhere.items.into_iter().filter(keep_remote).map(remote));
     removed.extend(
         elsewhere
@@ -362,6 +490,13 @@ pub(super) fn list(
             .cmp(&place(right))
             .then_with(|| collation.compare(&computer(left), &computer(right)))
             .then_with(|| {
+                if !query.newest || !left["status"].as_str().is_some_and(status::closed) {
+                    return std::cmp::Ordering::Equal;
+                }
+                let closed = |row: &Value| row["doneAt"].as_f64().unwrap_or_else(|| row["updated"]["at"].as_f64().unwrap_or_default());
+                closed(right).total_cmp(&closed(left))
+            })
+            .then_with(|| {
                 left["order"]
                     .as_f64()
                     .unwrap_or_default()
@@ -369,7 +504,41 @@ pub(super) fn list(
             })
     });
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
+    let mut removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
+    // Counted whole: each computer that answered counted its own.
+    let counted = counts(
+        &items,
+        &removed,
+        &labels,
+        key,
+        &elsewhere.computers,
+        &elsewhere.answered,
+    );
+    // Each status listed as far down as the view asks, and how many more it has.
+    let mut more = BTreeMap::<String, usize>::new();
+    let mut listed = BTreeMap::<String, usize>::new();
+    items.retain(|row| {
+        let status = row["status"].as_str().unwrap_or_default();
+        let shown = listed.entry(status.to_owned()).or_default();
+        let keep = query.window(status).is_none_or(|rows| *shown < rows);
+        *shown += usize::from(keep);
+        keep
+    });
+    if let Some(rows) = query.window("removed") {
+        removed.truncate(rows);
+    }
+    for (status, all) in counted["statuses"].as_object().into_iter().flatten() {
+        let left = (all.as_u64().unwrap_or_default() as usize)
+            .saturating_sub(listed.get(status).copied().unwrap_or_default());
+        if left > 0 {
+            more.insert(status.clone(), left);
+        }
+    }
+    let deleted = (counted["removed"].as_u64().unwrap_or_default() as usize)
+        .saturating_sub(removed.len());
+    if deleted > 0 {
+        more.insert("removed".into(), deleted);
+    }
     let mut answer = json!({
         "owner": query.owner, "statuses": STATUSES, "priorities": PRIORITIES,
         "labels": labels, "colors": COLORS, "assignees": assignees.rows(),
@@ -377,24 +546,10 @@ pub(super) fn list(
         "items": items, "owners": owners, "removed": removed, "computers": elsewhere.computers, "pendingComputers": elsewhere.pending,
     });
     if query.counts {
-        // The aggregates cannot tell whether an omitted row matches text, owner,
-        // source or label filters. Computer filters can still use exact totals.
-        elsewhere.omitted_by_computer.retain(|computer, _| {
-            query.search.is_empty()
-                && query.filters.keys().all(|filter| filter == "computers")
-                && query
-                    .filters
-                    .get("computers")
-                    .is_none_or(|keys| keys.contains(computer))
-        });
-        answer["counts"] = counts(
-            &items,
-            &labels,
-            removed.len(),
-            key,
-            &elsewhere.computers,
-            &elsewhere.omitted_by_computer,
-        );
+        answer["counts"] = counted;
+    }
+    if !more.is_empty() {
+        answer["more"] = json!(more);
     }
     if !query.search.is_empty() {
         answer["q"] = query.search.as_str().into();
@@ -405,13 +560,14 @@ pub(super) fn list(
     Ok(answer)
 }
 
-fn counts(
-    items: &[Value],
-    labels: &[Label],
-    removed: usize,
-    key: &str,
-    computers: &[Value],
-    omitted_by_computer: &BTreeMap<String, told::StatusCounts>,
+/// A view's counts, of every row it has, each computer's that answered for it as it counted them.
+fn counts<'a>(
+    items: &'a [Value],
+    removed: &[Value],
+    labels: &'a [Label],
+    key: &'a str,
+    computers: &'a [Value],
+    answered: &'a BTreeMap<String, Totals>,
 ) -> Value {
     let mut by_status: BTreeMap<&str, usize> =
         STATUSES.iter().map(|status| (status.id, 0)).collect();
@@ -428,7 +584,13 @@ fn counts(
             .map(|key| (key, 0)),
     );
     let mut open = 0;
-    for row in items {
+    let answering = |row: &Value| {
+        row["computer"]["key"]
+            .as_str()
+            .is_some_and(|key| answered.contains_key(key))
+    };
+    let mut deleted = removed.iter().filter(|row| !answering(row)).count();
+    for row in items.iter().filter(|row| !answering(row)) {
         *by_computer
             .entry(row["computer"]["key"].as_str().unwrap_or(key))
             .or_default() += 1;
@@ -446,19 +608,23 @@ fn counts(
             *sources.entry(source).or_default() += 1;
         }
     }
-    for (computer, omitted) in omitted_by_computer {
-        for status in &STATUSES {
-            let count = omitted.get(status.id).copied().unwrap_or_default();
-            *by_status.entry(status.id).or_default() += count;
-            *by_computer.entry(computer.as_str()).or_default() += count;
-            if !status.closed {
-                open += count;
+    for (computer, totals) in answered {
+        let add = |counts: &mut BTreeMap<&'a str, usize>, from: &'a BTreeMap<String, usize>| {
+            for (name, count) in from {
+                *counts.entry(name.as_str()).or_default() += count;
             }
-        }
+        };
+        add(&mut by_status, &totals.statuses);
+        add(&mut by_priority, &totals.priorities);
+        add(&mut by_label, &totals.labels);
+        add(&mut sources, &totals.sources);
+        *by_computer.entry(computer.as_str()).or_default() += totals.all();
+        open += totals.open;
+        deleted += totals.removed;
     }
     json!({
         "open": open, "statuses": by_status, "priorities": by_priority, "labels": by_label,
-        "sources": sources, "computers": by_computer, "removed": removed,
+        "sources": sources, "computers": by_computer, "removed": deleted,
     })
 }
 

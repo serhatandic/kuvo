@@ -218,7 +218,7 @@ impl QueueView {
     }
 
     /// The list rows' items, in order, as what an item opened from them walks.
-    pub(super) fn listed(&self) -> Vec<String> {
+    pub fn listed(&self) -> Vec<String> {
         self.rows.iter().filter_map(|row| match row {
             super::Row::Item { item, deleted: false, .. } => Some(item.id.clone()),
             _ => None,

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Engine, disk, lifetime::Lease};
+use crate::{Engine, lifetime::Lease};
 
 pub(crate) fn current(caller: &Caller, cancel: &CancellationToken) -> Result<(), Refusal> {
     if cancel.is_cancelled() {
@@ -133,16 +133,8 @@ pub(crate) async fn allowed(
         .iter()
         .find(|row| row["id"] == ask)
         .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "It isn’t waiting any more."))?;
-    let relative = if engine.is_mac_box().await {
-        "config/opencode/opencode.json"
-    } else {
-        "box/opencode.json"
-    };
-    let saved = disk::read::<Value>(&engine.home.join(relative))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let saved = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+        .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let Ok(rules) = serde_json::from_value::<Vec<Rule>>(saved["permissions"].clone()) else {
         return Ok(());
     };

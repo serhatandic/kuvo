@@ -112,6 +112,13 @@ impl Problem {
         }
     }
 }
+/// Last explicit entitlement from OpenCode Go, separate from a later read failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct GoEntitlement {
+    pub at: u64,
+    pub ended: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Facts {
     /// A confirmed absence or presence of allowance, versus an older reading without that evidence.
@@ -124,6 +131,8 @@ pub struct Facts {
     /// A completed maker read that could not contain every pool.
     #[serde(default, skip_serializing_if = "false_value")]
     pub partial: bool,
+    #[serde(default, rename = "goEntitlement", skip_serializing_if = "Option::is_none")]
+    pub go_entitlement: Option<GoEntitlement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,9 +151,37 @@ pub struct Facts {
 }
 
 impl Facts {
+    pub(super) fn subscription_ended(&self) -> bool {
+        self.problem.as_ref().is_some_and(|p| p.kind == ProblemKind::Ended)
+    }
+
+    pub(super) fn go_entitlement(&self) -> Option<GoEntitlement> {
+        self.go_entitlement.or_else(|| {
+            let at = self.checked?;
+            if self.subscription_ended() {
+                Some(GoEntitlement { at, ended: true })
+            } else if self.problem.is_none() && self.plan.as_deref() == Some("Go") {
+                Some(GoEntitlement { at, ended: false })
+            } else {
+                None
+            }
+        })
+    }
+
     pub(super) fn meter_read(&self) -> Option<u64> {
         self.values_read.or(self.checked)
     }
+}
+
+/// The most recent explicit Go entitlement answer. A failed transport or
+/// rejected key is not proof of a subscription change. An ended answer wins a
+/// timestamp tie, but a later successful maker read confirms a renewal.
+pub(super) fn latest_go_entitlement<'a>(
+    facts: impl Iterator<Item = &'a Facts>,
+) -> Option<GoEntitlement> {
+    facts
+        .filter_map(Facts::go_entitlement)
+        .max_by_key(|entitlement| (entitlement.at, entitlement.ended))
 }
 
 /// Free subscriptions, including Cursor's Hobby name, carry no paid plan allowance.
