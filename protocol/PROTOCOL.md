@@ -744,6 +744,10 @@ previous one. A compatible engine stays running across the release switch.
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
   `report`, `message`, `update` and `usage`. A category a client doesn't know is shown plainly.
+- The notice history also serves system notifications. The box marks conversation news
+  (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
+  other computers. Clients must never list or count these in the bell, but still post system
+  notifications as before. Other notices, including updates and usage warnings, remain bell news.
 - `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
   `id`, and shows none of those on its first read. `telling: false` means that box sends no news
   until its bridge runs.
