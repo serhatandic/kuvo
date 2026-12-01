@@ -57,6 +57,8 @@ pub async fn read(ctx: &Context) -> Value {
     };
     // (A search reads the sizes last measured, and starts no measuring.)
     let (sizes, measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
+    // (Never measured, a search has no meter to find: it isn't measuring.)
+    let unmeasured = ctx.searching && sizes.is_none();
     let sizes = sizes.map(|s| serde_json::to_value(s).expect("sizes"));
     let mut meter = json!({"id":"used","title":"Measuring what Kuvo keeps…","kind":"meter","actions":[{"id":"refresh","title":"Refresh"}]});
     if let Some(sizes) = &sizes {
@@ -103,7 +105,7 @@ pub async fn read(ctx: &Context) -> Value {
     }
     let mut folders = group("folders", rows);
     folders["title"] = json!("Storage by Folder");
-    let mut groups = vec![computer, folders];
+    let mut groups = if unmeasured { vec![folders] } else { vec![computer, folders] };
     let mut notes = Vec::new();
     match ctx.ask(Method::GET,"kuvo/artifacts/storage",None).await {
         Ok(kept) => {

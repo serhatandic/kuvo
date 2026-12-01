@@ -281,6 +281,11 @@ test("a search finds this computer's sections by their words, and the rows and l
   // Without a query, nothing's searched; with one of only spaces, nothing's found.
   assert.equal((await ask("GET", "kuvo/settings")).json.found, undefined);
   assert.deepEqual(await search("   "), []);
+  // A search starts no measuring of what Kuvo keeps (Storage's page read for it uses what was
+  // last measured), and finds no meter that says it's measuring.
+  assert.ok(!(await search("kuvo keeps")).some(f => f.row === "used"));
+  await new Promise(done => setTimeout(done, 1500));
+  assert.ok(!existsSync(path.join(box.home, "run/storage-sizes.json")), "Nothing was measured.");
   // A section by its own words, first; then its rows, each with its card's title.
   const engine = await search("Search ENGINE");
   assert.deepEqual(engine[0], { section: "browser", title: "Browser", line: "The browser's search engine, and offering to save sign-ins." });
