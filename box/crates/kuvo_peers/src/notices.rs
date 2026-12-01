@@ -18,8 +18,22 @@ pub fn load(run: &Path, telling: bool) -> History {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|entry| serde_json::from_value(entry).ok())
+        .map(destination)
         .collect();
     History { notices, telling }
+}
+
+// Also classify old computers' copies, and local history from before destinations were marked.
+// The category stays unchanged for clients posting system notifications.
+fn destination(mut entry: Notice) -> Notice {
+    if kuvo_protocol::notices::system_only(&entry.notice.category) {
+        entry
+            .notice
+            .data
+            .get_or_insert_with(Default::default)
+            .insert("bell".into(), "0".into());
+    }
+    entry
 }
 
 fn recent(entry: &Notice, now: Millis) -> bool {
@@ -72,11 +86,13 @@ impl View {
                 copy.notices
                     .iter()
                     .filter(|entry| recent(entry, now))
+                    .cloned()
+                    .map(destination)
                     .map(|entry| GetKuvoSetupNoticesEventsStatus200NoticesItem {
-                        id: entry.id.clone(),
-                        at: entry.at.clone(),
+                        id: entry.id,
+                        at: entry.at,
                         by: entry.by,
-                        notice: entry.notice.clone(),
+                        notice: entry.notice,
                         computer: origin.computer.clone(),
                         away: origin.away,
                         last_seen: origin.last_seen.clone(),

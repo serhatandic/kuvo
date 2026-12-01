@@ -241,6 +241,7 @@ pub async fn run(
     let agent_settings_feed = resident_agents
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
+    let mut agent_rows = None;
     let mut agent_handover = None;
     let mut carrying = None;
     let mut side_questions = None;
@@ -328,6 +329,7 @@ pub async fn run(
             events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
+        agent_rows = Some(rows.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
@@ -658,27 +660,6 @@ pub async fn run(
     )
     .with_limits(limits.clone())
     .with_resets(resets.clone());
-    // (A model held back at its account answers again once that account changes: a sign-in, a
-    // key, as the coding agents say it.)
-    if let Some(feed) = &agent_settings_feed {
-        let (mut heard, work) = (feed.subscribe(), work.clone());
-        tokio::spawn(async move {
-            loop {
-                match heard.recv().await {
-                    Ok(event) => {
-                        let event = kuvo_engine::EngineEvent {
-                            kind: event.kind,
-                            data: event.data,
-                            location: serde_json::Value::Null,
-                        };
-                        work.unanswering.follow(&event, None).await;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                }
-            }
-        });
-    }
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
     let (told_peers, told_run) = (peers.clone(), home.join("run"));
@@ -691,6 +672,37 @@ pub async fn run(
                 .await
         });
     }));
+    // A model held back at its account answers again once that account changes, and update
+    // decisions become news for the bell. Subscribe before catching up on kept update decisions.
+    if let Some(feed) = &agent_settings_feed {
+        let (mut heard, work) = (feed.subscribe(), work.clone());
+        tokio::spawn(async move {
+            if let Some(rows) = &agent_rows {
+                agents::rows::replay_updates(rows, &work.notices);
+            }
+            loop {
+                match heard.recv().await {
+                    Ok(event) => {
+                        if event.kind == "kuvo.updates.notice" {
+                            agents::rows::tell_update(&work.notices, &event.data);
+                        }
+                        let event = kuvo_engine::EngineEvent {
+                            kind: event.kind,
+                            data: event.data,
+                            location: serde_json::Value::Null,
+                        };
+                        work.unanswering.follow(&event, None).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(rows) = &agent_rows {
+                            agents::rows::replay_updates(rows, &work.notices);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+    }
     if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
