@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use http::{Method, StatusCode};
+use http::StatusCode;
 use kuvo_protocol::routes::post_kuvo_sessions as start;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use kuvo_wire::keys;
@@ -14,10 +14,7 @@ use serde_json::{Map, Value, json};
 use tokio::{fs, process::Command, time};
 
 use crate::{
-    Engine, api, disk,
-    lifetime::Lease,
-    parts,
-    send,
+    Engine, disk, parts, send,
     session_list::LocalSessions,
     sessions::{self, Session},
 };
@@ -515,11 +512,9 @@ async fn create_as(
                 "Give a folder or worktree: true, not both: a new worktree is made from the project.",
             ));
         }
-        // (OpenCode makes the checkout, where it keeps its worktrees.)
-        let lease = api::start(engine).await?;
-        let tree = make_tree(engine, &lease, &settings, under).await?;
+        let tree = make_tree(engine, &settings, under).await?;
         folder = tree.folder.clone();
-        Some((tree, lease))
+        Some(tree)
     } else {
         None
     };
@@ -598,10 +593,10 @@ async fn create_as(
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
-            if let Some((tree, lease)) = &created_tree
+            if let Some(tree) = &created_tree
                 && tree_unused(engine, tree).await
             {
-                undo_tree(engine, lease, tree).await;
+                undo_tree(engine, tree).await;
             }
             let reason = result
                 .err()
@@ -806,7 +801,7 @@ async fn create_as(
             .ok()
             .flatten()
             .map_or(made, Value::Object);
-        if let Some((tree, _)) = created_tree {
+        if let Some(tree) = created_tree {
             answer["worktree"] = tree.record;
         }
     }
@@ -954,9 +949,6 @@ impl std::fmt::Display for Made {
 
 /// The model a new conversation starts on here with none named: OpenCode's by its kept list, else
 /// the coding agents' first.
-/// Said where OpenCode's server, which makes checkouts, can't be started here.
-const OPENCODE_DOWN: &str = "OpenCode couldn't be started on this computer to make its checkout. Try again in a moment.";
-
 pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
     // (This computer's agent for new sessions first, at its thinking level.)
     let chosen = kuvo_store::new_sessions::read(&engine.home);
@@ -1358,13 +1350,14 @@ pub(crate) async fn linked_location(folder: &Path) -> Option<PathBuf> {
 
 impl Engine {
     /// The same creation path used by a session starter, without starting a session.
-    /// A checkout made for `project` by OpenCode's one server, started for it where it isn't
-    /// running (OpenCode keeps its checkouts, where a released Mac looks for them).
+    /// The checkout is made by Git on this computer, not by the retired engine.
     pub async fn create_worktree(&self, project: &Path) -> Result<Value, Refusal> {
         use kuvo_telemetry::catalog::{Code, Feature, FeatureUsed, Operation};
         let made = self.make_worktree(project).await;
         match &made {
-            Ok(_) => kuvo_telemetry::record(FeatureUsed { feature: Some(Feature::WorktreeCreated) }),
+            Ok(_) => kuvo_telemetry::record(FeatureUsed {
+                feature: Some(Feature::WorktreeCreated),
+            }),
             Err(refusal) => {
                 let code = match refusal.status().as_u16() {
                     404 => Code::NotFound,
@@ -1380,9 +1373,6 @@ impl Engine {
     }
 
     async fn make_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let lease = self.acquire(crate::lifetime::Demand::Start).await.ok_or_else(|| {
-            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, OPENCODE_DOWN)
-        })?;
         let config = if self.is_mac_box().await {
             "config/opencode/opencode.json"
         } else {
@@ -1393,65 +1383,20 @@ impl Engine {
             .ok()
             .flatten()
             .unwrap_or_default();
-        make_tree(self, &lease, &settings, project)
+        make_tree(self, &settings, project)
             .await
             .map(|tree| tree.record)
-    }
-
-    /// Remove a checkout OpenCode made, starting its server for it. The owner has already checked the inventory.
-    pub async fn remove_worktree(
-        &self,
-        project: &Path,
-        root: &Path,
-        force: bool,
-    ) -> Result<(), String> {
-        let lease = self
-            .acquire(crate::lifetime::Demand::Start)
-            .await
-            .ok_or_else(|| OPENCODE_DOWN.to_owned())?;
-        let header = api::segment(&project.to_string_lossy());
-        let send = |method, path| {
-            lease.request(method, path)
-                .header("x-opencode-directory", &header)
-                .timeout(api::WAIT)
-        };
-        let location = send(Method::GET, "api/location")
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| e.to_string())?
-            .json::<Value>()
-            .await
-            .map_err(|e| e.to_string())?;
-        let id = location
-            .pointer("/project/id")
-            .or_else(|| location.pointer("/data/project/id"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| "The engine didn't say which project that is.".to_owned())?;
-        send(Method::DELETE, "api/worktree")
-            .json(&json!({"projectID":id,"directory":root,"force":force}))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| e.to_string())?;
-        Ok(())
     }
 }
 
 struct Tree {
     project: PathBuf,
-    project_id: String,
     root: PathBuf,
     folder: PathBuf,
     record: Value,
 }
 
-async fn make_tree(
-    engine: &Engine,
-    lease: &Lease,
-    settings: &Value,
-    project: &Path,
-) -> Result<Tree, Refusal> {
+async fn make_tree(engine: &Engine, settings: &Value, project: &Path) -> Result<Tree, Refusal> {
     let failed = |why: String| {
         Refusal::new(
             StatusCode::BAD_GATEWAY,
@@ -1464,7 +1409,9 @@ async fn make_tree(
             ),
         )
     };
-    crate::worktree_notes::read(&engine.home).await.map_err(|error| Refusal::new(StatusCode::CONFLICT,error.to_string()))?;
+    let records = crate::worktree_notes::read(&engine.home)
+        .await
+        .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let prefix = engine
         .worktree_git(project, &["rev-parse", "--show-prefix"], false)
         .await
@@ -1489,50 +1436,75 @@ async fn make_tree(
             false,
         )
         .await;
-    let project_header = api::segment(&project.to_string_lossy());
-    let send = |method, path| {
-        lease.request(method, path)
-            .header("x-opencode-directory", &project_header)
-            .timeout(api::WAIT)
+    // Capture the actual commit, not a moving branch name, and use the selected project's
+    // checkout (which may itself be linked or detached).
+    let head = engine
+        .worktree_git(project, &["rev-parse", "--verify", "HEAD"], false)
+        .await
+        .ok_or_else(|| failed("This branch has no commits yet.".into()))?;
+    let parent = worktree_parent(engine, settings, project)
+        .await
+        .map_err(failed)?;
+    if !parent.is_absolute() {
+        return Err(failed("Its folder couldn't be made.".into()));
+    }
+    fs::create_dir_all(&parent)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    let parent = fs::canonicalize(parent)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    let parent = kuvo_os::platform::windows_conventional_path(&parent).unwrap_or(parent);
+    // Reserving an empty directory is atomic. Never reuse a forgotten checkout, an existing
+    // directory (even an empty one), or a path another concurrent start has chosen.
+    let listed = engine
+        .worktree_git(project, &["worktree", "list", "--porcelain", "-z"], false)
+        .await
+        .ok_or_else(|| failed("Its worktrees couldn't be read.".into()))?;
+    let mut occupied = Vec::new();
+    let registered = listed
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(Path::new);
+    for path in registered.chain(records.kept_folders()) {
+        // Git and the records can keep different spellings of a checkout, through a symlink.
+        // Even where the checkout is gone, don't reuse its location (it may be restored).
+        occupied.push(path.to_owned());
+        occupied.push(resolve_missing(path).await);
+    }
+    let root = reserve_tree(&parent, &occupied).await.map_err(failed)?;
+    let folder = if prefix.is_empty() {
+        root.clone()
+    } else {
+        root.join(prefix.trim_end_matches('/'))
     };
-    let location = send(Method::GET, "api/location")
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| failed(error.to_string()))?
-        .json::<Value>()
-        .await
-        .map_err(|error| failed(error.to_string()))?;
-    let project_id = location
-        .pointer("/project/id")
-        .or_else(|| location.pointer("/data/project/id"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| failed("The engine didn't name the project.".into()))?
-        .to_owned();
-    let created = send(Method::POST, "api/worktree")
-        .json(&json!({ "projectID": project_id }))
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| failed(error.to_string()))?
-        .json::<Value>()
-        .await
-        .map_err(|error| failed(error.to_string()))?;
-    let root = created
-        .get("directory")
-        .or_else(|| created.pointer("/data/directory"))
-        .and_then(Value::as_str)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| failed("The engine didn't make it.".into()))?;
-    let folder = if prefix.is_empty() { root.clone() } else { root.join(prefix.trim_end_matches('/')) };
     let mut tree = Tree {
         project: project.to_owned(),
-        project_id,
         root,
         folder,
         record: Value::Null,
     };
+    if engine
+        .worktree_git(
+            project,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &tree.root.to_string_lossy(),
+                &head,
+            ],
+            true,
+        )
+        .await
+        .is_none()
+    {
+        // A failing post-checkout hook can leave a registered checkout behind. Git removes it;
+        // if Git never registered it, remove our empty reservation instead.
+        undo_tree(engine, &tree).await;
+        return Err(failed("Its checkout couldn't be made.".into()));
+    }
     let prefix = settings["branch_prefix"]
         .as_str()
         .map_or_else(|| "kuvo/".to_owned(), clean_branch_prefix);
@@ -1592,7 +1564,7 @@ async fn make_tree(
                 == Some(branch);
     }
     let Some(branch) = branch.filter(|_| made) else {
-        undo_tree(engine, lease, &tree).await;
+        undo_tree(engine, &tree).await;
         return Err(failed(if prefix.is_empty() {
             "Its branch couldn't be made.".into()
         } else {
@@ -1607,7 +1579,7 @@ async fn make_tree(
         tree.record["base"] = json!(base);
     }
     if let Err(error) = store_tree(engine, &tree, true).await {
-        undo_tree(engine, lease, &tree).await;
+        undo_tree(engine, &tree).await;
         return Err(failed(error.to_string()));
     }
     Ok(tree)
@@ -1651,6 +1623,9 @@ async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result
         .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
     kuvo_store::format::check_version("Worktree records", record.get("formatVersion"), 0, 1)
         .map_err(std::io::Error::other)?;
+    if record.is_object() && record.get("worktrees").is_none() {
+        record["worktrees"] = json!([]);
+    }
     let roots = record["worktrees"]
         .as_array_mut()
         .ok_or_else(|| std::io::Error::other("The worktree records couldn't be read."))?;
@@ -1675,22 +1650,28 @@ async fn tree_unused(engine: &Engine, tree: &Tree) -> bool {
         return false;
     };
     !rows.into_iter().any(|row| {
-        serde_json::from_value::<Session>(Value::Object(row.header))
-            .map_or(true, |session| Path::new(session.directory()).starts_with(&tree.root))
+        serde_json::from_value::<Session>(Value::Object(row.header)).map_or(true, |session| {
+            Path::new(session.directory()).starts_with(&tree.root)
+        })
     })
 }
 
-async fn undo_tree(engine: &Engine, lease: &Lease, tree: &Tree) {
-    let removed = lease.request(Method::DELETE, "api/worktree")
-        .header(
-            "x-opencode-directory",
-            api::segment(&tree.project.to_string_lossy()),
+async fn undo_tree(engine: &Engine, tree: &Tree) {
+    let root = tree.root.to_string_lossy();
+    let removed = engine
+        .worktree_git(
+            &tree.project,
+            &["worktree", "remove", "--force", &root],
+            true,
         )
-        .timeout(api::WAIT)
-        .json(&json!({ "projectID": tree.project_id, "directory": tree.root, "force": true }))
-        .send()
-        .await;
-    if removed.is_ok_and(|response| response.status().is_success()) && !tree.record.is_null() {
+        .await
+        .is_some();
+    if !removed {
+        // Before `git worktree add` registers it, the reservation is just an empty directory.
+        // Do not recursively delete anything Git has refused to remove.
+        let _ = fs::remove_dir(&tree.root).await;
+    }
+    if removed && !tree.record.is_null() {
         if let Some(branch) = tree.record["made"].as_str() {
             let _ = engine
                 .worktree_git(&tree.project, &["branch", "-D", "--", branch], false)
@@ -1698,6 +1679,115 @@ async fn undo_tree(engine: &Engine, lease: &Lease, tree: &Tree) {
         }
         let _ = store_tree(engine, tree, false).await;
     }
+}
+
+async fn worktree_parent(
+    engine: &Engine,
+    settings: &Value,
+    project: &Path,
+) -> Result<PathBuf, String> {
+    let common = engine
+        .worktree_git(project, &["rev-parse", "--git-common-dir"], false)
+        .await
+        .ok_or_else(|| "That folder isn't in a git repository.".to_owned())?;
+    let common = fs::canonicalize(project.join(common))
+        .await
+        .map_err(|e| e.to_string())?;
+    let checkout = common
+        .parent()
+        .ok_or_else(|| "That folder isn't in a git repository.".to_owned())?;
+    if let Some(given) = settings["worktree"]["directory"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
+        let selected = if let Some(tail) = given.strip_prefix("~/") {
+            engine.account_home.join(tail)
+        } else {
+            checkout.join(given)
+        };
+        let mut normal = PathBuf::new();
+        for component in selected.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    normal.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => normal.push(other.as_os_str()),
+            }
+        }
+        return Ok(normal);
+    }
+    // Keep the old engine's default layout and a repository's kept ID. For a repository that
+    // was never opened there, derive a stable ID from its first root commit.
+    let kept = fs::read_to_string(common.join("opencode")).await.ok();
+    let id = match kept.as_deref().map(str::trim).filter(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && *id != "global"
+    }) {
+        Some(id) => id.to_owned(),
+        None => engine
+            .worktree_git(project, &["rev-list", "--max-parents=0", "--all"], false)
+            .await
+            .and_then(|roots| roots.lines().min().map(str::to_owned))
+            .ok_or_else(|| "That repository has no commits.".to_owned())?,
+    };
+    let data = std::env::var_os("KUVO_ENGINE_DATA")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| engine.home.join("data/opencode"));
+    Ok(data
+        .join("worktree")
+        .join(id.chars().take(6).collect::<String>()))
+}
+
+/// Resolve links in the existing part of an old checkout's path, even where its folder is gone.
+async fn resolve_missing(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(real) = fs::canonicalize(ancestor).await
+            && let Ok(tail) = path.strip_prefix(ancestor)
+        {
+            return kuvo_os::platform::windows_conventional_path(&real)
+                .unwrap_or(real)
+                .join(tail);
+        }
+    }
+    path.to_owned()
+}
+
+/// Short, readable checkout names, independent of the title that may arrive later.
+async fn reserve_tree(parent: &Path, occupied: &[PathBuf]) -> Result<PathBuf, String> {
+    const ADJECTIVES: &[&str] = &[
+        "bright", "calm", "clear", "gentle", "happy", "kind", "misty", "quiet", "swift", "warm",
+    ];
+    const NOUNS: &[&str] = &[
+        "brook", "cloud", "falcon", "forest", "meadow", "moon", "otter", "river", "star", "willow",
+    ];
+    let mut random = [0u8; 2];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let name = format!(
+        "{}-{}",
+        ADJECTIVES[usize::from(random[0]) % ADJECTIVES.len()],
+        NOUNS[usize::from(random[1]) % NOUNS.len()]
+    );
+    for suffix in 1..=20 {
+        let root = parent.join(if suffix == 1 {
+            name.clone()
+        } else {
+            format!("{name}-{suffix}")
+        });
+        if occupied.iter().any(|path| path.starts_with(&root)) {
+            continue;
+        }
+        match fs::create_dir(&root).await {
+            Ok(()) => return Ok(root),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("Its folder couldn't be made.".into())
 }
 
 #[cfg(test)]

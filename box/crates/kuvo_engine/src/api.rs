@@ -48,14 +48,6 @@ pub(crate) fn active_ids(data: &Value) -> Option<Vec<&str>> {
     }
 }
 
-/// OpenCode's one server, started where it isn't running.
-pub(crate) async fn start(engine: &Engine) -> Result<Lease, Refusal> {
-    engine
-        .opencode(Demand::Start)
-        .await
-        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."))
-}
-
 #[derive(Debug)]
 pub(crate) enum Error {
     Transport(reqwest::Error),
