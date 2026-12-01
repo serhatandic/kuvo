@@ -151,6 +151,25 @@ fn every_kind_is_one_line_collapsed_with_a_preview_and_replies_stay_plain(cx: &m
         assert!(bounds(cx, &format!("letter-{reply}-0")).is_none(), "the reply {reply} is no message line");
     }
     assert!(bounds(cx, "posted-a_post").is_none());
+    // The answer posted to the group is no reply to you: no time, Copy or Quote of a reply's.
+    assert!(bounds(cx, "message-actions-a_post").is_none());
+}
+
+/// An answer posted to a group whose step failed still says how it failed, under its line.
+#[gpui::test]
+fn a_posted_answer_that_failed_still_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Mira"));
+    stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "a_post", "time": { "created": NOW - 60_000.0, "completed": NOW - 59_000.0 }, "agent": "build",
+        "metadata": { "kuvo": { "posted": { "group": "grp_launch", "title": "Launch crew" } } },
+        "error": { "name": "APIError", "data": { "message": "The provider stopped answering." } },
+        "content": [{ "type": "text", "text": "Friday works." }] }));
+    stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "i1", "time": { "created": NOW - 58_000.0 }, "outcome": "failed" }));
+    let (_, cx) = open(cx, stand_in);
+    assert!(collapsed(cx, "a_post-0"));
+    let line = bounds(cx, "letter-a_post-0").unwrap();
+    let failed = bounds(cx, "stopped-a_post").expect("how it failed");
+    assert!(line.bottom() <= failed.top());
 }
 
 #[gpui::test]
@@ -179,6 +198,13 @@ fn a_question_still_waiting_stays_open_and_collapses_once_answered(cx: &mut Test
     hear_activity(&workspace, cx);
     assert!(opened(cx, "u_ask-0"), "the session still waits on it");
     assert!(collapsed(cx, "u_done-0") && collapsed(cx, "u_mail-0"));
+    // Collapsed by hand, it stays so as its Activity is heard again; and opens by a click.
+    click(cx, "letter-u_ask-0-line");
+    assert!(collapsed(cx, "u_ask-0"));
+    hear_activity(&workspace, cx);
+    assert!(collapsed(cx, "u_ask-0"), "still waiting, but you collapsed it");
+    click(cx, "letter-u_ask-0-line");
+    assert!(opened(cx, "u_ask-0"));
     // Answered: its box no longer says it asks.
     activity(&stand_in, &[]);
     hear_activity(&workspace, cx);
@@ -192,12 +218,14 @@ fn a_question_still_waiting_stays_open_and_collapses_once_answered(cx: &mut Test
 fn the_arrow_opens_the_other_party_session_group_or_started_session(cx: &mut TestAppContext) {
     // From a session: its conversation.
     let (workspace, cx) = open(cx, stage());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
     click(cx, "open-u_mail-0");
+    let text = view.read_with(cx, |view, _| view.message_text(view.entries().iter().position(|entry| entry.key() == "u_mail").unwrap()));
+    assert!(text.is_empty(), "the › opened the session, not the text: {text:?}");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_sub"));
     // A session started with a task: the session its box named on the step.
     workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
     cx.run_until_parked();
-    assert!(collapsed(cx, "a_out#1-0"), "the › opened the session, not the text");
     click(cx, "open-a_out#1-0");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
     // A group's lines, and the answer posted there: the chat, by the id its box named.
