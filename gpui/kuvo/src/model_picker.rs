@@ -642,6 +642,37 @@ impl ModelPicker {
         self
     }
 
+    /// What's said instead of the list, changed while it's open: the list (and Reasoning) shows
+    /// once there's nothing to say (its conversation's place found after it opened).
+    pub fn set_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.notice == notice {
+            return;
+        }
+        self.notice = notice;
+        cx.notify();
+    }
+
+    /// What's said instead of the list now (tests).
+    pub fn notice_shown(&self) -> Option<&SharedString> {
+        self.notice.as_ref()
+    }
+
+    /// The models listed now, by their ids (tests).
+    pub fn models_listed(&self) -> Vec<String> {
+        if self.notice.is_some() {
+            return Vec::new();
+        }
+        self.rows.iter().filter_map(|row| match row {
+            Row::Model(ix) => self.catalog.entries.get(*ix).map(|entry| entry.reference.id.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    /// Reasoning shows beside the list, not beside what's said instead of it.
+    fn reasoning_shown(&self) -> Option<&Reasoning> {
+        self.reasoning.as_ref().filter(|_| self.notice.is_none())
+    }
+
     /// Said under the list.
     pub fn note(mut self, note: Option<SharedString>) -> Self {
         self.note = note;
@@ -900,6 +931,10 @@ impl ModelPicker {
     }
 
     fn pick_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // (Rows hidden behind what's said instead of them aren't picked, by Return or ⌘1.)
+        if self.notice.is_some() {
+            return;
+        }
         let Some(row) = self.rows.get(row).copied() else { return };
         let picked = match row {
             Row::Unset => None,
@@ -942,7 +977,7 @@ impl ModelPicker {
     }
 
     fn pick_effort(&mut self, effort: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reasoning) = self.reasoning.clone() else { return };
+        let Some(reasoning) = self.reasoning_shown().cloned() else { return };
         let unchanged = match &reasoning.given {
             Some((_, held)) => *held == effort,
             None => self.current.as_ref().is_some_and(|current| current.variant == effort),
@@ -1383,7 +1418,7 @@ impl ModelPicker {
     /// Reasoning, on the right: the current model's efforts (and "Default" where the choice can be
     /// left to it), the one picked checked; the model's name over them.
     fn reasoning_column(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let reasoning = self.reasoning.clone()?;
+        let reasoning = self.reasoning_shown().cloned()?;
         let c = cx.theme().colors.clone();
         let entry = self.current_entry().cloned();
         let picked = self.current.as_ref().and_then(|current| current.variant.clone());
@@ -1642,7 +1677,7 @@ impl Render for ModelPicker {
         let theme = cx.theme().clone();
         let c = &theme.colors;
         // (Tall enough for Reasoning's efforts too.)
-        let rows_tall = if self.reasoning.is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
+        let rows_tall = if self.reasoning_shown().is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
         let height = scaled(px(rows_tall));
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
         let list = if rows == 0 {

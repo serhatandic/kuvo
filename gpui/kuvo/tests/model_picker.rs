@@ -420,3 +420,67 @@ fn the_switch_lines_up_with_the_rows(cx: &mut TestAppContext) {
     let row = bounds(cx, "model-row-claude-code/sonnet").unwrap();
     assert!((switch.left() - row.left()).abs() < px(0.5) && (switch.right() - row.right()).abs() < px(0.5), "{switch:?} against {row:?}");
 }
+
+// MARK: Opened before it's known where the conversation runs (#5309)
+
+/// A conversation opened, its models read but not yet where it runs (its follow's first answer,
+/// several trips away for one on another computer, still to come), the picker opened meanwhile.
+fn opened_before_its_found(cx: &mut TestAppContext) -> (Entity<kuvo::conversation::ConversationView>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(StandIn::at(Replies::Never, NOW));
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(1000.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_session("ses_signup", window, cx);
+    });
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!composer.read_with(cx, |composer, _| composer.can_pick()), "not yet known where it runs");
+    click(cx, "model-chip");
+    assert!(shown(cx, "model-picker"));
+    (view, cx)
+}
+
+fn empty_words(cx: &mut VisualTestContext, view: &Entity<kuvo::conversation::ConversationView>) -> Option<String> {
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    composer.read_with(cx, |composer, cx| composer.open_picker_notice(cx))
+}
+
+#[gpui::test]
+fn a_picker_opened_before_its_conversation_is_found_lists_the_models_once_it_is(cx: &mut TestAppContext) {
+    let (view, cx) = opened_before_its_found(cx);
+    assert_eq!(empty_words(cx, &view).as_deref(), Some("Finding where this conversation runs…"));
+    assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5"));
+    // Return picks nothing it doesn't show.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "model-picker"), "still open, nothing picked");
+    // Its follow finds it: the picker, still open, lists the models, and its efforts beside them.
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let conversation = kuvo::conversation::read_now(&client, "ses_signup").unwrap();
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-picker"), "still open");
+    assert_eq!(empty_words(cx, &view), None);
+    assert!(shown(cx, "model-row-anthropic/claude-opus-5-5") && shown(cx, "model-effort-high"));
+}
+
+#[gpui::test]
+fn a_picker_whose_conversation_cant_be_found_says_why_in_its_boxs_words(cx: &mut TestAppContext) {
+    let (view, cx) = opened_before_its_found(cx);
+    let words = "mini-local isn’t answering. Kuvo Code shows its conversations again when it’s back.";
+    let refusal = kuvo_box::Refusal { status: 503, message: words.into(), title: None, reason: None, older_box: false, action: None };
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Failed(kuvo_box::Error::Refused(refusal)), cx));
+    cx.run_until_parked();
+    assert_eq!(empty_words(cx, &view).as_deref(), Some(words), "its box's words, not that it's still being found");
+    assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5") && !shown(cx, "model-effort-high"));
+}

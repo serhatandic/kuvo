@@ -176,6 +176,15 @@ impl TwoComputers {
 
     /// Asks computer `on`'s scripted agent (`acp.mjs` `agentsOn`): `call` is `agents.<method>`.
     pub fn agents(&self, on: &str, call: &str, args: Value) {
+        self.command(on, call, args);
+    }
+
+    /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
+    pub fn stop_box(&self, on: &str) {
+        self.command(on, "box.stop", json!([]));
+    }
+
+    fn command(&self, on: &str, call: &str, args: Value) {
         let mut fixture = self.fixture.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fixture.1 += 1;
         let id = fixture.1;

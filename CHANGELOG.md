@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker of a conversation on another of your computers (a bot there, say) lists that computer's models as soon as it knows where the conversation runs, even if you opened it before: it no longer stays on "Finding where this conversation runs…" until you close it. When that computer isn't answering, the picker says so.
 - Marketplace works for your other computers too: browsing, adding and removing apps there no longer fails with "Marketplace changes are waiting for the main computer."
 - A bot on another of your computers shows its green dot as soon as it starts working, and loses it when it's done, without opening its conversation. Before, the dot could lag a step behind until you opened the bot.
 - Bots in a group chat no longer talk on and on among themselves after your message: each says its piece once (the lead first), a bot asked something by another answers once, and then the chat waits for you. When what's left is your call, they say what they need from you.
