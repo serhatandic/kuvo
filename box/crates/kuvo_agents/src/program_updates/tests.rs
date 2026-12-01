@@ -203,6 +203,70 @@ fn side_by_side_keeps_leased_old_version_until_last_release_and_deletes_it() {
     assert!(v2_dir.is_dir(), "current v2 must remain");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fork_waiting_to_exec_does_not_keep_a_released_program_version() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{net::UnixStream, process::CommandExt},
+        process::Command,
+        time::Duration,
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("stand");
+    std::fs::write(&source, b"v1").unwrap();
+    let v1 = store::prepare(home.path(), "stand", &source, None).unwrap();
+    let v1_dir = v1.version_dir.clone().unwrap();
+    std::fs::write(&source, b"v2").unwrap();
+    let v2 = store::prepare(home.path(), "stand", &source, None).unwrap();
+    let v2_dir = v2.version_dir.clone().unwrap();
+    assert!(v1_dir.is_dir(), "the active lease must keep v1");
+
+    // A different worker is starting a process: between fork and exec it has
+    // copies of the parent's file descriptors, including the old version's
+    // close-on-exec lease. Keep that interval open until the parent drops it.
+    let (mut parent, mut child) = UnixStream::pair().unwrap();
+    parent
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    child
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    let directory = home.path().to_owned();
+    let starter = std::thread::spawn(move || {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "exit 0"])
+            .current_dir(directory)
+            .env_clear();
+        // SAFETY: the pre-exec closure only reads and writes fixed bytes on an
+        // already opened Unix socket; no allocation, locks or other Rust work.
+        unsafe {
+            command.pre_exec(move || {
+                child.write_all(b"r")?;
+                child.read_exact(&mut [0])?;
+                Ok(())
+            });
+        }
+        command.status()
+    });
+    let started = parent.read_exact(&mut [0]);
+    drop(v1);
+    let removed = !v1_dir.exists();
+    // Always release and wait for the spawned process before asserting.
+    let released = parent.write_all(b"g");
+    let status = starter.join().unwrap().unwrap();
+    started.unwrap();
+    released.unwrap();
+    assert!(status.success());
+    assert!(
+        removed,
+        "v1 must be deleted at its last lease drop, even before the child execs"
+    );
+    assert!(v2_dir.is_dir(), "current v2 must remain");
+}
+
 #[test]
 fn startup_sweeps_unused_versions_retired_dirs_and_legacy_markers() {
     let home = tempfile::tempdir().unwrap();
@@ -398,6 +462,7 @@ mod programs {
         Definition {
             name: "Stand".into(),
             executable,
+            release_root: None,
             npm_package: None,
             native: Some(Native {
                 args: vec!["update".into()],
@@ -478,6 +543,7 @@ mod programs {
             definition: Some(Definition {
                 name: "Stand".into(),
                 executable,
+                release_root: None,
                 npm_package: None,
                 native: Some(Native {
                     args: vec!["update".into()],

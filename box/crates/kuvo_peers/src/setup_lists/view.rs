@@ -501,7 +501,10 @@ impl View {
                             .filter(|job| !job.is_empty()),
                         project: (!is_bot).then(|| project_name(lists, &row.facts)).flatten(),
                         machine: None,
-                        marketplace_agent: None,
+                        marketplace_agent: bot
+                            .and_then(|bot| bot.marketplace_agent.as_deref())
+                            .filter(|agent| crate::directory::valid_marketplace_agent(agent))
+                            .map(str::to_owned),
                         unfinished: bot.and_then(|bot| bot.unfinished),
                     })
                 })

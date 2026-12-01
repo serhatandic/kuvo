@@ -8,9 +8,8 @@
 # now (uncommitted changes too), goes to a folder of its own in the machine's ~/.kuvo-code-test,
 # with a Node to run the tests on, and the pnpm and uv some sandbox tests need on the PATH, each
 # pinned here by the checksum its maker published and kept in build/linux-test for next time.
-# The sandbox runs on the machine's own engine (~/.kuvo-code/engine/<version>/opencode, as Kuvo
-# Code installed it; KUVO_TEST_BUN on the machine names another), as do the tests that run the
-# engine itself (OPENCODE_TEST_BINARY). Every folder this script points the run at (TMPDIR, npm's
+# The frozen bridge tests use a historical OpenCode fixture downloaded into scratch, never
+# the machine's installed agent. Tests that run the engine use OPENCODE_TEST_BINARY. Every folder this script points the run at (TMPDIR, npm's
 # and uv's caches) is inside that folder, which is removed afterwards. (The XDG_* folders it sets
 # too don't reach the tests: their guard, test-safety.js, drops them, and gives the run a home of
 # its own in ~/.kuvo-code-test instead, which it removes as the run ends.) It
@@ -46,7 +45,7 @@ for file in "$@"; do
     [ -f "$root/box/bridge-tests/$file" ] || { echo "No $file in box/bridge-tests" >&2; exit 64; }
 done
 "$root/scripts/build-built.sh" --if-needed
-engine=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$root/box/src/shared/engine-pin.json")
+engine=2.2.6 # Historical TypeScript bridge fixture, not a Rust release pin.
 
 case $(ssh "$host" uname -sm) in
     "Linux x86_64") arch=x64; node_sha=$NODE_X64_SHA256; uv_url=$UV_X64_URL; uv_sha=$UV_X64_SHA256 ;;
@@ -104,10 +103,12 @@ export TMPDIR=$T/tmp XDG_CONFIG_HOME=$T/xdg/config XDG_DATA_HOME=$T/xdg/data XDG
 export npm_config_cache=$T/xdg/cache/npm UV_CACHE_DIR=$T/xdg/cache/uv
 mkdir -p "$TMPDIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME"
 export PATH=$T/tools/bin:$T/tools/node/bin:/usr/local/bin:/usr/bin:/bin
-own=$HOME/.kuvo-code/engine/$engine/opencode
-# (The engine, for the tests that run it too: OPENCODE_TEST_BINARY.)
-export KUVO_TEST_BUN=${KUVO_TEST_BUN:-$own} OPENCODE_TEST_BINARY=${OPENCODE_TEST_BINARY:-${KUVO_TEST_BUN:-$own}}
-[ -x "$KUVO_TEST_BUN" ] || { echo "No engine $engine on $(hostname) ($KUVO_TEST_BUN): add the machine in Kuvo Code, which installs it, or set KUVO_TEST_BUN there" >&2; exit 1; }
+case "$(uname -m)" in x86_64) arch=x64;; aarch64) arch=arm64;; *) exit 1;; esac
+build=$(curl -fsSL "https://registry.npmjs.org/@opencode/cli-linux-$arch/$engine" | node -e 'let d=JSON.parse(require("fs").readFileSync(0,"utf8")).dist; console.log(d.tarball+" "+d.integrity)') || exit 1
+curl -fsSL "${build%% *}" -o "$T/opencode.tgz" || exit 1
+[ "${build##* }" = "sha512-$(openssl dgst -sha512 -binary "$T/opencode.tgz" | openssl base64 -A)" ] || exit 1
+tar xzf "$T/opencode.tgz" -C "$T/tools/bin" --strip-components=2 package/bin/opencode || exit 1
+export KUVO_TEST_BUN="$T/tools/bin/opencode" OPENCODE_TEST_BINARY="$T/tools/bin/opencode"
 # (The tests' own folders are in ~/.kuvo-code-test, beside this one.)
 seen() { ls -a "$HOME" "$HOME/.kuvo-code-test" /tmp 2>/dev/null; }
 seen > "$T/before"

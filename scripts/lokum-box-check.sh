@@ -1,6 +1,6 @@
 #!/bin/bash
 # Usage: scripts/lokum-box-check.sh <checkout> <name> [bun test args…]
-# Builds locally, then runs the box tests on the pinned engine's Bun in an isolated scratch folder.
+# Builds locally, then runs the box tests on the standalone Bun in an isolated scratch folder.
 # It prints what failed and skipped, with the counts; FULL=1 prints all the run says. HOST defaults
 # to lokum-local (`HOST=lokum-tailscale` away from home).
 set -eo pipefail
@@ -60,17 +60,17 @@ export TMPDIR=$T/tmp XDG_CACHE_HOME=$T/cache KUVO_TEST_WRAPPER_PID=$$
 export BUN_INSTALL_CACHE_DIR=$T/cache/bun npm_config_cache=$T/cache/npm UV_CACHE_DIR=$T/cache/uv
 export BUN_RUNTIME_TRANSPILER_CACHE_PATH=$T/cache/transpiler
 export PATH=/usr/local/bin:/usr/bin:/bin
-# Run the same engine as a new box, copied into this run from its pinned package.
-# The installed engine and the live box's files are outside this run.
-pin="$T/repo/box/src/shared/engine-pin.json"
-build=$(python3 -c 'import json, platform, sys; data = json.load(open(sys.argv[1])); build = data["linux"][platform.machine()]; print(build["url"], build["integrity"], sep="\n")' "$pin")
+# The build/test runtime is standalone Bun, not an installed agent.
+case "$(uname -m)" in x86_64) arch=x64;; aarch64) arch=arm64;; *) exit 1;; esac
+version=$(cat "$T/repo/box/.bun-version")
+build=$(curl -fsSL "https://registry.npmjs.org/@oven/bun-linux-$arch/$version" | python3 -c 'import json, sys; d = json.load(sys.stdin)["dist"]; print(d["tarball"], d["integrity"], sep="\n")')
 url=${build%%$'\n'*}
 integrity=${build##*$'\n'}
 curl -fsSL "$url" -o "$T/engine.tgz"
 [ "$integrity" = "sha512-$(openssl dgst -sha512 -binary "$T/engine.tgz" | openssl base64 -A)" ]
 mkdir "$T/bin"
-tar xzf "$T/engine.tgz" -C "$T/bin" --strip-components=2 package/bin/opencode
-engine="$T/bin/opencode"
+tar xzf "$T/engine.tgz" -C "$T/bin" --strip-components=2 package/bin/bun
+engine="$T/bin/bun"
 export BUN_BE_BUN=1
 cd "$T/repo/box"
 if [ "$full" = 1 ]; then

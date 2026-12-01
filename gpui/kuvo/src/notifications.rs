@@ -1,5 +1,6 @@
 //! This device's notifications: what each of your computers tells (`kuvo/notices`, worded and
-//! picked by its box) listed in Kuvo's bell and shown as macOS notifications (while Kuvo isn't in
+//! picked by its box) listed in Kuvo's bell (all but a conversation's news, which the box marks
+//! `bell: "0"`) and shown as macOS notifications (while Kuvo isn't in
 //! front, unless you say), with its sound, and what waits for you on every computer
 //! (`kuvo/waiting`) counted on the Dock icon. Your settings › Notifications says where each kind
 //! shows, on this device; the box decides what's news and how it's said. Clicking one opens its
@@ -149,7 +150,8 @@ pub struct Notifier {
     seen: HashMap<String, HashMap<String, f64>>,
     /// The Dock's count as last set.
     badge: Option<usize>,
-    /// What the bell lists, newest first, and how many of them came since it was last opened.
+    /// What the bell lists, newest first, and how many of them came since it was last opened
+    /// (the first so many it lists).
     in_kuvo: Vec<InKuvo>,
     unseen: usize,
     _yours: Subscription,
@@ -226,6 +228,11 @@ impl Notifier {
         if let Some(newest) = seen.values().copied().reduce(f64::max) {
             seen.retain(|_, at| newest - *at < SEEN_FOR);
         }
+        // What the box says isn't the bell's goes from it, though it was listed before (told by a
+        // box from before it said so).
+        for notice in told.notices.iter().filter(|notice| !notice.notice.in_bell()) {
+            self.unlist(&notice.id, cx);
+        }
         // (A box that isn't telling its news now has none to show.)
         if !told.telling {
             return;
@@ -243,12 +250,12 @@ impl Notifier {
 
     fn show(&mut self, computer: &str, told: ToldNotice, cx: &mut Context<Self>) {
         let settings = yours::now(cx).notifications;
-        // Your accounts' limits are set on each computer's Accounts tab, in Kuvo and as a
-        // notification while it isn't in front; the rest as you set their kind. In front, a
-        // notification only where you say so (the window shows it already: its sidebar, its
-        // rail, its bell).
-        let usage = told.notice.is_usage();
-        let show = if usage { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
+        // Your accounts' limits (set on each computer's Accounts tab) and your agents' updates
+        // aren't a session's news: in Kuvo, and as a notification while it isn't in front,
+        // whichever kinds you show. The rest as you set their kind. In front, a notification
+        // only where you say so (the window shows it already: its sidebar, its rail, its bell).
+        let yours_alone = told.notice.is_usage() || told.notice.is_update();
+        let show = if yours_alone { yours::Show::Everywhere } else { settings.show(told.notice.kind()) };
         if show == yours::Show::Never {
             return;
         }
@@ -260,13 +267,16 @@ impl Notifier {
         };
         let open = Open { computer: computer.to_owned(), session: notice.session().map(str::to_owned), item: None };
         let body = notice.body.clone().unwrap_or_default();
-        self.in_kuvo.retain(|each| each.id != told.id);
-        self.in_kuvo.insert(0, InKuvo { id: told.id.clone(), open: open.clone(), title: title.clone(), body: body.clone() });
-        self.in_kuvo.truncate(BELL_HOLDS);
-        self.unseen = (self.unseen + 1).min(BELL_HOLDS);
-        cx.notify();
+        // A conversation's news only as a notification: the bell holds notices.
+        if notice.in_bell() {
+            self.unlist(&told.id, cx);
+            self.in_kuvo.insert(0, InKuvo { id: told.id.clone(), open: open.clone(), title: title.clone(), body: body.clone() });
+            self.in_kuvo.truncate(BELL_HOLDS);
+            self.unseen = (self.unseen + 1).min(self.in_kuvo.len());
+            cx.notify();
+        }
         let in_front = (self.effects.in_front)(cx);
-        if show == yours::Show::Everywhere && (!in_front || settings.in_front() && !usage) {
+        if show == yours::Show::Everywhere && (!in_front || settings.in_front() && !yours_alone) {
             let post = Post { tag: open.tag(&told.id), title, body, sound: settings.sound && !notice.quiet() };
             (self.effects.post)(post, cx);
         }
@@ -292,10 +302,19 @@ impl Notifier {
 
     /// One of the bell's clicked: it's opened, as a notification clicked is, and goes from it.
     pub fn open_in_kuvo(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(at) = self.in_kuvo.iter().position(|each| each.id == id) else { return };
-        let notice = self.in_kuvo.remove(at);
+        if let Some(notice) = self.unlist(id, cx) {
+            cx.emit(notice.open);
+        }
+    }
+
+    /// One of the bell's goes from it, and from its count if it was new.
+    fn unlist(&mut self, id: &str, cx: &mut Context<Self>) -> Option<InKuvo> {
+        let at = self.in_kuvo.iter().position(|each| each.id == id)?;
+        if at < self.unseen {
+            self.unseen -= 1;
+        }
         cx.notify();
-        cx.emit(notice.open);
+        Some(self.in_kuvo.remove(at))
     }
 
     /// A notification clicked: where it opens, said to the window.

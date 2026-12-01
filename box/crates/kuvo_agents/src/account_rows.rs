@@ -83,7 +83,7 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
         sign_out_stops: stops,
         remote_sign_in: true,
         lists_when_listed: listed,
-        program: !matches!(kind, AgentKind::Cursor | AgentKind::OpenCode),
+        program: kind != AgentKind::Cursor,
     };
     match kind {
         AgentKind::Claude => facts(
@@ -136,7 +136,7 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
             true,
         ),
         // Its sign-ins are its providers', in their own rows.
-        AgentKind::OpenCode => facts(Vec::new(), None, false, false, false, false),
+        AgentKind::OpenCode => facts(Vec::new(), Some("Install OpenCode"), false, false, false, false),
     }
 }
 
@@ -218,6 +218,8 @@ struct Inner {
     temporary: PathBuf,
     /// Each program's version and the newest, as last known, by program.
     maintained: Plain<HashMap<String, Maintenance>>,
+    // Automatic attempts are at most once per observed version per day (including failures).
+    automatic_attempts: Plain<HashMap<String, (String, std::time::Instant)>>,
     seen: Plain<HashMap<String, Seen>>,
 }
 
@@ -270,6 +272,7 @@ impl AccountRows {
             updates,
             home,
             maintained: Plain::default(),
+            automatic_attempts: Plain::default(),
             seen: Plain::default(),
         }));
         let _ = cell.set(Arc::downgrade(&rows.0));
@@ -332,6 +335,20 @@ impl AccountRows {
             .iter()
             .find(|each| each.account.kind == kind && each.account.id == "default")
             .unwrap_or(entry);
+        // Native releases managed here follow the same setting; their updater is the box's.
+        let automatic = agents_update_themselves(&self.0.home);
+        if automatic && value.is_outdated() && own.agent.program().is_some_and(|definition| definition.release_root.is_some())
+            && let Some(latest) = &value.latest
+        {
+            let mut attempts = lock(&self.0.automatic_attempts);
+            if !self.0.updates.is_updating(program) && attempts.get(program).is_none_or(|(version, at)| {
+                version != latest || at.elapsed() >= Duration::from_secs(24 * 60 * 60)
+            }) {
+                attempts.insert(program.to_owned(), (latest.clone(), std::time::Instant::now()));
+                drop(attempts);
+                drop(self.0.updates.update(Arc::new(own.clone())));
+            }
+        }
         let decided = self.0.notices.note(
             ProgramNow {
                 program: program.into(),
@@ -340,7 +357,7 @@ impl AccountRows {
                 maintenance: value.clone(),
                 updates: own.agent.program().is_some() && value.command.is_some(),
             },
-            agents_update_themselves(&self.0.home),
+            automatic,
         );
         if let Some(notice) = decided.told {
             self.feed()
@@ -363,7 +380,7 @@ impl AccountRows {
                 .cloned()
                 .collect();
             tokio::spawn(async move {
-                if let Some(definition) = definition {
+                if let Some(definition) = definition.filter(|definition| definition.release_root.is_none()) {
                     let _ = tokio::task::spawn_blocking(move || {
                         store::stage_current(
                             &home,
@@ -441,7 +458,7 @@ impl AccountRows {
     /// Every account's row (`fresh`: asked anew).
     pub async fn list(&self, fresh: bool) -> Vec<Value> {
         let roster = self.0.agents.roster();
-        let listed = roster.all().iter().filter(|entry| entry.account.kind.in_accounts());
+        let listed = roster.all().iter();
         futures_util::future::join_all(listed.map(|entry| self.row(entry, fresh))).await
     }
 
@@ -449,7 +466,6 @@ impl AccountRows {
     pub async fn one(&self, provider: &Provider) -> Option<Value> {
         let roster = self.0.agents.roster();
         let entry = roster.find(provider)?;
-        provider.kind.in_accounts().then_some(())?;
         Some(self.row(entry, true).await)
     }
 
@@ -480,7 +496,7 @@ impl AccountRows {
             .and_then(|value| value.command.as_ref())
             .is_some();
         let lists_every_model = !facts.lists_when_listed || entry.lists_every_model().await;
-        let connections = if account.signed_in {
+        let connections = if account.signed_in && kind != AgentKind::OpenCode {
             let message = match (&label, account.unchecked) {
                 (Some(label), _) => format!("Signed in as {label}"),
                 (None, true) => "Couldn't check the sign-in just now".into(),
@@ -500,7 +516,8 @@ impl AccountRows {
             "metadata": {
                 "source": "agent",
                 "agent": program,
-                "addedAccounts": true,
+                "addedAccounts": kind != AgentKind::OpenCode,
+                "programOnly": (kind == AgentKind::OpenCode).then_some(true),
                 "accountID": entry.account.id,
                 "accountLabel": entry.account.label,
                 "installed": account.installed,
@@ -599,10 +616,13 @@ impl AccountRows {
             });
         };
         let agent = entry.agent.clone();
-        let result = install(kind.display_name(), command, &self.0.temporary, || {
-            agent.program().map(|definition| definition.executable)
-        })
-        .await;
+        let result = if kind == AgentKind::OpenCode {
+            crate::program_updates::install_opencode(&self.0.home).await
+        } else {
+            install(kind.display_name(), command, &self.0.temporary, || {
+                agent.program().map(|definition| definition.executable)
+            }).await
+        };
         if result.installed {
             // How an update went before is no longer news.
             self.0.updates.forget(kind.name(), None);
@@ -614,6 +634,7 @@ impl AccountRows {
                 .iter()
                 .filter(|each| each.account.kind == kind)
             {
+                if kind == AgentKind::OpenCode { each.credentials_changed().await; }
                 Program::updated(each).await;
             }
             self.feed().emit(
