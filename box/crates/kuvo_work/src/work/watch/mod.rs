@@ -639,7 +639,10 @@ impl Watcher {
     /// (`Kept::tell_asks`).
     fn tell_asks_once(&self, session: &str, starter: &str, asks: Vec<(Option<String>, String)>) {
         let caught = self.inner.caught.load(Ordering::Relaxed) && !self.inner.over();
-        if self.kept().tell_asks(session, starter, asks, caught.then_some(ENGINE)) {
+        if self
+            .kept()
+            .tell_asks(session, starter, asks, caught.then_some(ENGINE))
+        {
             self.soon(starter, GATHER);
         }
     }
@@ -730,10 +733,15 @@ impl Watcher {
                 .filter(|last| !yours && turns::is_news(&was, last))
             {
                 let rows = turns::newest(engine, id, 6).await.unwrap_or_default();
-                let left = still.as_ref().map(background::Running::words).unwrap_or_default();
-                let line = self
-                    .work()
-                    .still_working_line(session, turns::final_message(turns::latest_turn(&rows)), &left);
+                let left = still
+                    .as_ref()
+                    .map(background::Running::words)
+                    .unwrap_or_default();
+                let line = self.work().still_working_line(
+                    session,
+                    turns::final_message(turns::latest_turn(&rows)),
+                    &left,
+                );
                 self.tell(starter, line, false);
                 let said = (!last.text.is_empty()).then(|| turns::hashed(&last.text));
                 self.note_told(
@@ -773,8 +781,11 @@ impl Watcher {
                 .as_ref()
                 .map(background::Running::services_words)
                 .unwrap_or_default();
-            self.work()
-                .finished_line(session, turns::final_message(turns::latest_turn(&rows)), &serving)
+            self.work().finished_line(
+                session,
+                turns::final_message(turns::latest_turn(&rows)),
+                &serving,
+            )
         };
         let seen = upto.max(last.as_ref().and_then(|last| last.at));
         // Told meanwhile by another look at the same finish.
