@@ -175,9 +175,13 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
         sessionOf({ id: "ses_machineNew", directory: home, updated: 2 }));
       write(path.join(home, "run/engine.json"), JSON.stringify(engine.record));
     } else {
-      // (The Rust box has no engine: the machine's conversations are its coding agents'.)
-      seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory: home });
-      seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory: home, updated: 2 });
+      // The Rust box has no engine: the machine's conversations are its coding agents'.
+      // Register their project explicitly rather than relying on an engine directory's basename.
+      const directory = path.join(root, "project");
+      mkdirSync(directory);
+      write(path.join(home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory, name: "machine" }] }));
+      seedAcpSession(home, "ses_machineWork", providers.grok, { title: "API work", directory });
+      seedAcpSession(home, "ses_machineNew", providers.grok, { title: "", directory, updated: 2 });
     }
     const releasedRead = await releasedReader(root);
     const file = path.join(home, "run/link.json");

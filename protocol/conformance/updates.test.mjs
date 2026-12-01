@@ -981,8 +981,10 @@ test("a member asks its main to check the release feed now or when it returns", 
 
   const key = keypair();
   let checked = 0;
-  const feed = createServer((_req, res) => {
-    checked += 1;
+  const feed = createServer((req, res) => {
+    // Members also check the feed independently to offer releases their main
+    // hasn't seen. Only the main's feed requests prove Update Now reached it.
+    if (req.url === "/main/boxes.json") checked += 1;
     res.end(encode(envelope({ kuvo: "box/1", version: "0.8.0", engine: "2.2.6", spreads: true,
       pack: { url: "https://example.invalid/current.tar.gz", sha256: digest("current") } }, key)));
   });
@@ -996,7 +998,7 @@ test("a member asks its main to check the release feed now or when it returns", 
       write(path.join(home, "bin/box-version"), "0.8.0\n");
     }
     return startBox({ binary, home, relay, env: { ...peer.env,
-      KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${feed.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key,
+      KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${feed.address().port}/${peer === main ? "main" : "member"}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key,
     } });
   };
   const primary = start(main);
@@ -1009,7 +1011,8 @@ test("a member asks its main to check the release feed now or when it returns", 
     const asked = await request(second, "POST", "kuvo/update", { now: true });
     assert.equal(asked.status, 202, asked.text);
     assert.match(asked.json.message, /is checking for updates\.$/);
-    await until(() => checked === 2, "the main must check upon the member's authenticated request");
+    await until(async () => checked === 2 && (await request(first, "GET", "kuvo/update")).json.updating === null,
+      "the main must complete the check upon the member's authenticated request");
 
     const run = path.join(member.env.HOME, ".kuvo-code/run");
     const carrier = path.join(run, "fleet-check.json");
@@ -1058,7 +1061,8 @@ test("a member asks its main to check the release feed now or when it returns", 
     } finally {
       reconnect();
     }
-    await until(() => checked === 3 && !fs.existsSync(carrier), "the kept request must reach the main after it reconnects");
+    await until(() => checked === 3 && !fs.existsSync(carrier),
+      () => `the kept request must reach the main after it reconnects (checks ${checked}, pending ${fs.existsSync(carrier)}, reach ${fs.existsSync(reach) ? fs.readFileSync(reach, "utf8") : "unrecorded"})\n${primary.log()}\n${other.log()}`);
   } finally {
     await other?.stop();
     await primary.stop();
@@ -2932,12 +2936,12 @@ test("a release pulled over relay reports its checked progress on both computers
 test("peer transfer keeps its checked progress after the first holder times out", { timeout: failoverTestMs + peerTransferMs },
   t => fleetRun(t, { aheadMember: true, pullProgress: true, secondSource: true }));
 test("a slow member can catch up after the main's preparation deadline", { timeout: 180000 }, t => fleetRun(t, { shellKeepers: true, stageDeadline: true }));
-test("a TypeScript beta computer that missed the switch catches up to Rust", { timeout: 240000 }, t => fleetRun(t, { returningTypescript: true }));
+test("a TypeScript beta computer that missed the switch catches up to Rust", { timeout: failoverTestMs }, t => fleetRun(t, { returningTypescript: true }));
 test("a member fetches the release from the feed when its main can't reach it, and the update completes", { timeout: failoverTestMs }, t => fleetRun(t, { memberFeed: true }));
 test("a computer back while its main is away waits quietly, then catches up when the main returns", { timeout: 240000 }, t => fleetRun(t, { mainAway: true }));
-test("a TypeScript beta back while the Rust main is away waits quietly, then catches up", { timeout: 300000 }, t => fleetRun(t, { returningTypescript: true, mainAway: true }));
+test("a TypeScript beta back while the Rust main is away waits quietly, then catches up", { timeout: failoverTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, mainAway: true }));
 test("the deployed beta back while the Rust main is away waits, then takes the bridge and Rust", { timeout: bridgeTestMs + 60000 }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true, mainAway: true }));
-test("the deployed beta refuses a direct Rust pack", { timeout: 240000 }, t => fleetRun(t, { returningTypescript: true, expectRefusal: true }));
+test("the deployed beta refuses a direct Rust pack", { timeout: failoverTestMs }, t => fleetRun(t, { returningTypescript: true, expectRefusal: true }));
 test("the deployed beta takes the bridge before joining a Rust fleet", { timeout: bridgeTestMs }, t => fleetRun(t, { returningTypescript: true, bridgeBeta: true }));
 
 test("the shell keeper records a failed first Rust launch without selecting TypeScript again", async t => {
@@ -3639,7 +3643,7 @@ Buffer.from = function (value, encoding, ...args) {
       const failure = await until(() => {
         const failure = refused();
         return failure?.version === version && failure;
-      }, diagnose, 120000);
+      }, diagnose, releaseReturnMs);
       assert.equal(failure.reason, "The new link doesn't work with it here.");
       assert.equal(active(away), initial(away));
       assert.ok(refusedPacks > 0);
@@ -3649,7 +3653,10 @@ Buffer.from = function (value, encoding, ...args) {
     const rustBegan = performance.now();
     // A failed direct download can fall back to a full checked peer transfer before
     // the keeper judges the new resident, including when the returning shell retries.
-    const returnMs = failover || bridgeBeta || shellKeepers ? releaseReturnMs : peerOnly ? 120000 : 65000;
+    // The retained-pack timeout is the real fleet transfer and keeper budget.
+    // A debug-size binary takes longer to cross the old beta's 30 KB windows
+    // than the earlier two-minute shortcut allowed.
+    const returnMs = failover || returningTypescript || shellKeepers ? releaseReturnMs : 65000;
     await until(() => {
       const failure = (failover || bridgeBeta) && refused();
       if (failure?.version === version) {

@@ -1855,6 +1855,7 @@ test('Claude file-owned reset grants spend the maker’s named next grant once, 
   const claude=await scriptedClaude();
   t.after(()=>claude.close());
   claude.env.KUVO_TEST_USAGE_BASE='http://127.0.0.1:'+maker.address().port+'/';
+  claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'grant-fixture',organizationUuid:org}}));
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-claude-grant',expiresAt:at+3600000,scopes:['user:profile']}}));
   write(path.join(claude.env.HOME,'claude-usage.json'),JSON.stringify({subscription_type:'max',rate_limits_available:true,rate_limits:{seven_day:{utilization:100,resets_at:new Date(at+7200000).toISOString()}}}));
@@ -3806,7 +3807,7 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   const fs=await import('node:fs');const crypto=await import('node:crypto');
   const claude=await scriptedClaude();t.after(()=>claude.close());
   claude.env.CLAUDE_CODE_OAUTH_TOKEN='fixture-injected-token';
-  const own=claude.env.CLAUDE_CONFIG_DIR,other=path.join(claude.home,'agents','claude','accounts','a1');
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),other=path.join(claude.home,'agents','claude','accounts','a1');
   write(path.join(claude.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'claude',id:'a1',label:'Work'}]));
   const signIn=(folder,id,token)=>{
     write(path.join(folder,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:id,organizationUuid:'fixture-org'}}));
@@ -3871,6 +3872,7 @@ test('each Claude account refreshes its own plan without passing tokens and keep
 test('old Claude turn events keep only the named quota window and say the actual warning threshold',async t=>{
   const {scriptedClaude,result}=await import('./claude.mjs');
   const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
+  claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-turn-account',organizationUuid:'fixture-org'}}));
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-turn',expiresAt:Date.now()+3600000}}));
   const id='ses_old_claude_limits',base='kuvo/agents/api/kuvo/limits';
@@ -3901,7 +3903,7 @@ test('a Claude turn that hears a newer quota while refresh waits keeps its newer
   if(boxBinary().typescript)return t.skip('Requires the native usage-control fixture and accepted-turn resident path.');
   const {scriptedClaude,result}=await import('./claude.mjs');const fs=await import('node:fs');
   const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
-  const own=claude.env.CLAUDE_CONFIG_DIR,file=path.join(own,'claude-usage.json');
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),file=path.join(own,'claude-usage.json');
   write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-wait',organizationUuid:'fixture-org'}}));
   write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-wait',expiresAt:Date.now()+3600000}}));
   const reset=Math.floor(Date.now()/1000)+7200,iso=new Date(reset*1000).toISOString();
@@ -4054,7 +4056,7 @@ test('a second manual refresh joins a short running native read instead of start
   if(boxBinary().typescript)return t.skip('Exercises the resident’s explicit native refresh round.');
   const {scriptedClaude}=await import('./claude.mjs');const fs=await import('node:fs');
   const claude=await scriptedClaude();t.after(()=>claude.close());
-  const own=claude.env.CLAUDE_CONFIG_DIR,file=path.join(own,'claude-usage.json');
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),file=path.join(own,'claude-usage.json');
   write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-coalesced',organizationUuid:'fixture-org'}}));
   write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-coalesced',expiresAt:Date.now()+3600000}}));
   const reset=new Date(Date.now()+7200000).toISOString();write(file,JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:25,resets_at:reset}}}));write(file+'.hold','');
@@ -4075,7 +4077,7 @@ test('an accepted quota expires on the open limits feed without starting another
   if(boxBinary().typescript)return t.skip('Exercises the demand-driven resident deadline.');
   const {scriptedClaude}=await import('./claude.mjs');const {openLine}=await import('./adapter.mjs');
   const claude=await scriptedClaude();t.after(()=>claude.close());
-  const own=claude.env.CLAUDE_CONFIG_DIR;
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-expiry',organizationUuid:'fixture-org'}}));
   write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-expiry',expiresAt:Date.now()+3600000}}));
   const id='ses_claude_quota_expiry';claude.seed(id);
@@ -4292,6 +4294,7 @@ test('a secondary Claude account uses its own configured card, not the family ca
 test('before any card layout is configured, only Claude’s default meters decide notices',async t=>{
   if(boxBinary().typescript)return t.skip('Exercises the native accepted-turn reader.');
   const {scriptedClaude,result}=await import('./claude.mjs');const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
+  claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-default-meters',organizationUuid:'fixture-org'}}));
   write(path.join(claude.env.CLAUDE_CONFIG_DIR,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-default-meters',expiresAt:Date.now()+3600000}}));
   const id='ses_default_meters';claude.seed(id);const listener=await claude.start();
