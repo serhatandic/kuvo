@@ -159,6 +159,7 @@ two.agents("B", "agents.seed", json!(["ses_x", { "directory": two.b.home }])); /
 std::fs::create_dir_all(two.b.home.join("bots/bot_x"))?;                      // B's files
 let b = two.b_from_a();       // B, as a conversation, panel or Settings page on A reaches it
 let said = two.app().bots_said()?;                  // the app on A; `two.on_b()`: B on its own
+two.stop_box("B"); two.start_box("B");              // B switched off, and back in the same home
 ```
 
 ```sh
