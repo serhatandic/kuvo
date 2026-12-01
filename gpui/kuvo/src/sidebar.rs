@@ -8,7 +8,7 @@
 
 
 use gpui::{
-    AnyElement, App, Context, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, actions, div,
     prelude::FluentBuilder as _, px,
 };
@@ -554,25 +554,42 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let header = NavRow::new(SharedString::from(format!("project-{directory}")), label)
                 .icon(project_icon(collapsed))
                 .cursor(cursor);
+            // Its menu, from a ••• under the pointer and from a right-click: Remove Project.
+            let build = project_menu(directory.clone(), cx);
+            let more_selector = format!("project-{}-more", group.name);
+            let hover = c.pressed;
+            let more = div()
+                .id(SharedString::from(format!("project-more-{directory}")))
+                .debug_selector(move || more_selector)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(radius::SMALL)
+                .hover(move |s| s.bg(hover))
+                // (Its press is its own: the project doesn't fold.)
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Project actions").build(cx))
+                .child(Icon::new(IconName::More).color(c.icon));
+            let more = kuvo_ui::menu::PopoverMenu::new(SharedString::from(format!("project-menu-{directory}")), more, build.clone()).align_right();
             // (Another computer's project: a new session there starts from Runs on.)
-            let mut header = if elsewhere { header } else { header.hover_trailing(
-                    Button::icon_only(
-                        SharedString::from(format!("new-in-{directory}")),
-                        IconName::Plus,
-                        format!("New session in {}", group.name),
-                    )
+            let add = (!elsewhere).then(|| {
+                Button::icon_only(SharedString::from(format!("new-in-{directory}")), IconName::Plus, format!("New session in {}", group.name))
                     .disabled(workspace.client().gate().is_held())
                     .size(ButtonSize::Small)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.new_session(Some(start_in.clone()), window, cx);
-                    })),
-                ) }
+                    }))
+            });
+            let mut header = header
+                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).children(add))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle, cx)));
             if let Some(trailing) = trailing {
                 header = header.trailing(trailing);
             }
             let selector = format!("project-{}", group.name);
+            let header = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build);
             div().debug_selector(move || selector).child(header).into_any_element()
         }
         Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
@@ -1078,6 +1095,21 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
 }
 
 /// Keep the project recognizable as a folder in both disclosure states.
+/// A project's menu, built as it opens: Remove Project, which asks first.
+fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
+    let workspace = cx.entity().downgrade();
+    move |_: &mut Window, cx: &mut App| {
+        let (workspace, key) = (workspace.clone(), key.clone());
+        cx.new(|cx| {
+            kuvo_ui::menu::Menu::new(cx).width(px(200.)).entry(
+                kuvo_ui::menu::MenuEntry::new("Remove Project…").icon(IconName::Trash).destructive().on_select(move |window, cx| {
+                    workspace.update(cx, |workspace, cx| workspace.ask_remove_project(&key, window, cx)).ok();
+                }),
+            )
+        })
+    }
+}
+
 fn project_icon(collapsed: bool) -> IconName {
     if collapsed { IconName::Folder } else { IconName::FolderOpen }
 }
