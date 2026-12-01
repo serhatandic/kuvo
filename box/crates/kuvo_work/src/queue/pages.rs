@@ -36,6 +36,8 @@ const ITEM: &str = "list";
 /// How long a computer that answers reads may take to answer a view: one that doesn't is shown
 /// from its summary meanwhile.
 const ASKING: Duration = Duration::from_secs(5);
+/// For a view a long way down (or of everything): more rows, more time.
+const ASKING_DEEP: Duration = Duration::from_secs(20);
 /// The most an answer holds, in bytes of rows, well inside what a reply can carry: past it, the
 /// longest lists end earlier, and their counts still say how many more there are.
 const ANSWER_BYTES: usize = 4_000_000;
@@ -130,6 +132,7 @@ impl Pages {
             return Answered::new();
         }
         let wire = query.wire();
+        let wait = if query.deep() { ASKING_DEEP } else { ASKING };
         let store = self.store.clone();
         let asked = wanted.clone();
         let told = tokio::task::spawn_blocking(move || {
@@ -158,7 +161,7 @@ impl Pages {
                 body: Some(Map::from_iter([("query".to_owned(), Value::from(wire.clone()))])),
             };
             asking.spawn(async move {
-                let answer = tokio::time::timeout(ASKING, transport.request(key, read)).await;
+                let answer = tokio::time::timeout(wait, transport.request(key, read)).await;
                 (key, told, answer.ok().and_then(Result::ok))
             });
         }

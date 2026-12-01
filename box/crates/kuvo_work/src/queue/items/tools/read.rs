@@ -134,6 +134,17 @@ impl Writer {
                     if pages == 1 { "page" } else { "pages" }
                 )));
             }
+            // (A computer with very many of a status sends fewer than asked at once: said, not hidden.)
+            let short: Vec<&str> = STATUSES
+                .iter()
+                .filter(|state| statuses.contains(&state.id))
+                .filter(|state| {
+                    let all = counts["statuses"][state.id].as_u64().unwrap_or_default() as usize;
+                    let listed = rows.iter().filter(|row| row["status"] == state.id).count();
+                    listed < all.min(reach)
+                })
+                .map(|state| state.name)
+                .collect();
             // Every status's items in its place, those on your other computers after this one's.
             let mut at = 0;
             let mut sections = Vec::new();
@@ -173,8 +184,16 @@ impl Writer {
             } else {
                 String::new()
             };
+            let short = if short.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n\nNot all of {} came: too many to send at once from your other computers. Narrow it with status, label, owner or query to list the rest.",
+                    short.join(", ")
+                )
+            };
             Ok(said(format!(
-                "Work Queue ({open} open{waiting}):\n\n{}{more}",
+                "Work Queue ({open} open{waiting}):\n\n{}{more}{short}",
                 sections.join("\n\n")
             )))
         })

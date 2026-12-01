@@ -220,6 +220,8 @@ pub struct QueueView {
     /// `removed`), and the view that's for (what narrows it, its first page's route).
     further: std::collections::BTreeMap<String, usize>,
     further_for: String,
+    /// The group whose next page is on its way.
+    further_asked: Option<String>,
     /// Changes to an item sent and not answered yet, and the latest wanted while one is on its
     /// way (sent when it answers), by the item's id.
     flying: HashMap<String, ItemChange>,
@@ -361,6 +363,7 @@ impl QueueView {
             narrow_again: false,
             further: Default::default(),
             further_for: String::new(),
+            further_asked: None,
             flying: HashMap::new(),
             waiting: HashMap::new(),
             text_focus: None,
@@ -565,7 +568,7 @@ impl QueueView {
     /// way or yet to be asked for (one that brought fewer than asked can't be read further now).
     fn lists_further(&self, said: &QueueSaid, key: &str, listed: usize) -> bool {
         let asked = self.narrowing().more.get(key).copied().unwrap_or(0).max(kuvo_box::work_queue::PAGE);
-        said.more.get(key).is_some_and(|more| *more > 0) && (listed >= asked || self.narrow_flying.is_some())
+        said.more.get(key).is_some_and(|more| *more > 0) && (listed >= asked || self.further_asked.as_deref() == Some(key))
     }
 
     /// Lists group `key` (a status's id, or `removed`) a page further down, once what it lists
@@ -584,6 +587,7 @@ impl QueueView {
             self.further_for = first;
         }
         self.further.insert(key.to_owned(), listed + kuvo_box::work_queue::PAGE);
+        self.further_asked = Some(key.to_owned());
         self.search(cx);
     }
 
@@ -617,6 +621,7 @@ impl QueueView {
             move |client| client.work_queue_narrowed(&by),
             move |this, read, cx| {
                 this.narrow_flying = None;
+                this.further_asked = None;
                 // Still what narrows the list: taken. Narrowed otherwise meanwhile: dropped.
                 if this.narrowing().route() == route {
                     this.found_first = this.narrowing().first_page();
