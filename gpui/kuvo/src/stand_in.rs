@@ -107,6 +107,8 @@ struct State {
     move_scenario: Option<moves::Scenario>,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
+    /// It answers a bot's job fields with a bare 404 though it says it has them.
+    job_edits_unanswered: bool,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
@@ -611,6 +613,12 @@ impl StandIn {
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
+    /// would), though its `kuvo/info` says it has them: or answers them again.
+    pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
+        self.state().job_edits_unanswered = unanswered;
     }
 
     /// It stops answering (asleep, off, offline), or answers again.
@@ -1303,6 +1311,12 @@ impl StandIn {
     /// Its engine won't make a terminal now (`Some`: why), or will again.
     pub fn terminals_refused(&self, why: Option<&str>) {
         self.state().terminals.refuses = why.map(str::to_owned);
+    }
+
+    /// A new terminal is answered with this status and body (`None`: made again), as its way
+    /// there says them.
+    pub fn terminals_refused_as(&self, refused: Option<(u16, Value)>) {
+        self.state().terminals.refuses_as = refused;
     }
 
     /// The way it's reached can't carry a socket (`Some`: why, as that way says it), for a
@@ -2678,7 +2692,7 @@ impl StandIn {
         // (A box from before a bot's job fields doesn't know the route that takes them: it answers
         // as an older box does.)
         if method == "PATCH" && route.starts_with("kuvo/bots/") && (body.get("jobLine").is_some() || body.get("jobDetails").is_some())
-            && state.lacks.iter().any(|name| name == "bots.job-fields")
+            && (state.job_edits_unanswered || state.lacks.iter().any(|name| name == "bots.job-fields"))
         {
             return answer(404, json!({}));
         }
