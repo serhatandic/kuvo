@@ -164,7 +164,6 @@ enum View {
     Browser(Entity<crate::browser_view::BrowserView>),
     Changes(Entity<ChangesView>),
     Branches(Entity<BranchesView>),
-    Activity(Entity<crate::work_bars::ActivityCard>),
 }
 
 /// One conversation's side of the panel: its tabs, its folder, and their views.
@@ -180,9 +179,6 @@ struct Conversation {
     client: Option<BoxClient>,
     /// The folder's files, shared by its Files and file tabs.
     files: Option<Entity<FilesView>>,
-    /// Its Activity, for its Activity tab, while its conversation's view keeps it (none: no
-    /// conversation, a session not started yet).
-    bars: Option<gpui::WeakEntity<crate::work_bars::WorkBars>>,
     views: HashMap<u64, View>,
     subscriptions: Vec<Subscription>,
 }
@@ -242,7 +238,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new() });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -255,7 +251,7 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, files: None, bars: None, views: HashMap::new(), subscriptions: Vec::new() });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new() });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -339,23 +335,16 @@ impl SidePanel {
 
     /// The conversation in view, and its folder (none: a session with no folder, or none open),
     /// on whichever of your computers it is: its tabs use `client`, that computer's box (none:
-    /// this window's own); `bot`: a bot's own conversation. `bars`: its Activity, which its
-    /// Activity tab shows; while Activity shows, it stays showing as you go to another
-    /// conversation (the window's Activity column stays open).
-    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, bars: Option<Entity<crate::work_bars::WorkBars>>, cx: &mut Context<Self>) {
-        let bars = bars.map(|bars| bars.downgrade());
-        let same_bars = self.current().and_then(|conversation| conversation.bars.as_ref()) == bars.as_ref();
+    /// this window's own); `bot`: a bot's own conversation.
+    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, cx: &mut Context<Self>) {
         let same_client = |conversation: Option<&Conversation>| match (conversation.and_then(|conversation| conversation.client.as_ref()), client.as_ref()) {
             (None, None) => true,
             (Some(was), Some(now)) => was.same_connection(now),
             _ => false,
         };
-        if self.key == key && self.place() == place.as_ref() && same_client(self.current()) && same_bars {
+        if self.key == key && self.place() == place.as_ref() && same_client(self.current()) {
             return;
         }
-        // (Activity is open or closed for the window: as it is in the conversation on screen.)
-        let activity_showing = self.shown && self.active().is_some_and(|tab| tab.kind == Kind::Activity);
-        let switching = self.key != key;
         if !same_client(self.conversations.get(&key)) {
             // (Its computer changed: its tabs' views were the other box's, made again.)
             if let Some(conversation) = self.conversations.get_mut(&key) {
@@ -381,30 +370,6 @@ impl SidePanel {
         }
         self.conversation(cx).client = client;
         self.conversation(cx).bot = bot;
-        let conversation = self.conversation(cx);
-        if conversation.bars != bars {
-            // (Another conversation's Activity: its tab's view made again for this one.)
-            let activity: Vec<u64> = conversation.strip.tabs().iter().filter(|tab| tab.kind == Kind::Activity).map(|tab| tab.id).collect();
-            for id in activity {
-                conversation.views.remove(&id);
-            }
-            if let Some(was) = std::mem::replace(&mut conversation.bars, bars).and_then(|was| was.upgrade()) {
-                cx.defer(move |cx| was.update(cx, |was, cx| was.set_shown(false, cx)));
-            }
-        }
-        let next = &mut self.next;
-        let conversation = self.conversations.get_mut(&self.key).expect("made above");
-        if switching && activity_showing && conversation.bars.is_some() {
-            conversation.started = true;
-            conversation.strip.open(Kind::Activity, next);
-        } else if switching && !activity_showing && conversation.strip.active().kind == Kind::Activity {
-            // (Closed in another conversation since: closed here too.)
-            let id = conversation.strip.active().id;
-            conversation.strip.close(id, next);
-            if let Some(View::Activity(view)) = conversation.views.remove(&id) {
-                cx.defer(move |cx| view.update(cx, |view, cx| view.set_shown(false, cx)));
-            }
-        }
         // (Pages open once the browser's live view is in the panel: until then, files only.)
         let words = "Search files";
         self.conversation(cx).place = place;
@@ -477,14 +442,6 @@ impl SidePanel {
         }
     }
 
-    /// The conversation in view's Activity column, while its tab's open.
-    pub fn activity(&self) -> Option<Entity<crate::work_bars::ActivityCard>> {
-        self.current()?.views.values().find_map(|view| match view {
-            View::Activity(view) => Some(view.clone()),
-            _ => None,
-        })
-    }
-
     /// The conversation in view's Subagents, while its tab's open.
     pub fn subagents(&self) -> Option<Entity<SubagentsView>> {
         self.current()?.views.values().find_map(|view| match view {
@@ -553,10 +510,7 @@ impl SidePanel {
         let next = &mut self.next;
         let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
         if conversation.strip.close(id, next).is_some() {
-            // (Activity closed: its conversation's button shows it closed.)
-            if let Some(View::Activity(view)) = conversation.views.remove(&id) {
-                cx.defer(move |cx| view.update(cx, |view, cx| view.set_shown(false, cx)));
-            }
+            conversation.views.remove(&id);
             if !conversation.strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Files | Kind::File(_))) {
                 conversation.files = None;
             }
@@ -678,11 +632,6 @@ impl SidePanel {
             Kind::Branches if !conversation.views.contains_key(&tab.id) => {
                 conversation.views.insert(tab.id, View::Branches(cx.new(|cx| BranchesView::new(client, live, cx))));
             }
-            Kind::Activity if !conversation.views.contains_key(&tab.id) => {
-                let Some(bars) = conversation.bars.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
-                let view = crate::work_bars::WorkBars::column(&bars, cx);
-                conversation.views.insert(tab.id, View::Activity(view));
-            }
             _ => {}
         }
     }
@@ -706,12 +655,6 @@ impl SidePanel {
                     View::Browser(view) => view.update(cx, |view, cx| view.set_shown(on, cx)),
                     View::Changes(view) => view.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx)),
                     View::Branches(view) => view.update(cx, |view, cx| view.set_place(conversation.place.clone(), on, cx)),
-                    // (Told once what's under way has ended: a click in the column, or in its
-                    // conversation's Activity, may be what moved the panel.)
-                    View::Activity(view) => {
-                        let view = view.clone();
-                        cx.defer(move |cx| view.update(cx, |view, cx| view.set_shown(on, cx)));
-                    }
                 }
             }
             if let Some(files) = &conversation.files {
@@ -786,7 +729,6 @@ impl SidePanel {
             Kind::SideChat(_) => "Side chat".into(),
             Kind::Terminal(_) => "Terminal".into(),
             Kind::Browser(_) => "Browser".into(),
-            Kind::Activity => "Activity".into(),
         }
     }
 
@@ -801,7 +743,6 @@ impl SidePanel {
             Kind::SideChat(_) => IconName::Message,
             Kind::Terminal(_) => IconName::TerminalWindow,
             Kind::Browser(_) => IconName::Globe,
-            Kind::Activity => IconName::Activity,
         }
     }
 
@@ -945,7 +886,6 @@ impl SidePanel {
             (Kind::Changes | Kind::Branches, _) if conversation.place.is_none() => no_folder(cx),
             (_, Some(View::Changes(view))) => view.clone().into_any_element(),
             (_, Some(View::Branches(view))) => view.clone().into_any_element(),
-            (_, Some(View::Activity(view))) => view.clone().into_any_element(),
             _ => new_tab::render(self, conversation.client.as_ref().unwrap_or(&self.client), conversation.place.as_ref(), window, cx),
         }
     }

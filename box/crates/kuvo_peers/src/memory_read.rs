@@ -468,10 +468,10 @@ async fn receive(
 }
 
 type Failure = Option<oneshot::Sender<()>>;
-type Delivery = (Address, Failure);
+type Delivery = (Address, Failure, bool);
 
 /// Relay failures are ordered with its self-deliveries. The relay retains the
-/// reader's failure sender only between the echoes for that read.
+/// request's failure sender only between its echoes. Quiet reads do not change reach.
 #[derive(Default)]
 pub(crate) struct Fences {
     next: u64,
@@ -480,8 +480,8 @@ pub(crate) struct Fences {
 }
 
 impl Fences {
-    pub(crate) fn pair(&mut self, to: Address, fail: Failure) -> (Vec<u8>, Vec<u8>) {
-        (self.mark(Some((to, fail))), self.mark(None))
+    pub(crate) fn pair(&mut self, to: Address, fail: Failure, quiet: bool) -> (Vec<u8>, Vec<u8>) {
+        (self.mark(Some((to, fail, quiet))), self.mark(None))
     }
 
     fn mark(&mut self, value: Option<Delivery>) -> Vec<u8> {
@@ -502,13 +502,13 @@ impl Fences {
     }
 
     pub(crate) fn unreachable(&mut self, address: Address) -> bool {
-        if let Some((to, failure)) = &mut self.active
+        if let Some((to, failure, quiet)) = &mut self.active
             && *to == address
         {
             if let Some(failure) = failure.take() {
                 let _ = failure.send(());
             }
-            return true;
+            return *quiet;
         }
         false
     }

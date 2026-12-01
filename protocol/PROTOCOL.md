@@ -220,7 +220,12 @@ one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
   conversation's oldest draft first, with no client connected, retrying while the owner can't
   answer. The owner takes each id once; only its receipt moves delivery to the next draft, and a
   known move stops delivery rather than reach a second owner. A draft still at the nearest box can
-  be removed (with a `receipt`, then `…/ack`), steered or sent now there.
+  be removed (with a `receipt`, then `…/ack`), steered or sent now there. A remote draft still
+  in the nearest box's outbox has `on: "box"` and a box-worded `deliveryLine` on its queue item:
+  not sent yet if known not to have reached its computer, waiting for confirmation if it may
+  have reached it. The queue's existing `deliveryLine` summarizes these drafts. Draw the item's
+  words verbatim with the waiting message; neither treat it as delivered nor as a terminal
+  failure. An item already present in the owner's queue takes precedence.
 
 ## Features and mixed versions
 
