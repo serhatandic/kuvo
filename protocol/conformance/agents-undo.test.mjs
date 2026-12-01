@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { boxBinary, request, until } from "./adapter.mjs";
 import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts } from "./claude.mjs";
@@ -590,3 +591,266 @@ for (const scenario of ["expired", "missing", "redo"]) {
     } finally { await claude.close(); }
   });
 }
+
+for (const scenario of ["idle", "running", "expired", "running-expired", "missing", "failure", "tree"]) {
+  test("Edit and resend: " + scenario, { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+    const claude = await scriptedClaude();
+    gitOnFixture(claude);
+    const id = "ses_editResend", folder = path.join(claude.home, "project");
+    const file = path.join(folder, "a.txt");
+    const running = scenario === "running" || scenario === "running-expired";
+    const failGate = path.join(claude.home, "fail-checkout");
+    const useShim = scenario === "failure" && process.platform !== "win32";
+    const ask = (method, route, body) => request(claude.listener, method, claude.route(id) + route, body, headers, 45000);
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
+      fs.writeFileSync(file, "before\n");
+      if (useShim) {
+        const bin = path.join(claude.home, "git-bin");
+        fs.mkdirSync(bin);
+        const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+        // Checkout actually changes the files, then reports a failure once.
+        // Rollback gets the real Git, not a permanent failure of the disk.
+        fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = checkout ] && [ -f "$EDIT_FAIL_GATE" ]; then
+    rm "$EDIT_FAIL_GATE"
+    "$EDIT_REAL_GIT" "$@" || exit $?
+    exit 1
+  fi
+done
+exec "$EDIT_REAL_GIT" "$@"
+`, { mode: 0o700 });
+        Object.assign(claude.env, { PATH: bin + path.delimiter + claude.env.PATH, EDIT_FAIL_GATE: failGate, EDIT_REAL_GIT: git });
+      }
+      claude.seed(id, { directory: folder, model: "default" });
+      claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
+      claude.script("Later", [...streams("$UUID", [{ type: "text", text: "Later work." }]), { until: "finish-later" }, result(["$UUID"])]);
+      claude.script("Replacement", [...streams("$UUID", [{ type: "text", text: "Replaced." }]), result(["$UUID"])]);
+      await claude.start();
+      await claude.prompt(id, "Original");
+      await until(async () => texts(await claude.rows(id)).includes("Working."), () => claude.log());
+      fs.writeFileSync(file, "after\n");
+      if (scenario === "failure") fs.writeFileSync(path.join(folder, "added.txt"), "added during turn");
+      if (scenario === "tree") {
+        fs.unlinkSync(file);
+        fs.mkdirSync(file);
+        fs.writeFileSync(path.join(file, "child"), "created by the turn");
+      }
+      if (!running) {
+        claude.go("finish-edit");
+        await claude.idles(id);
+      }
+      if (scenario === "idle") {
+        await claude.prompt(id, "Later", { id: "msg_later" });
+        await until(async () => texts(await claude.rows(id)).includes("Later work."), () => claude.log());
+        fs.writeFileSync(path.join(folder, "later.txt"), "made later");
+        claude.go("finish-later");
+        await claude.idles(id, 2);
+      }
+      if (scenario === "running") {
+        await claude.prompt(id, "Later", { id: "msg_queuedLater", delivery: "queue" });
+      }
+      const original = (await claude.rows(id)).find(row => row.type === "user");
+      const saved = path.join(claude.home, "agents/sessions", id, "agent.json");
+      if (!running) await until(() => {
+        try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[original.id].files); } catch { return false; }
+      }, "Snapshot did not finish.");
+      if (scenario === "idle") await until(() => {
+        try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_later.files); } catch { return false; }
+      }, "Later snapshot did not finish.");
+      assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, true);
+      if (scenario === "expired" || scenario === "running-expired") {
+        const agent = JSON.parse(fs.readFileSync(saved, "utf8"));
+        agent.snapshots[original.id].at = Date.now() - 8 * 86400000;
+        fs.writeFileSync(saved, JSON.stringify(agent));
+        assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, false);
+      }
+      if (scenario === "missing") {
+        fs.rmSync(path.join(claude.home, "agents", "snapshots"), { recursive: true });
+        assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, false);
+      }
+      if (scenario === "failure" && useShim) fs.writeFileSync(failGate, "");
+      else if (scenario === "failure") {
+        // A conflicting directory prevents checking out one of the saved paths.
+        fs.unlinkSync(file);
+        fs.mkdirSync(file);
+        fs.writeFileSync(path.join(file, "keep"), "independent");
+      }
+      const before = await claude.rows(id);
+      const edited = await ask("POST", "/edit-resend", { messageID: original.id, id: "msg_replacement", text: "Replacement" });
+      if (scenario === "expired" || scenario === "running-expired" || scenario === "missing" || scenario === "failure") {
+        assert.notEqual(edited.status, 200, edited.text);
+        assert.deepEqual(await claude.rows(id), before);
+        assert.equal((await claude.session(id)).revert ?? null, null);
+        if (scenario === "failure" && !useShim) assert.equal(fs.readFileSync(path.join(file, "keep"), "utf8"), "independent");
+        else assert.equal(fs.readFileSync(file, "utf8"), "after\n");
+        if (scenario === "failure") assert.equal(fs.readFileSync(path.join(folder, "added.txt"), "utf8"), "added during turn");
+        if (scenario === "running-expired") {
+          assert.equal(claude.heard().some(row => row.type === "control_request" && row.request?.subtype === "interrupt"), false);
+          claude.go("finish-edit");
+          await claude.idles(id);
+        }
+        assert.equal(fs.existsSync(path.join(path.dirname(saved), "edit-resend-v1.json")), false);
+        if (useShim) assert.equal(fs.existsSync(failGate), false, "The checkout did not reach the fault.");
+        return;
+      }
+      assert.equal(edited.status, 200, edited.text);
+      const final = await until(async () => {
+        const rows = await claude.rows(id);
+        return rows.at(-1)?.type === "idle" && texts(rows).includes("Replaced.") && rows;
+      }, () => claude.log(), 30000);
+      assert.deepEqual(final.filter(row => row.type === "user").map(row => row.id), ["msg_replacement"]);
+      assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+      assert.equal((await claude.session(id)).revert ?? null, null);
+      const retry = await ask("POST", "/edit-resend", { messageID: original.id, id: "msg_replacement", text: "Replacement" });
+      assert.equal(retry.status, 200, retry.text);
+      const heard = claude.heard().filter(row => row.type === "user");
+      assert.equal(heard.length, scenario === "idle" ? 3 : 2);
+      if (scenario === "idle") assert.equal(fs.existsSync(path.join(folder, "later.txt")), false);
+      if (scenario === "running") {
+        assert.ok(claude.heard().some(row => row.type === "control_request" && row.request?.subtype === "interrupt"));
+      }
+      assert.notEqual(heard[0].pid, heard.at(-1).pid);
+    } finally { await claude.close(); }
+  });
+}
+
+for (const afterCut of [false, true]) test("Edit and resend: Codex recovers a crash " + (afterCut ? "after cutting the transcript" : "during restoration") + ", then starts a new native thread", {
+  skip: skip || boxBinary().typescript || process.platform === "win32", timeout: 120000,
+}, async () => {
+  const { scriptedCodex } = await import("./codex.mjs");
+  const codex = await scriptedCodex();
+  gitOnFixture(codex);
+  const id = "ses_crashEdit", folder = path.join(codex.home, "project");
+  const file = path.join(folder, "a.txt"), gate = path.join(codex.home, "checkout-gate");
+  const marker = gate + "-entered", release = gate + "-release";
+  const ask = (method, route, body) => request(codex.listener, method, codex.route(id) + route, body, headers, 45000);
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    execFileSync("git", ["-C", folder, "init", "-q"], { env: codex.env });
+    fs.writeFileSync(file, "before\n");
+    const bin = path.join(codex.home, "git-bin");
+    fs.mkdirSync(bin);
+    const git = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = checkout ] && [ -f "$EDIT_GATE" ]; then
+    rm "$EDIT_GATE"
+    "$EDIT_REAL_GIT" "$@" || exit $?
+    : > "$EDIT_GATE-entered"
+    while [ ! -f "$EDIT_GATE-release" ]; do sleep 0.02; done
+    exit 0
+  fi
+done
+exec "$EDIT_REAL_GIT" "$@"
+`, { mode: 0o700 });
+    Object.assign(codex.env, { PATH: bin + path.delimiter + codex.env.PATH, EDIT_GATE: gate, EDIT_REAL_GIT: git });
+    const reply = text => ["item/completed", { item: { type: "agentMessage", id: text, text } }];
+    codex.seed(id, { directory: folder });
+    codex.script("Original", [reply("Working."), { until: "finish-edit" }, reply("Done.")]);
+    codex.script("Replacement", [reply("Replaced.")]);
+    await codex.start();
+    await codex.prompt(id, "Original", { id: "msg_original" });
+    await until(async () => texts(await codex.rows(id)).includes("Working."), () => codex.log());
+    fs.writeFileSync(file, "after\n");
+    codex.go("finish-edit");
+    await codex.idles(id);
+    const record = path.join(codex.home, "agents/sessions", id);
+    const settled = () => {
+      try { return Array.isArray(JSON.parse(fs.readFileSync(path.join(record, "agent.json"), "utf8")).snapshots.msg_original.files); }
+      catch { return false; }
+    };
+    await until(settled, "Snapshot did not finish.");
+    const before = await codex.rows(id);
+    const replacement = { messageID: "msg_original", id: "msg_replacement", text: "Replacement" };
+    fs.writeFileSync(gate, "");
+    const interrupted = ask("POST", "/edit-resend", replacement).catch(error => error);
+    await until(() => fs.existsSync(marker), () => codex.log());
+    assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+    await codex.crash();
+    fs.writeFileSync(release, "");
+    await interrupted;
+    if (afterCut) {
+      // The real rollback record and restored files are already durable. Recreate
+      // the two writes that can finish before the transaction's final acceptance.
+      const db = new DatabaseSync(path.join(record, "messages-v1.sqlite"));
+      try {
+        db.prepare("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?)").run("msg_original");
+      } finally { db.close(); }
+      const agentFile = path.join(record, "agent.json");
+      const agent = JSON.parse(fs.readFileSync(agentFile, "utf8"));
+      agent.threads = {};
+      agent.snapshots = {};
+      agent.inbox = [{ id: "msg_replacement", text: "Replacement", delivery: "steer", held: true }];
+      fs.writeFileSync(agentFile, JSON.stringify(agent));
+    }
+    await codex.start();
+    await until(() => !fs.existsSync(path.join(record, "edit-resend-v1.json")), "Edit did not roll back on restart.");
+    assert.deepEqual(await codex.rows(id), before);
+    assert.equal(fs.readFileSync(file, "utf8"), "after\n");
+    const response = await ask("POST", "/edit-resend", replacement);
+    assert.equal(response.status, 200, response.text);
+    const final = await until(async () => {
+      const rows = await codex.rows(id);
+      return rows.at(-1)?.type === "idle" && texts(rows).includes("Replaced.") && rows;
+    }, () => codex.log());
+    assert.deepEqual(final.filter(row => row.type === "user").map(row => row.id), ["msg_replacement"]);
+    assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+    const turns = codex.sent("turn/start");
+    assert.equal(turns.length, 2);
+    assert.notEqual(turns[0].params.threadId, turns[1].params.threadId);
+    assert.ok(!JSON.stringify(turns[1].params.input).includes("Original"));
+  } finally {
+    fs.writeFileSync(release, "");
+    await codex.close();
+  }
+});
+
+// ACP has no native rewind operation in this adapter. When editing the middle
+// of a conversation it must start fresh, but only replay the retained history.
+test("Edit and resend: a maker without rewind receives only retained history", {
+  skip: skip || boxBinary().typescript, timeout: 90000,
+}, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  t.after(() => acp.close());
+  gitOnFixture(acp);
+  const id = "ses_editFallback", directory = path.join(acp.home, "fallback-project");
+  fs.mkdirSync(directory, { recursive: true });
+  execFileSync("git", ["-C", directory, "init", "-q"], { env: acp.env });
+  fs.writeFileSync(path.join(directory, "notes.txt"), "before\n");
+  acp.seed(id, providers.grok, { directory });
+  const reply = text => [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text}}}];
+  for (const [prompt, answer] of [
+    ["Replacement words", "Replacement reply"],
+    ["Keep these words", "Keep this reply"], ["Discard these words", "Discard this reply"],
+  ]) acp.script(prompt, reply(answer));
+  await acp.start();
+  const prompt = async (idOfMessage, text) => {
+    const sent = await request(acp.listener, "POST", acp.route(id) + "/prompt", {id: idOfMessage, text}, headers);
+    assert.equal(sent.status, 200, sent.text);
+  };
+  await prompt("msg_keep", "Keep these words");
+  await acp.idles(id);
+  await prompt("msg_discard", "Discard these words");
+  await acp.idles(id, 2);
+  const saved = path.join(acp.home, "agents/sessions", id, "agent.json");
+  await until(() => {
+    try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_discard.files); }
+    catch { return false; }
+  }, "Snapshot did not finish");
+  const response = await request(acp.listener, "POST", acp.route(id) + "/edit-resend",
+    {messageID: "msg_discard", id: "msg_replacement", text: "Replacement words"}, headers);
+  assert.equal(response.status, 200, response.text);
+  const rows = await acp.idles(id, 2);
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_keep", "msg_replacement"]);
+  const prompts = acp.sent("session/prompt");
+  assert.equal(prompts.length, 3);
+  assert.notEqual(prompts[0].params.sessionId, prompts[2].params.sessionId);
+  const replacement = JSON.stringify(prompts[2].params.prompt);
+  assert.match(replacement, /Keep these words/);
+  assert.match(replacement, /Keep this reply/);
+  assert.match(replacement, /Replacement words/);
+  assert.doesNotMatch(replacement, /Discard these words|Discard this reply/);
+});

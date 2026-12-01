@@ -66,6 +66,21 @@ impl JsonStatus<200> for RevertStatus {
     type Body = Value;
 }
 
+struct EditResend;
+impl RouteSpec for EditResend {
+    type Body = Value;
+    const ROUTE: &'static Route = &Route {
+        method: "POST",
+        path: "kuvo/agents/api/session/:id/edit-resend",
+        feature: "agents.edit-resend",
+        answers: &[(200, &Shape::Primitive(Primitive::Any))],
+        body: Some(&Shape::Primitive(Primitive::Any)),
+    };
+}
+impl JsonStatus<200> for EditResend {
+    type Body = Value;
+}
+
 struct StageRevert;
 impl RouteSpec for StageRevert {
     type Body = Value;
@@ -179,6 +194,33 @@ pub(crate) fn register(
                 .revert_status(&session, &message)
                 .await
                 .map_err(super::refuse)?;
+            Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))
+        }
+    });
+    let edit_runs = runs.clone();
+    let edit_engine = engine.clone();
+    routes.register::<EditResend, _, _>(Access::DesktopOrPaired, move |call| {
+        let runs = edit_runs.clone();
+        let engine = edit_engine.clone();
+        async move {
+            let session = session_id(call.param("id"))?;
+            let message = call.body["messageID"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which message to edit."))?
+                .to_owned();
+            let input = read_input(&call.body)?;
+            if input.text.trim().is_empty() && input.files.is_empty() {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "Give the edited message.",
+                ));
+            }
+            let _admitted = engine.admit_agent_prompt(&session).await?;
+            let answer = runs
+                .edit_resend(session, message, input)
+                .await
+                .map_err(turn_error)?;
             Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))
         }
     });

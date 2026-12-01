@@ -4,8 +4,9 @@
 //
 // It prints one line, `{relay, A: {home, key}, B: {home, key}}`, once each lists the other as
 // connected. Then it takes one command a line, `{id, on, call, args}`, `call` being a method of that
-// computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`), and
-// answers each with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
+// computer's scripted agent (`agents.script`, `agents.go`, `agents.seed`: acp.mjs `agentsOn`) or of
+// its box (`box.stop`, `box.start`: that computer gone and back, in the same home), and answers each
+// with `{id, ok}` or `{id, error}`. When its input ends, at any point, or it's
 // interrupted, it stops what it started and removes its folders; killed outright, what it started
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
@@ -50,14 +51,16 @@ try {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
   }
-  const ask = a.connect(await a.start().ready());
+  const running = { A: a.start() };
+  const ask = a.connect(await running.A.ready());
   const setup = (await ask("GET", "kuvo/setup")).json;
   const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(invite.status, 201, invite.text);
   await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
   const joined = await b.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const theirs = b.connect(await b.start().ready());
+  running.B = b.start();
+  const theirs = b.connect(await running.B.ready());
   const key = { A: setup.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
   for (const [here, there] of [[ask, key.B], [theirs, key.A]]) {
     await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
@@ -71,10 +74,21 @@ try {
     const { id, on, call, args = [] } = commands.shift();
     try {
       const [object, method] = call.split(".");
-      assert.equal(object, "agents", `Only the scripted agents take commands, not ${call}.`);
-      const agents = computers[on]?.agents;
-      assert.ok(agents && typeof agents[method] === "function", `${on} has no ${call}.`);
-      await agents[method](...args);
+      assert.ok(computers[on], `There's no computer ${on}.`);
+      if (object === "box") {
+        assert.ok(["stop", "start"].includes(method), `A box only stops and starts, not ${call}.`);
+        if (method === "stop") { await running[on]?.stop(); running[on] = null; }
+        else {
+          assert.equal(running[on], null, `${on}'s box is running already.`);
+          running[on] = computers[on].start();
+          await running[on].ready();
+        }
+      } else {
+        assert.equal(object, "agents", `Only the scripted agents and the boxes take commands, not ${call}.`);
+        const agents = computers[on].agents;
+        assert.ok(typeof agents[method] === "function", `${on} has no ${call}.`);
+        await agents[method](...args);
+      }
       console.log(JSON.stringify({ id, ok: true }));
     } catch (error) {
       console.log(JSON.stringify({ id, error: String(error?.message ?? error) }));

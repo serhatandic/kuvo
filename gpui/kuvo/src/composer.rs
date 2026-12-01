@@ -305,6 +305,9 @@ pub struct Composer {
     /// Whether it's known where the conversation runs (its engine, or its coding agents' bridge):
     /// its model can't be changed in place until then.
     place_known: bool,
+    /// Why where it runs couldn't be found, in its box's words, until it is (its computer not
+    /// answering): said in the picker instead of "Finding…".
+    place_failed: Option<String>,
     /// Whether it's on screen (a kept conversation's isn't): only then is it asked again.
     shown: bool,
     list_scroll: ScrollHandle,
@@ -503,6 +506,7 @@ impl Composer {
             unsaid: false,
             picking: None,
             place_known: false,
+            place_failed: None,
             shown: true,
             list_scroll: ScrollHandle::new(),
             list_at: 0,
@@ -1005,22 +1009,76 @@ impl Composer {
     pub fn set_place(&mut self, place: Where, cx: &mut Context<Self>) {
         if !self.place_known {
             self.place_known = true;
+            self.place_failed = None;
+            // (A picker opened before it was known lists the models now.)
+            self.tell_picker(cx);
             cx.notify();
         }
         if let Target::Session { place: was, .. } = &mut self.target
             && *was != place
         {
             *was = place;
-            // (Its picker offers that side's models.)
+            // (Its picker offers that side's models, one open now too.)
             self.catalog = None;
+            if let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) {
+                let (catalog, note) = ((*self.catalog()).clone(), self.picker_note());
+                picker.update(cx, |picker, cx| picker.set_side(Some(Side::of(place)), catalog, note, cx));
+            }
             self.read_models(cx);
         }
+    }
+
+    /// Why where the conversation runs couldn't be found yet (`None`: it could, or it's still
+    /// asked), in its box's words, as its follow says.
+    pub fn set_place_failed(&mut self, words: Option<String>, cx: &mut Context<Self>) {
+        if self.place_known || self.place_failed == words {
+            return;
+        }
+        self.place_failed = words;
+        self.tell_picker(cx);
     }
 
     /// Whether its model can be changed here now: a new one's always; a conversation's once it's
     /// known where it runs.
     pub fn can_pick(&self) -> bool {
         matches!(self.target, Target::New(_)) || self.place_known
+    }
+
+    /// What the picker says instead of its list: a conversation's computer not answering, in the
+    /// words its line says it in; why where it runs couldn't be found, in its box's words; else,
+    /// while that's asked, that it's being found.
+    pub fn picker_notice(&self) -> Option<SharedString> {
+        if matches!(self.target, Target::Session { .. })
+            && let Some(away) = self.away_line.as_ref().or(self.place_failed.as_ref().filter(|_| !self.place_known))
+        {
+            return Some(away.clone().into());
+        }
+        (!self.can_pick()).then(|| "Finding where this conversation runs…".into())
+    }
+
+    /// What the open picker says instead of its list (tests): none where it lists the models, or
+    /// isn't open.
+    pub fn open_picker_notice(&self, cx: &App) -> Option<String> {
+        let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
+        picker.read(cx).notice_shown().map(|notice| notice.to_string())
+    }
+
+    /// The models the open picker lists now, by their ids (tests).
+    pub fn open_picker_models(&self, cx: &App) -> Vec<String> {
+        self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()).map(|picker| picker.read(cx).models_listed()).unwrap_or_default()
+    }
+
+    /// What the picker says under its list: the box's note, else (a box before conversation-scoped
+    /// offerings) that other sides' models need a new session.
+    fn picker_note(&self) -> Option<SharedString> {
+        self.models.offered.as_ref().and_then(|offered| offered.note.clone()).map(Into::into).or_else(|| self.left_out().then(|| "This conversation can use models from its own engine or coding agent. Start a new session to use other providers.".into()))
+    }
+
+    /// The picker, while it's open, told what it says instead of its list now.
+    fn tell_picker(&self, cx: &mut Context<Self>) {
+        let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
+        let notice = self.picker_notice();
+        picker.update(cx, |picker, cx| picker.set_notice(notice, cx));
     }
 
     /// Picks a model (and effort) for the conversation, or for the new one.
@@ -1396,6 +1454,7 @@ impl Composer {
         if self.away_line != line {
             self.away_line = line;
             self.quiet_line_changed(cx);
+            self.tell_picker(cx);
         }
     }
 
@@ -2537,10 +2596,10 @@ impl Composer {
     fn model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ModelPicker> {
         let catalog = self.catalog();
         let starred = self.models.offered.as_ref().and_then(|offered| offered.starred.clone());
-        let notice = (!self.can_pick()).then(|| "Finding where this conversation runs…".into());
+        let notice = self.picker_notice();
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
-        let note = self.models.offered.as_ref().and_then(|offered| offered.note.clone()).map(Into::into).or_else(|| self.left_out().then(|| "This conversation can use models from its own engine or coding agent. Start a new session to use other providers.".into()));
+        let note = self.picker_note();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
         let (session, side) = match &self.target {
@@ -2548,12 +2607,13 @@ impl Composer {
             _ => (None, None),
         };
         let (before, folder) = (self.models.offered.clone(), self.offered_in());
-        // Reasoning: the model's efforts, where it can be changed here.
-        let reasoning: Option<crate::model_picker::OnEffort> = (self.can_pick() && !self.needs_model()).then(|| {
+        // Reasoning: the model's efforts, where it can be changed here (shown once the list is,
+        // where where it runs is found after it opens).
+        let reasoning: Option<crate::model_picker::OnEffort> = (!self.needs_model()).then(|| {
             let this = cx.entity().downgrade();
             Rc::new(move |effort: Option<String>, _: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| {
-                    if let Some(model) = this.model() {
+                    if this.can_pick() && let Some(model) = this.model() {
                         this.pick(ModelRef { variant: effort, ..model }, cx);
                     }
                 })

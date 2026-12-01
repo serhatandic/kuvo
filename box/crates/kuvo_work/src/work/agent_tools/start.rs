@@ -167,6 +167,7 @@ impl Work {
                     text: started_words(&started),
                     refused: false,
                     delivery: None,
+                    started_session: self.started_session(&started),
                 })
             }
             Err(refusal) => {
@@ -220,13 +221,10 @@ impl Work {
             .map(|(header, _)| header)
             .filter(|header| header["parentID"].is_null())
             .collect();
-        let Some(session) = list
-            .iter()
+        let Some(header) = list.iter()
             .find(|each| each["metadata"]["kuvo"]["call"] == operation.key.as_str())
-            .and_then(|each| each["id"].as_str())
-        else {
-            return Ok(None);
-        };
+        else { return Ok(None); };
+        let Some(session) = header["id"].as_str() else { return Ok(None); };
         let making = &progress["making"];
         if progress["prompted"] != true
             && let Some(text) = making["prompt"]["text"].as_str()
@@ -262,10 +260,14 @@ impl Work {
             started = json!({});
         }
         started["session"] = json!(session);
+        if started["startedTitle"].is_null() {
+            started["startedTitle"] = header["title"].clone();
+        }
         Ok(Some(Said {
             text: started_words(&started),
             refused: false,
             delivery: None,
+            started_session: self.started_session(&started),
         }))
     }
 
@@ -408,13 +410,17 @@ impl Work {
                 } else {
                     format!("[On {name}] {}", answer.text)
                 };
-                match address_in(&text).filter(|id| session_id(id)) {
+                let started = answer.started_session;
+                let session = started.as_ref().map(|started| started.session.as_str())
+                    .or_else(|| address_in(&text)).filter(|id| session_id(id));
+                match session {
                     // Refused there, with nothing made: it didn't start.
                     None if answer.refused => failed(text),
                     None => Said {
                         text,
                         refused: false,
                         delivery: None,
+                        started_session: None,
                     },
                     Some(session) => {
                         // Made there: it lives there, so a stop or an answer for it goes there at
@@ -431,6 +437,7 @@ impl Work {
                             text,
                             refused: answer.refused,
                             delivery: None,
+                            started_session: started,
                         }
                     }
                 }
