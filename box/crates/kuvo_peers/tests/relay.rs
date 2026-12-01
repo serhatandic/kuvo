@@ -893,7 +893,7 @@ async fn staged_move_parts_survive_a_restart_and_only_acknowledge_the_bound_bund
 }
 
 #[tokio::test]
-async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
+async fn temporary_reads_leave_saved_reach_alone_but_conversation_replies_clear_it() {
     use kuvo_peers::{
         directory::{Member, Roster},
         moves::receipt::{Bundle, Decided, Decision, Receipts},
@@ -918,6 +918,14 @@ async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
         for path in &paths {
             files::write_atomic(path, &serde_json::to_vec(&before).unwrap()).unwrap();
         }
+        files::write_atomic(
+            &run.join("peer-agents.json"),
+            &serde_json::to_vec(&json!({
+                (&original): {"at": 1, "list": [], "features": ["line.peer-conversation"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         Receipts::open(&run)
             .record(
                 "mov_confirmed",
@@ -936,7 +944,7 @@ async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
             config.peers.push(second.clone());
         })
         .await;
-        let _resident = ResidentPeers::start(
+        let resident = ResidentPeers::start(
             home.path(),
             Roster {
                 here: Some(public(RUST_KEY)),
@@ -970,11 +978,6 @@ async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
                 json!({"workQueue": {"memory": true}}),
             ),
             (
-                PEER_KEY,
-                PEER_ADDRESS,
-                json!({"sessionFollow": {"part": {}}}),
-            ),
-            (
                 second_key,
                 second.address,
                 json!({"move": {"op": "decision?", "id": "mov_confirmed"}}),
@@ -986,7 +989,7 @@ async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
             wire.send(frames::relay_send(&address, &bytes)).await;
         }
 
-        // The second peer's receipt confirms both earlier packets have passed
+        // The second peer's receipt confirms the temporary read has passed
         // through the resident. Only this ordinary mail clears its reach entry.
         loop {
             let bytes = wire.binary().await;
@@ -1001,10 +1004,29 @@ async fn live_stream_parts_and_temporary_reads_leave_saved_peer_reach_alone() {
                 break;
             }
         }
-        for path in paths {
+        for path in &paths {
             let saved: serde_json::Value =
-                serde_json::from_slice(&files::read(&path).unwrap().unwrap()).unwrap();
+                serde_json::from_slice(&files::read(path).unwrap().unwrap()).unwrap();
             assert_eq!(saved, json!({(&original): 10}));
+        }
+        // A conversation reply from this same, previously unreachable peer
+        // proves it is answering, even before any ordinary publication.
+        let packet = json!({"sessionFollow": {
+            "id": "00000000-0000-4000-8000-000000000000",
+            "part": {"sequence": 0, "status": 200, "type": "application/json"}
+        }});
+        let bytes = Envelope(packet.as_object().unwrap().clone())
+            .seal(&PEER_KEY, &public(RUST_KEY))
+            .unwrap();
+        let mut view = resident.reader();
+        wire.send(frames::relay_send(&PEER_ADDRESS, &bytes)).await;
+        while view.view().announcement(&original).unwrap().heard != Some(12) {
+            view.changed().await.unwrap();
+        }
+        for path in &paths {
+            let saved: serde_json::Value =
+                serde_json::from_slice(&files::read(path).unwrap().unwrap()).unwrap();
+            assert_eq!(saved, json!({}));
         }
     })
     .await

@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { sessionOf } from "./engine.mjs";
 import { loadWire } from "./paired.mjs";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
@@ -215,17 +214,20 @@ test("each computer offers what can be done with it from here", { timeout: 12000
   assert.equal(self.json.message, "Studio is the computer you're asking.");
 });
 
-/** With `codexMessages`, Lab's conversation is a Codex one; `seed(home)` adds to it before Lab starts. */
-async function conversationPair(t, codexMessages, seed = () => {}) {
-  const { computer, leases, relay } = await bench(t, { presenceEvents: true, agents: Boolean(codexMessages) });
+/** Lab's conversation is on a coding agent, as OpenCode's own conversations are now too.
+ * With `codexMessages` it is a Codex one; `seed(home)` adds to it before Lab starts. */
+async function conversationPair(t, {
+  codexMessages,
+  messages = [
+    { id: "msg_far", type: "user", time: { created: 1 }, text: "Hello from Lab" },
+    { id: "msg_farIdle", type: "idle", outcome: "succeeded", time: { created: 2 } },
+  ],
+  seed = () => {},
+} = {}) {
+  const { computer, leases, relay } = await bench(t, { presenceEvents: true, agents: true });
   const main = await computer("Studio");
   const other = await computer("Lab");
   const session = "ses_far";
-  const messages = [{ info: { id: "msg_far", sessionID: session, role: "user" }, parts: [{ type: "text", text: "Hello from Lab" }] }];
-  if (!codexMessages) {
-    other.engine.sessions.push(sessionOf({ id: session, directory: other.home, title: "Far" }));
-    other.engine.messages.set(session, messages);
-  }
   const primary = main.connect(await main.start().ready());
   const setup = (await primary("GET", "kuvo/setup")).json;
   const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -236,15 +238,17 @@ async function conversationPair(t, codexMessages, seed = () => {}) {
   if (codexMessages) {
     seedCodexSession(other.home, session);
     write(path.join(other.home, "agents/sessions", session, "messages.json"), JSON.stringify(codexMessages));
-    seed(other.home);
+  } else {
+    other.agents.seed(session, { title: "Far", messages });
   }
+  seed(other.home);
   const labRun = other.start();
   const member = other.connect(await labRun.ready());
   const lab = (await member("GET", "kuvo/setup")).json.you.key;
   const desktop = { "x-kuvo-from": "app" };
   const base = `kuvo/peer-session/${lab}/${session}`;
-  const read = what => primary("GET", `${base}/${what}`, undefined, desktop);
-  return { main, other, relay, session, messages, member, labRun, lab, desktop, read };
+  const read = (what, timeout) => primary("GET", `${base}/${what}`, undefined, desktop, timeout);
+  return { main, other, relay, session, messages: (codexMessages ?? messages).toReversed(), member, labRun, lab, desktop, read };
 }
 
 async function livePage(read) {
@@ -252,7 +256,7 @@ async function livePage(read) {
   return until(async () => {
     last = await read("messages?limit=10");
     return last.status === 200 && last.json && !last.json.away && last;
-  }, () => `the newest page did not come from Lab: ${last?.status}`, 30000);
+  }, () => `the newest page did not come from Lab: ${last?.status} ${last?.text}`, 30000);
 }
 
 test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
@@ -262,7 +266,7 @@ test("a conversation on another computer is read live, and from its last copy wh
   assert.deepEqual(live.json.data, messages);
   const location = await read("location");
   assert.equal(location.status, 200, location.text);
-  assert.equal(location.json.place, "engine");
+  assert.equal(location.json.place, "agents");
   const about = await read("session");
   assert.equal(about.status, 200, about.text);
   // Lab reads its own conversation the same way.
@@ -298,12 +302,12 @@ async function watchParts(pair, inspect) {
 }
 
 test("a multi-megabyte conversation page arrives whole with the same output as its local read", { timeout: 120000 }, async t => {
-  const pair = await conversationPair(t);
-  await livePage(pair.read);
-  const { other, session, member, desktop, read } = pair;
   const output = "A long command output: ü字\n".repeat(130000);
-  other.engine.messages.set(session, [{ info: { id: "msg_big", sessionID: session, role: "assistant" },
-    parts: [{ id: "part_big", type: "tool", name: "shell", state: { status: "completed", output } }] }]);
+  const pair = await conversationPair(t, { messages: [{ id: "msg_big", type: "assistant",
+    time: { created: 1, completed: 2 }, content: [{ id: "part_big", type: "tool", name: "shell",
+      state: { status: "completed", input: { command: "print" }, content: [{ type: "text", text: output }] } }] }] });
+  const { session, member, desktop, read } = pair;
+  await until(async () => (await read("location")).json?.place === "agents", "Lab's conversation was not announced", 30000);
   let bytes = 0;
   const unwatch = await watchParts(pair, (_, length) => { bytes += length; return false; });
   try {
@@ -312,7 +316,7 @@ test("a multi-megabyte conversation page arrives whole with the same output as i
     assert.equal(far.status, 200);
     assert.ok(far.json, `the page ended after ${far.bytes.length} bytes without complete JSON`);
     assert.deepEqual(far.json, own.json);
-    assert.equal(far.json.data[0].parts[0].state.output, output);
+    assert.equal(far.json.data[0].content[0].state.content[0].text, output);
     t.diagnostic(`The ${far.bytes.length}-byte page used ${bytes} bytes of peer mail.`);
     if (!boxBinary().typescript) assert.ok(bytes < 128 * 1024, `the relay carried ${bytes} bytes`);
   } finally { unwatch(); }
@@ -328,7 +332,7 @@ test("the other computer reads the owning computer's plain tool words", { timeou
     model: { providerID: codexProvider, id: "gpt-test" },
     content: calls.map(([name], index) => ({ type: "tool", id: `part_${index}`, name,
       state: { status: "completed", input: {}, content: [] } })) }];
-  const pair = await conversationPair(t, messages);
+  const pair = await conversationPair(t, { codexMessages: messages });
   const { session, member, desktop, read } = pair;
   const far = await livePage(read);
   const own = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
@@ -344,7 +348,7 @@ test("a saved Codex conversation with large tool outputs opens on another comput
   const messages = [{ type: "assistant", id: "msg_big", time: { created: 1, completed: 2 }, agent: "build",
     model: { providerID: codexProvider, id: "gpt-test" }, content: [{ type: "tool", id: "part_big", name: "shell",
       state: { status: "completed", input: { command: "print" }, content: [{ type: "text", text: output }] } }] }];
-  const pair = await conversationPair(t, messages);
+  const pair = await conversationPair(t, { codexMessages: messages });
   const { session, member, desktop, read } = pair;
   await until(async () => (await read("location")).json?.place === "agents", "the Codex conversation was not announced", 30000);
   let bytes = 0;
@@ -379,7 +383,7 @@ test("a long conversation on another computer opens at its newest page, its hist
     { type: "idle", id: `msg_i${n}`, outcome: "succeeded", time: { created: 12 + n * 3 } },
   ];
   let transcript;
-  const pair = await conversationPair(t, [], home => {
+  const pair = await conversationPair(t, { codexMessages: [], seed: home => {
     // Kept as the bridge keeps it, its oldest row an older bridge's Codex reply.
     const folder = path.join(home, "agents/sessions", "ses_far");
     fs.rmSync(path.join(folder, "messages.json"));
@@ -396,7 +400,7 @@ test("a long conversation on another computer opens at its newest page, its hist
       db.exec("COMMIT");
       db.exec("PRAGMA journal_mode=WAL");
     } finally { db.close(); }
-  });
+  } });
   const { read } = pair;
   await until(async () => (await read("location")).json?.place === "agents", "Studio never heard of Lab's conversation.", 30000);
   const began = performance.now();
@@ -425,11 +429,19 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
 }, async t => {
   const pair = await conversationPair(t);
   await livePage(pair.read);
-  const { main, other, session, lab, read } = pair;
+  const { main, other, member, desktop, session, lab, read } = pair;
   const cached = path.join(main.home, "run/peers", lab, "conversations", session + ".json");
   const before = fs.readFileSync(cached);
-  other.engine.messages.set(session, [{ info: { id: "msg_new", sessionID: session, role: "assistant" },
-    parts: [{ type: "text", text: "New page, not the old one. ".repeat(40000) }] }]);
+  const output = "New page, not the old one. ".repeat(40000);
+  other.agents.script("new turn", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } } }]);
+  const prompt = await member("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_new", text: "new turn" }, desktop);
+  assert.equal(prompt.status, 200, prompt.text);
+  const own = await until(async () => {
+    const page = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
+    assert.equal(page.status, 200, page.text);
+    return page.json.data[0]?.type === "idle" && page.json.data.some(row => row.id === "msg_new") && page;
+  }, "Lab's turn did not finish", 30000);
+  assert.ok(own.json.data.some(row => row.type === "assistant" && row.content.some(part => part.text === output)));
   let seen = 0, dropped = false;
   const unwatch = await watchParts(pair, part => {
     if (part.body && ++seen === 2) { dropped = true; return true; }
@@ -440,7 +452,7 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
     assert.ok(dropped, "the relay must have dropped a body part after the first");
     assert.deepEqual(fs.readFileSync(cached), before);
   } finally { unwatch(); }
-  assert.equal((await read("messages?limit=10")).json.data[0].info.id, "msg_new");
+  assert.deepEqual((await read("messages?limit=10")).json, own.json);
 });
 
 test("an owner whose conversation event source breaks reports failure, not end", {
@@ -451,20 +463,30 @@ test("an owner whose conversation event source breaks reports failure, not end",
   let headed = false, body = false, terminal;
   const unwatch = await watchParts(pair, part => {
     headed ||= part.status === 200;
-    body ||= Boolean(part.body);
+    body ||= Boolean(part.body) && Buffer.from(part.body, "base64").toString().includes("First event");
     if (part.end || part.failed) terminal = part;
     return false;
   });
   try {
-    const result = pair.read("events").then(reply => ({ reply }), error => ({ error }));
+    const result = pair.read("events", 60000).then(reply => ({ reply }), error => ({ error }));
     await until(() => headed, "the owner did not open the events reply");
-    pair.other.engine.emit({ type: "message.updated", data: { sessionID: pair.session, text: "First event" } });
+    const chunk = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+    pair.other.agents.script("break the event stream", [
+      chunk("First event"),
+      { until: "break-stream" },
+      chunk("x".repeat(5 * 1024 * 1024)),
+    ]);
+    const started = await pair.member("POST", `kuvo/agents/api/session/${pair.session}/prompt`,
+      { id: "msg_break", text: "break the event stream" }, pair.desktop);
+    assert.equal(started.status, 200, started.text);
     await until(() => body, "the owner did not send an event before its source broke");
-    pair.other.engine.emit({ type: "message.updated", data: { sessionID: pair.session, text: "x".repeat(5 * 1024 * 1024) } });
+    pair.other.agents.go("break-stream");
     await until(() => terminal, "the owner did not send its terminal part");
     assert.equal(terminal.end, undefined, "only a complete source sends end");
     assert.equal(terminal.failed, true);
-    assert.match(String((await result).error), /aborted|reset|socket hang up/i);
+    const { error } = await result;
+    assert.notEqual(error?.name, "AbortError", "the broken source, not the request timeout, must end the read");
+    assert.match(String(error), /aborted|reset|socket hang up/i);
   } finally { unwatch(); }
 });
 
