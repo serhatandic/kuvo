@@ -857,6 +857,20 @@ impl StandIn {
         self.state().areas.set_up_again.push(key.to_owned());
     }
 
+    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
+    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
+    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
+        let mut state = self.state();
+        state.areas.tried += 1;
+        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
+            "title": format!("Couldn’t set up {destination} again"), "steps": [],
+            "failure": { "title": format!("Couldn’t set up {destination} again"), "message": format!("Couldn’t reach {destination}."), "again": true } });
+        if let Some(key) = retry_key {
+            tried["retryKey"] = json!(key);
+        }
+        state.areas.tries.insert(0, tried);
+    }
+
     /// It says the older machine `key`, which it didn't set up over SSH, is to be set up over SSH
     /// from here (its row's `update`, and `add`).
     pub fn needs_set_up_over_ssh(&self, key: &str) {
