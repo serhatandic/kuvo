@@ -12,7 +12,7 @@ mod generate;
 #[path = "src/shape.rs"]
 mod shape;
 
-use shape::Shape;
+use shape::{Child, Compound, Literal, Shape};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,17 +77,50 @@ fn json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Box<dyn Error>
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()).into())
 }
 
+// The TypeScript implementation is frozen. New Rust capabilities still need
+// to be represented in the typed info route, without editing its exported
+// vectors. Other route shapes continue to come from the shared export.
+fn extend_info(answers: &mut Answers, features: &[String]) -> Result<(), Box<dyn Error>> {
+    let mismatch = || "The exported kuvo/info features shape has changed";
+    let info = answers.routes.iter_mut().find(|route| route.route == "GET kuvo/info")
+        .ok_or_else(mismatch)?;
+    let Some(Shape::Compound(Compound::OneOf(variants))) = info.answers.get_mut(&200) else {
+        return Err(mismatch().into());
+    };
+    for variant in variants.to_mut() {
+        let Child::Owned(variant) = variant else { return Err(mismatch().into()) };
+        let Shape::Compound(Compound::Object(fields)) = variant.as_mut() else { return Err(mismatch().into()) };
+        let field = fields.0.to_mut().iter_mut().find(|field| field.name == "features").ok_or_else(mismatch)?;
+        let Child::Owned(list) = &mut field.shape else { return Err(mismatch().into()) };
+        let Shape::Compound(Compound::List(Child::Owned(items))) = list.as_mut() else { return Err(mismatch().into()) };
+        let Shape::Compound(Compound::OneOf(literals)) = items.as_mut() else { return Err(mismatch().into()) };
+        literals.to_mut().extend(features.iter().map(|name| Child::Owned(Box::new(
+            Shape::Compound(Compound::Literal(Literal::String(name.clone().into())))
+        ))));
+    }
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
-    let answers = json(&protocol.join("vectors/routes/shapes/answers.json"))?;
+    let mut answers: Answers = json(&protocol.join("vectors/routes/shapes/answers.json"))?;
     let features: FeatureVector = json(&protocol.join("vectors/routes/features.json"))?;
     let [scenario] = features.scenarios;
     let [step] = scenario.steps;
-    let features = step.expect.machine.json.features;
+    let mut features = step.expect.machine.json.features;
     if features.is_empty() || features.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err("features.json must name every feature once, in order".into());
     }
+
+    let native = read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("FEATURES"), false)?;
+    let native: Vec<String> = native.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect();
+    if native.windows(2).any(|pair| pair[0] >= pair[1]) || native.iter().any(|name| features.contains(name)) {
+        return Err("Rust FEATURES must name new features once, in order".into());
+    }
+    extend_info(&mut answers, &native)?;
+    features.extend(native);
+    features.sort();
 
     let required = read(&protocol.join("gate-required.txt"), false)?;
     let baseline: Vec<_> = required

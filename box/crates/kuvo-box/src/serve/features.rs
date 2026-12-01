@@ -91,6 +91,7 @@ pub(super) fn advertised(
             "agents",
             "agents.updates",
             "agents.updates.notices",
+            "agents.undo.status",
             "branch",
         ]);
     }
