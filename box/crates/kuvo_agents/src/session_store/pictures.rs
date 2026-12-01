@@ -14,29 +14,6 @@ const LARGEST_URI: usize = 35 * 1024 * 1024;
 const LARGEST_FILE: usize = 25 * 1024 * 1024;
 
 /// A message row with its data pictures kept as files under `attachments`.
-pub(super) fn has_inline(row: &Value) -> bool {
-    fn data(value: &Value) -> bool {
-        value.as_str().is_some_and(|uri| uri.starts_with("data:"))
-    }
-    match row["type"].as_str() {
-        Some("user") => row["files"].as_array().is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file["data"].is_string() || data(&file["source"]["uri"]))
-        }),
-        Some("assistant") => row["content"].as_array().is_some_and(|parts| {
-            parts.iter().any(|part| {
-                part_is_finished_tool(&part["state"])
-                    && part["state"]["content"].as_array().is_some_and(|outputs| {
-                        outputs
-                            .iter()
-                            .any(|output| output["type"] == "file" && data(&output["uri"]))
-                    })
-            })
-        }),
-        _ => false,
-    }
-}
 pub(super) fn retain(attachments: &Path, session: &str, row: &mut Value) -> bool {
     if !valid_session(session) {
         return false;

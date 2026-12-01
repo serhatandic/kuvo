@@ -39,11 +39,13 @@ fn said(request: &Request) -> std::borrow::Cow<'_, Request> {
     std::borrow::Cow::Borrowed(request)
 }
 
-/// One box's routes. Cheap to clone: clones share the box's transport and its gate.
+/// One box's routes. Cheap to clone: clones share the box's transport, its gate, and what its
+/// conversations showed last.
 #[derive(Clone)]
 pub struct BoxClient {
     transport: Arc<dyn Transport>,
     gate: Arc<Mutex<Capabilities>>,
+    pub(crate) shown: Arc<crate::follow::ShownLately>,
 }
 
 /// The negotiated features and gate, from one of the box's server instances.
@@ -215,12 +217,12 @@ pub struct WorkCounts {
 impl BoxClient {
     /// A box reached through `transport`.
     pub fn new(transport: impl Transport + 'static) -> BoxClient {
-        BoxClient { transport: Arc::new(transport), gate: Arc::default() }
+        BoxClient { transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default() }
     }
 
     /// A box reached through a transport that's shared already.
     pub fn over(transport: Arc<dyn Transport>) -> BoxClient {
-        BoxClient { transport, gate: Arc::default() }
+        BoxClient { transport, gate: Arc::default(), shown: Arc::default() }
     }
 
     /// The one line to this box, which everything followed on it shares (PROTOCOL.md, "The line").
@@ -252,7 +254,7 @@ impl BoxClient {
             return Some(self.clone());
         }
         let transport = self.transport.peer(&computer.key)?;
-        Some(BoxClient { transport, gate: Arc::default() })
+        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default() })
     }
 
     /// Messages under these ids waiting to be sent again that never reached the box don't go
@@ -270,7 +272,7 @@ impl BoxClient {
     /// doesn't yet).
     pub fn peer(&self, key: &str) -> Option<BoxClient> {
         let transport = self.transport.peer(key)?;
-        Some(BoxClient { transport, gate: Arc::default() })
+        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default() })
     }
 
     /// The setup's sessions, read once (a stand-in's: its events route answers its state and ends).
