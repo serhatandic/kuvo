@@ -138,9 +138,6 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     if !signed.launches_rust() {
         return Err(io::Error::other("The selected release does not start Rust.").into());
     }
-    let engine = home.root().join("engine").join(signed.engine());
-    regular(&engine, true)?;
-    regular(&engine.join("opencode"), false)?;
     let selection = signed
         .reference(signed.pack_for(local_target()?)?)
         .target()?;

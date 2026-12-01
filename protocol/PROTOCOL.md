@@ -461,6 +461,11 @@ sent to the box that lists `to`.
   host: the bots it names first, then each member once in order, the lead first. A bot's &name
   in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
   nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Group cards.** A group's incoming card in a bot's conversation is an entry of
+  `metadata.kuvo.news` with `{group, title, said}`. `group` is the group's id, also when
+  that conversation is read from another computer. On older stored cards the box supplies it
+  when the resumed turn or its posted answer identifies the group; otherwise it is absent, never guessed
+  from a group name.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
@@ -533,6 +538,22 @@ and restores the saved files if any were changed; it refuses if those Redo files
 are no longer kept. Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
 
+For computers advertising `agents.edit-resend`, each user entry returned by the
+conversation transcript has a boolean `canEdit`, recalculated on each read from
+the retained snapshots (also present in delivered user message events). The client sends
+`POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
+`{messageID, id, text, files?}` (the original message ID and a new prompt ID,
+using the ordinary prompt's text and attachment format). The owner validates
+the snapshot, stops any running turn, restores the affected files, and cuts
+the original message and everything following it, including waiting messages.
+The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
+line and starts in a fresh native conversation with the retained history.
+No staged revert is shown. Before acceptance, an interrupted edit rolls back
+the cut and file restoration; an already-stopped turn remains stopped. After
+acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
+and payload after a lost response. An expired or missing snapshot is refused,
+not turned into a conversation-only cut.
+
 ### A conversation's asks
 
 The box words every card. A client never makes the first answer of the box's own asks the default.
@@ -551,6 +572,12 @@ values (`reach`, `working`, `state`), never on the words. Every client groups to
 way: the steps between two blocks of agent words form one group, a group of two or more folds to a
 counted line, and a failed step still shows. A write that sends `was` gets `409` if the session
 changed since it was read.
+
+A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
+{id, name}}`, naming the session it made and the computer it was started on (id is its computer
+key, or `here` on an unpaired computer). This is kept on the step, including remote starts and
+receipt replays. For completed steps without a saved identity the box supplies it when recoverable;
+the client never reads it from the reply wording.
 
 ### Session lists
 
@@ -681,8 +708,7 @@ Every route that needs the coding agents' bridge answers from one state the box 
 
 - **Releases.** A box takes only releases signed by a key pinned in `kuvo-link.js` (`UPDATE_KEYS`).
   `boxes.json` is `{manifest, signature, key}`: an Ed25519 signature over `"kuvo-box v1\n"`
-  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256, plus `engines`
-  and `downgradeSafe`. A box holds the newest signed release and passes it on to its peers
+  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256. A box holds the newest signed release and passes it on to its peers
   (`release` mail, in 30,000-byte parts), checked against the signed hash.
 - **Prepared everywhere, switched together** (`update.fleet`). The main picks the target. Each
   computer prepares it beside the running release, checks the staged pieces, and reports `staged`
@@ -705,7 +731,26 @@ Every route that needs the coding agents' bridge answers from one state the box 
   one replays them into the same sessions. Turns that can't transfer wait for a quiet moment. A
   restart never cuts a turn.
 
-### A new engine
+### OpenCode program updates
+
+The Rust box lists OpenCode under Coding Agents (`opencode-agent`), separately from its provider
+sign-ins, with the same version, update and install actions as other agents. It updates from
+OpenCode's own releases, not a Kuvo release. The legacy `kuvo/info` engine pieces are
+installed/running versions, not a release target; Accounts supplies update availability.
+Only one server uses its data: active operations
+finish before the next installed version is started.
+
+**Compatibility only:** `engine`, `engines`, `downgradeSafe` and the per-system engine build
+catalogue in `box.json` / `boxes.json`, plus the accepted `selftest --engine <version>` invocation,
+remain for updates from older Rust releases and the TypeScript bridge (which still need the
+historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
+catalogue. Remove these fields and the obsolete invocation when updates from those readers are
+no longer supported. Historical Mac import reads the 2.2.6 schema as data.
+The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
+OpenCode installation for that copy. Older senders omit it and retain the original ready
+handshake; older receivers ignore it.
+
+### A new engine (legacy TypeScript boxes only)
 
 Two engines never run on one box's data, and a turn can't move between engines, so a newer engine
 takes over between turns. The release check makes sure the previous engine can open what the new one
@@ -729,6 +774,10 @@ previous one. A compatible engine stays running across the release switch.
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
   `report`, `message`, `update` and `usage`. A category a client doesn't know is shown plainly.
+- The notice history also serves system notifications. The box marks conversation news
+  (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
+  other computers. Clients must never list or count these in the bell, but still post system
+  notifications as before. Other notices, including updates and usage warnings, remain bell news.
 - `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
   `id`, and shows none of those on its first read. `telling: false` means that box sends no news
   until its bridge runs.
@@ -821,6 +870,9 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
+  are all a client finds it by.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.

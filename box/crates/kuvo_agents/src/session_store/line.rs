@@ -43,6 +43,12 @@ impl Line {
 impl SessionStore {
     /// What waits in the conversation's line. None when it isn't here.
     pub async fn line(&self, id: &str) -> io::Result<Option<Vec<Input>>> {
+        if self.edit_pending(id) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "A message edit is being settled.",
+            ));
+        }
         self.edit_line(id, |line| (line.inputs.clone(), false))
             .await
     }

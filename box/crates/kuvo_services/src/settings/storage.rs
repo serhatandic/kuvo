@@ -55,7 +55,10 @@ pub async fn read(ctx: &Context) -> Value {
         "This Computer" => "this computer",
         other => other,
     };
-    let (sizes, measuring, problem) = ctx.settings.measurement.read(&ctx.settings.home, false);
+    // (A search reads the sizes last measured, and starts no measuring.)
+    let (sizes, measuring, problem) = if ctx.searching { (super::sizes::kept(&ctx.settings.home), false, None) } else { ctx.settings.measurement.read(&ctx.settings.home, false) };
+    // (Never measured, a search has no meter to find: it isn't measuring.)
+    let unmeasured = ctx.searching && sizes.is_none();
     let sizes = sizes.map(|s| serde_json::to_value(s).expect("sizes"));
     let mut meter = json!({"id":"used","title":"Measuring what Kuvo keeps…","kind":"meter","actions":[{"id":"refresh","title":"Refresh"}]});
     if let Some(sizes) = &sizes {
@@ -102,7 +105,7 @@ pub async fn read(ctx: &Context) -> Value {
     }
     let mut folders = group("folders", rows);
     folders["title"] = json!("Storage by Folder");
-    let mut groups = vec![computer, folders];
+    let mut groups = if unmeasured { vec![folders] } else { vec![computer, folders] };
     let mut notes = Vec::new();
     match ctx.ask(Method::GET,"kuvo/artifacts/storage",None).await {
         Ok(kept) => {
@@ -126,8 +129,11 @@ pub async fn read(ctx: &Context) -> Value {
     let since = AGES.iter().find(|(each, _)| *each == days).map_or("90 days", |(_, words)| words).to_lowercase();
     let mut clean = vec![json!({"id":"older-than","title":"Sessions not used for","kind":"choice","value":days.to_string(),"can":true,
         "choices":AGES.iter().map(|(days, words)| json!({"id":days.to_string(),"title":words})).collect::<Vec<_>>()})];
-    match old_sessions(ctx, days).await {
-        Ok(old) => {
+    // (A search doesn't read through every session for how many are old.)
+    let old = if ctx.searching { None } else { Some(old_sessions(ctx, days).await) };
+    match old {
+        None => {}
+        Some(Ok(old)) => {
             let words = sessions_words(old.len());
             let mut row = json!({"id":"old-sessions","title":if old.is_empty() { format!("No sessions older than {since}") } else { format!("{words} not used in {since}") },
                 "line":"Pinned sessions, bots’ sessions and ones at work always stay.","kind":"actions","value":old,
@@ -138,7 +144,7 @@ pub async fn read(ctx: &Context) -> Value {
             }
             clean.push(row);
         }
-        Err(e) => notes.push(json!({"words":format!("The sessions here couldn’t be read: {}",said(e,"they didn’t answer.").await),"tone":"warning"})),
+        Some(Err(e)) => notes.push(json!({"words":format!("The sessions here couldn’t be read: {}",said(e,"they didn’t answer.").await),"tone":"warning"})),
     }
     let logs: u64 = super::sizes::log_files(&ctx.settings.home).iter().map(|(_, bytes)| bytes).sum();
     clean.push(json!({"id":"logs","title":"Logs","line":if logs == 0 { "None now.".to_owned() } else { format!("{} now. What Kuvo and its engine write down as they run, to find what went wrong.", file_size(logs)) },"kind":"actions","value":logs,

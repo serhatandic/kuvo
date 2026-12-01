@@ -3,11 +3,83 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
-import { opencodePid } from "./opencode-model.mjs";
+import { seedAcpSession } from "./acp.mjs";
 import { stopPids } from "./claude.mjs";
+
+const rust = !boxBinary().typescript;
+// The managed OpenCode server, backed by the same deterministic HTTP responses the
+// reference sees. This runs a scratch-owned stub, not an OpenCode binary or a sign-in.
+function installModelServer(here) {
+  // Earlier residents found OpenCode at a version-specific location. The fake
+  // program works with that lookup or the current installed-version lookup.
+  const pin = new URL("../../box/src/shared/engine-pin.json", import.meta.url);
+  const version = fs.existsSync(pin) ? readJSON(pin).version : "1.0.0";
+  const script = path.join(here.home, "workspace", "serve");
+  const proxy = `const http = require("node:http");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("opencode fixture"); process.exit(0); }
+const port = Number(args[args.indexOf("--port") + 1]);
+const server = http.createServer((req, res) => {
+  const upstream = http.request({ hostname: "127.0.0.1", port: ${here.engine.record.port},
+    method: req.method, path: req.url, headers: req.headers }, reply => {
+    res.writeHead(reply.statusCode, reply.headers);
+    reply.pipe(res);
+    res.on("close", () => reply.destroy());
+  });
+  upstream.on("error", () => res.destroy());
+  req.pipe(upstream);
+  res.on("close", () => upstream.destroy());
+});
+server.listen(port, "127.0.0.1");`;
+  write(script, proxy);
+  // The managed server runs its executable with the relative script name
+  // `serve` in the scratch workspace. Use this test's Node, not a real engine.
+  const executable = path.join(here.home, "engine", version, process.platform === "win32" ? "opencode.exe" : "opencode");
+  fs.mkdirSync(path.dirname(executable), { recursive: true });
+  if (process.platform === "win32") fs.copyFileSync(process.execPath, executable);
+  else fs.symlinkSync(process.execPath, executable);
+}
+async function modelsBench(t) {
+  // Before the bench clears its scratch home, stop only the process it records
+  // from the executable this fixture installed. A resident can leave a server alive.
+  const servers = [];
+  t.after(async () => {
+    for (const here of servers) {
+      const file = path.join(here.home, "run/agents/opencode/server.json");
+      if (fs.existsSync(file)) await stopPids([readJSON(file).pid]);
+    }
+  });
+  const base = await bench(t);
+  return {
+    ...base,
+    async computer(...args) {
+      const here = await base.computer(...args);
+      if (!rust) return here;
+      installModelServer(here);
+      servers.push(here);
+      const start = here.start;
+      here.start = (...args) => {
+        const proc = start(...args);
+        const ready = proc.ready.bind(proc);
+        let started;
+        proc.ready = () => started ??= (async () => {
+          const record = await ready();
+          const answer = await request(record, "POST", "kuvo/engine/start", {});
+          assert.equal(answer.status, 202, answer.text);
+          await until(() => here.engine.subscribers() > 0, () => "Managed OpenCode didn't start: " + proc.log(), 15000);
+          return record;
+        })();
+        return proc;
+      };
+      // Retired engine sessions live only in the server fixture; readiness and picker
+      // scope now look up the actual agent-backed header.
+      return here;
+    },
+  };
+}
 
 test("a model starred on a member is signed by the main and appears in both pickers", { timeout: 90000 }, async t => {
   const { computer, leases } = await bench(t);
@@ -110,10 +182,23 @@ async function agentKnowledge(record) {
 }
 
 const reference = (providerID, id) => ({ providerID, id });
-const session = (here, id, model) => ({ ...sessionOf({ id, directory: here.home }), ...(model && { model }) });
+const session = (here, id, model, directory = here.home) => {
+  if (rust) {
+    seedAcpSession(here.home, id, model?.providerID ?? "opencode", { model: model?.id, directory, variant: model?.variant });
+    // A saved header with no model is not a missing session. The native
+    // readiness route leaves it unknown, rather than guessing the engine's default.
+    if (!model) {
+      const file = path.join(here.home, "agents/sessions", id, "session.json");
+      const header = readJSON(file);
+      delete header.model;
+      write(file, JSON.stringify(header));
+    }
+  }
+  return { ...sessionOf({ id, directory }), ...(model && { model }) };
+};
 
 test("the model picker offers models that run and chooses a supported starting model", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-picker");
   const ready = reference("opencode", "one");
   const retired = reference("opencode", "old");
@@ -151,12 +236,13 @@ test("the model picker offers models that run and chooses a supported starting m
   const scoped = await request(record, "GET", route + "?session=ses_picker");
   assert.deepEqual(scoped.json.models, offered);
   assert.equal(scoped.json.scoped, true);
-  assert.equal(scoped.json.note,
+  if (!rust) assert.equal(scoped.json.note,
     "This conversation uses provider models. Start a new conversation to use a coding agent’s models.");
+  else assert.equal(scoped.json.note, undefined, "OpenCode is itself a coding agent.");
 });
 
 test("the picker distinguishes free access from zero pricing and supplies an unnamed provider’s id", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-free");
   const stock = [
     { providerID: "github-copilot", id: "mini", name: "Mini", cost: { input: 0, output: 0 } },
@@ -198,7 +284,7 @@ test("the picker distinguishes free access from zero pricing and supplies an unn
 });
 
 test("the picker falls back from a signed-out default and says none when nothing runs", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-picker-fallback");
   const chosen = reference("github-copilot", "chosen");
   const ready = reference("local", "ready");
@@ -228,7 +314,7 @@ test("the picker falls back from a signed-out default and says none when nothing
 });
 
 test("catalog reads are reused until a credential change publishes the new picker", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-cache");
   const first = { ...reference("anthropic", "first"), name: "First" };
   const go = { ...reference("opencode-go", "go"), name: "Go" };
@@ -241,6 +327,9 @@ test("catalog reads are reused until a credential change publishes the new picke
   here.engine.sessions.push({
     ...session(here, "ses_providerBot", first),
     metadata: { kuvo: { bot: "bot_provider" } },
+  });
+  if (rust) seedAcpSession(here.home, "ses_providerBot", first.providerID, {
+    model: first.id, metadata: { kuvo: { bot: "bot_provider" } },
   });
   const record = await here.start().ready();
   await until(() => here.engine.subscribers() > 0, "The box did not subscribe to catalog changes.");
@@ -268,7 +357,8 @@ test("catalog reads are reused until a credential change publishes the new picke
   assert.equal(bot.status, 200, bot.text);
   assert.equal(bot.json.scoped, true);
   assert.deepEqual(bot.json.models.map(model => model.id), ["first", "go"]);
-  assert.equal(bot.json.note, "To use a coding agent in this bot, change its model in Edit Bot.");
+  if (!rust) assert.equal(bot.json.note, "To use a coding agent in this bot, change its model in Edit Bot.");
+  else assert.equal(bot.json.note, undefined, "The native conversation is on a coding agent.");
   here.engine.providers.pop();
   here.engine.integrations[1].connections.length = 0;
   here.engine.emit({ type: "credential.switched", data: {} });
@@ -276,7 +366,7 @@ test("catalog reads are reused until a credential change publishes the new picke
 });
 
 test("the engine's catalog distinguishes a working model, an account key and no default", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-models");
   const free = reference("opencode", "free");
   const needsKey = reference("openai", "example");
@@ -296,13 +386,23 @@ test("the engine's catalog distinguishes a working model, an account key and no 
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
       action: { do: "addKey", label: "Add Key", help: "Add an OpenAI key (with a ChatGPT plan, choose a model under Codex instead)" } },
-    ses_choose: { model: null, runs: false, missing: "model", choose: true, refusal: "Choose a model to send it.",
-      action: { do: "choose", label: "Choose a Model", help: "Choose a model" } },
+    ...(!rust && { ses_choose: { model: null, runs: false, missing: "model", choose: true, refusal: "Choose a model to send it.",
+      action: { do: "choose", label: "Choose a Model", help: "Choose a model" } } }),
   });
+  if (rust) {
+    // A current agent conversation cannot be created with no model; the
+    // comparable Choose Model refusal comes when creating it.
+    const existing = await request(record, "GET", "kuvo/sessions/ses_choose/location");
+    assert.equal(existing.status, 200, existing.text);
+    assert.equal(existing.json.place, "agents");
+    const choose = await request(record, "POST", "kuvo/sessions", { folder: here.home });
+    assert.equal(choose.status, 409, choose.text);
+    assert.equal(choose.json.message, "Choose a model to start a session.");
+  }
 });
 
 test("only known folders use a project’s models, and session readiness uses its own folder", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-folders");
   const project = path.join(here.home, "project");
   const worktree = path.join(here.home, "tree");
@@ -323,7 +423,7 @@ test("only known folders use a project’s models, and session readiness uses it
   projects(project + "/");
   write(path.join(here.home, "box", "worktrees.json"),
     JSON.stringify({ worktrees: [{ project, root: worktree, folder: worktree, branch: "kuvo/fixture" }] }));
-  here.engine.sessions.push(sessionOf({ id: "ses_folder", directory: chat }));
+  here.engine.sessions.push(rust ? session(here, "ses_folder", reference("own-chat", "local"), chat) : sessionOf({ id: "ses_folder", directory: chat }));
   const record = await here.start().ready();
   const picker = folder => request(record, "GET", "kuvo/models/offered" +
     (folder ? "?folder=" + encodeURIComponent(folder.replaceAll("\\", "/")) : ""));
@@ -346,7 +446,7 @@ test("only known folders use a project’s models, and session readiness uses it
 });
 
 test("session readiness retries a default the engine could not answer", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-default-temporary");
   const model = reference("anthropic", "base");
   here.engine.providers.push({ id: model.providerID });
@@ -368,11 +468,21 @@ test("session readiness retries a default the engine could not answer", { timeou
   assert.deepEqual(await read(), { ses_explicit: ready });
   here.engine.defaultUnavailable = false;
   here.engine.defaultModel = model;
-  assert.deepEqual(await read(), { ses_default: ready, ses_explicit: ready });
+  if (rust) {
+    const settled = await until(async () => {
+      const result = await request(record, "GET", "kuvo/models/offered?refresh=1");
+      return result.json?.starting?.id === model.id && result;
+    }, "The OpenCode default to become available.");
+    assert.deepEqual(settled.json.starting, model);
+    assert.deepEqual(await read(), { ses_explicit: ready });
+    const existing = await request(record, "GET", "kuvo/sessions/ses_default/location");
+    assert.equal(existing.status, 200, existing.text);
+    assert.equal(existing.json.place, "agents");
+  } else assert.deepEqual(await read(), { ses_default: ready, ses_explicit: ready });
 });
 
 test("an unloaded model catalog leaves session readiness and the picker start unknown", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("unloaded-model-catalog");
   const model = reference("local", "one");
   const unlisted = reference("own-project", "private");
@@ -406,13 +516,13 @@ test("an unloaded model catalog leaves session readiness and the picker start un
   }, "the provider and model to be known");
   assert.deepEqual(settled, {
     ses_loading: { model, name: "Ready", runs: true },
-    ses_default: { model, name: "Ready", runs: true },
+    ...(!rust && { ses_default: { model, name: "Ready", runs: true } }),
   });
   assert.deepEqual((await offered()).json.starting, model);
 });
 
 test("session readiness distinguishes sign-in, project credentials, and a model turned off", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-credentials");
   const openai = reference("openai", "main");
   const copilot = reference("github-copilot", "base");
@@ -476,7 +586,7 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
 });
 
 test("a model removed from a catalog keeps the name the box last knew", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-name");
   const known = reference("local", "one");
   const other = reference("local", "two");
@@ -513,7 +623,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
 });
 
 test("a model missing from a signed-in provider is marked gone while later models remain available", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("signed-in-gone-model");
   const gone = reference("anthropic", "ended");
   const replacement = reference("anthropic", "replacement");
@@ -547,7 +657,7 @@ test("a model missing from a signed-in provider is marked gone while later model
 });
 
 test("provider refresh holds folders with active work and settles them after the work ends", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh");
   const quiet = path.join(here.home, "quiet");
   // (A command OpenCode runs there holds it: the app's terminals are the box's own since 4.7c, and
@@ -585,7 +695,7 @@ test("provider refresh holds folders with active work and settles them after the
 });
 
 test("a replacement engine clears an older pending provider refresh without closing a folder", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-restart");
   const folder = path.join(here.home, "project");
   here.engine.open.add(folder);
@@ -598,7 +708,7 @@ test("a replacement engine clears an older pending provider refresh without clos
 });
 
 test("the picker settles a folder that finishes before its deferred GitLab refresh is saved", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-picker-refresh-race");
   const folder = path.join(here.home, "project");
   const id = "ses_finishing";
@@ -624,7 +734,7 @@ test("the picker settles a folder that finishes before its deferred GitLab refre
 });
 
 test("overlapping picker refreshes share the release of a quiet folder and keep the busy one", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-overlapping-picker");
   const quiet = path.join(here.home, "quiet");
   const busy = path.join(here.home, "busy");
@@ -655,7 +765,7 @@ test("overlapping picker refreshes share the release of a quiet folder and keep 
 });
 
 test("an engine-wide refresh checks new work and locations reopened while it closes them", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-sweep");
   const one = path.join(here.home, "one");
   const two = path.join(here.home, "two");
@@ -687,7 +797,7 @@ test("an engine-wide refresh checks new work and locations reopened while it clo
 });
 
 test("provider refresh refuses unavailable catalogs and engines without closing a folder", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("engine-model-refresh-errors");
   here.engine.open.add(path.join(here.home, "project"));
   here.engine.providers.push({ id: "github-copilot" });
@@ -708,7 +818,7 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
   assert.deepEqual(here.engine.closed, []);
   assert.equal(fs.existsSync(path.join(here.home, "run/models-due.json")), false);
 
-  const down = await computer("engine-model-refresh-down");
+  const down = await (await bench(t)).computer("engine-model-refresh-down");
   fs.rmSync(path.join(down.home, "run/engine.json"));
   const unavailable = await request(await down.start().ready(), "POST", "kuvo/accounts/github-copilot/refresh");
   assert.equal(unavailable.status, 503, unavailable.text);
@@ -718,7 +828,7 @@ test("provider refresh refuses unavailable catalogs and engines without closing 
 // First run uses the same model offering and account state as Settings, but may not treat an
 // unread side as ready. The stand-in has no separate coding-agent bridge on the TS reference.
 test("first run knows a free model is not an account and a plan's ended sign-in needs attention", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const free = await computer("first-run-free");
   const paid = await computer("first-run-paid");
   const zen = { providerID: "opencode", id: "free", name: "Zen Free", cost: { input: 0, output: 0 } };
@@ -730,8 +840,6 @@ test("first run knows a free model is not an account and a plan's ended sign-in 
   paid.engine.models.push({ providerID: "github-copilot", id: "paid", name: "Paid" });
   paid.engine.integrations.push({ id: "github-copilot", name: "GitHub Copilot", methods: [{ type: "oauth", id: "device", label: "Sign in" }], connections: [{ type: "credential", id: "cred_1", method: "oauth", label: "Work" }] });
   const route = "kuvo/setup/ready";
-  installProviderEngine(free);
-  installProviderEngine(paid);
   const freeBox = free.start();
   const paidBox = paid.start();
   try {
@@ -767,43 +875,13 @@ test("first run knows a free model is not an account and a plan's ended sign-in 
     assert.equal(ended.json.runs, true);
     assert.deepEqual(ended.json.needsYou, ["github-copilot"]);
   } finally {
-    await stopProviderEngine(free, freeBox);
-    await stopProviderEngine(paid, paidBox);
+    await freeBox.stop();
+    await paidBox.stop();
   }
 });
 
-// The Rust resident discovers providers through OpenCode's own server (not the old engine
-// record). Give it an executable that forwards its HTTP calls and event stream to our fixture.
-function installProviderEngine(here) {
-  if (boxBinary().typescript) return;
-  const pin = JSON.parse(fs.readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
-  const program = path.join(here.home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
-  fs.mkdirSync(path.dirname(program), { recursive: true });
-  if (process.platform === "win32") fs.copyFileSync(process.execPath, program);
-  else fs.symlinkSync(process.execPath, program);
-  write(path.join(here.home, "workspace", "serve"), `
-const http = require("node:http");
-const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
-http.createServer((req, res) => {
-  const upstream = http.request({ hostname: "127.0.0.1", port: ${here.engine.record.port},
-    method: req.method, path: req.url, headers: req.headers }, reply => {
-    res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
-  });
-  upstream.on("error", () => res.writeHead(502).end());
-  res.on("close", () => upstream.destroy());
-  req.pipe(upstream);
-}).listen(port, "127.0.0.1");
-`);
-}
-
-async function stopProviderEngine(here, box) {
-  const pid = opencodePid(here.home);
-  await box.stop();
-  if (pid) await stopPids([pid]);
-}
-
 test("a plan whose sign-in was refused shows Sign-in ended until a step works again", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("ended-plan");
   const provider = "github-copilot";
   const model = reference(provider, "paid");
@@ -817,7 +895,6 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
   const connection = { type: "credential", method: "oauth", id: "cred_first", label: "Work" };
   here.engine.integrations.push({ id: provider, name: "GitHub Copilot",
     methods: [{ type: "oauth", id: "device" }], connections: [connection] });
-  installProviderEngine(here);
   const box = here.start();
   try {
     const record = await box.ready();
@@ -871,11 +948,11 @@ test("a plan whose sign-in was refused shows Sign-in ended until a step works ag
       } finally { release(); }
       await until(async () => (await account())?.state === "signedIn", "the later success to clear the earlier failure");
     }
-  } finally { await stopProviderEngine(here, box); }
+  } finally { await box.stop(); }
 });
 
 test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
+  const { computer } = await modelsBench(t);
   const here = await computer("disconnect-plan");
   const provider = "github-copilot";
   const credential = { id: "cred_plan", integrationID: provider, label: "Work", active: true, value: { type: "oauth" } };
@@ -885,7 +962,6 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
     methods: [{ type: "oauth", id: "device" }], connections: [{ type: "credential", id: credential.id, method: "oauth" }] },
     { id: "other", metadata: { source: "mcp" } });
   write(path.join(here.home, "run", "ended-sign-ins.json"), JSON.stringify({ [provider]: credential.id }));
-  installProviderEngine(here);
   const box = here.start();
   try {
     const record = await box.ready();
@@ -907,5 +983,5 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
     assert.equal(removed.status, 200, removed.text);
     assert.deepEqual(here.engine.credentials, [other]);
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
-  } finally { await stopProviderEngine(here, box); }
+  } finally { await box.stop(); }
 });

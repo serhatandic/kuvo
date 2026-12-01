@@ -583,7 +583,7 @@ fn activity_sentence(entry: &Value) -> String {
 }
 pub async fn read(ctx: &Context) -> Value {
     let computer = computer(ctx).await;
-    let known = match facts(ctx, !ctx.quiet).await {
+    let known = match facts(ctx, !ctx.quiet && !ctx.searching).await {
         Ok(k) => k,
         Err(e) => {
             let reply = e.reply();

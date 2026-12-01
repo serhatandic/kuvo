@@ -1,6 +1,6 @@
 # Rust moves and ownership coverage
 
-Phase 2.4 is done. The Rust resident moves ordinary OpenCode chats and their
+Phase 2.4 is done. The Rust resident moves coding-agent conversations and their
 descendants, wake-up folders, managed attachments, held prompt queues, ordinary note histories
 and session-scoped forwarded decisions. A destination reply proves the generation and hash it
 committed. The source keeps the retired original until it saves a backup. The peer
@@ -71,6 +71,29 @@ for addressed work and receipt lookup.
 | Bound decision | A real Rust resident receives authenticated queries for an unknown move, a different generation and a different hash before it answers the valid retry. The reply proves the committed generation and inventory only. |
 | Stored formats | The manifest reader accepts unmarked and stamped v0, v1, v2 and v3. Writers use v1 for plain bundles, v2 when they carry session notes, and v3 when they carry forwarding evidence, as the TypeScript packer does. Rust storage scenarios also check immutable receipts, independent hints, and the unmarked legacy decision map after reopening. |
 | Differential | Both residents answer the same three listing and outcome requests and preserve the same seeded move files. The move and outbox folder entries and both peer reach files agree. The full inventory still differs in bootstrap, usage, library, engine-list and setup files. |
+
+The table records the original port proof, including its then-current engine-place
+scenarios. The Rust resident no longer owns conversations at that place. The current
+move tests use its coding-agent store and native placement receipts: a saved
+interrupted placement rolls back on restart, an obstructed backup or transcript
+lease keeps the original held, and a partial retirement reuses its complete saved
+backup. Malformed families, lookup failures, conflicting independent folders and
+a refusal after native placement leave independent files intact. Repeated parts
+and switch receipts do not install a second copy.
+
+The real resident inventory and carrier now run the deadline and replacement
+scenarios in `kuvo-box/src/serve/agents/move_tests.rs`, with the shared stand-in
+relay and gates on the external agent's close and model replies. These include a
+drop sent during native placement, which cannot release its hold before placement
+settles. On Unix the queued-write race holds the native waiting-file read until
+the admission fence is observed; the TypeScript reference retains the older
+engine fixture for that case, and native Windows has no Unix FIFO gate. Awaited
+letter replies use transcript order and the exact prompt identity rather than
+ordering unrelated agent and composer message IDs. A pending local letter or
+an introduction from a named conversation waits for the agent store to attach
+on startup. A moved inbox is represented by the destination's durable queue;
+its carried agent record therefore does not retain a second copy of those
+waiting messages or the old turn's inbox hold.
 
 Run the shared routes against each binary with `KUVO_CONFORMANCE_AREA=moves`.
 The Rust relay interruption scenario uses the crypto exported by the built
