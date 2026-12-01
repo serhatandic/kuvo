@@ -201,3 +201,43 @@ fn bs_settings_are_read_and_changed_from_the_app_on_a() {
     assert_eq!(mode_of(&two.on_b().settings_page("permissions").expect("B's page, on B")), Some(json!("acceptEdits")));
     assert_eq!(mode_of(&two.app().settings_page("permissions").expect("A's own page")), Some(json!("askFirst")));
 }
+
+// MARK: A message written while B is away says it isn't sent yet (#5281)
+
+/// A message for a conversation on B, written on A while B is off: A's box keeps it and the app on
+/// A reads, with it, the box's words for where it is ("Not sent yet · waiting to reach B"), the
+/// line the app draws under it. B back, it goes, and the line with it.
+#[test]
+fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
+    let two = TwoComputers::start();
+    let session = "ses_notSentYet";
+    let words = |text: &str| json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } });
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["Before B went", [words("On it")]]));
+    let b = two.b_from_a();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    // (One sent while B answers, so A knows where the conversation is.)
+    delivery.send(session, &Draft::new(BoxClient::new_id(), "Before B went"), None).expect("sent from A");
+    until("the first message to reach B", Duration::from_secs(30), || {
+        delivery.queue(session).ok().filter(|queue| queue.items.as_ref().is_some_and(|items| items.is_empty())).map(|_| ())
+    });
+
+    two.stop("B");
+    let id = BoxClient::new_id();
+    delivery.send(session, &Draft::new(id.clone(), "Written while B is away"), None).expect("A takes it at once");
+    // (While a try is on its way the box says it waits for B to confirm it; between tries, that
+    // it isn't sent yet.)
+    let mut last = None;
+    until("A's box to say the message isn't sent yet", Duration::from_secs(90), || {
+        let queue = delivery.queue(session).ok()?;
+        last = queue.items?.into_iter().find(|item| item.id == id)?.delivery_line;
+        last.as_deref().filter(|line| line.starts_with("Not sent yet · waiting to reach ")).map(|_| ())
+    });
+
+    two.start_again("B");
+    until("the line to go once B is back", Duration::from_secs(120), || {
+        let queue = delivery.queue(session).ok()?;
+        queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
+    });
+}

@@ -873,7 +873,7 @@ impl ConversationView {
             .map(|outgoing| Item {
                 id: outgoing.id.clone(), words: outgoing.words.clone(),
                 files: outgoing.files.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())).collect(),
-                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(),
+                keyword: None, from: None, on: "sending".into(), delivery: "queue".into(), held: false, revision: 0, attached: Vec::new(), delivery_line: None,
             })
             .collect()
     }
@@ -897,12 +897,12 @@ impl ConversationView {
         let mut drawn: Vec<(Entry, u64)> = mine.iter()
             .filter(|outgoing| !outgoing.arrived && !present.contains(outgoing.id.as_str()))
             .filter_map(|outgoing| match listed.get(outgoing.id.as_str()) {
-                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running)),
+                Some(item) if self.for_next_step(item) => Some(Entry::outgoing(outgoing, running, item.delivery_line.clone())),
                 Some(_) => None,
                 // (Queued and on its way, its receipt still to come: in the queue, never here as if sent.)
                 None if outgoing.is_queued() && outgoing.failed.is_none() && outgoing.interruption().is_none() => None,
                 // (Its box said it took it, for the agent's next step: it says so at once.)
-                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue())),
+                None => Some(Entry::outgoing(outgoing, running && outgoing.taken && outgoing.at_box == AtBox::Unseen && !outgoing.is_for_queue(), None)),
             })
             .collect();
         // For its next step from elsewhere (another device, a Steer from the queue): here too.
@@ -917,7 +917,7 @@ impl ConversationView {
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), files, pictures,
-                failed: None, interruption: None, waits: running, held: false, editing: false,
+                failed: None, interruption: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
             }, if running { u64::MAX - 2 } else { u64::MAX })));
         // (The one the composer holds to change says so where it's drawn.)
         if let Some(editing) = self.composer.read(cx).editing_id() {
@@ -2122,6 +2122,12 @@ impl ConversationView {
                 .child(lead)
                 .children(item.keyword.clone().map(|keyword| div().flex_none().text_ui(TypeSize::Caption).text_color(c.accent).child(keyword)))
                 .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
+                // Where it is while it hasn't left this computer, in its box's words: quietly, in
+                // the row (its rows keep one height, as moving one counts on).
+                .children(item.delivery_line.clone().map(|line| {
+                    let selector = format!("delivery-line-{}", item.id);
+                    div().debug_selector(move || selector).flex_1().min_w_0().max_w(px(220.)).truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(line)
+                }))
                 .children((!item.files.is_empty()).then(|| {
                     let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
                     div().flex().flex_none().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().max_w(px(90.)).truncate().child(files))

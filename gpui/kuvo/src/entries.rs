@@ -58,8 +58,9 @@ pub enum Entry {
     /// until the box's copy (by the same id) takes its place. `failed`: why it couldn't go; `waits`:
     /// its box took it while the agent works, and it's read at the agent's next step.
     /// `files`: the names of those that aren't pictures; `pictures`: those that are, read from here.
-    /// `editing`: the composer holds it to change in place (`queue.edit`).
-    Outgoing { id: String, words: String, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool },
+    /// `editing`: the composer holds it to change in place (`queue.edit`). `delivery_line`: where it
+    /// is while it hasn't left this computer, in its box's words (its queue item's `deliveryLine`).
+    Outgoing { id: String, words: String, files: Vec<String>, pictures: Vec<Picture>, failed: Option<String>, interruption: Option<String>, waits: bool, held: bool, editing: bool, delivery_line: Option<String> },
 }
 
 impl Entry {
@@ -109,14 +110,15 @@ impl Entry {
     /// Yours on its way, as its conversation draws it, with the revision it's drawn by: above every
     /// one the box gives, so the box's copy taking its place is always drawn again.
     /// `waits`: its box holds it for the agent's next step (its queue lists it so), so it can still
-    /// be taken back.
-    pub fn outgoing(outgoing: &crate::composer::Outgoing, waits: bool) -> (Entry, u64) {
+    /// be taken back. `delivery_line`: its box's words for where it is, while it hasn't left this
+    /// computer.
+    pub fn outgoing(outgoing: &crate::composer::Outgoing, waits: bool, delivery_line: Option<String>) -> (Entry, u64) {
         let files = outgoing.files.iter().filter(|path| !pictures::is_picture_path(&path.to_string_lossy())).map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let shown = pictures::of_sending(&outgoing.id, &outgoing.files);
         let waits = waits && outgoing.failed.is_none();
         let interruption = outgoing.interruption().map(str::to_owned);
         let revision = if outgoing.failed.is_some() { u64::MAX - 1 } else if waits { u64::MAX - 2 } else if interruption.is_some() { u64::MAX - 3 } else { u64::MAX };
-        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false }, revision)
+        (Entry::Outgoing { id: outgoing.id.clone(), words: outgoing.words.clone(), files, pictures: shown, failed: outgoing.failed.clone(), interruption, waits, held: outgoing.held && outgoing.failed.is_none(), editing: false, delivery_line }, revision)
     }
 }
 
@@ -324,10 +326,10 @@ pub fn render(
     let actions = actions.map(|actions| (actions_row(entry.key(), matches!(entry, Entry::Message(_)), &actions, cx), actions.shown));
     let body: AnyElement = match entry {
         Entry::Earlier => own,
-        Entry::Outgoing { words, files, pictures, failed, interruption, waits, held, editing, .. } => {
+        Entry::Outgoing { words, files, pictures, failed, interruption, waits, held, editing, delivery_line, .. } => {
             let sel = Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[]);
             let shown = (!pictures.is_empty()).then(|| yours_pictures(pictures, looks, cx));
-            let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing };
+            let state = Waiting { failed: failed.as_deref(), interruption: interruption.as_deref(), waits: *waits, held: *held, editing: *editing, delivery_line: delivery_line.as_deref() };
             outgoing(ix, words, files, shown, state, sel, own, cx)
         }
         Entry::Message(message) => match &**message {
@@ -643,14 +645,16 @@ struct Waiting<'a> {
     waits: bool,
     held: bool,
     editing: bool,
+    /// Where it is while it hasn't left this computer, in its box's words.
+    delivery_line: Option<&'a str>,
 }
 
 /// Yours on its way: your message as it will show, its files' names under it, and under them
 /// nothing more while it's on its way, "Reaches it after this step" until the agent has it,
 /// "Editing…" while the composer changes it, or why its box won't take it with `actions` (Edit,
-/// Remove) beside it.
+/// Remove) beside it; and, while it hasn't left this computer, its box's line for where it is.
 fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>, state: Waiting, sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
-    let Waiting { failed, interruption, waits, held, editing } = state;
+    let Waiting { failed, interruption, waits, held, editing, delivery_line } = state;
     let c = &cx.theme().colors;
     let parts = Parts::words(words.to_owned());
     let names = files.iter().enumerate().map(|(n, name)| Chip::new(("sending-file", ix * 1000 + n), name.clone()).icon(IconName::File).into_any_element());
@@ -700,6 +704,13 @@ fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>,
         // wrap) the same Sending as Sent, its state on its own line under it.
         .child(div().w_full().child(user_message(ix, &parts, sel, &Looks::none(), cx)))
         .when(!files.is_empty(), |d| d.child(div().flex().flex_wrap().justify_end().gap(space::S1).children(names)))
+        // (Not sent yet, or waiting for its computer to confirm it: the box's words, quietly, as a
+        // state and not a failure; gone once it's left.)
+        .children(delivery_line.map(|line| div()
+            .debug_selector(|| "delivery-line".into())
+            .text_ui(TypeSize::Caption)
+            .text_color(c.text_muted)
+            .child(SharedString::from(line.to_owned()))))
         .children(status)
         .into_any_element()
 }
