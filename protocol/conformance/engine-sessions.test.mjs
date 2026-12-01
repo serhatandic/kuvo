@@ -876,6 +876,15 @@ test("Stop keeps named late messages on disk and Resume forgets the ones still m
   const stop = await request(before, "POST", route + "/stop", { items: [first, second, untilResumed] }, desktop);
   assert.equal(stop.status, 200, stop.text);
   assert.deepEqual((await send(before, first)).json, { waits: true });
+  // Stop accepts the interrupt before the native agent has finished its turn.
+  // Restart after that interruption actually settles, not while the old
+  // controller is still recording its last rows.
+  const ended = async (resident, id, outcome) => {
+    const rows = await here.agents.rows(resident, session);
+    const start = rows.findIndex(row => row.type === "user" && row.id === id);
+    return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle" && row.outcome === outcome);
+  };
+  await until(() => ended(before, "msg_keepBusy", "interrupted"), "The stopped turn never ended.", 20000, 50);
   await box.stop();
   const after = await here.start().ready();
   assert.deepEqual((await send(after, second)).json, { waits: true });
@@ -887,6 +896,7 @@ test("Stop keeps named late messages on disk and Resume forgets the ones still m
   const notNamed = await send(after, free);
   assert.equal(notNamed.status, 200, notNamed.text);
   await until(() => here.agents.prompts().includes(free), "An unnamed message didn't go.", 20000);
+  await until(() => ended(after, free, "succeeded"), "An unnamed message didn't finish.", 20000, 50);
   const resume = await request(after, "POST", route + "/queue/resume", {}, desktop);
   assert.equal(resume.status, 200, resume.text);
   const late = await send(after, untilResumed);
