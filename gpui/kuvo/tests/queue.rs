@@ -2059,3 +2059,53 @@ fn an_item_opened_from_the_whole_list_counts_its_place_in_it(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(bounds(cx, "item-bar").unwrap(), bar);
 }
+
+/// A row's marks say what they mean on hover, in the box's words: its priority, where it stands,
+/// and who it's for (the bars, rings and faces alone say it only by shape).
+#[gpui::test]
+fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = queue(cx, &stand_in);
+    for (mark, words) in [
+        ("item-wqi_232-priority-urgent", "Priority: Urgent"),
+        ("item-wqi_231-priority-high", "Priority: High"),
+        ("item-wqi_234-priority-none", "Priority: Normal"),
+        ("item-wqi_231-status-in-progress", "In progress"),
+        ("item-wqi_231-assignee", "For Mira"),
+    ] {
+        let at = bounds(cx, mark).unwrap_or_else(|| panic!("{mark} isn't on screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("tooltip-{words}")), "{mark} says “{words}” on hover");
+    }
+}
+
+/// The box's count of the items in `path`'s view, every status's summed.
+fn box_total(stand_in: &StandIn, path: &str) -> usize {
+    use kuvo_box::transport::{Request, Transport as _};
+    let answer = stand_in.send(&Request::get(path)).unwrap();
+    let said: Value = serde_json::from_slice(&answer.body).unwrap();
+    said["counts"]["statuses"].as_object().unwrap().values().map(|count| count.as_u64().unwrap() as usize).sum()
+}
+
+/// The header says how many items there are in all, and, where a search narrows the list, how
+/// many of them it shows: the box's counts, the lanes' summed (#5173).
+#[gpui::test]
+fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1");
+    assert!(all > 10, "the stand-in has a queue: {all}");
+    let (_, _, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue: {all} items");
+
+    click(cx, "queue-search");
+    cx.simulate_input("DOCS");
+    let found = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&q=DOCS");
+    assert_eq!(found, 5, "what the search finds");
+    assert!(shown(cx, &format!("queue-total-{found} of {all}")), "{found} of {all}");
+
+    keys(cx, "escape");
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue again");
+}
