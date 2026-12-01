@@ -589,8 +589,9 @@ fn keyboard_shortcuts_respect_textfield_walked_rows_and_popover_cleanup(cx: &mut
     });
     cx.run_until_parked();
     // Walk: 1(needs:limits), 2(needs:cms), 3(proj:website), 4..7(website sessions), 8(proj:api),
-    // 9..10(api), 11(proj:mobile), 12(ses_push), 13(proj:infra), 14(ses_recipes).
-    for _ in 0..14 {
+    // 9..10(api), 11(proj:mobile), 12(ses_push), 13(proj:infra), 14(Chats' header, which folds
+    // them), 15(ses_recipes).
+    for _ in 0..15 {
         cx.simulate_keystrokes("down");
     }
     cx.run_until_parked();
