@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, scratch, until } from "./adapter.mjs";
-import { sessionOf } from "./engine.mjs";
 import { bench } from "./bench.mjs";
 
 const FILE_LIMIT = 25 * 1024 * 1024;
@@ -329,7 +328,7 @@ test("a file's info, text and bytes", async t => {
 });
 
 test("folders worth starting in: those worked in, newest first, then repositories", async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t, { agents: true });
   const box = await computer("Suggested");
   const outside = realpathSync(scratch());
   t.after(() => rmSync(outside, { recursive: true, force: true }));
@@ -340,13 +339,25 @@ test("folders worth starting in: those worked in, newest first, then repositorie
   const api = folder(path.join(outside, "work", "api"), true);
   const scratchFolder = folder(path.join(outside, "scratch"));
   const gone = path.join(outside, "gone");
-  box.engine.sessions.push(
-    sessionOf({ id: "ses_api", directory: api, updated: 450 }),
-    sessionOf({ id: "ses_scratch", directory: scratchFolder, updated: 500 }),
-    sessionOf({ id: "ses_api_old", directory: api + "/", updated: 100 }),
-    sessionOf({ id: "ses_gone", directory: gone, updated: 600 }),
-    sessionOf({ id: "ses_archived", directory: folder(path.join(outside, "old"), true), updated: 900, archived: 900 }),
-  );
+  const old = folder(path.join(outside, "old"), true);
+  // A project's conversations are filed under an explicit saved project;
+  // a conversation outside one is now a chat, not a new project.
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, "box/projects.json"), JSON.stringify({
+    projects: [api, scratchFolder, gone, old].map(directory => ({ directory, name: path.basename(directory) })),
+  }));
+  // The resident's suggestions come from its coding-agent conversations, not
+  // the retired engine's HTTP session list.
+  // Saved activity comes from transcript rows, not the header's last edit.
+  const seed = (id, directory, updated, metadata) => box.agents.seed(id, {
+    directory, updated, metadata,
+    messages: [{ type: "user", text: "Worked here.", time: { created: updated } }],
+  });
+  seed("ses_api", api, 450);
+  seed("ses_scratch", scratchFolder, 500);
+  seed("ses_api_old", api + "/", 100, { kuvo: { filed: { folder: api + "/", project: api } } });
+  seed("ses_gone", gone, 600);
+  seed("ses_archived", old, 900, { "kuvo.archived": true });
   const ask = box.connect(await box.start().ready());
   const first = await ask("GET", "kuvo/folders/suggested");
   assert.equal(first.status, 200, first.text);
