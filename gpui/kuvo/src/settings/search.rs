@@ -126,7 +126,7 @@ impl SettingsView {
                 None => self.searches.asked.push(Asked { key: key.clone(), name, answer: Answer::of(&client) }),
             }
             if let Some(client) = client {
-                self.ask(key, client, &query, cx);
+                self.ask_one(key, client, &query, cx);
             }
         }
     }
@@ -140,14 +140,14 @@ impl SettingsView {
         self.searches.asked = listed.iter().map(|(key, name, client)| Asked { key: key.clone(), name: name.clone(), answer: Answer::of(client) }).collect();
         for (key, _, client) in listed {
             if let Some(client) = client {
-                self.ask(key, client, &query, cx);
+                self.ask_one(key, client, &query, cx);
             }
         }
     }
 
     /// Asks one computer's box (at once where nothing is live); one that hasn't answered in time
     /// is said not to have, and what it says later still shows.
-    fn ask(&mut self, key: String, client: BoxClient, query: &str, cx: &mut Context<Self>) {
+    fn ask_one(&mut self, key: String, client: BoxClient, query: &str, cx: &mut Context<Self>) {
         if !self.live {
             let answer = client.settings_search(query);
             self.answered(&key, query, answer);
