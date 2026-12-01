@@ -8,7 +8,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub type ComputerKey = [u8; 32];
-pub type PeerReply<'a> = Pin<Box<dyn Future<Output = Result<OwnedReply, Refusal>> + Send + 'a>>;
+pub type PeerReply<'a> = Pin<Box<dyn Future<Output = Result<OwnedReply, Unanswered>> + Send + 'a>>;
+
+/// A request to another computer that got no answer, by whether any of it can be there.
+pub enum Unanswered {
+    /// It never reached that computer (it wasn't sent, or the relay couldn't hand it on), or that
+    /// computer refused it: nothing of it is there.
+    Refused(Refusal),
+    /// It went, and no answer came back: it may be there.
+    Lost(Refusal),
+}
+
+impl From<Refusal> for Unanswered {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
 pub type OwnershipChanges = Pin<Box<dyn futures_util::Stream<Item = ()> + Send>>;
 
 #[derive(Clone)]

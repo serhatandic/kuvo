@@ -935,7 +935,7 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
     use kuvo_peers::{
         devices::Devices,
         directory::{Member, Roster},
-        ownership::{Action, Admission, Handle, Reply, Request, SetupState, Submitter},
+        ownership::{Action, Admission, Error, Failed, Handle, Reply, Request, SetupState, Submitter},
         setup_lists::ResidentPeers,
     };
     use kuvo_store::files;
@@ -1028,7 +1028,49 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
             }
         }
         assert_eq!(asking.await.unwrap().unwrap(), reply);
+
+        // Stopped here (a setup this computer isn't in): none of it left.
+        let elsewhere = Request { setup: format!("set_{}", encode(&[3; 16])), ..outcome_request(&setup, session, former) };
+        assert!(matches!(
+            owner.request(peer, elsewhere, Duration::from_secs(2)).await,
+            Err(Failed::Unsent(Error::SetupChanged))
+        ));
+        // What the relay says once it went pins each branch: "unreachable" (it couldn't hand it on)
+        // is not sent; "gone" (that computer left, maybe after taking it) and no answer in time
+        // may be there.
+        for (said, wait) in [(Some(vec![3]), 2_000), (Some(vec![7]), 2_000), (None, 300)] {
+            let client = owner.clone();
+            let asked = outcome_request(&setup, session, former);
+            let asking = tokio::spawn(async move { client.request(peer, asked, Duration::from_millis(wait)).await });
+            loop {
+                let (kind, _, body) = test.frame().await;
+                if kind != Kind::Mail { continue; }
+                let mail = Envelope::open(&body, &PEER_KEY, &here).unwrap();
+                if mail.0.get("workQueue").and_then(|queue| queue.get("ownerRequest")).is_some() {
+                    match said.as_deref() {
+                        Some([3]) => test.send([&[3][..], &PEER_ADDRESS].concat()).await,
+                        Some([7]) => test.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await,
+                        _ => {}
+                    }
+                    break;
+                }
+            }
+            let failed = asking.await.unwrap();
+            match said.as_deref() {
+                Some([3]) => assert!(matches!(failed, Err(Failed::Unsent(Error::Unreachable))), "{failed:?}"),
+                Some([7]) => assert!(matches!(failed, Err(Failed::Unanswered(Error::Gone))), "{failed:?}"),
+                _ => assert!(matches!(failed, Err(Failed::Unanswered(Error::Timeout))), "{failed:?}"),
+            }
+        }
     }).await.unwrap();
+
+    fn outcome_request(setup: &str, session: &str, issuer: [u8; 32]) -> kuvo_peers::ownership::Request {
+        kuvo_peers::ownership::Request {
+            setup: setup.into(), session: session.into(), operation: encode(&[2; 32]),
+            submitter: kuvo_peers::ownership::Submitter::Computer,
+            action: kuvo_peers::ownership::Action::Outcome { issuer, query: json!({"handle":"issued"}) },
+        }
+    }
 }
 
 #[tokio::test]
@@ -1112,7 +1154,7 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
     use kuvo_peers::{
         devices::Devices,
         directory::{Member, Roster},
-        ownership::{Action, Admission, Error, Handle, Reply, Request, SetupState, Submitter},
+        ownership::{Action, Admission, Error, Failed, Handle, Reply, Request, SetupState, Submitter},
         setup_lists::ResidentPeers,
     };
     use kuvo_wire::keys::encode;
@@ -1289,7 +1331,7 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
         let wait = Duration::from_secs(20);
         assert!(matches!(
             source.request(to, request.clone(), wait).await,
-            Err(Error::TooLarge)
+            Err(Failed::Unsent(Error::TooLarge))
         ));
         let request = Request {
             action: action(0),

@@ -28,6 +28,7 @@ mod notice_and_peer_tests {
             label: None,
             identity: Some("abcdefabcdefabcd".into()),
             sign_in: "fixture".into(),
+            login: None,
             notice_card: None,
         }
     }
@@ -292,11 +293,10 @@ mod notice_and_peer_tests {
         assert_eq!(rows[0]["title"], "Codex", "{answer}");
         assert_eq!(answer["data"]["rail"][0]["title"], "Codex", "{answer}");
     }
-    /// Two Claude accounts: this computer's own (Max), and one signed in only on mini-local (Pro).
-    /// Seen from this computer, both join Claude's one circle (counting 2), the second named by the
-    /// computer it's on (#5154: the MacBook showed only its own).
+    /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
+    /// Both get a circle, with account names distinct from the computer that holds each one.
     #[tokio::test]
-    pub(super) async fn an_account_signed_in_only_on_another_computer_joins_its_agents_circle() {
+    pub(super) async fn an_account_signed_in_only_on_another_computer_gets_its_own_circle() {
         use crate::usage::plan_facts::Facts;
         let home = tempfile::tempdir().unwrap();
         let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
@@ -342,19 +342,14 @@ mod notice_and_peer_tests {
         service.take_peer("peer", "mini-local", shared, at);
         let answer = service.answer(at);
         let rail = answer["data"]["rail"].as_array().unwrap();
-        assert_eq!(rail.len(), 1, "{answer}");
-        assert_eq!(rail[0]["key"], "claude", "{answer}");
-        assert_eq!(rail[0]["count"], 2, "both accounts in Claude's circle: {answer}");
-        let names = rail[0]["strip"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|mark| mark["name"].as_str().unwrap().to_owned())
-            .collect::<BTreeSet<_>>();
-        assert!(
-            names.iter().any(|name| name.contains("mini-local")),
-            "the account held elsewhere names its computer: {names:?}"
-        );
+        assert_eq!(rail.len(), 2, "{answer}");
+        assert!(rail.iter().all(|item| item["key"] == "claude" && item.get("strip").is_none()));
+        let rows = answer["data"]["rows"].as_array().unwrap();
+        let names = rows.iter().map(|row| row["card"]["name"].as_str().unwrap()).collect::<BTreeSet<_>>();
+        assert_eq!(names, BTreeSet::from(["Claude 1", "Claude 2"]));
+        let remote = rows.iter().find(|row| row["provider"] == "claude-code@dc31da4f").unwrap();
+        assert!(remote["title"].as_str().unwrap().contains("mini-local"));
+        assert!(rail.iter().any(|item| item["ring"] == remote["id"]));
     }
     /// One Codex account, read on three computers: one of them through an earlier sign-in still
     /// on the week before a reset was used (99% used), the others on the current week (41%). The

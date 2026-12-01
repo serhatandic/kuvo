@@ -1125,20 +1125,24 @@ impl Service {
             && let Some(id) = selected
         {
             let written = self.store.has_message(&session, &id).await.unwrap_or(false);
-            let _ = self
-                .store
-                .edit_line(&session, move |line| {
-                    if written {
-                        return ((), line.take(&id).is_some());
-                    }
-                    if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
-                        let changed = !input.held;
-                        input.held = true;
-                        return ((), changed);
-                    }
-                    ((), false)
-                })
-                .await;
+            if written {
+                // (Its row was written as its turn failed to start: it's in its conversation.)
+                let line = self.store.line(&session).await.ok().flatten().unwrap_or_default();
+                let row = line.iter().find(|input| input.id == id).map_or(Value::Null, |input| input.row());
+                let _ = self.leave_line(&session, &id, row, None).await;
+            } else {
+                let _ = self
+                    .store
+                    .edit_line(&session, move |line| {
+                        if let Some(input) = line.inputs.iter_mut().find(|input| input.id == id) {
+                            let changed = !input.held;
+                            input.held = true;
+                            return ((), changed);
+                        }
+                        ((), false)
+                    })
+                    .await;
+            }
         }
         let conversation = state.conversation(&session);
         let stop =
@@ -1574,6 +1578,14 @@ impl Service {
         if recovering_auto {
             kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Continuation);
         }
+        // (Its row as written: what's said delivered carries it.)
+        let row = shown.as_ref().map_or(Value::Null, |shown| {
+            let mut row = crate::turn_projection::user(shown);
+            if let Some(note) = &note {
+                note.apply(&mut row);
+            }
+            row
+        });
         let (attempt, auto, notices) = if let Some(saved) = auto_resume {
             input.auto = true;
             let auto = AutoRun::resume(
@@ -1637,7 +1649,7 @@ impl Service {
                 Ok(attempt) => attempt,
                 Err(error) => {
                     if shown.is_some() || matches!(input.kind, TurnKind::Recover { .. }) {
-                        let _ = record_failed_start(
+                        let recorded = record_failed_start(
                             self.store.clone(),
                             session.into(),
                             agent.into(),
@@ -1647,6 +1659,11 @@ impl Service {
                             &error,
                         )
                         .await;
+                        // (One its agent began is in no line to leave as its start fails: it's
+                        // in its conversation now, and said so.)
+                        if recorded.is_ok() && matches!(input.kind, TurnKind::AgentStarted) {
+                            self.delivered(session, &input.id, row);
+                        }
                     }
                     return Err(error);
                 }
@@ -1665,6 +1682,18 @@ impl Service {
         .await?
         .with_limits(self.limits.clone())
         .telling(self.tell(session));
+        // The user row now durably confirms the handoff. Until that write,
+        // the selected input remains in the saved line. The agent hasn't
+        // received the prompt, so the repository capture is still before it.
+        // It's delivered now, and said so: out of the line (one its agent began has none), before
+        // anything after it can fail.
+        match input.kind {
+            TurnKind::Prompt(_) | TurnKind::Compact => {
+                self.leave_line(session, &input.id, row, None).await?;
+            }
+            TurnKind::AgentStarted => self.delivered(session, &input.id, row),
+            _ => {}
+        }
         if auto.is_some() {
             if recovering_auto {
                 writer.auto_recovered();
@@ -1674,18 +1703,6 @@ impl Service {
         }
         for notice in notices {
             writer.notice(notice).await?;
-        }
-        // The user row now durably confirms the handoff. Until that write,
-        // the selected input remains in the saved line. The agent hasn't
-        // received the prompt, so the repository capture is still before it.
-        if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Compact) {
-            let id = input.id.clone();
-            self.store
-                .edit_line(session, move |line| {
-                    let removed = line.take(&id).is_some();
-                    ((), removed)
-                })
-                .await?;
         }
         let snapshots = self.capture_snapshot(session, input, &directory).await;
         let writer = writer.with_snapshots(snapshots.clone());

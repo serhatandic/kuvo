@@ -157,7 +157,7 @@ impl Composer {
                     this.note = this.quiet_line();
                     this.open_next_edit(cx);
                 }
-                Err(NotEdited::Busy) if tries > 0 && this.live => {
+                Err(NotEdited::Busy(_)) if tries > 0 && this.live => {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.saving = true;
                     }
@@ -166,7 +166,7 @@ impl Composer {
                         this.update(cx, |this, cx| this.save_edit_trying(tries - 1, cx)).ok();
                     }));
                 }
-                Err(NotEdited::Busy) => this.set_note(Note { text: "It’s being handed to the agent. Save again in a moment.".into(), warning: true }, cx),
+                Err(NotEdited::Busy(said)) => this.set_note(Note { text: said.into(), warning: true }, cx),
                 Err(NotEdited::Stale(now)) => {
                     if let Some(editing) = this.editing.as_mut() {
                         editing.revision = now;

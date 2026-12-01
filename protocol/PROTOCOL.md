@@ -123,10 +123,11 @@ shown (each view keeps its last state), and a read that failed because the link 
 - `api/…` goes to the engine, and `kuvo/agents/…` to the coding agents' bridge, on the same paths
   (`503` while `kuvo/info`'s `agents` is false). Sessions on the coding agents carry
   `metadata.kuvoAgent`. A new session on one of their providers is made there, never on the engine.
-- **Sockets.** A request with `h.upgrade = "websocket"` (today only `api/pty/<id>/connect`) has an
+- **Sockets.** A request with `h.upgrade = "websocket"`, to a route that's a socket, has an
   empty body. The box answers `res` with `s: 101` once the socket is open, or with another status
   and `end: true`. After that, each `data` frame for that `id` is one socket message, either way: text, or binary
-  with `h.type = "binary"`. The client closes with `cancel`, the box with `data` `end: true`. On
+  with `h.type = "binary"`. A text message too long for one frame comes in pieces; a binary one
+  isn't sent (the live view makes its pictures fit). The client closes with `cancel`, the box with `data` `end: true`. On
   the box's own HTTP server, the same upgrade takes Basic auth.
 
 ## Sending without waiting
@@ -819,8 +820,12 @@ What a client must know that the routes don't say.
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another
   takes over once its next read is two minutes overdue. The box supplies `level` (`calm`, `near`,
-  `over`) and the words; a client sets no threshold. A reset is spent once, journalled first under
-  the maker's request id.
+  `over`) and the words; a client sets no threshold. `rail` has one item per account up to two of
+  an agent, then one shared item. `card.name` names the account, independently of the computer
+  suffixes in row titles. `rows[].card.stale: true` accompanies `asOf`
+  when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
+  an individual old reading, even on a card with another current window. The flags are absent
+  otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.

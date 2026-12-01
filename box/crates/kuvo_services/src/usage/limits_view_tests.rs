@@ -38,6 +38,7 @@ pub(super) fn member(name: &str, windows: Vec<Window>, facts: Facts) -> Member {
                 label: None,
                 identity: Some("0123456789abcdef".into()),
                 sign_in: "fixture".into(),
+                login: None,
                 notice_card: None,
             },
             facts,
@@ -515,6 +516,8 @@ pub(super) fn known_service_and_window_names_are_projected_by_the_resident() {
         assert_eq!(account["title"], name);
         assert_eq!(row["title"], name);
         assert_eq!(row["windows"][0]["title"], window_name);
+        let card = card(&m.entry, &row, NOW, 1, 1);
+        assert_eq!(card["name"], format!("{name} 1"));
     }
 }
 #[test]
@@ -612,25 +615,36 @@ fn railed_row(id: &str, name: &str, left: f64, ringed: bool) -> Value {
 }
 
 #[test]
-pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_closest_to_its_limit() {
+pub(super) fn an_agent_with_three_or_more_accounts_shares_one_ring_led_by_the_closest_to_its_limit()
+{
     let one = rail(&[railed_row("a", "Work", 0.6, true)]);
     assert_eq!(one.len(), 1);
     assert_eq!(one[0]["rows"], json!(["a"]));
     assert_eq!(one[0]["title"], "Claude · Work");
     assert!(one[0].get("count").is_none() && one[0].get("strip").is_none());
 
-    for ids in [vec!["a", "b"], vec!["a", "b", "c"]] {
+    let two = rail(&[
+        railed_row("a", "Work", 0.6, true),
+        railed_row("b", "Home", 0.1, true),
+    ]);
+    assert_eq!(two.len(), 2);
+    assert_eq!(two[0]["rows"], json!(["a"]));
+    assert_eq!(two[1]["rows"], json!(["b"]));
+    for ids in [vec!["a", "b", "c"], vec!["a", "b", "c", "d"]] {
         let rows = ids
             .iter()
             .enumerate()
-            .map(|(n, id)| railed_row(id, &format!("Account {n}"), [0.6, 0.1, 0.4][n], true))
+            .map(|(n, id)| railed_row(id, &format!("Account {n}"), [0.6, 0.1, 0.4, 0.5][n], true))
             .collect::<Vec<_>>();
         let items = rail(&rows);
         assert_eq!(items.len(), 1, "{} accounts share one ring", ids.len());
         let item = &items[0];
         assert_eq!(item["title"], "Claude");
         assert_eq!(item["count"], ids.len());
-        assert_eq!(item["ring"], "b", "the ring is the account closest to its limit");
+        assert_eq!(
+            item["ring"], "b",
+            "the ring is the account closest to its limit"
+        );
         assert_eq!(item["selected"], "b");
         let strip = item["strip"].as_array().unwrap();
         assert_eq!(strip.len(), ids.len(), "the card lists every account");
@@ -638,8 +652,15 @@ pub(super) fn an_agent_with_two_or_more_accounts_shares_one_ring_led_by_the_clos
         assert_eq!(item["rows"].as_array().unwrap().len(), ids.len());
     }
 
-    let unread = rail(&[railed_row("a", "Work", 0.1, false), railed_row("b", "Home", 0.5, true)]);
-    assert_eq!(unread[0]["ring"], "b", "an account with no ring yet doesn't lead it");
+    let unread = rail(&[
+        railed_row("a", "Work", 0.1, false),
+        railed_row("b", "Home", 0.5, true),
+        railed_row("c", "Third", 0.6, true),
+    ]);
+    assert_eq!(
+        unread[0]["ring"], "b",
+        "an account with no ring yet doesn't lead it"
+    );
     assert_eq!(unread[0]["strip"][0]["row"], "a");
 }
 
@@ -658,4 +679,24 @@ fn a_reading_older_than_its_window_does_not_create_a_current_ring() {
     );
     let (_, row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
     assert!(row["rings"].as_object().unwrap().is_empty(), "{row}");
+}
+
+#[test]
+fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
+    let member = member(
+        "Studio",
+        vec![window("five", 300, 0.6, NOW, None)],
+        Facts::default(),
+    );
+    for (elapsed, stale) in [(CURRENT, false), (CURRENT + 1, true)] {
+        let at = NOW + elapsed;
+        let (_, row) = super::super::project(&member.entry, "studio", "Studio", at);
+        let card = card(&member.entry, &row, at, 1, 1);
+        assert_eq!(card.get("stale"), stale.then(|| &Value::Bool(true)));
+        assert_eq!(
+            card["lines"][0].get("stale"),
+            stale.then(|| &Value::Bool(true))
+        );
+        assert_eq!(card.get("asOf").is_some(), stale);
+    }
 }

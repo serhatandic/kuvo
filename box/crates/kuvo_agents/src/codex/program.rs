@@ -198,10 +198,7 @@ impl Program {
                 .and_then(claims)
                 .unwrap_or_default();
             let auth = "https://api.openai.com/auth";
-            let profile = "https://api.openai.com/profile";
-            let email = id["email"]
-                .as_str()
-                .or_else(|| access[profile]["email"].as_str());
+            let email = login_claim(&id, &access);
             let plan = id[auth]["chatgpt_plan_type"]
                 .as_str()
                 .or_else(|| access[auth]["chatgpt_plan_type"].as_str());
@@ -224,16 +221,48 @@ impl Program {
             .join(format!("{}.json", self.provider))
     }
 
+    /// The usage account's name and identity from a single admitted sign-in. Other credential
+    /// users (including app-server selection) need only the identity, not the display claims.
+    pub async fn plan_sign_in(&self) -> Option<crate::roster::PlanSignIn> {
+        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        let credentials = oauth(&saved)?;
+        let (mark, identity) = plan_proof(&credentials)?;
+        let id = saved["tokens"]["id_token"]
+            .as_str()
+            .and_then(claims)
+            .unwrap_or_default();
+        let access = claims(&credentials.token).unwrap_or_default();
+        let login = login_claim(&id, &access).map(str::to_owned);
+        Some(crate::roster::PlanSignIn {
+            mark,
+            identity,
+            login,
+        })
+    }
+
+    /// The credential evidence for a quota read or reset; no display metadata is needed.
+    pub async fn plan_proof(&self) -> Option<(String, String)> {
+        plan_proof(&self.credentials().await?)
+    }
+
     /// Its ChatGPT sign-in: `auth.json`, or the Keychain's or keyring's item where its settings
     /// keep it there. Never an API key's, and never renewed here.
     pub async fn credentials(&self) -> Option<Credentials> {
         oauth(&self.auth.read(self.codex_home()?, read_auth).await?)
     }
 
-    /// Who it's signed in as with ChatGPT (`chatgpt:<account>/<user>`), from its token's own claims.
+    /// The sign-in a resident app-server starts with. ChatGPT token renewals
+    /// leave the identity unchanged; API keys are distinguished from signing
+    /// out and from one another without keeping the key.
     pub async fn identity(&self) -> Option<String> {
-        let credentials = self.credentials().await?;
-        chatgpt_identity(&credentials.token, credentials.account.as_deref())
+        let saved = self.auth.read(self.codex_home()?, read_auth).await?;
+        if let Some(credentials) = oauth(&saved) {
+            return chatgpt_identity(&credentials.token, credentials.account.as_deref());
+        }
+        saved["OPENAI_API_KEY"]
+            .as_str()
+            .filter(|key| !key.is_empty())
+            .map(|key| format!("api-key:{}", fingerprint(key)))
     }
 
     /// `codex logout`, for its home: Codex forgets the sign-in tied to it, the Keychain's too.
@@ -332,6 +361,18 @@ fn read_auth_using(home: &Path, lookup: impl FnOnce(&str) -> Option<Value>) -> O
         return None;
     }
     serde_json::from_slice(&fs::read(home.join("auth.json")).ok()?).ok()
+}
+
+fn plan_proof(credentials: &Credentials) -> Option<(String, String)> {
+    let mark = fingerprint(&credentials.token);
+    let identity = chatgpt_identity(&credentials.token, credentials.account.as_deref())?;
+    Some((mark, identity))
+}
+
+fn login_claim<'a>(id: &'a Value, access: &'a Value) -> Option<&'a str> {
+    id["email"]
+        .as_str()
+        .or_else(|| access["https://api.openai.com/profile"]["email"].as_str())
 }
 
 fn oauth(saved: &Value) -> Option<Credentials> {

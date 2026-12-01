@@ -20,7 +20,11 @@ const started = (task, call) => ({ type: "system", subtype: "task_started", task
 const live = tasks => ({ type: "system", subtype: "background_tasks_changed", tasks: tasks.map(task => ({ task_id: task, task_type: "local_bash", description: "In the background" })), session_id: "$SESSION" });
 const ended = (task, call) => ({ type: "system", subtype: "task_notification", task_id: task, status: "completed", tool_use_id: call, summary: "exit code 0", session_id: "$SESSION" });
 
-describe("a bot and the sessions it starts", { skip }, () => {
+/**
+ * A bot on Claude Code's stand-in, made before a describe's cases (its box started with `env`
+ * besides), and what they ask of it.
+ */
+function botHarness(env = {}) {
   let claude, bot, listener;
   const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
   /** One of the agents' tools, called from the conversation `session` (the bot's by default). */
@@ -50,7 +54,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     `The box never answered ${id}.`, 20000);
 
   before(async () => {
-    claude = await scriptedClaude({});
+    claude = await scriptedClaude({ env });
     write(path.join(claude.home, "bin", "bot-words.json"), fs.readFileSync(words));
     listener = await claude.start();
     await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "opus"),
@@ -61,6 +65,18 @@ describe("a bot and the sessions it starts", { skip }, () => {
     await claude.idles(bot.session, 1, "The bot never greeted you.");
   });
   after(async () => { await claude?.close(); });
+  return {
+    get claude() { return claude; }, get bot() { return bot; },
+    get listener() { return listener; }, set listener(started) { listener = started; },
+    ask, tool, said, wakes, start, answered,
+  };
+}
+
+describe("a bot and the sessions it starts", { skip }, () => {
+  const h = botHarness();
+  const { ask, tool, said, wakes, start, answered } = h;
+  let claude, bot, listener;
+  before(() => { ({ claude, bot, listener } = h); });
 
   test("a question of three parts reaches the bot at once, every part, and is answered part by part", async () => {
     const questions = [
@@ -154,7 +170,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     const kept = path.join(claude.home, "run", "work", "wakes.json");
     await until(() => fs.existsSync(kept) && fs.readFileSync(kept, "utf8").includes("Done before the restart."), "Its end was never kept to be told.", 20000, 20);
     await claude.stop();
-    listener = await claude.start();
+    h.listener = listener = await claude.start();
     await until(() => wakes(session).some(text => text.includes("Done before the restart.")), "It was never told after the restart.", 30000, 100);
     // (Given time to come twice.)
     await new Promise(resolve => setTimeout(resolve, 6000));
@@ -192,7 +208,7 @@ describe("a bot and the sessions it starts", { skip }, () => {
     assert.equal(failed().length, 2, `told of its failures:\n${failed().join("\n---\n")}`);
     // A restart after both were told tells neither again.
     await claude.stop();
-    listener = await claude.start();
+    h.listener = listener = await claude.start();
     await new Promise(resolve => setTimeout(resolve, 8000));
     assert.equal(failed().length, 2, `told again after a restart:\n${failed().join("\n---\n")}`);
   });
@@ -281,5 +297,33 @@ describe("a bot and the sessions it starts", { skip }, () => {
     claude.go("long-task-goes");
     const rows = await claude.idles(session, 1);
     assert.equal(rows.filter(row => row.type === "idle").length, 1, "taken in its turn, not after it");
+  });
+});
+
+// Every event of the coding agents' conversations goes unheard by those who follow them (as when a
+// listener falls behind, or the feed does): what a session asks, and its turn's end, still reach its
+// bot, read again from the sessions themselves.
+describe("a bot whose box hears none of its sessions' events", { skip }, () => {
+  const h = botHarness({ KUVO_TEST_AGENT_EVENTS_UNHEARD: "1" });
+  const { tool, wakes, start, answered } = h;
+
+  test("a question its session asks still reaches the bot", async () => {
+    const session = await start("Ask unheard", [
+      canUse("askUnheard", "AskUserQuestion", { questions: [{ question: "Which way?", header: "Way", options: [{ label: "Left" }, { label: "Right" }], multiSelect: false }] }, "toolu_askUnheard"),
+      { reply: "askUnheard" }, say("Went."), result(["$UUID"]),
+    ]);
+    const wake = await until(() => wakes(session).find(text => text.startsWith("[Session asks]")),
+      () => `The bot was never woken by its ask.\n${wakes(session).join("\n---\n")}`, 30000, 100);
+    assert.match(wake, /Which way\?/);
+    const id = /\(ask (\S+?)\)/.exec(wake)[1];
+    assert.equal((await tool("answer_ask", { session, ask: id, reason: "Go", answer: "Left" })).isError, false);
+    assert.deepEqual((await answered("askUnheard")).response.updatedInput.answers, { "Which way?": "Left" });
+  });
+
+  test("its turn's end still reaches the bot", async () => {
+    const session = await start("Finish unheard", [say("All done, unheard."), result(["$UUID"])]);
+    const done = await until(() => wakes(session).find(text => text.startsWith("[Session finished]")),
+      () => `Its finish never reached the bot.\n${wakes(session).join("\n---\n")}`, 30000, 100);
+    assert.match(done, /All done, unheard\./);
   });
 });
