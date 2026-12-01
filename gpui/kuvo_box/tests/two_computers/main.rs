@@ -503,7 +503,8 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
 fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     let two = TwoComputers::start();
     std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    // (The box's own settings file: a box that has started reads it rather than OpenCode's, #5211.)
+    std::fs::write(two.b.home.join("box/kuvo-settings-v1.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
     let b = two.b_from_a();
     b.connect().expect("B's kuvo/info, from A");
     let searched = until("B to find its agent", Duration::from_secs(30), || b.settings_search("reviews CHANGES").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "agents")));
