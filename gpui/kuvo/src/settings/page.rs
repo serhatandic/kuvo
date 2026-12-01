@@ -153,7 +153,7 @@ impl SettingsView {
                 .items_start()
                 .gap(space::S2)
                 .text_ui(TypeSize::Small)
-                .text_color(if warning { c.warning } else { c.text_muted })
+                .text_color(if warning { c.warning_text } else { c.text_muted })
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
@@ -561,7 +561,7 @@ impl SettingsView {
                     .gap(space::S0_5)
                     .p(px(2.))
                     .rounded(radius::NAV)
-                    .bg(c.sunken)
+                    .bg(c.element)
                     .children(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
                         let selector = format!("{key}-segment-{ix}");
                         let this = this.clone();
@@ -574,7 +574,7 @@ impl SettingsView {
                             .items_center()
                             .rounded(radius::SMALL)
                             .text_ui(TypeSize::Small)
-                            .when(chosen, |d| d.bg(c.card).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
+                            .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
                             .when(!chosen, |d| d.text_color(c.text_muted))
                             .when(!chosen && act.is_some(), |d| d.cursor_pointer().hover(|d| d.text_color(c.text)))
                             .child(label)
@@ -683,17 +683,10 @@ impl SettingsView {
 /// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
 fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
-    let dark = cx.theme().appearance.is_dark();
     if ix + 1 == count && count > 1 {
         return c.text_faint;
     }
-    let (lightness, saturation) = if dark { (0.62, 0.70) } else { (0.52, 0.72) };
-    match ix % 4 {
-        0 => gpui::hsla(214. / 360., saturation, lightness, 1.),
-        1 => gpui::hsla(146. / 360., saturation - 0.15, lightness - 0.06, 1.),
-        2 => gpui::hsla(38. / 360., 0.88, lightness + 0.04, 1.),
-        _ => gpui::hsla(268. / 360., saturation - 0.12, lightness + 0.04, 1.),
-    }
+    c.art.parts[ix % c.art.parts.len()]
 }
 
 /// A whole by its parts: one bar of them, each its colour and share; under it each one's dot,
@@ -803,6 +796,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let selector = format!("{key}-window-{ix}");
             // Its colour is the box's level, as the rail's rings.
             let color = crate::rail::level_color(meter.level, cx);
+            let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             let resets = meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now)));
             div()
@@ -818,7 +812,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .gap(space::S2)
                         .text_ui(TypeSize::Small)
                         .child(div().min_w_0().truncate().text_color(c.text).child(meter.title.clone()))
-                        .child(div().flex_none().text_color(if calm { c.text_muted } else { color }).child(meter.said.clone())),
+                        .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
                 .child(div().h(px(4.)).w_full().rounded(radius::PILL).bg(c.border).child(div().h_full().w(gpui::relative(meter.share)).rounded(radius::PILL).bg(color)))
                 .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
@@ -836,7 +830,7 @@ impl Render for SettingsView {
         if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some()) {
             window.focus(&self.confirm_focus, cx);
         }
-        if self.dark != cx.theme().appearance.is_dark() {
+        if self.theme != cx.theme().id {
             self.rebuild(cx);
         }
         self.hear_blurs(window, cx);

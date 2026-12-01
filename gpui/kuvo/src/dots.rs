@@ -27,7 +27,7 @@ impl Dot {
         let c = &cx.theme().colors;
         match self {
             Dot::New => c.accent,
-            Dot::NeedsYou => c.needs_you,
+            Dot::NeedsYou => c.warning,
         }
     }
 

@@ -455,7 +455,7 @@ impl Element for TextElement {
             let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (atom.range.start + 1..atom.range.end, Apart::Chip))).collect();
             links.sort_by_key(|(range, _)| range.start);
             let ((lines, starts, tops, content_height), block_rows) =
-                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, field.kind, window, field.blocks(), &links, colors.accent);
+                shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, field.kind, window, field.blocks(), &links, colors.accent_text);
             let line_height = field.kind.size.line_height();
 
             // Keep the caret in view: vertically for many lines, sideways for one.

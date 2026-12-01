@@ -775,7 +775,7 @@ impl FormSheet {
                     .p(px(2.))
                     .gap(px(2.))
                     .rounded(radius::NAV)
-                    .bg(c.sunken)
+                    .bg(c.element)
                     .children(field.choices.iter().map(|choice| {
                         let on = choice.id == chosen;
                         let (id, pick) = (id.clone(), choice.id.clone());
@@ -790,7 +790,7 @@ impl FormSheet {
                             .px(space::S3)
                             .rounded(radius::NAV)
                             .text_ui(TypeSize::Small)
-                            .when(on, |d| d.bg(c.card).shadow(cx.theme().card_shadow()).text_color(c.text).medium())
+                            .when(on, |d| d.bg(c.element_raised).shadow(cx.theme().card_shadow()).text_color(c.text).medium())
                             .when(!on, |d| d.text_color(c.text_muted).when(!disabled, |d| d.cursor_pointer().hover(|s| s.text_color(c.text))))
                             .child(choice.title.clone())
                             .when(!disabled && !on, |d| d.on_click(cx.listener(move |this, _, _, cx| this.pick(&id, Value::String(pick.clone()), cx))))

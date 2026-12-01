@@ -16,7 +16,7 @@ use kuvo_ui::ActiveTheme as _;
 
 /// What's under one is dimmed by.
 pub fn dim(cx: &App) -> Hsla {
-    if cx.theme().appearance.is_dark() { gpui::hsla(0., 0., 0., 0.45) } else { gpui::hsla(0., 0., 0., 0.12) }
+    cx.theme().colors.scrim
 }
 
 /// The backdrop: dimmed, taking every press, the size of the window. Lay its card out in it

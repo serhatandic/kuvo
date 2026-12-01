@@ -470,7 +470,7 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                 move |bounds, _, window, cx| {
                     let now = cx.background_executor().now();
                     let reduced = cx.reduce_motion();
-                    let dark = cx.theme().appearance.is_dark();
+                    let tone = cx.theme().colors.art.bot;
                     let view = window.current_view();
                     let creature = {
                         let faces = faces(cx);
@@ -490,7 +490,7 @@ pub fn bot_face(id: &str, look: &Look, size: Pixels) -> AnyElement {
                         creature.viewers.insert(view);
                         (creature.motion.pose(side), creature.wait(side))
                     };
-                    paint_bot(bounds, Shape::of(&look.shape), &look.color, &pose, dark, window);
+                    paint_bot(bounds, Shape::of(&look.shape), &look.color, &pose, &tone, window);
                     if wait == 0. {
                         ask_frame(view, window, cx);
                     } else if wait.is_finite() {
@@ -516,7 +516,7 @@ pub fn still_avatar(id: &str, look: &Look, state: State, size: Pixels) -> AnyEle
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            paint_bot(bounds, shape, &color, &pose, cx.theme().appearance.is_dark(), window);
+            paint_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
         },
     )
     .size(size)
