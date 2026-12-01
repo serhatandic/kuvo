@@ -1086,3 +1086,40 @@ async fn a_file_an_older_codex_reply_made_counts_as_shown() {
     let shown: Vec<_> = shown.into_iter().map(|cited| (cited.path, cited.at_ms)).collect();
     assert_eq!(shown, [("/w/output/moon.pdf".to_owned(), 2_000)]);
 }
+
+/// Repeated updates to a header don't accumulate forever in a long-running
+/// store, and the compacted journal alone contains every retained version.
+#[tokio::test]
+async fn a_long_running_outputs_journal_compacts_without_losing_versions() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("artifacts");
+    let options = StoreOptions { disk: Some(plenty_disk()), ..Default::default() };
+    let store = ArtifactStore::open(&root, options.clone()).unwrap();
+    let path = home.path().join("output.txt");
+    let path_text = path.to_string_lossy();
+    fs::write(&path, "first version").unwrap();
+    let first = store.change(&path_text, Made { separate:true, via:"write".into(), ..Default::default() }).await.unwrap();
+    fs::write(&path, "second version").unwrap();
+    let second = store.change(&path_text, Made { separate:true, via:"write".into(), ..Default::default() }).await.unwrap();
+    assert_eq!(second.versions.len(), 2);
+    // These are header edits, not new output versions. A resident that never
+    // restarts must compact the redundant entries too.
+    let log_bytes = || fs::read_dir(root.join("log")).unwrap().map(|entry| entry.unwrap().metadata().unwrap().len()).sum::<u64>();
+    let mut before_compaction = 0;
+    for n in 0..16_400 {
+        assert!(store.pin(&first.id, Some((PinBy::You, Some(format!("note {n}"))))).await.is_some());
+        if n == 16_000 { before_compaction = log_bytes(); }
+    }
+    let expected = store.get(&first.id).unwrap();
+    assert_eq!(expected.versions, second.versions);
+    assert_eq!(expected.pinned.as_ref().unwrap().note.as_deref(), Some("note 16399"));
+    let bytes = log_bytes();
+    let lines: usize = fs::read_dir(root.join("log")).unwrap().map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap().lines().count()).sum();
+    eprintln!("16,003 journal entries ({before_compaction} bytes) before compaction; {lines} retained ({bytes} bytes) after 16,402 entries");
+    assert!(bytes < before_compaction / 10);
+    assert!(lines < 8192, "obsolete header updates were not compacted during operation");
+    drop(store);
+    fs::remove_file(root.join("index-v1.sqlite")).unwrap();
+    let replayed = ArtifactStore::open(&root, options).unwrap();
+    assert_eq!(replayed.get(&first.id).unwrap(), expected);
+}
