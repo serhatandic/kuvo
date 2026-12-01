@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
 - A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
 - The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
 - Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
