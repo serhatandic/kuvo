@@ -13,7 +13,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { boxBinary, isolatedEnv, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { at, id, key, oldPoint, source, unpackPoint } from "./backup-fixture.mjs";
-import { sessionOf } from "./engine.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -344,7 +343,7 @@ test("a relay point survives the source and restores through its replacement mem
 test("restoring a removed issuer recovers its receipt without bringing back a moved conversation's fence", {
   timeout: 110000,
 }, async t => {
-  const { computer, relay, leases } = await bench(t, { orderedMessages: true });
+  const { computer, relay, leases } = await bench(t, { agents: true });
   const main = await computer("live-owner"), source = await computer("original-issuer"), replacement = await computer("replacement-issuer");
   const { main: owner, member: retired, spare: fresh } = seedPeerSetup(main.home, relay.url, 1, 3);
   seedPeerSetup(source.home, relay.url, 2, 3);
@@ -354,7 +353,7 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   fs.mkdirSync(directory, { recursive: true });
   const session = "ses_restoreReceipt", id = "msg_keptReceipt";
   const route = `kuvo/sessions/${session}`;
-  source.engine.sessions.push(sessionOf({ id: session, directory, title: "Kept conversation", updated: Date.now() }));
+  source.agents.seed(session, { directory, title: "Kept conversation", updated: Date.now() });
   const managed = path.join(source.home, "attachments", session, "proof.txt");
   write(managed, "Move these bytes once.");
   const sourceProcess = source.start(), mainProcess = main.start(), replacementProcess = replacement.start();
@@ -375,9 +374,30 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   const originalFile = path.join(source.home, issuer);
   await until(() => fs.existsSync(originalFile) && readJSON(originalFile).answer?.status === 200,
     () => "The original computer did not commit the submission\n" + sourceProcess.log(), 16000);
-  const messages = source.engine.messages.get(session);
-  assert.deepEqual(messages.map(row => row.id), [id]);
-  messages[0].content = [{ type: "file", filename: "proof.txt", url: pathToFileURL(managed).href }];
+  const userRows = async (box, listener) => (await box.agents.rows(listener, session)).filter(row => row.type === "user");
+  await until(async () => {
+    const rows = await source.agents.rows(original, session);
+    return rows.some(row => row.id === id) && rows.at(-1)?.type === "idle";
+  }, "The submitted turn did not finish");
+  assert.deepEqual((await userRows(source, original)).map(row => row.id), [id]);
+  // As in the old transcript fixture, add a managed attachment reference after
+  // the submission commits, without changing the durable submission itself.
+  const folder = path.join(source.home, "agents/sessions", session);
+  const addAttachment = row => ({ ...row, files: [{
+    name: "proof.txt", mime: "text/plain", source: { type: "uri", uri: pathToFileURL(managed).href },
+  }] });
+  const dbFile = path.join(folder, "messages-v1.sqlite");
+  if (fs.existsSync(dbFile)) {
+    const db = new DatabaseSync(dbFile);
+    try {
+      db.exec("PRAGMA busy_timeout=5000");
+      const row = JSON.parse(db.prepare("SELECT body FROM message WHERE id=?").get(id).body);
+      db.prepare("UPDATE message SET body=? WHERE id=?").run(JSON.stringify(addAttachment(row)), id);
+    } finally { db.close(); }
+  } else {
+    const file = path.join(folder, "messages.json");
+    write(file, JSON.stringify(readJSON(file).map(row => row.id === id ? addAttachment(row) : row)));
+  }
 
   const destination = { kind: "computer", computer: owner.key };
   await until(async () => {
@@ -411,7 +431,7 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   assert.equal(fs.existsSync(path.join(main.home, fence)), true);
   assert.equal(fs.existsSync(path.join(main.home, issuer)), false);
   assert.equal(fs.existsSync(originalFile), true);
-  assert.equal(main.engine.messages.get(session).filter(row => row.id === id).length, 1);
+  assert.equal((await userRows(main, primary)).filter(row => row.id === id).length, 1);
 
   await sourceProcess.stop();
   fs.renameSync(source.home, source.home + "-lost");
@@ -434,7 +454,7 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   const kept = path.join(replacement.home, issuer);
   assert.equal(fs.readFileSync(kept, "utf8"), fs.readFileSync(path.join(source.home + "-lost", issuer), "utf8"));
   assert.equal(fs.existsSync(path.join(replacement.home, fence)), false);
-  assert.equal(replacement.engine.sessions.some(row => row.id === session), false);
+  assert.equal(fs.existsSync(path.join(replacement.home, "agents/sessions", session, "session.json")), false);
   const receiptPath = `${route}/submissions/${submission}`;
   const receipt = await until(async () => {
     const reply = await ask(primary, "GET", receiptPath);
@@ -445,8 +465,8 @@ test("restoring a removed issuer recovers its receipt without bringing back a mo
   assert.equal(receipt.outcomes[0].originalOwner, retired.key);
   const replay = await ask(primary, "POST", route + "/draft", { ...draft, submission: undefined });
   assert.equal(replay.status, 409, replay.text);
-  assert.equal(main.engine.messages.get(session).filter(row => row.id === id).length, 1);
-  const attachment = main.engine.messages.get(session).find(row => row.id === id).content[0].url;
+  assert.equal((await userRows(main, primary)).filter(row => row.id === id).length, 1);
+  const attachment = (await userRows(main, primary)).find(row => row.id === id).files[0].source.uri;
   assert.equal(fs.readFileSync(fileURLToPath(attachment), "utf8"), "Move these bytes once.");
 });
 
