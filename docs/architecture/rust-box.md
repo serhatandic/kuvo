@@ -23,7 +23,11 @@ crates will be shared by path. `gpui/kuvo_box` will depend on `box/crates/kuvo_p
 `kuvo_box` already uses. That keeps them resolvable under either lockfile. A change to them also
 runs `kuvo_box`'s tests. Box crates get their own `scripts/heavy.sh` lane (`rust-box`) so parallel
 box sessions don't queue behind desktop builds. Run `scripts/cargo-box.sh` from the repository
-root. The workspace uses edition 2024, Cargo resolver 3, and the same Rust pin as GPUI. Rust's
+root. On macOS this shares the intermediate Cargo cache across worktrees, keeping binaries
+in each worktree's own `box/target/`; see [build lanes](../../CONTRIBUTING.md#tests).
+Build jobs run at normal process priority; `KUVO_HEAVY_LOW=1` restores utility QoS and
+nice 20 on macOS (distinct from the resident's agent-process policy in 4.9).
+The workspace uses edition 2024, Cargo resolver 3, and the same Rust pin as GPUI. Rust's
 `unsafe_op_in_unsafe_fn` and Clippy's `undocumented_unsafe_blocks` are denied. Release builds
 keep speed optimization (level 3), use thin LTO and strip symbols for size.
 
