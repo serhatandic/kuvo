@@ -223,6 +223,17 @@ impl Runtime {
     pub fn archive_forward(&self) -> Arc<dyn kuvo_services::settings::ArchiveForward> {
         self._writer.archive_forward.clone()
     }
+    pub fn marketplace_forward(&self) -> super::MarketplaceForward {
+        self._writer.marketplace_forward.clone()
+    }
+
+    pub fn serve_marketplace(
+        &self,
+        marketplace: Arc<kuvo_services::marketplace::routes::MarketplaceService>,
+    ) {
+        let _ = self._writer.marketplace.set(marketplace);
+    }
+
     pub fn serve_archives(
         &self,
         settings: kuvo_services::settings::ArchiveHandle,

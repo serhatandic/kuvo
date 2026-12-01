@@ -271,6 +271,15 @@ impl Forward {
         computer: Value,
         outgoing: Outgoing,
     ) -> Result<Value, Refusal> {
+        Ok(self.request_answer(peer, computer, outgoing).await?.value)
+    }
+
+    async fn request_answer(
+        &self,
+        peer: ComputerKey,
+        computer: Value,
+        outgoing: Outgoing,
+    ) -> Result<Reply, Refusal> {
         let Outgoing {
             item,
             named,
@@ -296,6 +305,7 @@ impl Forward {
         })?;
         let feature = match area.as_deref() {
             Some("computers") => "computers.manage",
+            Some("marketplace") => "marketplace",
             _ => "work-queue.forward",
         };
         if !view.advertises(&peer, feature) {
@@ -435,18 +445,71 @@ impl Forward {
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
                             let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
                             tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value)).await.map_err(internal)?.map_err(storage_refusal)?;
+                            if feature == "marketplace" {
+                                return Ok(reply);
+                            }
                             if reply.status != 200 {
                                 let mut value = if reply.value.is_object() { reply.value } else { json!({}) };
                                 value["computer"] = computer;
                                 return Err(Refusal::json(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY), value));
                             }
-                            return Ok(reply.value);
+                            return Ok(reply);
                         }
                         _ => {}
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return Err(away()),
                 }
+            }
+        }
+    }
+}
+
+/// Marketplace uses the same tracked, authenticated act mail as the TypeScript box.
+#[derive(Clone)]
+pub struct MarketplaceForward(pub(super) Forward);
+
+impl MarketplaceForward {
+    pub async fn call(
+        &self,
+        peer: ComputerKey,
+        computer: Value,
+        act: kuvo_services::marketplace::routes::PeerAct,
+    ) -> (u16, Value) {
+        use http_body_util::BodyExt;
+        let method = match act.method.as_str() {
+            "GET" => Method::Get,
+            "POST" => Method::Post,
+            _ => return (400, json!({"message":"That isn't a Marketplace operation."})),
+        };
+        let result = self.0
+            .request_answer(
+                peer,
+                computer,
+                Outgoing {
+                    item: act.item,
+                    named: Some("Marketplace".into()),
+                    method,
+                    action: None,
+                    area: Some("marketplace".into()),
+                    body: Some(act.body),
+                    id: None,
+                    agent: None,
+                    released: false,
+                    device: None,
+                },
+            )
+            .await;
+        match result {
+            Ok(answer) => (answer.status, answer.value),
+            Err(error) => {
+                let reply = error.reply();
+                let status = reply.status.as_u16();
+                let value = match reply.body.collect().await {
+                    Ok(body) => serde_json::from_slice(&body.to_bytes()).unwrap_or_default(),
+                    Err(_) => json!({"message":"Marketplace couldn’t complete that action. Try again."}),
+                };
+                (status, value)
             }
         }
     }

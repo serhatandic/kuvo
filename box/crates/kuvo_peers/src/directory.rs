@@ -207,6 +207,16 @@ fn kept_text(given: Option<serde_json::Value>, most: usize) -> Option<serde_json
     (!text.is_empty()).then(|| text.into())
 }
 
+/// The Marketplace ID carried in bot announcements, whether kept here or told by a peer.
+pub(crate) fn valid_marketplace_agent(agent: &str) -> bool {
+    let mut bytes = agent.bytes();
+    agent.len() <= 63
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// A told agent's facts beyond its conversation, name and kind, kept as a box keeps them.
 fn keep_agent_facts(fields: &mut serde_json::Map<String, serde_json::Value>) {
     let bot = fields.get("kind").and_then(serde_json::Value::as_str) == Some("bot");
@@ -217,16 +227,7 @@ fn keep_agent_facts(fields: &mut serde_json::Map<String, serde_json::Value>) {
     let agent = fields
         .remove("marketplaceAgent")
         .filter(|_| bot)
-        .filter(|agent| {
-            agent.as_str().is_some_and(|agent| {
-                let mut bytes = agent.bytes();
-                agent.len() <= 63
-                    && bytes
-                        .next()
-                        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                    && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            })
-        });
+        .filter(|agent| agent.as_str().is_some_and(valid_marketplace_agent));
     let texts = [("project", 200), ("about", 500), ("machine", 200)]
         .map(|(name, most)| (name, kept_text(fields.remove(name), most)));
     let kept = [

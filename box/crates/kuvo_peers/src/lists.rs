@@ -120,6 +120,8 @@ pub struct BotActivity {
     pub look: Option<serde_json::Value>,
     #[serde(default, skip_serializing)]
     pub job: Option<String>,
+    #[serde(default, rename = "marketplaceAgent", skip_serializing)]
+    pub marketplace_agent: Option<String>,
     #[serde(default, skip_serializing)]
     pub unfinished: Option<bool>,
 }

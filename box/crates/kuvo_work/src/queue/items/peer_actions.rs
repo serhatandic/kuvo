@@ -365,7 +365,32 @@ impl Writer {
                 });
             }
         }
+        // Marketplace has its own status contract (including 201 for Add Agent).
+        // Keep its complete answer in the same replay receipt as other forwarded acts.
+        let mut status = 200;
         let result = match kind {
+            RequestKind::Marketplace => {
+                let (code, value) = match self.marketplace.get() {
+                    Some(service) => service
+                        .marketplace_for_peer(kuvo_services::marketplace::routes::PeerAct {
+                            method: match act.method {
+                                forward_core::Method::Get => "GET",
+                                forward_core::Method::Post => "POST",
+                                _ => unreachable!("validated Marketplace operation"),
+                            }
+                            .into(),
+                            item: act.item,
+                            body: act.body.unwrap_or_default(),
+                        })
+                        .await,
+                    None => (
+                        503,
+                        json!({"message":"Marketplace isn't ready yet. Try again in a moment."}),
+                    ),
+                };
+                status = code;
+                Ok(value)
+            }
             RequestKind::Edit => {
                 self.edit(act.item, act.body.unwrap_or_default(), false)
                     .await
@@ -425,7 +450,7 @@ impl Writer {
             _ => unreachable!("mutation already selected"),
         };
         let answer = match result {
-            Ok(value) => Reply { status: 200, value },
+            Ok(value) => Reply { status, value },
             Err(error) => {
                 let reply = error.reply();
                 if reply.status == StatusCode::NOT_FOUND {
