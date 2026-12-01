@@ -552,7 +552,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let now = &facts.yours.notifications;
             let kind = |key: &str, title: &str, detail: &str, kind: NoticeKind| {
                 let picked = now.show(kind);
-                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::ALL.iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
+                Row::new(key, title, detail, Control::Menu { shown: Some(picked.title().into()), choices: Show::offered(kind).iter().map(|show| (show.title().into(), None, None, Some(Act::Yours(Change::Notify(kind, *show))), *show == picked)).collect() })
             };
             let kinds = vec![
                 kind("row-notify-finished", "A session finishes", "Or stops on an error.", NoticeKind::Finished),
@@ -560,7 +560,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 kind("row-notify-bots", "Bots and group chats", "A bot’s report, or news in a group chat.", NoticeKind::Bots),
             ];
             let how = vec![
-                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: in Kuvo’s bell alone while you’re using it.", yours_switch(now.in_front(), Change::InFront)),
+                Row::new("row-notify-in-front", "Notify while Kuvo is in front", "Off: none while you’re using Kuvo.", yours_switch(now.in_front(), Change::InFront)),
                 Row::new("row-notify-sound", "Play a sound", "", yours_switch(now.sound, Change::Sound)),
                 Row::new("row-notify-dock", "Count on the Dock icon", "What waits for you.", yours_switch(now.dock, Change::Dock)),
                 Row::new("row-notify-system", "System notification settings", "How they look, or to allow them again.", Control::Buttons(vec![Push::new("Open", Act::Open(facts.notification_settings.to_owned()))])),

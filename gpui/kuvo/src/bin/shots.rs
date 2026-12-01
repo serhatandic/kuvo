@@ -655,6 +655,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
     Screen { slug: "settings1201-search-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_none) },
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
+    Screen { slug: "bell1202-agents", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_agents) },
+    Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_updating) },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -1598,6 +1600,41 @@ fn bell1201_notices(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wo
         ])), cx);
     });
     w.toggle_notifications(cx);
+}
+
+/// The bell with two coding agents' updates (#5322): Claude Code's out, with Update; Codex's done
+/// on its own.
+fn bell1202_agents(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    bell_with_agents_updates(w, cx);
+    w.toggle_notifications(cx);
+}
+
+/// The same, with Claude Code's update under way from the bell.
+fn bell1202_updating(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    let notifier = bell_with_agents_updates(w, cx);
+    notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
+    w.toggle_notifications(cx);
+}
+
+fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::notifications::Notifier> {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        notifier.reach_with(move |_| Some(client.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
+    notifier.update(cx, |notifier, cx| {
+        notifier.take_notices("", told(serde_json::json!([])), cx);
+        notifier.take_notices("", told(serde_json::json!([
+            { "id": "ntc_itself", "at": 1, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
+            { "id": "ntc_reply", "at": 2, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
+            { "id": "ntc_out", "at": 3, "notice": { "title": "Claude Code 2.4.2 is available", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude", "data": { "notice": "claude-available-2.4.2", "service": "claude", "provider": "claude-code", "update": "available", "action": "update" } } },
+        ])), cx);
+    });
+    notifier
 }
 
 fn row_storage(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "storage", window, cx); }
