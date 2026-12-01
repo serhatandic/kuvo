@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex as Plain,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -32,7 +32,7 @@ use crate::{
     },
     session_view::Compaction,
     told::instructions_note,
-    tool_relay::{AgentTools, ToolRelay},
+    tool_relay::{AgentTools, Holder, ToolRelay},
 };
 
 use super::{
@@ -65,8 +65,6 @@ const LIST_PAGES: usize = 20;
 /// this many in one turn: the turn is stopped.
 const TURNED_DOWN_TURNS: u32 = 2;
 const TURNED_DOWN_IN_TURN: u32 = 5;
-
-static HOLDERS: AtomicU64 = AtomicU64::new(1);
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 
@@ -137,8 +135,8 @@ impl Conversation {
         tokio::spawn(
             Actor {
                 shared,
+                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
                 relay,
-                holder: HOLDERS.fetch_add(1, Ordering::Relaxed),
                 session: context.session_id,
                 directory: context.directory,
                 state: context.state,
@@ -485,7 +483,7 @@ enum Settled {
 struct Actor {
     shared: Arc<Shared>,
     relay: Option<ToolRelay>,
-    holder: u64,
+    holder: Holder,
     session: String,
     directory: PathBuf,
     state: VendorState,

@@ -13,7 +13,7 @@ use super::providers::offered;
 const SEARCH_SERVICES: &[&str] = &["exa", "firecrawl", "parallel", "tavily", "tinyfish"];
 /// OpenCode's own way to a coding agent's plan.
 const AGENT_DUPLICATES: &[&str] = &["claude-agent"];
-const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigravity"];
+const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigravity", "opencode"];
 
 /// What each listed account is to Accounts, with its facts: `(account, facts)`, in their order.
 /// `agents`: the coding agents' accounts. `computer`: this box's computer, as named in a sentence.
@@ -318,6 +318,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                 if needs.is_empty() { line } else { format!("{line} · {needs}") }
             }
         }
+        Standing::SignedOut if agents && flag("programOnly") && flag("installed") => "Installed".into(),
         Standing::SignedOut if agents => "Not signed in".into(),
         Standing::SignedOut if !signs_in => match environment.is_empty() {
             true => "Not signed in".into(),

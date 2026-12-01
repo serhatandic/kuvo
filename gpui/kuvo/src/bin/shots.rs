@@ -630,6 +630,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1130-custom-auto", width: 1280., height: 2600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_custom_auto) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
+    Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -1546,8 +1547,26 @@ fn settings1130_bell(w: &mut Workspace, _window: &mut Window, cx: &mut Context<W
     notifier.update(cx, |notifier, cx| {
         notifier.take_notices("", told(serde_json::json!([])), cx);
         notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup" } } },
+            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
             { "id": "ntc_2", "at": 2, "notice": { "title": "Fix the flaky test", "subtitle": "kuvo-ai", "body": "May it run npm install?", "category": "permission", "data": { "session": "ses_recipes" } } },
+        ])), cx);
+    });
+    w.toggle_notifications(cx);
+}
+
+/// The bell holds notices, not messages (#5307): an agent's update listed; a session's finish and
+/// a bot's report, told just as it, are notifications only.
+fn bell1201_notices(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
+    notifier.update(cx, |notifier, cx| {
+        notifier.take_notices("", told(serde_json::json!([])), cx);
+        notifier.take_notices("", told(serde_json::json!([
+            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
+            { "id": "ntc_2", "at": 2, "notice": { "title": "Codex 0.60 is available", "body": "You have 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "upd_1" } } },
+            { "id": "ntc_3", "at": 3, "notice": { "title": "Mira", "body": "The nightly build is green.", "category": "report", "data": { "session": "ses_recipes", "bell": "0" } } },
         ])), cx);
     });
     w.toggle_notifications(cx);

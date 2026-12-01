@@ -13,6 +13,24 @@ const typescript = boxBinary().typescript;
 const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
 
+test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async t => {
+  const acp = await scriptedAcp({ names: ["grok"], agy: false });
+  t.after(() => acp.close());
+  const directory = path.join(acp.home, "projects", "cold");
+  write(path.join(directory, ".keep"), "");
+  acp.seed("ses_grok_cold", provider, { directory });
+  await acp.start();
+  const accounts = await request(acp.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+  assert.equal(accounts.status, 200, accounts.text);
+  const row = accounts.json.data.find((each) => each.id === provider);
+  assert.ok(row, "Grok account is missing from the integration list");
+  assert.equal(row.connected ?? row.metadata?.signedIn ?? true, true, JSON.stringify(row));
+  const offered = await request(acp.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 45000);
+  assert.equal(offered.status, 200, offered.text);
+  assert.ok(offered.json.models.some((model) => model.providerID === provider), JSON.stringify(offered.json.models.map((model) => model.providerID)));
+  assert.equal(acp.heard().filter((line) => line.argv).length, 0, "Listing started Grok");
+});
+
 describe("Grok", { skip }, () => {
   let acp;
   const pool = { plain: [], ask: [] };

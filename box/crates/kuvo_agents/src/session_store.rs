@@ -137,29 +137,82 @@ impl SessionStore {
     /// can't be read, no store from before goes.
     pub(crate) async fn look_after_snapshots(&self) -> io::Result<()> {
         let root = self.root.clone();
-        let named = tokio::task::spawn_blocking(move || -> io::Result<Option<Vec<PathBuf>>> {
-            let entries = match fs::read_dir(&root) {
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(Vec::new())),
-                entries => entries?,
-            };
-            let mut named = Vec::new();
-            for entry in entries {
-                let entry = entry?;
-                let Some(id) = entry.file_name().into_string().ok().filter(|id| valid_id(id))
-                else {
-                    continue;
+        let scan = tokio::task::spawn_blocking(
+            move || -> io::Result<Option<(Vec<PathBuf>, Vec<(PathBuf, String, u64)>)>> {
+                let entries = match fs::read_dir(&root) {
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        return Ok(Some((Vec::new(), Vec::new())));
+                    }
+                    entries => entries?,
                 };
-                match read_header(&entry.path(), &id) {
-                    Ok(header) => named.extend(
-                        header.and_then(|header| header.directory().map(PathBuf::from)),
-                    ),
-                    Err(_) => return Ok(None),
+                let mut named = Vec::new();
+                let mut legacy = Vec::new();
+                for entry in entries {
+                    let entry = entry?;
+                    let Some(id) = entry
+                        .file_name()
+                        .into_string()
+                        .ok()
+                        .filter(|id| valid_id(id))
+                    else {
+                        continue;
+                    };
+                    let header = match read_header(&entry.path(), &id) {
+                        Ok(Some(header)) => header,
+                        Ok(None) => continue,
+                        Err(_) => return Ok(None),
+                    };
+                    let Some(directory) = header.directory().map(PathBuf::from) else {
+                        continue;
+                    };
+                    let agent = match files::read(&entry.path().join("agent.json")) {
+                        Ok(Some(bytes)) => {
+                            match serde_json::from_slice::<Map<String, Value>>(&bytes) {
+                                Ok(agent) => agent,
+                                Err(_) => return Ok(None),
+                            }
+                        }
+                        Ok(None) => Map::new(),
+                        Err(_) => return Ok(None),
+                    };
+                    let fallback = header
+                        .fields
+                        .get("time")
+                        .and_then(|time| time["created"].as_u64())
+                        .unwrap_or_default();
+                    for note in snapshot_notes::notes(&agent).into_values() {
+                        if let Some(tree) = note.before {
+                            legacy.push((directory.clone(), tree, note.at.unwrap_or(fallback)));
+                        }
+                    }
+                    if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
+                        legacy.push((
+                            directory.clone(),
+                            tree.to_owned(),
+                            agent
+                                .get("revertAt")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(fallback),
+                        ));
+                    }
+                    named.push(directory);
                 }
-            }
-            Ok(Some(named))
-        })
+                Ok(Some((named, legacy)))
+            },
+        )
         .await??;
-        self.snapshots.look_after(named.as_deref()).await
+        self.snapshots
+            .look_after(
+                scan.as_ref().map(|(named, _)| named.as_slice()),
+                scan.is_none(),
+            )
+            .await?;
+        self.snapshots
+            .prune(
+                scan.as_ref().map(|(_, legacy)| legacy.as_slice()),
+                crate::turn_projection::now(),
+            )
+            .await
     }
 
     /// Turns agents begin on their own go to `own_turns` (the resident's).
@@ -942,6 +995,32 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
     write_messages_retaining(folder, rows, None)
+}
+
+/// The transcript row `row` of the conversation kept in `folder`, as saved.
+fn read_row(folder: &Path, row: &str) -> io::Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let transcript = folder.join(TRANSCRIPT);
+    if transcript.try_exists()? {
+        let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1))
+            .map_err(io::Error::other)?;
+        let body: Option<String> = db
+            .query_row(
+                "SELECT body FROM message WHERE id = ?1 ORDER BY position DESC LIMIT 1",
+                [row],
+                |found| found.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
+        return body
+            .map(|body| serde_json::from_str(&body).map_err(io::Error::from))
+            .transpose();
+    }
+    let Some(raw) = files::read(&folder.join("messages.json"))? else {
+        return Ok(None);
+    };
+    let rows: Vec<Value> = serde_json::from_slice(&raw)?;
+    Ok(rows.into_iter().find(|each| each["id"] == row))
 }
 fn write_messages_retaining(
     folder: &Path,

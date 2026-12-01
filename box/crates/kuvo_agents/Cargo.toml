@@ -36,6 +36,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 flate2 = "1"
+tar = "0.4"
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

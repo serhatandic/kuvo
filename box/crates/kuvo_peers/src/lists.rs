@@ -46,20 +46,20 @@ pub const FEATURE: &str = "line.setup-lists";
 pub const BOT_FEATURE: &str = "bots.peer-activity";
 pub const QUEUE_FEATURE: &str = "work-queue.elsewhere";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,
     pub facts: Facts,
     pub actions: Vec<SessionAction>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Project {
     pub directory: String,
     pub facts: ProjectFacts,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Waiting {
     pub session: String,
     pub since: Number,
@@ -69,14 +69,14 @@ pub struct Waiting {
     pub actions: Vec<GetKuvoSetupWaitingEventsStatus200WaitingItemActionsItem>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Queued {
     pub session: String,
     pub queue: Queue,
     pub actions: Vec<GetKuvoSetupQueuesEventsStatus200QueuesItemActionsItem4>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
     pub offered: GetKuvoSetupRunsOnEventsStatus200ComputersItemOffered,
     pub agents: Vec<Computer>,
@@ -106,7 +106,7 @@ impl Default for Catalog {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct BotActivity {
     pub session: String,
     pub now: GetKuvoBotsStatus200BotsItemNow,
@@ -120,11 +120,13 @@ pub struct BotActivity {
     pub look: Option<serde_json::Value>,
     #[serde(default, skip_serializing)]
     pub job: Option<String>,
+    #[serde(default, rename = "marketplaceAgent", skip_serializing)]
+    pub marketplace_agent: Option<String>,
     #[serde(default, skip_serializing)]
     pub unfinished: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Lists {
     pub sessions: Vec<Session>,
     pub projects: Vec<Project>,
@@ -258,6 +260,10 @@ impl Local {
                 serde_json::from_value(value).ok()
             },
         );
+        Self::load_with_list(run, list)
+    }
+
+    pub fn load_with_list(run: &Path, list: Option<LocalList>) -> Self {
         let catalog = kept::read(&run.join("lists/runs-on.json"));
         Self {
             list,

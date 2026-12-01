@@ -4,7 +4,7 @@ use crate::{Disk, Error, entries, metadata};
 use kuvo_store::{files, format, home::Home, layout};
 use std::{
     ffi::OsStr,
-    fs, io,
+    io,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -152,7 +152,7 @@ fn prepare(
     source::require_quiet(&source_disk)?;
     let input = source::stamp(&source)?;
     engine::check_marker_path(&source_box)?;
-    let engine = checked_engine(release, engine_dir)?;
+
 
     let staging = disk.path(STAGE)?;
     let release = release.canonicalize()?;
@@ -226,13 +226,8 @@ fn prepare(
     files::sync_tree(&staging, &disk.0)?;
     completed(AppStep::Import);
 
-    let staged_engine = staging.join("engine").join(engine);
     let data = staging.join("data");
-    let work = disk.path("updates/rehome/rust-engine-check")?;
-    files::remove_tree_synced(&work)?;
-    let result = engine::migrate(&staged_engine, &data, &work);
-    files::remove_tree_synced(&work)?;
-    let dropped_waiting_messages = result?;
+    let dropped_waiting_messages = engine::migrate(&data)?;
     files::sync_tree(&staging, &disk.0)?;
     source::require_quiet(&source_disk)?;
     completed(AppStep::Database);
@@ -303,16 +298,12 @@ fn prepare(
     paths::repoint_links(&staging, &map)?;
     files::sync_tree(&staging, &disk.0)?;
     completed(AppStep::Rewrite);
-    let result = check::validate(&staged_engine, &data, &work);
-    files::remove_tree_synced(&work)?;
-    let left_out = result?;
+    let left_out = check::validate(&data)?;
     notices::unreadable_sessions(&left_out.sessions, &mut dropped);
     let counts = counts::Comparison::new(before, counts::read(&staging)?, &left_out)?;
     let moved = retire::switched_away(&preferences::read(&source)?);
     if !moved.is_empty() {
-        let result = retire::originals(&staged_engine, &data, &work, &moved);
-        files::remove_tree_synced(&work)?;
-        result?;
+        retire::originals(&data, &moved)?;
         files::sync_tree(&staging, &disk.0)?;
     }
     let leftovers = databases
@@ -370,40 +361,6 @@ fn rust_release_manifest(release: &Path) -> Result<Option<PathBuf>, Error> {
                 == Some("rust")
         })
         .then_some(path))
-}
-
-fn checked_engine(release: &Path, engine_dir: &Path) -> Result<PathBuf, Error> {
-    let manifest = format::BOX_FILES.read(&release.join("box.json"))?;
-    let version = manifest
-        .as_ref()
-        .and_then(engine_version)
-        .ok_or_else(|| invalid("The release does not name a valid engine."))?;
-    for path in [
-        release.join("bin/kuvo-start"),
-        release.join("bin/Kuvo Helper.app/Contents/MacOS/Kuvo Helper"),
-        engine_dir.join(version).join("opencode"),
-    ] {
-        if !fs::metadata(&path)?.is_file() {
-            return Err(Error::UnknownHome(path));
-        }
-    }
-    Ok(Path::new(version).join("opencode"))
-}
-
-fn engine_version(manifest: &format::Object) -> Option<&str> {
-    manifest
-        .fields
-        .get("engine")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| {
-            value
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-                && value
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
-        })
 }
 
 fn clone(from: &Path, to: &Path, installed: bool) -> Result<(), Error> {

@@ -290,6 +290,19 @@ pub struct Accounts {
     pub engine_down: Option<Refusal>,
 }
 
+impl Accounts {
+    /// The engine still reading its providers (`providersReading`): its rows come once it's done.
+    pub fn providers_reading(&self) -> bool {
+        self.engine_down.as_ref().is_some_and(Refusal::providers_reading)
+    }
+}
+
+/// How long to wait before asking again the `tries`th time while the engine reads its providers:
+/// a second, then longer, at most four.
+pub fn providers_again(tries: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(1 << tries.min(2))
+}
+
 /// A sign-in under way, as the engine or the bridge started it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Attempt {
