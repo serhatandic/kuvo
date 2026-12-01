@@ -1026,14 +1026,17 @@ impl QueueView {
             let mark: AnyElement = if session.working { spinner(SharedString::from(format!("session-spin-{id}")), IconSize::Nav, c.text_muted).into_any_element() } else { Icon::new(IconName::Message).color(c.icon).into_any_element() };
             let title = Some(session.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| "New Session".into());
             let selector = format!("item-session-{id}");
-            div().id(SharedString::from(selector.clone())).debug_selector(move || selector).flex().items_center().gap(space::S2).h(px(28.)).px(space::S1).rounded(radius::NAV)
+            div().id(SharedString::from(selector.clone())).debug_selector(move || selector).w_full().min_w_0().overflow_hidden().flex().items_center().gap(space::S2).h(px(28.)).px(space::S1).rounded(radius::NAV)
                 .cursor_pointer().hover(|s| s.bg(c.hover)).on_click(cx.listener(move |this, _, _, cx| this.act(Act::Session(id.clone()), cx)))
                 .child(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(mark))
                 .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(title))
                 .into_any_element()
         }).collect();
+        // (Everything in it stays inside its width: a long title ends in "…".)
         div()
             .debug_selector(|| "item-side".into())
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(space::S6)
@@ -1044,13 +1047,22 @@ impl QueueView {
             .into_any_element()
     }
 
-    /// Its related items (all but its sub-items), each opening, with a + to link one and an ×
-    /// to take a link off.
+    /// Its related items, each once, with a + to link one and an × to take a link off. Its
+    /// sub-items have a heading of their own, so none of them is here (not as a mention either);
+    /// its parent is here only as its parent.
     fn related(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
         let whole = self.whole()?.clone();
         if whole.told { return None; }
-        let shown: Vec<_> = whole.relations.iter().filter(|relation| relation.kind != "parent-of").cloned().collect();
+        let ids = |kind: &str| whole.relations.iter().filter(|relation| relation.kind == kind).map(|relation| relation.id.clone()).collect::<Vec<_>>();
+        let (subs, parents) = (ids("parent-of"), ids("sub-of"));
+        let mut shown: Vec<kuvo_box::work_queue::ItemRelation> = Vec::new();
+        for relation in &whole.relations {
+            let elsewhere = subs.contains(&relation.id) || parents.contains(&relation.id) && relation.kind != "sub-of";
+            if !elsewhere && !shown.iter().any(|each| each.id == relation.id) {
+                shown.push(relation.clone());
+            }
+        }
         if shown.is_empty() && !whole.can_link_items { return None; }
         let queue = self.queue().cloned().map(std::rc::Rc::new);
         let rows: Vec<AnyElement> = shown.iter().enumerate().map(|(at, relation)| {
@@ -1060,12 +1072,17 @@ impl QueueView {
             let status = self.queue().and_then(|said| said.items.iter().find(|each| each.id == relation.id)).map(|each| each.status.clone()).unwrap_or_default();
             let group = SharedString::from(format!("related-{at}"));
             let row = div().id(("item-relation-row", at)).debug_selector(move || format!("item-relation-{at}")).group(group.clone())
+                .w_full().min_w_0().overflow_hidden()
                 .flex().items_center().gap(space::S2).min_h(px(28.)).py(space::S0_5).px(space::S1).rounded(radius::NAV).cursor_pointer().hover(|s| s.bg(c.hover))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_reference(open.clone(), cx)))
-                .child(status_mark(&status, cx))
-                .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().truncate().text_ui(TypeSize::Small).text_color(c.text).child(relation.title.clone()))
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(relation_words(&relation.kind))))
+                .child({
+                    // (Which it is and how it's linked, for tests: "item-related-wqi_244-mentions".)
+                    let said = format!("item-related-{}-{}", relation.id, relation.kind);
+                    div().debug_selector(move || said).flex_none().child(status_mark(&status, cx))
+                })
+                .child(div().flex_1().min_w_0().overflow_hidden().flex().flex_col()
+                    .child(div().debug_selector(move || format!("item-relation-{at}-title")).w_full().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(relation.title.clone()))
+                    .child(div().w_full().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(relation_words(&relation.kind))))
                 .when(manual && whole.can_link_items, |d| d.child(div().invisible().group_hover(group, |style| style.visible()).child(
                     Button::icon_only(("unlink-item", at), IconName::Close, "Remove link").ghost().size(ButtonSize::Small)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1077,7 +1094,7 @@ impl QueueView {
                 None => row.into_any_element(),
             }
         }).collect();
-        Some(div().debug_selector(|| "item-related".into()).flex().flex_col()
+        Some(div().debug_selector(|| "item-related".into()).w_full().min_w_0().flex().flex_col()
             .child(div().pb(space::S1).flex().items_center().child(div().flex_1().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child("Related"))
                 .when(whole.can_link_items, |d| d.child(div().debug_selector(|| "link-item".into()).child(Button::icon_only("link-item", IconName::Plus, "Add a related item").ghost().size(ButtonSize::Small)
                     .on_click(cx.listener(|this, _, _, cx| this.show_relation_picker_as("related", cx)))))))

@@ -2109,3 +2109,66 @@ fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mu
     keys(cx, "escape");
     assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue again");
 }
+
+/// A sub-item in another status than its parent's still sits under it (in a status of its own, as
+/// Linear lists them), not again in its own lane; the parent's sub-item count folds them and opens
+/// them again.
+#[gpui::test]
+fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // #231 is in progress; its sub-items are in Todo (#243) and Backlog (#237).
+    stand_in.work_item_fixture("wqi_231", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let parent = bounds(cx, "item-wqi_231").unwrap();
+    let (todo, backlog) = (bounds(cx, "item-wqi_243").unwrap(), bounds(cx, "item-wqi_237").unwrap());
+    assert!(todo.top() >= parent.bottom() && todo.top() - parent.bottom() <= px(4.), "right under its parent: {parent:?} {todo:?}");
+    assert!(backlog.top() >= todo.bottom() && backlog.top() - todo.bottom() <= px(4.), "the next under it: {todo:?} {backlog:?}");
+    assert!(backlog.bottom() < top(cx, "group-todo"), "above the next lane, not in its own");
+    assert!(bounds(cx, "item-wqi_237-title").unwrap().left() > bounds(cx, "item-wqi_231-title").unwrap().left(), "indented");
+    assert!(shown(cx, "item-wqi_231-sub-items-0-of-2") && shown(cx, "item-wqi_231-sub-items-open"));
+    // Folded: gone from under it, and not back in their own lanes either.
+    click(cx, "item-wqi_231-sub-items-open");
+    assert!(!shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_237"));
+    assert!(shown(cx, "item-wqi_231-sub-items-folded") && shown(cx, "item-wqi_231"), "the parent stays, its page unopened");
+    click(cx, "item-wqi_231-sub-items-folded");
+    assert!(shown(cx, "item-wqi_243") && shown(cx, "item-wqi_237"));
+}
+
+/// An item's page lists its sub-items once, under Sub-items: never again in Related, as a mention
+/// either way; a sub-item's page names its parent there once, as its parent.
+#[gpui::test]
+fn related_leaves_out_sub_items_and_names_the_parent_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_234", json!({ "relations": [
+        { "item": "wqi_245", "kind": "parent-of" },
+        { "item": "wqi_245", "kind": "mentions" },
+        { "item": "wqi_244", "kind": "mentions" },
+    ] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    click(cx, "item-wqi_234");
+    assert!(shown(cx, "sub-item-wqi_245"));
+    assert!(shown(cx, "item-related-wqi_244-mentions") && !shown(cx, "item-related-wqi_245-mentions"));
+    assert!(shown(cx, "item-relation-0") && !shown(cx, "item-relation-1"), "one row: the mention that isn't a sub-item");
+    click(cx, "sub-item-wqi_245");
+    assert!(shown(cx, "item-related-wqi_234-sub-of") && !shown(cx, "item-related-wqi_234-mentioned-in"));
+    assert!(shown(cx, "item-relation-0") && !shown(cx, "item-relation-1"), "its parent, once");
+}
+
+/// A related item's long title ends in "…" inside the column beside the page, never past it.
+#[gpui::test]
+fn a_long_related_title_stays_inside_its_column(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let long = "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes while it copied everything";
+    stand_in.work_item_fixture("wqi_244", json!({ "title": long }), None);
+    stand_in.work_item_fixture("wqi_234", json!({ "relations": [{ "item": "wqi_244", "kind": "mentioned-in" }] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    // (Narrow, just wide enough for the column beside it.)
+    cx.simulate_resize(size(px(1000.), px(900.)));
+    cx.run_until_parked();
+    click(cx, "item-wqi_234");
+    let side = bounds(cx, "item-side").expect("the column beside it");
+    for part in ["item-related", "item-relation-0", "item-relation-0-title"] {
+        let at = bounds(cx, part).unwrap_or_else(|| panic!("{part}"));
+        assert!(at.right() <= side.right() + px(0.5), "{part} ends at {:?}, past its column's {:?}", at.right(), side.right());
+    }
+}

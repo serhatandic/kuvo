@@ -128,6 +128,8 @@ pub enum Act {
     Link(String),
     Scope(Scope),
     Fold(String),
+    /// Folds a parent's sub-items under it in the list, or opens them again.
+    FoldSubItems(String),
     AddFilter(Filter),
     RemoveFilter(usize),
     ClearFilters,
@@ -182,12 +184,62 @@ enum Row {
     /// listed, and whether it's folded.
     /// `add`: a new item may be added in it, from its band.
     Group { key: String, name: String, count: Option<usize>, folded: bool, add: bool },
-    /// `depth`: under its parent (1), or not (0).
-    Item { item: Box<Item>, depth: u8, deleted: bool, busy: bool },
+    /// `depth`: how far under its parent it sits (0: under none). `subs`: whether its sub-items
+    /// listed under it are folded, where it has any.
+    Item { item: Box<Item>, depth: u8, deleted: bool, busy: bool, subs: Option<bool> },
     /// Nothing to list, in a line.
     Empty(String),
     Note { key: String, words: String, busy: bool },
     End,
+}
+
+/// Which listed items sit under their parent in the list: those whose parent is listed in a lane
+/// that's open, never round in a ring.
+struct Nests<'a> {
+    under: std::collections::HashSet<&'a str>,
+    children: HashMap<&'a str, Vec<&'a Item>>,
+}
+
+impl<'a> Nests<'a> {
+    fn of(items: &'a [Item], open: impl Fn(&str) -> bool) -> Self {
+        let by_id: HashMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
+        let parent_of = |item: &Item| -> Option<&'a Item> {
+            let parent = by_id.get(item.parent.as_deref()?).copied()?;
+            (parent.id != item.id && open(&parent.status)).then_some(parent)
+        };
+        let mut under = std::collections::HashSet::new();
+        let mut children: HashMap<&str, Vec<&Item>> = HashMap::new();
+        for item in items {
+            let Some(parent) = parent_of(item) else { continue };
+            // (Up its parents to one that sits in a lane: one that comes back round to it is a
+            // ring, and each in it stays in its own lane.)
+            let mut seen = vec![item.id.as_str()];
+            let mut at = parent;
+            let ring = loop {
+                if seen.contains(&at.id.as_str()) {
+                    break true;
+                }
+                seen.push(&at.id);
+                match parent_of(at) {
+                    Some(next) => at = next,
+                    None => break false,
+                }
+            };
+            if !ring {
+                under.insert(item.id.as_str());
+                children.entry(parent.id.as_str()).or_default().push(item);
+            }
+        }
+        Nests { under, children }
+    }
+
+    fn under_parent(&self, item: &Item) -> bool {
+        self.under.contains(item.id.as_str())
+    }
+
+    fn children(&self, id: &str) -> &[&'a Item] {
+        self.children.get(id).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The Work Queue area's main view.
@@ -222,6 +274,8 @@ pub struct QueueView {
     filters: Vec<Filter>,
     /// Groups folded or unfolded by hand, by their key (a status's id, or Deleted).
     folds: HashMap<String, bool>,
+    /// Parents whose sub-items are folded under them, by hand (open unless folded).
+    folded_parents: std::collections::HashSet<String>,
     /// Items with a change on its way.
     busy: Vec<String>,
     /// What the box last refused, over the page until closed.
@@ -356,6 +410,7 @@ impl QueueView {
             tabs_scroll: ScrollHandle::new(),
             filters: Vec::new(),
             folds: HashMap::new(),
+            folded_parents: std::collections::HashSet::new(),
             busy: Vec::new(),
             problem: None,
             sheet: None,
@@ -815,6 +870,13 @@ impl QueueView {
         // The counts are the box's, of the view it listed (whole, or as it narrowed it by a search,
         // a filter or a label): each status's, wherever every status shows.
         let counted = !single;
+        // A sub-item sits under its parent wherever the parent is listed in a lane that's open
+        // (in a status of its own, as Linear does), and not again in its own lane.
+        let open = |status: &str| match scope {
+            Scope::Status(id) => id == status,
+            _ => narrowed || !self.is_folded(status),
+        };
+        let nests = Nests::of(&said.items, open);
         let mut rows = Vec::new();
         for status in &said.statuses {
             if let Scope::Status(id) = scope
@@ -822,7 +884,7 @@ impl QueueView {
             {
                 continue;
             }
-            let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status.id).collect();
+            let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status.id && !nests.under_parent(item)).collect();
             if items.is_empty() {
                 continue;
             }
@@ -832,24 +894,24 @@ impl QueueView {
                 rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, add: true });
             }
             if !folded {
-                rows.extend(self.nested(items));
+                rows.extend(self.nested(items, &nests));
             }
         }
         // An item in a status the view doesn't list (kept as it came from a newer box) isn't hidden:
         // each such status is a group of its own, after the rest, under the name it came by.
         if !single {
             let mut unlisted: Vec<&str> = Vec::new();
-            for item in said.items.iter().filter(|item| !said.statuses.iter().any(|status| status.id == item.status)) {
+            for item in said.items.iter().filter(|item| !said.statuses.iter().any(|status| status.id == item.status) && !nests.under_parent(item)) {
                 if !unlisted.contains(&item.status.as_str()) {
                     unlisted.push(&item.status);
                 }
             }
             for status in unlisted {
-                let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status).collect();
+                let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status && !nests.under_parent(item)).collect();
                 let folded = !narrowed && self.is_folded(status);
                 rows.push(Row::Group { key: status.to_owned(), name: status.to_owned(), count: None, folded, add: false });
                 if !folded {
-                    rows.extend(self.nested(items));
+                    rows.extend(self.nested(items, &nests));
                 }
             }
         }
@@ -872,7 +934,7 @@ impl QueueView {
                 let folded = !narrowed && self.is_folded(DELETED);
                 rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: counted.then_some(said.counts.removed), folded, add: false });
                 if !folded {
-                    rows.extend(removed.into_iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id) }));
+                    rows.extend(removed.into_iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id), subs: None }));
                 }
             }
         }
@@ -880,18 +942,26 @@ impl QueueView {
         rows
     }
 
-    /// A lane's items in the box's order, each sub-item right under its parent where both are in
-    /// the lane (else in its place, as any other).
-    fn nested(&self, items: Vec<&Item>) -> Vec<Row> {
-        let here: std::collections::HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
-        let under = |item: &Item| item.parent.as_deref().is_some_and(|parent| parent != item.id && here.contains(parent));
-        let row = |item: &Item, depth| Row::Item { item: Box::new(item.clone()), depth, deleted: false, busy: self.busy.contains(&item.id) };
+    /// A lane's items in the box's order, each with its sub-items right under it (theirs under
+    /// them in turn), unless it's folded.
+    fn nested(&self, items: Vec<&Item>, nests: &Nests) -> Vec<Row> {
         let mut rows = Vec::new();
-        for item in items.iter().filter(|item| !under(item)) {
-            rows.push(row(item, 0));
-            rows.extend(items.iter().filter(|child| child.parent.as_deref() == Some(item.id.as_str()) && under(child)).map(|child| row(child, 1)));
+        for item in items {
+            self.nest(item, 0, nests, &mut rows);
         }
         rows
+    }
+
+    fn nest(&self, item: &Item, depth: u8, nests: &Nests, rows: &mut Vec<Row>) {
+        let children = nests.children(&item.id);
+        let folded = self.folded_parents.contains(&item.id);
+        let subs = (!children.is_empty()).then_some(folded);
+        rows.push(Row::Item { item: Box::new(item.clone()), depth, deleted: false, busy: self.busy.contains(&item.id), subs });
+        if !folded {
+            for child in children {
+                self.nest(child, depth.saturating_add(1), nests, rows);
+            }
+        }
     }
 
     /// The filters the box's view offers: its computers (where another told of its queue), its
@@ -947,6 +1017,11 @@ impl QueueView {
             Act::Fold(key) => {
                 let folded = self.is_folded(&key);
                 self.folds.insert(key, !folded);
+            }
+            Act::FoldSubItems(id) => {
+                if !self.folded_parents.remove(&id) {
+                    self.folded_parents.insert(id);
+                }
             }
             Act::AddFilter(filter) => {
                 if !self.filters.iter().any(|each| each.same(&filter)) {
