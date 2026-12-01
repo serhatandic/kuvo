@@ -18,21 +18,12 @@ import { ApiError } from "./errors.ts";
 import { checkBoatAlarms, endPause, openPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
-import {
-  RELEASE_LISTS,
-  confirmReleaseList,
-  isReleaseToken,
-  joinReleaseList,
-  parseReleaseList,
-  pruneReleaseLists,
-  releaseListOfToken,
-  type ReleaseList,
-} from "./release-lists.ts";
+import { joinReleaseList, parseReleaseList, unsubscribe, type ReleaseList } from "./release-lists.ts";
 import { availability, expireHolds, overview, releaseHold, setCapacity } from "./sales.ts";
 import { authenticate, listSessions, revokeSession, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
-import { confirmWaitlist, joinWaitlist, leaveWaitlist, pruneWaitlist } from "./waitlist.ts";
+import { joinWaitlist, leaveWaitlist } from "./waitlist.ts";
 
 type Body = Record<string, unknown>;
 
@@ -110,8 +101,8 @@ function html(body: string, status = 200): Response {
     status,
     headers: {
       "content-type": "text/html; charset=utf-8",
-      // The pages load nothing, post only here, can't be framed, and never pass their link (it holds a token) on.
-      "content-security-policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      // The pages load nothing, can't be framed, and never pass their link (it holds a token) on.
+      "content-security-policy": "default-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
       "referrer-policy": "no-referrer",
     },
   });
@@ -154,10 +145,6 @@ function safeDecode(part: string): string | null {
   } catch {
     return null;
   }
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 export interface Service {
@@ -207,19 +194,19 @@ export function createService(deps: Deps): Service {
   });
 
   // Joins the sandbox waitlist (`plan`) or a release list (`list`: launch, windows, linux), never
-  // both. Joining needs an email: the session's own (already proven), or one typed on the website,
-  // which passes the human check and then confirms by mail.
+  // both. Joining needs an email: the session's own, or one typed on the website, which passes the
+  // human check. Single opt-in: it counts at once and nothing is mailed for it.
   route("POST", "/v1/waitlist", async (c) => {
     const input = await c.body();
     if (input.list !== undefined && input.plan !== undefined) invalid();
     const join = async (address: string, proven: boolean) => {
-      if (input.list !== undefined) await joinReleaseList(deps, address, releaseList(input.list), proven);
+      if (input.list !== undefined) joinReleaseList(deps, address, releaseList(input.list));
       else await joinWaitlist(deps, address, plan(input.plan), proven);
     };
     const who = c.header("authorization") ? c.signedIn() : null;
     if (who) {
       await join(who.email, true);
-      return json({ joined: true, confirmed: true }, 202);
+      return json({ joined: true }, 202);
     }
     const ip = c.ip();
     spend(deps, "waitlist_join_ip", ip);
@@ -227,40 +214,27 @@ export function createService(deps: Deps): Service {
     if (input.list !== undefined) releaseList(input.list);
     else plan(input.plan);
     if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip))) throw new ApiError("human_check_failed");
-    // The same answer whether or not the address was on the list already: the mail says which.
+    // The same answer whether or not the address was on the list already.
     await join(address, false);
-    return json({ joined: true, confirmed: false }, 202);
+    return json({ joined: true }, 202);
   });
 
-  // The link in the confirmation mail opens a page with one button, so a mail scanner that
-  // follows links doesn't confirm for the person.
-  route("GET", "/v1/waitlist/confirm", (c) => {
-    const token = c.url.searchParams.get("token") ?? "";
-    const asked = isReleaseToken(token)
-      ? `a mail when ${RELEASE_LISTS[releaseListOfToken(deps, token) ?? "launch"]} is out`
-      : "a mail when a Kuvo sandbox is available";
-    return html(
-      `<form method="post" action="/v1/waitlist/confirm"><input type="hidden" name="token" value="${escapeHtml(token)}">` +
-        `<p>Confirm you'd like ${asked}.</p><button type="submit">Confirm</button></form>`,
-    );
+  // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
+  // Remove after 12-15: the last ones were mailed by 12-01 and were good for a week.
+  route("GET", "/v1/waitlist/confirm", () => html("<p>You're on the list. There's nothing more to confirm.</p>"));
+
+  // The unsubscribe link in a release list's mail. Opening it unsubscribes at once and lands on the
+  // website's page saying so; posting to it is the mail app's own button (RFC 8058: List-Unsubscribe-Post,
+  // body `List-Unsubscribe=One-Click`). The token in the link is all it needs.
+  route("GET", "/v1/unsubscribe", (c) => {
+    const list = unsubscribe(deps, c.url.searchParams.get("token") ?? "");
+    if (!list) return html(`<p>That unsubscribe link doesn't work. Write to hello@kuvo.run and we'll take you off the list.</p>`, 404);
+    return new Response(null, { status: 303, headers: { location: new URL("/unsubscribed/", deps.config.websiteUrl).toString(), "referrer-policy": "no-referrer" } });
   });
 
-  route("POST", "/v1/waitlist/confirm", async (c) => {
-    const form = (c.header("content-type") ?? "").startsWith("application/x-www-form-urlencoded");
-    const raw = form ? (await c.request.formData()).get("token") : (await c.body()).token;
-    let thanks: string;
-    try {
-      const token = text(raw, 200);
-      if (isReleaseToken(token)) thanks = `We'll mail you once, when ${RELEASE_LISTS[confirmReleaseList(deps, token)]} is out.`;
-      else {
-        await confirmWaitlist(deps, token);
-        thanks = "We'll mail you when there's room.";
-      }
-    } catch (error) {
-      if (form && error instanceof ApiError) return html("<p>That link has already been used or has expired.</p>", error.status);
-      throw error;
-    }
-    return form ? html(`<p>Thanks: you're on the list. ${thanks}</p>`) : json({ confirmed: true });
+  route("POST", "/v1/unsubscribe", (c) => {
+    if (!unsubscribe(deps, c.url.searchParams.get("token") ?? "")) throw new ApiError("not_found");
+    return json({ unsubscribed: true });
   });
 
   // Creem's webhooks: the raw body, so its signature can be checked.
@@ -410,8 +384,6 @@ export function createService(deps: Deps): Service {
       await checkBoatAlarms(deps);
       pruneRateCounters(deps);
       pruneSignIn(deps);
-      pruneWaitlist(deps);
-      pruneReleaseLists(deps);
       pruneSpikeData(deps);
     },
   };
