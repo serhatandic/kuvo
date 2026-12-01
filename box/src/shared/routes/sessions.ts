@@ -505,7 +505,9 @@ export const SESSION_ROUTES: RouteShape[] = [
   { route: "GET kuvo/sessions/queues/events", feature: "queue.items", answers: { 200: object({ queues: map(QUEUE) }) } },
   // Each session's branch, pull request, account and since when it waits on you (`?sessions=`, ≤200).
   { route: "GET kuvo/sessions/glance", feature: "sessions.glance", answers: { 200: GLANCES, 400: REFUSED, 503: REFUSED } },
-  // Mark All as Read: every conversation on this box marked read.
+  // Mark All as Read: every conversation and group chat on this box marked read.
+  // Computers with sessions.read.project accept ?project=<local directory key>; group chats
+  // aren't filed under projects. Do not send a scope to older computers.
   { route: "POST kuvo/sessions/read", feature: "sessions.read", answers: { 200: object({ read: number }), 503: REFUSED } },
   { route: "GET kuvo/sessions/glance/events", feature: "sessions.glance", answers: { 200: GLANCES, 400: REFUSED, 503: REFUSED } },
   // This box's sessions as every client's lists go by them: facts, projects, Needs you.

@@ -472,6 +472,63 @@ impl LocalSessions {
         changes
     }
 
+    /// The conversations with unread turns in the selected project (or all projects and chats).
+    /// A project's bots are named by their descriptors. Subagents inherit their parent's place.
+    pub async fn unread_conversations(
+        &mut self,
+        project: Option<&str>,
+        project_bots: &BTreeSet<String>,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<(String, u64)>> {
+        let listed = tokio::select! {
+            result = time::timeout(api::WAIT, self.snapshot.wait_for(|snapshot|
+                snapshot.as_ref().is_some_and(|snapshot| snapshot.pending.is_empty()))) => {
+                result.ok()?.ok()?.clone()?
+            }
+            () = cancel.cancelled() => return None,
+        };
+        let in_project = |id: &str| {
+            let Some(project) = project else {
+                return true;
+            };
+            let mut current = id.to_owned();
+            let mut seen = BTreeSet::new();
+            while seen.insert(current.clone()) {
+                if project_bots.contains(&current) {
+                    return true;
+                }
+                let Some(row) = listed.sessions.get(&current) else {
+                    return false;
+                };
+                if row.facts.project() == Some(project) {
+                    return true;
+                }
+                let Some(parent) = row.facts.extra.get("parent").and_then(Value::as_str) else {
+                    return false;
+                };
+                current = parent.to_owned();
+            }
+            false
+        };
+        Some(
+            listed
+                .sessions
+                .iter()
+                .filter_map(|(id, row)| {
+                    let facts = &row.facts;
+                    let idle = facts.extra.get("unread")?.as_u64()?;
+                    (!facts.flag("archived") && !facts.flag("away") && in_project(id))
+                        .then(|| (id.clone(), idle))
+                })
+                .collect(),
+        )
+    }
+
+    /// A saved read may be followed immediately, without waiting for the file watch.
+    pub fn request_read_refresh(&self) {
+        self.refresh();
+    }
+
     pub(crate) fn refresh(&self) {
         let _ = self.refresh.try_send(());
     }

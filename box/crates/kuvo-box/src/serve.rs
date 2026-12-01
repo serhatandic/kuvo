@@ -703,7 +703,7 @@ pub async fn run(
             }
         });
     }
-    if let Some(source) = engine.agent_source() {
+    let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
         ));
@@ -714,8 +714,12 @@ pub async fn run(
             home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
         peers.bind_group_moves(Arc::new(groups.clone()));
-        kuvo_work::groups::routes::register(&mut routes, groups);
-    }
+        kuvo_work::groups::routes::register(&mut routes, groups.clone());
+        Some(groups)
+    } else {
+        None
+    };
+    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
     let bots_settled = bots.settle_at_start();
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);

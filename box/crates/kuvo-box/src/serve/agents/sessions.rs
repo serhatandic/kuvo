@@ -375,6 +375,9 @@ impl AgentSessionSource for Inventory {
 
     fn view<'a>(&'a self, id: &'a str, idle: Option<u64>) -> AgentCall<'a, Option<bool>> {
         Box::pin(async move {
+            // Older OpenCode conversations, including children, are listed before they are
+            // taken into the portable store. A read can arrive before their transcript opens.
+            self.taken(id).await?;
             let viewed = self.store.view(id, idle).await?;
             let Viewed::Read { idle } = viewed else {
                 return Ok((viewed == Viewed::Unchanged).then_some(false));

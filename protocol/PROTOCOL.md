@@ -618,8 +618,12 @@ read raw tool output or schema to interpret either result. Older boxes may omit 
 - **Read state is the box's.** A session is unread while `time.idle` is later than `time.viewed`.
   `POST …/view {idle}` keeps the later value and tells every client `session.viewed`. A session
   that another conversation started and leads is read for you as each turn ends, unless the turn
-  has news for you or asks you something. `POST kuvo/sessions/read` marks one box's sessions read;
-  asks still wait.
+  has news for you or asks you something. `POST kuvo/sessions/read` marks one computer's sessions,
+  subagents, bots and group chats read, returning `{"read":number}`; asks still wait.
+  With `sessions.read.project`, `?project=<local directory key>` scopes the read to a single
+  project, including its bots and descendants. Group chats aren't filed under projects; they
+  are included only with no scope. Call the route on each relevant computer for the whole setup.
+  Never send the project scope to a computer without that capability: it would mark everything read.
 
 ### What waits on you
 
