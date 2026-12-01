@@ -649,6 +649,20 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
 }
 
+/// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
+/// hint under it.
+#[gpui::test]
+fn privacy_shows_no_hint_while_the_usage_note_is_unshown(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.analytics_unnoted();
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-privacy");
+    assert!(shown(cx, "row-share-usage") && shown(cx, "row-share-usage-switch"));
+    assert!(!shown(cx, "row-share-usage-why"), "no hint under the switch");
+}
+
 #[gpui::test]
 fn panel_start_is_kept_and_used_when_the_workspace_panel_opens(cx: &mut TestAppContext) {
     let (_folder, path) = kept();
