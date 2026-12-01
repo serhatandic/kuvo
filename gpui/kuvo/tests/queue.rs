@@ -2081,3 +2081,31 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
         assert!(shown(cx, &format!("tooltip-{words}")), "{mark} says “{words}” on hover");
     }
 }
+
+/// The box's count of the items in `path`'s view, every status's summed.
+fn box_total(stand_in: &StandIn, path: &str) -> usize {
+    use kuvo_box::transport::{Request, Transport as _};
+    let answer = stand_in.send(&Request::get(path)).unwrap();
+    let said: Value = serde_json::from_slice(&answer.body).unwrap();
+    said["counts"]["statuses"].as_object().unwrap().values().map(|count| count.as_u64().unwrap() as usize).sum()
+}
+
+/// The header says how many items there are in all, and, where a search narrows the list, how
+/// many of them it shows: the box's counts, the lanes' summed (#5173).
+#[gpui::test]
+fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1");
+    assert!(all > 10, "the stand-in has a queue: {all}");
+    let (_, _, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue: {all} items");
+
+    click(cx, "queue-search");
+    cx.simulate_input("DOCS");
+    let found = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&q=DOCS");
+    assert_eq!(found, 5, "what the search finds");
+    assert!(shown(cx, &format!("queue-total-{found} of {all}")), "{found} of {all}");
+
+    keys(cx, "escape");
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue again");
+}
