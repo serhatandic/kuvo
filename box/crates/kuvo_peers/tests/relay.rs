@@ -724,6 +724,39 @@ async fn activity_from_other_addresses_does_not_evict_a_live_session() {
     }).await.unwrap();
 }
 
+/// This computer's own lists, handed to the resident, are in what its readers read once it's back
+/// (#5296): its bots' states, read from that view right after, are never a turn behind, so what
+/// it tells your other computers a bot is doing is what it's doing now.
+#[tokio::test]
+async fn this_computers_own_lists_are_read_from_the_view_as_soon_as_theyre_handed_over() {
+    use kuvo_peers::{
+        directory::{Member, Roster},
+        lists::Local,
+        setup_lists::ResidentPeers,
+    };
+    use std::sync::Arc;
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let home = tempfile::tempdir().unwrap();
+        let roster = Roster {
+            here: Some(public(RUST_KEY)),
+            main: Some(public(RUST_KEY)),
+            name: "Here".into(),
+            members: vec![Member {
+                key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Other".into(),
+                kind: ComputerKind::Machine,
+            }],
+        };
+        let resident = ResidentPeers::start(home.path(), roster, None, None, false, Arc::new(|| 12)).await.unwrap();
+        let reader = resident.reader();
+        for turn in ["ses_first", "ses_second"] {
+            let local = Local { queue_sessions: vec![turn.into()], ..Local::default() };
+            resident.local(local).await;
+            assert_eq!(reader.view().local.queue_sessions, [turn], "read as soon as it's handed over");
+        }
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_destination_replays_only_the_committed_bundles_receipt() {
     use kuvo_peers::{
