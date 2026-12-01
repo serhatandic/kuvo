@@ -95,10 +95,9 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())
         .unwrap_or_default();
-    let running = std::fs::read(ctx.settings.home.join("run/engine.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-        .is_some_and(|v| v["port"].as_u64().is_some_and(|p| p > 0));
+    // The owner checks the native conversation inventory again before removing a checkout.
+    // Its list being available no longer depends on a running OpenCode server.
+    let inventory_known = listed["worktrees"].is_array();
     // Unused: nothing in it that isn't committed, and its sessions archived (or none left): these first.
     let unused = |tree: &Value| tree["working"] != true && tree["uncommitted"] == false && tree["sessions"].as_u64() == tree["archived"].as_u64().or(Some(0));
     let mut trees: Vec<&Value> = listed["worktrees"].as_array().into_iter().flatten().collect();
@@ -117,7 +116,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
             "confirm":{"title":format!("Remove {them}?"),"body":"Their folders are deleted. Git sees nothing in them that isn’t committed. Their branches and archived sessions stay.","button":"Remove"}}]});
     if n == 0 {
         unused_row["actions"][0]["can"] = json!({"why":"None now."});
-    } else if !running {
+    } else if !inventory_known {
         unused_row["actions"][0]["can"] = json!({"why":"The engine isn't running, so worktrees stay. Try again once it's started."});
     }
     let items=trees.into_iter().map(|tree|{
@@ -129,7 +128,7 @@ async fn read_inner(ctx: &Context) -> Result<Value, Refusal> {
         if let Some(record)=records["worktrees"].as_array().into_iter().flatten().find(|r|r["root"]==path){value["record"]=record.clone();}
         for key in ["uncommitted","ahead"]{if let Some(v)=tree.get(key){value[key]=v.clone();}}
         let can=if tree["working"]==true{json!({"why":format!("An agent is still working in the worktree of {branch}, so it stays. Stop it first, then remove the worktree.")})}
-        else if running{json!(true)}else{json!({"why":format!("The engine isn't running, so the worktree of {branch} stays. Try again once it's started.")})};
+        else if inventory_known{json!(true)}else{json!({"why":format!("The engine isn't running, so the worktree of {branch} stays. Try again once it's started.")})};
         let mut words=match tree["uncommitted"].as_bool(){Some(true)=>"Its folder is deleted, with changes in it that aren’t committed.",Some(false)=>"Its folder is deleted. Git sees nothing in it that isn’t committed.",None=>"Its folder and anything in it that isn’t committed are deleted."}.to_owned();
         if let Some(ahead)=tree["ahead"].as_u64().filter(|n|*n>0){words.push_str(&format!(" {branch} keeps its {ahead} {} not merged yet.",if ahead==1{"commit"}else{"commits"}));}
         words.push_str(" Its sessions stay, without a folder to run in.");

@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { isolatedEnv, readJSON, request, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
+const rust = !boxBinary().typescript;
 const headers = { "x-kuvo-from": "app" };
 const model = { providerID: "grok-cli", id: "acp-test" };
 
@@ -39,6 +40,32 @@ function repository(env, project, file = "file") {
   git(env, project, "init", "-q");
   git(env, project, "add", file);
   git(env, project, "commit", "-qm", "Fixture");
+}
+
+// Pause a real checkout before the native conversation exists. The hook is external Git's
+// actual post-checkout hook, released by the scenario (and bounded if the test process dies).
+function checkoutGate(home, project) {
+  const gate = path.join(home, "checkout-gate");
+  const marker = path.join(gate, "ready");
+  const release = path.join(gate, "release");
+  fs.mkdirSync(gate);
+  const script = path.join(gate, "wait.cjs");
+  write(script, `const fs = require("node:fs");
+const marker = ${JSON.stringify(marker)}, release = ${JSON.stringify(release)};
+const check = () => { if (fs.existsSync(release)) process.exit(0); };
+setTimeout(() => process.exit(1), 20000);
+fs.watch(${JSON.stringify(gate)}, check);
+fs.writeFileSync(marker, "");
+check();
+`);
+  const quote = s => "'" + s.replaceAll("\\", "/").replaceAll("'", "'\\''") + "'";
+  write(path.join(project, ".git", "hooks", "post-checkout"),
+    `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)}\n`, { mode: 0o755 });
+  return {
+    reset: () => { for (const file of [marker, release]) fs.rmSync(file, { force: true }); },
+    entered: () => until(() => fs.existsSync(marker), "Git to reach the checkout hook"),
+    open: () => write(release, ""),
+  };
 }
 
 test("a session started by a subagent is filed under the project of its linked worktree", { timeout: 60000 }, async t => {
@@ -219,29 +246,44 @@ test("session Delete and Delete All confirm which worktrees and saved changes go
     "the still-open conversation to keep its worktree");
 });
 
-// OpenCode still owns its create reply; keep the cancellation boundary covered
-// in addition to the coding-agent conversations above.
-test("an interrupted start removes an unused worktree and keeps the one an OpenCode session took", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
-  const { home, engine, start } = await computer("failed-session-worktree");
+// The reference can lose the engine's create reply. The native store owns the create, so its
+// equivalent boundary is a refused conversation (unknown provider) and a successfully kept one.
+test("an interrupted start removes an unused worktree and keeps the one a conversation took", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: rust });
+  const { home, engine, start, env: residentEnv } = await computer("failed-session-worktree");
   const project = path.join(home, "project");
   const env = isolatedEnv(path.dirname(home));
+  allowFixtureGit(env, residentEnv);
   write(path.join(project, "file"), "Fixture\n");
   git(env, project, "init", "-q");
   git(env, project, "add", "file");
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box", "projects.json"), JSON.stringify({ version: 1, projects: [{ directory: project, name: "Fixture" }] }));
+  const checkoutParent = path.join(home, "checkouts");
+  if (rust) write(path.join(home, "box", "opencode.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Interrupted start" };
 
   engine.failStart = "before";
-  const refused = await request(record, "POST", "kuvo/sessions", given);
+  const refused = await request(record, "POST", "kuvo/sessions", { ...given,
+    ...(rust ? { model: { providerID: "missing/provider-fixture", id: "missing" } } : {}),
+  });
   assert.equal(refused.status, 502, refused.text);
   assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
   const stored = () => JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8"));
   assert.deepEqual(stored().worktrees, []);
   assert.deepEqual(stored().restorable, []);
+  assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
 
+  if (rust) {
+    assert.deepEqual(fs.readdirSync(checkoutParent), []);
+    const kept = await request(record, "POST", "kuvo/sessions", { ...given, model });
+    assert.equal(kept.status, 200, kept.text);
+    assert.equal(fs.readFileSync(path.join(kept.json.folder, "file"), "utf8"), "Fixture\n");
+    assert.equal(stored().worktrees[0].folder, kept.json.folder);
+    assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
+    return;
+  }
   engine.failStart = "after";
   const lost = await request(record, "POST", "kuvo/sessions", given);
   assert.equal(lost.status, 502, lost.text);
@@ -251,19 +293,61 @@ test("an interrupted start removes an unused worktree and keeps the one an OpenC
   assert.equal(stored().worktrees[0].folder, folder);
 });
 
-test("a cancelled client leaves a worktree only if OpenCode created its conversation", { timeout: 45000 }, async t => {
-  const { computer } = await bench(t);
-  const { home, engine, start } = await computer("cancelled-worktree-start");
+test("a cancelled client leaves a worktree only if it created its conversation", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: rust });
+  const { home, engine, start, env: residentEnv } = await computer("cancelled-worktree-start");
   const project = path.join(home, "project");
   const env = isolatedEnv(path.dirname(home));
+  allowFixtureGit(env, residentEnv);
   write(path.join(project, "file"), "Fixture\n");
   git(env, project, "init", "-q");
   git(env, project, "add", "file");
   git(env, project, "commit", "-qm", "Fixture");
   write(path.join(home, "box/projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
+  const checkoutParent = path.join(home, "checkouts");
+  if (rust) write(path.join(home, "box", "opencode.json"), JSON.stringify({ worktree: { directory: checkoutParent } }));
   const record = await start().ready();
   const given = { project: "Fixture", worktree: true, title: "Cancelled start" };
   const stored = path.join(home, "box", "worktrees.json");
+  if (rust) {
+    const gate = checkoutGate(home, project);
+    const make = async selected => {
+      gate.reset();
+      const client = new AbortController();
+      const replied = assert.rejects(request(record, "POST", "kuvo/sessions", { ...given, model: selected }, {},
+        AbortSignal.any([client.signal, AbortSignal.timeout(20000)])), { name: "AbortError" });
+      try {
+        await gate.entered();
+        client.abort();
+        await replied;
+      } finally {
+        client.abort();
+        gate.open();
+        await replied;
+      }
+    };
+    await make({ providerID: "missing/provider-fixture", id: "missing" });
+    await until(() => fs.existsSync(stored) && readJSON(stored).worktrees.length === 0
+      && fs.existsSync(checkoutParent) && fs.readdirSync(checkoutParent).length === 0,
+      "the unused worktree and its record to be removed");
+    assert.equal(git(env, project, "branch", "--list", "kuvo/*"), "");
+    assert.equal(git(env, project, "worktree", "list", "--porcelain").split("\n").filter(line => line.startsWith("worktree ")).length, 1);
+    assert.deepEqual(fs.readdirSync(checkoutParent), []);
+    await make(model);
+    const folder = await until(() => {
+      const tree = readJSON(stored).worktrees[0];
+      const sessionFolder = path.join(home, "agents", "sessions");
+      if (!fs.existsSync(sessionFolder)) return false;
+      const sessions = fs.readdirSync(sessionFolder);
+      return tree && sessions.some(id => {
+        const file = path.join(home, "agents", "sessions", id, "session.json");
+        return fs.existsSync(file) && readJSON(file).location?.directory === tree.folder;
+      }) && tree.folder;
+    }, "the worktree with a conversation to be retained");
+    assert.equal(fs.readFileSync(path.join(folder, "file"), "utf8"), "Fixture\n");
+    assert.equal(engine.asked.some(row => row.path === "/api/worktree"), false);
+    return;
+  }
   const make = async failure => {
     const client = new AbortController();
     engine.failStart = failure;
@@ -293,16 +377,64 @@ test("a new worktree from a folder in a project is made whatever model is named;
   const nested = path.join(project, "nested");
   // Its folder alone (the model named, as every start names one): the worktree is made from the
   // project that holds it.
-  // (Making the checkout needs OpenCode's engine, which this fixture's Rust box doesn't run, so it
-  // says so there (as the case above does); what this holds is that it isn't turned down.)
   const made = await begin({ folder: nested, worktree: true, title: "From a folder" });
-  assert.doesNotMatch(made.text, /not both/);
-  if (made.status === 200) {
-    assert.notEqual(fs.realpathSync(made.json.folder), fs.realpathSync(nested));
-    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8")).worktrees.length, 1);
-  } else assert.deepEqual([made.status, made.json.message], [503, "The engine isn't running."]);
+  assert.equal(made.status, 200, made.text);
+  assert.notEqual(fs.realpathSync(made.json.folder), fs.realpathSync(nested));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, "box/worktrees.json"), "utf8")).worktrees.length, 1);
   // The project named and a folder in it besides: one or the other.
   const both = await begin({ project: "Fixture", folder: nested, worktree: true, title: "Both" });
   assert.equal(both.status, 400, both.text);
   assert.match(both.json.message, /Give a folder or worktree: true, not both/);
+});
+
+test("a cancelled start_session tool keeps its conversation in one checkout and answers the same call once", {
+  timeout: 60000, skip: !rust && "The reference's interrupted create reply is covered above.",
+}, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("cancelled-tool-checkout");
+  const env = isolatedEnv(path.dirname(here.home));
+  allowFixtureGit(env, here.env);
+  const project = path.join(here.home, "project");
+  repository(env, project);
+  write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
+  here.agents.seed("ses_checkoutLead", { directory: project, title: "Lead" });
+  const record = await here.start().ready();
+  const gate = checkoutGate(here.home, project);
+  const given = { name: "start_session", session: "ses_checkoutLead", operation: "start-checkout",
+    arguments: { project: "Fixture", worktree: true, title: "Checkout child", task: "Inspect the new checkout." } };
+  const client = new AbortController();
+  const cut = assert.rejects(request(record, "POST", "kuvo/agent-tools", given, headers,
+    AbortSignal.any([client.signal, AbortSignal.timeout(20000)])), { name: "AbortError" });
+  try {
+    await gate.entered();
+    client.abort();
+    await cut;
+    // A repeat arriving while Git is held must not begin a second checkout.
+    const busy = await request(record, "POST", "kuvo/agent-tools", given, headers, 10000);
+    assert.equal(busy.status, 503, busy.text);
+    assert.equal(busy.json.retryToolCall, true, busy.text);
+  } finally {
+    client.abort();
+    gate.open();
+    await cut;
+  }
+  await until(() => here.agents.prompts().some(text => text.includes(given.arguments.task)), "the cancelled tool's task to reach its agent", 20000);
+  const again = await request(record, "POST", "kuvo/agent-tools", given, headers, 30000);
+  assert.equal(again.status, 200, again.text);
+  assert.equal(again.json.isError, false, again.text);
+  const store = path.join(here.home, "agents", "sessions");
+  const children = fs.readdirSync(store).flatMap(id => {
+    const file = path.join(store, id, "session.json");
+    if (!fs.existsSync(file)) return [];
+    const row = readJSON(file);
+    return row.title === given.arguments.title ? [row] : [];
+  });
+  assert.equal(children.length, 1);
+  assert.ok(again.json.text.includes(children[0].id), again.text);
+  const kept = readJSON(path.join(here.home, "box", "worktrees.json")).worktrees;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].folder, children[0].location.directory);
+  assert.equal(fs.readFileSync(path.join(kept[0].folder, "file"), "utf8"), "Fixture\n");
+  assert.equal(here.agents.prompts().filter(text => text.includes(given.arguments.task)).length, 1);
+  assert.equal(here.engine.asked.some(row => row.path === "/api/worktree"), false);
 });

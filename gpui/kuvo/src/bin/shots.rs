@@ -205,6 +205,21 @@ fn model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 fn model_picker_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     model_picker(workspace, window, cx);
 }
+/// A conversation on another computer that isn't answering, its last copy shown: its picker says
+/// so instead of listing models it can't be put on now (#5309).
+fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = workspace.conversation().expect("the conversation").clone();
+    let client = view.read(cx).client().clone();
+    let mut conversation = kuvo::conversation::read_now(&client, "ses_signup").expect("the conversation");
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_minilocal".into(), name: "mini-local".into() },
+        last_seen: Some(NOW - 12. * 60_000.),
+        updating: false,
+        back_at: None,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    model_picker(workspace, window, cx);
+}
 fn model_picker_search(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(picker) = model_picker(workspace, window, cx) {
         picker.update(cx, |picker, cx| picker.type_search("son", cx));
@@ -316,6 +331,7 @@ const SCREENS: &[Screen] = &[
     // The model picker (#775): open on the conversation's provider, searching, another provider;
     // and the composer's row with a message written (the paperclip, the picks and Send on one line).
     Screen { slug: "model-picker", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_open) },
+    Screen { slug: "model-picker-away", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_away) },
     Screen { slug: "model-picker-search", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_search) },
     Screen { slug: "model-picker-accounts-one", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
     Screen { slug: "model-picker-accounts-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(model_picker_accounts) },
@@ -632,6 +648,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings1130-custom-auto", width: 1280., height: 2600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_custom_auto) },
     Screen { slug: "settings1130-agent-menu", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_this_mac_agents) },
     Screen { slug: "settings1130-bell", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1130_bell) },
+    Screen { slug: "settings1201-search-all", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_all) },
+    Screen { slug: "settings1201-search-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1201_search_none) },
+    Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -1519,6 +1538,10 @@ macro_rules! settings_shot {
         }
     };
 }
+// (#5285) One search for all: your own topics, This Mac's and devbox's tabs, and the computers
+// that couldn't be asked; and one that finds nothing.
+settings_shot!(settings1201_search_all, "box//permissions", "sign");
+settings_shot!(settings1201_search_none, "box//permissions", "zzzz");
 settings_shot!(settings1129_general, "yours/general", "");
 settings_shot!(settings1129_appearance, "yours/appearance", "");
 settings_shot!(settings1129_notifications, "yours/notifications", "");
@@ -1548,8 +1571,26 @@ fn settings1130_bell(w: &mut Workspace, _window: &mut Window, cx: &mut Context<W
     notifier.update(cx, |notifier, cx| {
         notifier.take_notices("", told(serde_json::json!([])), cx);
         notifier.take_notices("", told(serde_json::json!([
-            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup" } } },
+            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
             { "id": "ntc_2", "at": 2, "notice": { "title": "Fix the flaky test", "subtitle": "kuvo-ai", "body": "May it run npm install?", "category": "permission", "data": { "session": "ses_recipes" } } },
+        ])), cx);
+    });
+    w.toggle_notifications(cx);
+}
+
+/// The bell holds notices, not messages (#5307): an agent's update listed; a session's finish and
+/// a bot's report, told just as it, are notifications only.
+fn bell1201_notices(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let told = |notices: serde_json::Value| serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": notices })).expect("told");
+    notifier.update(cx, |notifier, cx| {
+        notifier.take_notices("", told(serde_json::json!([])), cx);
+        notifier.take_notices("", told(serde_json::json!([
+            { "id": "ntc_1", "at": 1, "notice": { "title": "Signup form", "subtitle": "website", "body": "Done: the tests pass.", "category": "finished", "data": { "session": "ses_signup", "bell": "0" } } },
+            { "id": "ntc_2", "at": 2, "notice": { "title": "Codex 0.60 is available", "body": "You have 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "upd_1" } } },
+            { "id": "ntc_3", "at": 3, "notice": { "title": "Mira", "body": "The nightly build is green.", "category": "report", "data": { "session": "ses_recipes", "bell": "0" } } },
         ])), cx);
     });
     w.toggle_notifications(cx);

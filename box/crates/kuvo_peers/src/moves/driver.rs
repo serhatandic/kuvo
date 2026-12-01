@@ -2596,6 +2596,7 @@ impl Driver {
                     &root,
                     &row.sessions,
                     rewritten,
+                    queues.keys().cloned().collect(),
                     chat,
                 )
                 .await?;

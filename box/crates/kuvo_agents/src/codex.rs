@@ -8,6 +8,7 @@ mod citations;
 mod generate;
 mod program;
 mod projection;
+mod rewind;
 mod server;
 mod terminals;
 mod thread;
@@ -490,6 +491,7 @@ impl Agent for Codex {
         Some(Definition {
             name: "Codex".into(),
             executable: self.shared.program.executable(&env)?.path().to_owned(),
+            release_root: None,
             npm_package: Some("@openai/codex".into()),
             native: Some(Native {
                 args: vec!["update".into()],
@@ -542,6 +544,16 @@ impl Agent for Codex {
             self.shared.detach().await;
             Ok(())
         })
+    }
+
+    fn rewind_state(
+        &self,
+        _session: &str,
+        _directory: &std::path::Path,
+        state: crate::session::VendorState,
+        removed: &[Value],
+    ) -> Option<crate::session::VendorState> {
+        rewind::plan(state, removed)
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {

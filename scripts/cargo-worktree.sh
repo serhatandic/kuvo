@@ -11,8 +11,8 @@ scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 # Clippy replaces our workspace wrapper with clippy-driver; other subcommands
 # are also isolated until they have been checked with this cache.
 case "$lane" in
-    rust-box) workspace=box; limit=$((32 * 1024 * 1024)) ;;
-    rust) workspace=gpui; limit=$((40 * 1024 * 1024)) ;;
+    rust-box) workspace=box; limit=$((20 * 1024 * 1024)) ;;
+    rust) workspace=gpui; limit=$((16 * 1024 * 1024)) ;;
     *) exit 64 ;;
 esac
 case "${1:-}" in

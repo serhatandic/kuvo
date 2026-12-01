@@ -54,6 +54,7 @@ pub(super) fn said(text: impl Into<String>) -> Said {
         text: text.into(),
         refused: false,
         delivery: None,
+        started_session: None,
     }
 }
 
@@ -62,6 +63,7 @@ pub(super) fn refused(text: impl Into<String>) -> Said {
         text: text.into(),
         refused: true,
         delivery: None,
+        started_session: None,
     }
 }
 
@@ -130,6 +132,19 @@ impl Caller {
 }
 
 impl Work {
+    async fn mark_started(&self, session: Option<&str>, answer: &Value) {
+        if let (Some(session), Some(row), Some(call), Some(started), Some(source)) = (
+            session, answer["startedCall"]["row"].as_str(), answer["startedCall"]["step"].as_str(),
+            answer.get("startedSession"), self.list.engine().agent_source(),
+        ) {
+            let mut mark = Map::new();
+            mark.insert(call.to_owned(), started.clone());
+            if let Err(error) = source.mark_row(session, row, "startedSessions", Value::Object(mark)).await {
+                eprintln!("Kuvo could not mark a started session: {error}");
+            }
+        }
+    }
+
     pub(super) fn register_tools(&self, routes: &mut Registry) {
         let work = self.clone();
         routes.register::<route::Spec, _, _>(Access::Any, move |call| {
@@ -147,72 +162,121 @@ impl Work {
                         json!({ "message": message }),
                     ));
                 }
-                // (One that only reads is done again as it's asked.)
-                let reads = matches!(
-                    name,
-                    "list_agents"
-                        | "read_conversation"
-                        | "list_sessions"
-                        | "list_models"
-                        | "list_projects"
-                        | "plan_limits"
-                        | "list_wake_ups"
-                        | "show_in_panel"
-                        | "show_file"
-                        | "show_widget"
-                        | "mark_final"
-                );
-                let operation = receipts::Operation::of(
-                    &work.home.join("run"),
-                    &call.request.headers,
-                    &given,
-                    name,
-                )?
-                .filter(|_| !reads);
-                if let Some(answer) = operation
-                    .as_ref()
-                    .map(receipts::Operation::claim)
-                    .transpose()?
-                    .flatten()
-                {
-                    return Ok(RouteReply::json::<200>(
+                let checkout_start = name == "start_session" && given["arguments"]["worktree"] == true;
+                let headers = call.request.headers;
+                let execute = async move {
+                    let name = given["name"].as_str().unwrap_or_default();
+                    // (One that only reads is done again as it's asked.)
+                    let reads = matches!(
+                        name,
+                        "list_agents"
+                            | "read_conversation"
+                            | "list_sessions"
+                            | "list_models"
+                            | "list_projects"
+                            | "plan_limits"
+                            | "list_wake_ups"
+                            | "show_in_panel"
+                            | "show_file"
+                            | "show_widget"
+                            | "mark_final"
+                    );
+                    let operation = receipts::Operation::of(
+                        &work.home.join("run"),
+                        &headers,
+                        &given,
+                        name,
+                    )?
+                    .filter(|_| !reads);
+                    let _turn = if checkout_start {
+                        match &operation {
+                            Some(operation) => Some(operation.hold_checkout().await.map_err(|error| {
+                                Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+                                    json!({ "retryToolCall": true, "message": error.to_string() }))
+                            })?),
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let args = given["arguments"].as_object().cloned().unwrap_or_default();
+                    let session = given["session"].as_str().filter(|id| session_id(id));
+                    if let Some(mut answer) = operation
+                        .as_ref()
+                        .map(receipts::Operation::claim)
+                        .transpose()?
+                        .flatten()
+                    {
+                        // A replay belongs to the original step, not a later tool of the same arguments.
+                        work.mark_started(session, &answer).await;
+                        answer.as_object_mut().map(|fields| {
+                            fields.remove("startedSession");
+                            fields.remove("startedCall");
+                        });
+                        return Ok(RouteReply::json::<200>(
+                            serde_json::from_value(answer).map_err(|_| {
+                                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
+                            })?,
+                        ));
+                    }
+                    let active = match (name, session) {
+                        ("start_session", Some(session)) => work.list.engine()
+                            .active_tool(session, name, &Value::Object(args.clone())).await,
+                        _ => None,
+                    };
+                    let mut answer = match work
+                        .agent_tool(
+                            name,
+                            &args,
+                            session,
+                            operation.as_ref(),
+                            given["inView"].as_bool(),
+                        )
+                        .await
+                    {
+                        Ok(answer) => {
+                            let mut value = json!({ "text": answer.text, "isError": answer.refused });
+                            if let Some(delivery) = answer.delivery {
+                                value["delivery"] = json!(delivery);
+                            }
+                            if let Some(started) = answer.started_session {
+                                value["startedSession"] = json!(started);
+                                if let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref()) {
+                                    value["startedCall"] = json!({ "row": row, "step": step });
+                                }
+                            }
+                            value
+                        }
+                        Err(message) => {
+                            let again = json!({ "retryToolCall": true, "message": message });
+                            return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
+                        }
+                    };
+                    work.mark_started(session, &answer).await;
+                    if let Some(operation) = &operation {
+                        operation.finish(&answer);
+                    }
+                    answer.as_object_mut().map(|fields| {
+                        fields.remove("startedSession");
+                        fields.remove("startedCall");
+                    });
+                    Ok(RouteReply::json::<200>(
                         serde_json::from_value(answer).map_err(|_| {
                             Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
                         })?,
-                    ));
-                }
-                let args = given["arguments"].as_object().cloned().unwrap_or_default();
-                let session = given["session"].as_str().filter(|id| session_id(id));
-                let answer = match work
-                    .agent_tool(
-                        name,
-                        &args,
-                        session,
-                        operation.as_ref(),
-                        given["inView"].as_bool(),
-                    )
-                    .await
-                {
-                    Ok(answer) => {
-                        let mut value = json!({ "text": answer.text, "isError": answer.refused });
-                        if let Some(delivery) = answer.delivery {
-                            value["delivery"] = json!(delivery);
-                        }
-                        value
-                    }
-                    Err(message) => {
-                        let again = json!({ "retryToolCall": true, "message": message });
-                        return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
-                    }
+                    ))
                 };
-                if let Some(operation) = &operation {
-                    operation.finish(&answer);
+                // The checkout and its conversation are one operation, even if the tool caller
+                // goes away while Git is making it. Keep its receipt in the same task, so a
+                // repeated call cannot take a second checkout before the first finishes.
+                if checkout_start {
+                    tokio::spawn(execute).await.map_err(|error| {
+                        Refusal::json(StatusCode::SERVICE_UNAVAILABLE,
+                            json!({ "retryToolCall": true, "message": error.to_string() }))
+                    })?
+                } else {
+                    execute.await
                 }
-                Ok(RouteReply::json::<200>(
-                    serde_json::from_value(answer).map_err(|_| {
-                        Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it.")
-                    })?,
-                ))
             }
         });
     }

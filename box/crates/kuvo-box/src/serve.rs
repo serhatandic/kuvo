@@ -241,6 +241,7 @@ pub async fn run(
     let agent_settings_feed = resident_agents
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
+    let mut agent_rows = None;
     let mut agent_handover = None;
     let mut carrying = None;
     let mut side_questions = None;
@@ -264,7 +265,7 @@ pub async fn run(
             .ok()
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
-    );
+    ).with_server(opencode.clone());
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -328,6 +329,7 @@ pub async fn run(
             events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
+        agent_rows = Some(rows.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
@@ -662,27 +664,6 @@ pub async fn run(
     )
     .with_limits(limits.clone())
     .with_resets(resets.clone());
-    // (A model held back at its account answers again once that account changes: a sign-in, a
-    // key, as the coding agents say it.)
-    if let Some(feed) = &agent_settings_feed {
-        let (mut heard, work) = (feed.subscribe(), work.clone());
-        tokio::spawn(async move {
-            loop {
-                match heard.recv().await {
-                    Ok(event) => {
-                        let event = kuvo_engine::EngineEvent {
-                            kind: event.kind,
-                            data: event.data,
-                            location: serde_json::Value::Null,
-                        };
-                        work.unanswering.follow(&event, None).await;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                }
-            }
-        });
-    }
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
     let (told_peers, told_run) = (peers.clone(), home.join("run"));
@@ -695,6 +676,37 @@ pub async fn run(
                 .await
         });
     }));
+    // A model held back at its account answers again once that account changes, and update
+    // decisions become news for the bell. Subscribe before catching up on kept update decisions.
+    if let Some(feed) = &agent_settings_feed {
+        let (mut heard, work) = (feed.subscribe(), work.clone());
+        tokio::spawn(async move {
+            if let Some(rows) = &agent_rows {
+                agents::rows::replay_updates(rows, &work.notices);
+            }
+            loop {
+                match heard.recv().await {
+                    Ok(event) => {
+                        if event.kind == "kuvo.updates.notice" {
+                            agents::rows::tell_update(&work.notices, &event.data);
+                        }
+                        let event = kuvo_engine::EngineEvent {
+                            kind: event.kind,
+                            data: event.data,
+                            location: serde_json::Value::Null,
+                        };
+                        work.unanswering.follow(&event, None).await;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(rows) = &agent_rows {
+                            agents::rows::replay_updates(rows, &work.notices);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+    }
     if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
@@ -904,10 +916,12 @@ pub async fn run(
     );
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
+    let info_home = home.to_path_buf();
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
         let info = info.clone();
-        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await))) }
+        let home = info_home.clone();
+        async move { Ok(RouteReply::json::<200>(engine_info(info, engine.state().await, &home))) }
     });
     let dispatcher = routes.build(LineTiming::default());
     #[cfg(debug_assertions)]
@@ -1353,13 +1367,13 @@ fn info(
         answer["pieces"] = json!({
             "link": resident,
             "agents": {"running": null, "current": VERSION, "behind": false, "renewal": null, "waits": null},
-            "engine": {"running": null, "current": kuvo_engine::pinned_version(), "behind": false},
+            "engine": {"running": null, "current": kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)), "behind": false},
         });
     }
     Ok(serde_json::from_value(answer)?)
 }
 
-fn engine_info(mut info: info::Status200, state: State) -> info::Status200 {
+fn engine_info(mut info: info::Status200, state: State, home: &std::path::Path) -> info::Status200 {
     let (state, version, started) = match state {
         State::Idle => (EngineState::Idle, None, None),
         State::Starting => (EngineState::Starting, None, None),
@@ -1384,6 +1398,7 @@ fn engine_info(mut info: info::Status200, state: State) -> info::Status200 {
             machine.engine = version.map_or(Nullable::Null(Null), Nullable::Value);
             if let Some(pieces) = &mut machine.pieces {
                 pieces.engine.running = machine.engine.clone();
+                pieces.engine.current = kuvo_store::home::opencode_executable(home).and_then(|path| path.parent()?.file_name()?.to_str().map(str::to_owned)).map_or(Nullable::Null(Null), Nullable::Value);
             }
         }
     }

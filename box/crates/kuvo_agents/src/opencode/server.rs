@@ -206,7 +206,7 @@ struct Running {
     record: Record,
     process: Process,
     feed: tokio::task::AbortHandle,
-    /// An earlier box's, of another pinned OpenCode than this box's.
+    /// An earlier box's, of another OpenCode than this box's.
     older: bool,
 }
 
@@ -304,6 +304,22 @@ impl Caller {
 }
 
 impl Use {
+    /// The HTTP boundary of a stand-in OpenCode server, with no child process.
+    #[cfg(test)]
+    pub(super) fn test_http(server: Server, port: u16) -> Self {
+        Self {
+            server,
+            record: Record {
+                pid: 0,
+                port,
+                password: "test-only".into(),
+                version: "test".into(),
+                start_identity: String::new(),
+                agents: None,
+            },
+        }
+    }
+
     pub(super) async fn keep_thread(&self) -> ThreadUse {
         let mut state = self.server.0.state.lock().await;
         state.threads += 1;
@@ -362,7 +378,7 @@ impl Use {
 }
 
 impl Server {
-    /// `root`: the box's home, where the pinned program and its folders are.
+    /// `root`: the box's home, where the program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -389,8 +405,8 @@ impl Server {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(relay);
     }
 
-    pub fn program(&self) -> &OpenCodeProgram {
-        &self.0.program
+    pub fn executable(&self) -> PathBuf {
+        self.0.executable()
     }
 
     /// Its events, from now on.
@@ -440,7 +456,7 @@ impl Server {
             state.epoch += 1;
             self.0.stop_running(&mut state).await;
         }
-        // (An earlier box's of another version, with nothing on it: a new turn has the pinned one.)
+        // (An earlier box's of another version, with nothing on it: a new turn has the current one.)
         if wanted.is_some()
             && state.users == 0
             && state.threads == 0
@@ -483,6 +499,50 @@ impl Server {
         self.0.stop_running(&mut state).await;
     }
 
+    /// Read an old conversation with the program owning its database. An existing
+    /// server stays in use; if none runs, a standalone export holds the start gate
+    /// so a new server cannot open the same data halfway through the export.
+    pub(crate) async fn with_export_program<T, F, Fut>(&self, read: F) -> io::Result<Option<T>>
+    where
+        F: FnOnce(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = io::Result<T>>,
+    {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await;
+        if let Some(record) = state.running.as_ref().map(|running| running.record.clone()) {
+            if record.version.split('.').count() != 3 || record.version.split('.').any(|part| part.parse::<u64>().is_err()) {
+                return Err(io::Error::other("The running OpenCode version cannot be read."));
+            }
+            let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+            let executable = self.0.root.join("engine").join(&record.version).join(name);
+            if !executable.is_file() {
+                return Err(io::Error::other("The running OpenCode executable cannot be found."));
+            }
+            state.users += 1;
+            state.epoch += 1;
+            let _used = Use { server: self.clone(), record };
+            drop(state);
+            return read(executable).await.map(Some);
+        }
+        let executable = self.0.executable();
+        if !executable.is_file() {
+            return Ok(None);
+        }
+        let result = read(executable).await;
+        drop(state);
+        result.map(Some)
+    }
+
+    /// The shared updater has published a version. Only retire unused releases
+    /// after taking up any server a previous resident left running.
+    pub(super) async fn prune_if_stopped(&self) {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await;
+        if state.running.is_none() {
+            crate::program_updates::retire_opencode_releases(&self.0.root);
+        }
+    }
+
     /// Its process now, for tests and measurements.
     pub async fn pid(&self) -> Option<u32> {
         self.0
@@ -496,6 +556,19 @@ impl Server {
 }
 
 impl Inner {
+    fn announce(&self, record: &Record) {
+        let _ = self.events.send(Arc::new(Event {
+            kind: Kind::Other,
+            name: "kuvo.server.started".into(),
+            data: serde_json::json!({"version": record.version}),
+        }));
+    }
+
+    fn executable(&self) -> PathBuf {
+        kuvo_store::home::opencode_executable(&self.root)
+            .unwrap_or_else(|| self.program.executable.clone())
+    }
+
     fn record_file(&self) -> PathBuf {
         self.folder.join("server.json")
     }
@@ -520,15 +593,15 @@ impl Inner {
             let _ = fs::remove_file(self.record_file());
             return;
         };
-        let executable = self.program.executable.clone();
-        // (An earlier box's, of another pinned version, is taken up too: it finishes the turns it
+        let executable = self.executable();
+        // (An earlier box's, of another installed version, is taken up too: it finishes the turns it
         // runs, and goes once nothing uses it.)
         let older = std::cell::Cell::new(false);
         let opened = AdoptedProcess::open(
             record.pid,
             Some(&record.start_identity),
             |exe| {
-                let other = !same_file(exe, &executable) && pinned_here(exe, &executable);
+                let other = !same_file(exe, &executable) && versioned_here(exe, &executable);
                 older.set(other);
                 other || same_file(exe, &executable)
             },
@@ -536,6 +609,7 @@ impl Inner {
         );
         match opened {
             Ok(Some(process)) => {
+                self.announce(&record);
                 let feed = self.clone().follow(record.clone());
                 state.running = Some(Running {
                     record,
@@ -556,7 +630,8 @@ impl Inner {
     }
 
     async fn start(self: &Arc<Self>, agents: Option<Value>) -> io::Result<Running> {
-        if !self.program.executable.is_file() {
+        let executable = self.executable();
+        if !executable.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "Kuvo Code hasn't set OpenCode up on this computer yet.",
@@ -570,6 +645,8 @@ impl Inner {
         getrandom::fill(&mut token).map_err(io::Error::other)?;
         let password = format!("kuvo-{}", hex::encode(token));
         let mut env = self.program.env.clone();
+        // The shared program updater owns versioned downloads; OpenCode must not replace itself.
+        env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into());
         for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {
             env.insert(key.into(), password.clone().into());
         }
@@ -580,7 +657,7 @@ impl Inner {
             "OPENCODE_CONFIG_CONTENT".into(),
             self.config(agents.as_ref()).await.to_string().into(),
         );
-        let mut spawn = Spawn::new(self.program.executable.clone(), env);
+        let mut spawn = Spawn::new(executable.clone(), env);
         spawn.priority = Priority::Background;
         let workspace = self.root.join("workspace");
         fs::create_dir_all(&workspace)?;
@@ -606,7 +683,7 @@ impl Inner {
             pid: identity.pid,
             port,
             password,
-            version: self.program.version(),
+            version: executable.parent().and_then(|folder| folder.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             start_identity: identity.start_identity,
             agents,
         };
@@ -636,6 +713,7 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        self.announce(&record);
         let feed = self.clone().follow(record.clone());
         Ok(Running {
             record,
@@ -693,9 +771,9 @@ impl Inner {
         }
     }
 
-    /// Whether it's an earlier box's, of another pinned OpenCode than this box's.
+    /// Whether it's an earlier box's, of another OpenCode than this box's.
     fn older(&self, running: &Running) -> bool {
-        running.older
+        running.older || kuvo_store::home::opencode_executable(&self.root).as_deref().and_then(Path::parent).and_then(|folder| folder.file_name()).is_some_and(|name| name != std::ffi::OsStr::new(&running.record.version))
     }
 
     fn plan_stop(self: &Arc<Self>, epoch: u64) {
@@ -714,7 +792,10 @@ impl Inner {
             return;
         };
         running.feed.abort();
-        let _ = tokio::task::spawn_blocking(move || running.process.stop()).await;
+        let stopped = tokio::task::spawn_blocking(move || running.process.stop()).await;
+        if matches!(stopped, Ok(Ok(()))) {
+            crate::program_updates::retire_opencode_releases(&self.root);
+        }
         let _ = fs::remove_file(self.record_file());
         let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
     }
@@ -832,9 +913,9 @@ fn parse(frame: &[u8]) -> Option<Event> {
     })
 }
 
-/// Another pinned OpenCode in the same engine folder as `executable` (`engine/<version>/opencode`):
+/// Another OpenCode in the same engine folder as `executable` (`engine/<version>/opencode`):
 /// an earlier box's release.
-fn pinned_here(found: &Path, executable: &Path) -> bool {
+fn versioned_here(found: &Path, executable: &Path) -> bool {
     let root = |file: &Path| file.parent()?.parent().map(Path::to_owned);
     found.file_name() == executable.file_name()
         && matches!((root(found), root(executable)), (Some(found), Some(expected)) if same_file(&found, &expected))

@@ -408,10 +408,9 @@ impl SignIn {
             models, engine_accounts, agents_accounts(asked, dispatcher)
         );
         let engine_models_known = models.as_ref().is_some_and(|models| models.engine == Some(true));
-        // OpenCode is a coding agent that starts on first use: its side can say once it's
-        // installed, whether or not it has run.
-        let engine_known = engine_models_known && engine.is_some()
-            || self.engine.as_ref().is_some_and(kuvo_engine::Engine::opencode_installed);
+        // OpenCode is optional; absence must never hold up first run with another agent.
+        // When installed, its own models and provider sign-ins may be read on demand.
+        let engine_known = engine_models_known && engine.is_some() || self.engine.is_some();
         let agents_known = models.as_ref().is_some_and(|models| models.agents == Some(true))
             && agents.is_ok();
         let runs = models.as_ref().is_some_and(|models| {
