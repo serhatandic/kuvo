@@ -759,7 +759,7 @@ impl Delivery {
             let sessions = sessions.clone();
             let refs = refs.clone();
             self.current = Some(tokio::task::spawn_blocking(move || {
-                let sessions = super::sessions::Sessions::read(sessions.latest_record());
+                let sessions = super::sessions::Sessions::read(&sessions);
                 outgoing(&store, &refs, &sessions, &view, setup.as_ref(), now)
             }).await.map_err(io::Error::other)??);
             self.dirty = false;

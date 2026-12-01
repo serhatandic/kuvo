@@ -172,7 +172,7 @@ impl Writer {
                 .source()
                 .and_then(|source| source["ref"].as_str())
                 .unwrap_or_default();
-            let sessions = crate::queue::sessions::Sessions::read(self.sessions.latest_record());
+            let sessions = crate::queue::sessions::Sessions::read(&self.sessions);
             let title = sessions.title(&twin.owner);
             let queue = if title.is_empty() {
                 twin.owner.clone()
