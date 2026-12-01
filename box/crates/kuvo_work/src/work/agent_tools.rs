@@ -55,6 +55,7 @@ pub(super) fn said(text: impl Into<String>) -> Said {
         refused: false,
         delivery: None,
         started_session: None,
+        answered_session: None,
     }
 }
 
@@ -64,6 +65,7 @@ pub(super) fn refused(text: impl Into<String>) -> Said {
         refused: true,
         delivery: None,
         started_session: None,
+        answered_session: None,
     }
 }
 
@@ -132,15 +134,20 @@ impl Caller {
 }
 
 impl Work {
-    async fn mark_started(&self, session: Option<&str>, answer: &Value) {
-        if let (Some(session), Some(row), Some(call), Some(started), Some(source)) = (
-            session, answer["startedCall"]["row"].as_str(), answer["startedCall"]["step"].as_str(),
-            answer.get("startedSession"), self.list.engine().agent_source(),
-        ) {
-            let mut mark = Map::new();
-            mark.insert(call.to_owned(), started.clone());
-            if let Err(error) = source.mark_row(session, row, "startedSessions", Value::Object(mark)).await {
-                eprintln!("Kuvo could not mark a started session: {error}");
+    async fn mark_session_step(&self, session: Option<&str>, answer: &Value) {
+        for (identity, call_key, marks) in [
+            ("startedSession", "startedCall", "startedSessions"),
+            ("answeredSession", "answeredCall", "answeredSessions"),
+        ] {
+            if let (Some(session), Some(row), Some(call), Some(target), Some(source)) = (
+                session, answer[call_key]["row"].as_str(), answer[call_key]["step"].as_str(),
+                answer.get(identity), self.list.engine().agent_source(),
+            ) {
+                let mut mark = Map::new();
+                mark.insert(call.to_owned(), target.clone());
+                if let Err(error) = source.mark_row(session, row, marks, Value::Object(mark)).await {
+                    eprintln!("Kuvo could not mark a session tool step: {error}");
+                }
             }
         }
     }
@@ -208,10 +215,12 @@ impl Work {
                         .flatten()
                     {
                         // A replay belongs to the original step, not a later tool of the same arguments.
-                        work.mark_started(session, &answer).await;
+                        work.mark_session_step(session, &answer).await;
                         answer.as_object_mut().map(|fields| {
                             fields.remove("startedSession");
                             fields.remove("startedCall");
+                            fields.remove("answeredSession");
+                            fields.remove("answeredCall");
                         });
                         return Ok(RouteReply::json::<200>(
                             serde_json::from_value(answer).map_err(|_| {
@@ -220,7 +229,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -245,6 +254,19 @@ impl Work {
                                     value["startedCall"] = json!({ "row": row, "step": step });
                                 }
                             }
+                            if let Some(answered) = answer.answered_session {
+                                value["answeredSession"] = json!(answered);
+                                if let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref()) {
+                                    value["answeredCall"] = json!({ "row": row, "step": step });
+                                } else if let Some(session) = session {
+                                    if let Err(error) = work.list.engine().remember_late_answer(
+                                        session, &Value::Object(args.clone()),
+                                        value["text"].as_str().unwrap_or_default(), &value["answeredSession"],
+                                    ).await {
+                                        eprintln!("Kuvo could not remember a late answer: {}", error.status());
+                                    }
+                                }
+                            }
                             value
                         }
                         Err(message) => {
@@ -252,13 +274,15 @@ impl Work {
                             return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
                         }
                     };
-                    work.mark_started(session, &answer).await;
+                    work.mark_session_step(session, &answer).await;
                     if let Some(operation) = &operation {
                         operation.finish(&answer);
                     }
                     answer.as_object_mut().map(|fields| {
                         fields.remove("startedSession");
                         fields.remove("startedCall");
+                        fields.remove("answeredSession");
+                        fields.remove("answeredCall");
                     });
                     Ok(RouteReply::json::<200>(
                         serde_json::from_value(answer).map_err(|_| {
@@ -503,6 +527,28 @@ impl Work {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .unwrap_or_default();
+                // Names are resolved only among the lead's own sessions, here
+                // and as its other computers list them. The owner still checks
+                // the exact ask and authority before answering.
+                let named = if name == "answer_ask" && !session.is_empty() && !session_id(session) {
+                    let wanted = session.to_lowercase();
+                    let all = super::watch::tools::all_work(engine).await.unwrap_or_default();
+                    let mut matches = super::watch::tools::under(&caller.session, &all)
+                        .into_iter()
+                        .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
+                        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                        .collect::<std::collections::BTreeSet<_>>();
+                    for there in self.rows_everywhere(caller).await {
+                        matches.extend(there.rows.iter()
+                            .filter(|row| row["title"].as_str().is_some_and(|title| title.to_lowercase() == wanted))
+                            .filter_map(|row| row["session"].as_str().map(str::to_owned)));
+                    }
+                    if matches.len() > 1 {
+                        return Ok(refused(format!("More than one of your sessions is called {session}. Use its address from list_sessions.")));
+                    }
+                    matches.into_iter().next()
+                } else { None };
+                let session = named.as_deref().unwrap_or(session);
                 if session_id(session) && !self.has_session_here(engine, session).await {
                     return Ok(self.elsewhere_tool(name, caller, args, session).await);
                 }
@@ -512,7 +558,11 @@ impl Work {
                         self.compact_session_tool(engine, &caller.session, args)
                             .await
                     }
-                    _ => self.answer_here(engine, caller, args).await,
+                    _ => {
+                        let mut resolved = args.clone();
+                        resolved.insert("session".into(), json!(session));
+                        self.answer_here(engine, caller, &resolved).await
+                    },
                 }
             }
             _ => refused(format!("There's no tool {name}.")),
