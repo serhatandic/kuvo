@@ -1960,6 +1960,7 @@ mod work {
 
     fn member(id: u8) -> Member {
         Member {
+            id: None,
             key: key(id),
             address: Some(address_of(&[id; 32])),
             name: format!("Computer {id}"),

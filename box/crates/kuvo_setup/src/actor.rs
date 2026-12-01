@@ -291,8 +291,10 @@ impl SetupHandle {
             let view = self.views.borrow();
             (view.manage.clone(), view.pending_wipes.clone())
         };
+        let ssh_connections = crate::ssh::saved_connections(&self.files);
         if manage.ssh.is_some() {
-            manage.ssh = manage_facts::set_up_over_ssh(&self.files).map(|saved| {
+            manage.ssh = ssh_connections.as_ref().map(|connections| {
+                let saved = connections.iter().map(|(key, saved)| (key.clone(), saved.destination.clone())).collect();
                 let uninstalling = self
                     .ssh_routes
                     .borrow()
@@ -306,6 +308,7 @@ impl SetupHandle {
         kuvo_peers::manage::Listing {
             wipe_pending,
             manage,
+            ssh_connections: ssh_connections.unwrap_or_default(),
             joining: joining(&self.files),
         }
     }

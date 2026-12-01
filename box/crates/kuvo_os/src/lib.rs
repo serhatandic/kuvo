@@ -6,6 +6,8 @@ pub mod git;
 pub mod ipc;
 pub mod keychain;
 pub mod platform;
+pub mod ssh_address;
+
 pub mod power;
 pub mod process;
 pub mod pty;

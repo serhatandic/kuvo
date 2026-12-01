@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers remembers where to reach your other computers over SSH, including their WSL distribution, and Try Again works for an interrupted SSH uninstall.
 - The Work Queue badge updates when an item on any of your computers needs you, including when a linked conversation asks a question.
 - Marketplace works for your other computers too: browsing, adding and removing apps there no longer fails with "Marketplace changes are waiting for the main computer."
 - A bot on another of your computers shows its green dot as soon as it starts working, and loses it when it's done, without opening its conversation. Before, the dot could lag a step behind until you opened the bot.
