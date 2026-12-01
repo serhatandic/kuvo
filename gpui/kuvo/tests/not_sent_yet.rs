@@ -1,7 +1,8 @@
 //! A message that hasn't left this computer says so under it, in its box's words (#5281): the box
 //! gives each such waiting message a `deliveryLine` ("Not sent yet · waiting to reach mini-local"),
-//! and the app draws it as it is, under the message in the conversation and in its row over the
-//! composer; one without it draws nothing more. The boxes are stand-ins; keys go through the window.
+//! and the app draws it as it is, once, under the message in the conversation (instead of "Reaches
+//! it after this step"); not in its row over the composer, where the queue's own line says it. One
+//! without it draws nothing more. The boxes are stand-ins; keys go through the window.
 
 use std::time::Duration;
 
@@ -58,28 +59,27 @@ fn an_unsent_message_says_so_under_it_in_its_boxs_words_and_nothing_once_it_has_
     stand_in.set_edits_in_place(true);
     let (view, cx) = open(cx, stand_in, "ses_signup");
 
-    // Two of yours still here, its computer away (one for the agent's next step, one for after the
-    // run), and one already in its computer's engine.
+    // Two of yours still here while the agent works, its computer away: one for the agent's next
+    // step, one for after the run.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
         { "id": "msg_next", "words": "Check the error copy too", "on": "box", "delivery": "steer", "held": false, "keyword": null, "from": null, "deliveryLine": LINE },
         { "id": "msg_after", "words": "Then the password field", "on": "box", "delivery": "queue", "held": false, "keyword": null, "from": null, "deliveryLine": LINE },
-        { "id": "msg_there", "words": "And the footer", "on": "engine", "delivery": "steer", "held": false, "keyword": null, "from": null },
     ])), cx));
     cx.run_until_parked();
-    assert_eq!(lines(&view, cx), vec![("msg_next".into(), Some(LINE.into())), ("msg_there".into(), None)]);
+    assert_eq!(lines(&view, cx), vec![("msg_next".into(), Some(LINE.into()))]);
     assert!(cx.debug_bounds("delivery-line").is_some(), "the box's line under the unsent message");
-    assert!(cx.debug_bounds("delivery-line-msg_after").is_some(), "and in its row over the composer");
+    assert!(cx.debug_bounds("reaches-after-step").is_none(), "said once: not \"Reaches it after this step\" too");
+    assert!(cx.debug_bounds("queued-msg_after").is_some(), "the one for after the run in its row over the composer");
 
-    // It's left: the box says nothing more, and nothing more is drawn.
+    // It's left: the box says nothing more, and it reaches the agent after this step again.
     view.update(cx, |view, cx| view.take_queue(queue(json!([
         { "id": "msg_next", "words": "Check the error copy too", "on": "engine", "delivery": "steer", "held": false, "keyword": null, "from": null },
         { "id": "msg_after", "words": "Then the password field", "on": "engine", "delivery": "queue", "held": false, "keyword": null, "from": null },
-        { "id": "msg_there", "words": "And the footer", "on": "engine", "delivery": "steer", "held": false, "keyword": null, "from": null },
     ])), cx));
     cx.run_until_parked();
-    assert_eq!(lines(&view, cx), vec![("msg_next".into(), None), ("msg_there".into(), None)]);
+    assert_eq!(lines(&view, cx), vec![("msg_next".into(), None)]);
     assert!(cx.debug_bounds("delivery-line").is_none());
-    assert!(cx.debug_bounds("delivery-line-msg_after").is_none());
+    assert!(cx.debug_bounds("reaches-after-step").is_some(), "back once it has left");
 }
 
 /// Sent from here while the conversation's computer is away, for the agent's next step: the
@@ -121,8 +121,9 @@ fn yours_sent_from_here_for_the_next_step_says_not_sent_yet_under_it(cx: &mut Te
     assert!(cx.debug_bounds("delivery-line").is_none());
 }
 
-/// Written while the conversation's computer is away: its row says it isn't sent yet, in the
-/// box's words, until it has gone.
+/// Written while the conversation's computer is away, for after the run: its row over the composer
+/// stays as it is, and the queue's line under the composer says it isn't sent yet, in the box's
+/// words, until it has gone.
 #[gpui::test]
 fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mut TestAppContext) {
     const SESSION: &str = "ses_releases";
@@ -151,8 +152,11 @@ fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mu
     assert_eq!(words, "Written while it's away");
     assert!(line.starts_with("Not sent yet · waiting to reach "), "{line}");
     let id = view.read_with(cx, |view, _| view.queued()[0].id.clone());
-    let selector: &'static str = Box::leak(format!("delivery-line-{id}").into_boxed_str());
-    assert!(cx.debug_bounds(selector).is_some(), "drawn with it");
+    let row: &'static str = Box::leak(format!("queued-{id}").into_boxed_str());
+    assert!(cx.debug_bounds(row).is_some(), "in its row over the composer");
+    assert!(cx.debug_bounds("delivery-line").is_none(), "not said again in or under its row");
+    let note = composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string()));
+    assert_eq!(note.as_deref(), Some(line.as_str()), "the queue's line under the composer");
 
     // Its computer back: it goes, and says nothing more.
     there.set_down(false);
@@ -161,5 +165,5 @@ fn written_while_its_computer_is_away_it_says_not_sent_yet_until_it_goes(cx: &mu
     cx.executor().advance_clock(Duration::from_secs(30));
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.queued().iter().all(|item| item.delivery_line.is_none())));
-    assert!(cx.debug_bounds(selector).is_none());
+    assert_eq!(composer.read_with(cx, |composer, _| composer.note().cloned()), None, "the queue's line goes once it has");
 }

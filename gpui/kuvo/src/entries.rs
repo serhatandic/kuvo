@@ -658,7 +658,8 @@ struct Waiting<'a> {
 /// Yours on its way: your message as it will show, its files' names under it, and under them
 /// nothing more while it's on its way, "Reaches it after this step" until the agent has it,
 /// "Editing…" while the composer changes it, or why its box won't take it with `actions` (Edit,
-/// Remove) beside it; and, while it hasn't left this computer, its box's line for where it is.
+/// Remove) beside it; and, while it hasn't left this computer, its box's line for where it is
+/// (said once: then not "Reaches it after this step").
 fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>, state: Waiting, sel: Selectable, actions: AnyElement, cx: &App) -> AnyElement {
     let Waiting { failed, interruption, waits, held, editing, delivery_line } = state;
     let c = &cx.theme().colors;
@@ -685,7 +686,8 @@ fn outgoing(ix: usize, words: &str, files: &[String], shown: Option<AnyElement>,
             .justify_end()
             .items_center()
             .gap(space::S2)
-            .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child("Reaches it after this step"))
+            // (Not while it hasn't left this computer: its box's line above says where it is.)
+            .when(delivery_line.is_none(), |d| d.child(div().debug_selector(|| "reaches-after-step".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child("Reaches it after this step")))
             .child(actions)
             .into_any_element()),
         // Still here, its computer not answering: it goes by itself once it does (the composer's
