@@ -89,7 +89,9 @@ pub struct Notice {
     #[serde(default)]
     pub thread: Option<String>,
     /// Where it opens (`session`, `group`), and how it's shown (`quiet: "1"`: without a sound;
-    /// `bell: "0"`: as a system notification only, never in the bell).
+    /// `bell: "0"`: as a system notification only, never in the bell; `system: "0"`: in the bell
+    /// only). An update's names its agent (`provider`), its mark (`service`), and whether it offers
+    /// Update (`action`).
     /// Only the string values are kept.
     #[serde(default, deserialize_with = "strings")]
     pub data: HashMap<String, String>,
@@ -116,6 +118,28 @@ impl Notice {
     /// show only as a system notification.
     pub fn in_bell(&self) -> bool {
         self.data.get("bell").is_none_or(|bell| bell != "0")
+    }
+
+    /// Posted as a system notification: all but what the box keeps to the bell (`system: "0"`,
+    /// an agent that updated itself).
+    pub fn posts(&self) -> bool {
+        self.data.get("system").is_none_or(|system| system != "0")
+    }
+
+    /// The coding agent it's about (`provider`, its sign-in's id), where it's one's: its mark, and
+    /// the route that updates it.
+    pub fn provider(&self) -> Option<&str> {
+        self.data.get("provider").map(String::as_str).filter(|provider| !provider.is_empty())
+    }
+
+    /// Its mark, by the plan limits' service ids (`claude`, `codex`…), as the box names it.
+    pub fn service(&self) -> Option<&str> {
+        self.data.get("service").map(String::as_str).filter(|service| !service.is_empty())
+    }
+
+    /// An agent's update a client may start (`action: "update"`), with the agent it updates.
+    pub fn offers_update(&self) -> Option<&str> {
+        (self.is_update() && self.data.get("action").is_some_and(|action| action == "update")).then(|| self.provider()).flatten()
     }
 
     /// Which kind of news it is, for which of your notification settings it follows. One a
@@ -161,6 +185,16 @@ impl BoxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agents_update_names_its_agent_and_where_it_goes() {
+        let told: Told = serde_json::from_str(r#"{"telling":true,"notices":[{"id":"ntc_1","at":1,"notice":{"title":"Codex 2.0.0 is available","category":"update","data":{"notice":"codex-available-2.0.0","service":"codex","provider":"codex-cli","update":"available","action":"update"}}},{"id":"ntc_2","at":2,"notice":{"title":"Codex updated to 2.0.0","category":"update","data":{"service":"codex","provider":"codex-cli","update":"updated","system":"0"}}},{"id":"ntc_3","at":3,"notice":{"category":"permission","data":{"action":"update","provider":"x"}}}]}"#).unwrap();
+        let [out, itself, asks] = [&told.notices[0].notice, &told.notices[1].notice, &told.notices[2].notice];
+        assert_eq!((out.service(), out.offers_update(), out.posts(), out.in_bell()), (Some("codex"), Some("codex-cli"), true, true));
+        assert_eq!((itself.offers_update(), itself.posts(), itself.in_bell()), (None, false, true));
+        // Only an update offers Update.
+        assert_eq!(asks.offers_update(), None);
+    }
 
     #[test]
     fn a_notice_reads_as_the_box_words_it_and_keeps_only_strings_in_its_data() {

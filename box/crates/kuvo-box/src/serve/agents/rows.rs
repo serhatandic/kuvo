@@ -7,6 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use kuvo_agents::{
     account_rows::{AccountRows, Refused},
+    accounts::AgentKind,
     feed::{Feed, FeedEvent},
     session_runs::SessionRuns,
     session_store::SessionStore,
@@ -44,7 +45,7 @@ pub(crate) fn tell_update(notices: &Notices, event: &Value) {
         title: title.into(),
         body: given["body"].as_str().map(str::to_owned),
         thread: Some(format!("update:{program}")),
-        data: [("notice".into(), json!(id))].into_iter().collect(),
+        data: update_data(id, program, given),
         ..Notice::default()
     };
     let _ = notices.keep_at(notice, false, at, |kept| {
@@ -55,6 +56,33 @@ pub(crate) fn tell_update(notices: &Notices, event: &Value) {
             })
             .then(|| "Already told.".into())
     });
+}
+
+/// What a client needs to draw an update notice and act on it (PROTOCOL.md, "Notifications"):
+/// the agent (`provider`, whose route updates it, and `service`, its mark, as Accounts names it),
+/// whether a version is `available` or the agent `updated` itself, `action: "update"` where Kuvo
+/// Code can update it, and `system: "0"` for an update done on its own, which is news for the
+/// bell but not worth a system notification.
+fn update_data(id: &str, program: &str, given: &Value) -> serde_json::Map<String, Value> {
+    let mut data = serde_json::Map::new();
+    data.insert("notice".into(), json!(id));
+    if let Some(kind) = AgentKind::ALL.iter().find(|kind| kind.name() == program) {
+        data.insert("service".into(), json!(kind.name()));
+    }
+    if let Some(provider) = given["provider"].as_str() {
+        data.insert("provider".into(), json!(provider));
+    }
+    let kind = given["kind"].as_str();
+    if let Some(kind) = kind {
+        data.insert("update".into(), json!(kind));
+    }
+    if given["action"]["id"].as_str() == Some("update") {
+        data.insert("action".into(), json!("update"));
+    }
+    if kind == Some("updated") {
+        data.insert("system".into(), json!("0"));
+    }
+    data
 }
 
 /// An update decision is saved before its event is sent. Recover any still-recent news if
@@ -293,4 +321,26 @@ fn uuid_like() -> String {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = jiff::Timestamp::now().as_nanosecond();
     format!("{now:x}{:06x}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::update_data;
+
+    #[test]
+    fn an_update_notice_names_its_agent_and_whether_it_is_worth_a_system_notification() {
+        let available = json!({ "provider": "codex-cli", "kind": "available", "action": { "id": "update", "label": "Update" } });
+        assert_eq!(
+            serde_json::Value::Object(update_data("codex-available-2.0.0", "codex", &available)),
+            json!({ "notice": "codex-available-2.0.0", "service": "codex", "provider": "codex-cli", "update": "available", "action": "update" })
+        );
+        // One Kuvo Code can't update: no action. One it updated on its own: the bell alone.
+        let updated = json!({ "provider": "codex-cli", "kind": "updated" });
+        assert_eq!(
+            serde_json::Value::Object(update_data("codex-updated-2.0.0", "codex", &updated)),
+            json!({ "notice": "codex-updated-2.0.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" })
+        );
+    }
 }
