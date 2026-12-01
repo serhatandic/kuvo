@@ -78,8 +78,24 @@ impl ToolWords {
             .flatten()
             .unwrap_or_default();
         let servers = Servers::new(&settings);
+        let needs_late_answers = messages.iter().any(|row| {
+            row["type"] == "assistant" && row["content"].as_array().into_iter().flatten().any(|step| {
+                answer_step(step) && step["id"].as_str().is_some_and(|id| {
+                    row["metadata"]["kuvo"]["answeredSessions"].get(id).is_none()
+                })
+            })
+        });
+        let late = if needs_late_answers {
+            match (session, engine.agent_source()) {
+                (Some(session), Some(source)) => source.session(session).await.ok().flatten()
+                    .and_then(|header| header.get("metadata")?.pointer("/kuvo/lateAnswers")?.as_object().cloned())
+                    .unwrap_or_default(),
+                _ => Default::default(),
+            }
+        } else { Default::default() };
         for row in messages.iter_mut().filter(|row| row["type"] == "assistant") {
             let starts = row["metadata"]["kuvo"]["startedSessions"].clone();
+            let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -90,6 +106,12 @@ impl ToolWords {
                 let state = &step["state"];
                 let started = step["id"].as_str().and_then(|id| starts.get(id)).cloned()
                     .or_else(|| self.old_started_session(engine, name, state));
+                let answered = step["id"].as_str().and_then(|id| answers.get(id)).cloned()
+                    .or_else(|| {
+                        if !answer_step(step) { return None; }
+                        let key = crate::active_tool::answer_key(&state["input"], &printed(state));
+                        late.get(&key).cloned()
+                    });
                 let words = servers.words(
                     name,
                     if name.eq_ignore_ascii_case("taskstop") {
@@ -106,6 +128,9 @@ impl ToolWords {
                 }
                 if let Some(started) = started {
                     step["startedSession"] = started;
+                }
+                if let Some(answered) = answered {
+                    step["answeredSession"] = answered;
                 }
                 if let Some(failure) = failure {
                     step["failure"] =
@@ -207,6 +232,11 @@ impl ToolWords {
             }
         })
     }
+}
+
+fn answer_step(step: &Value) -> bool {
+    matches!(step["name"].as_str(), Some("kuvo-browser_answer_ask" | "mcp__kuvo-browser__answer_ask"))
+        && step["state"]["status"] == "completed"
 }
 
 fn printed(state: &Value) -> String {

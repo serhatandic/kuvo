@@ -3,7 +3,7 @@
 use http::StatusCode;
 use kuvo_agents::{
     feed::Feed,
-    live_asks::{Ask, AskKey, Ended, Reply},
+    live_asks::{Ask, AskKey, Ended, PendingAsk, Reply},
     permissions::remember,
     session::{Answer, Decision, Field, FieldKind},
     session_runs::SessionRuns,
@@ -170,18 +170,19 @@ pub(crate) fn cards(runs: &SessionRuns, session: &str, questions: bool) -> Vec<V
     let current = pending.borrow();
     current
         .iter()
-        .filter(|(key, ask)| key.session == session && matches!(ask, Ask::Question(_)) == questions)
+        .filter(|(key, ask)| key.session == session && matches!(&ask.ask, Ask::Question(_)) == questions)
         .map(|(key, ask)| card(key, ask))
         .collect()
 }
 
 /// One ask as clients see it: a permission's card, or a question's form.
-pub(crate) fn card(key: &AskKey, ask: &Ask) -> Value {
+pub(crate) fn card(key: &AskKey, pending: &PendingAsk) -> Value {
     let session = &key.session;
-    match ask {
+    match &pending.ask {
         Ask::Permission(ask) => {
             let mut card = json!({
                 "id":key.client_id(false),"sessionID":session,"action":ask.action,"resources":ask.resources,
+                "time":{"created":pending.at},
                 "save":remember(ask).patterns,
             });
             if let Some(message) = &ask.message {
@@ -205,6 +206,7 @@ pub(crate) fn card(key: &AskKey, ask: &Ask) -> Value {
             }
             json!({
                 "id":key.client_id(true),"sessionID":session,"title":ask.title,"metadata":context,
+                "time":{"created":pending.at},
                 "fields":ask.fields.iter().map(field).collect::<Vec<_>>()
             })
         }
@@ -237,7 +239,7 @@ pub(crate) fn follow(runs: SessionRuns, store: SessionStore, feed: Feed) {
                         let mut card = card(key, ask);
                         with_sources(&store, &key.session, std::slice::from_mut(&mut card)).await;
                         let at = directory(key.session.clone()).await;
-                        match ask {
+                        match &ask.ask {
                             Ask::Permission(_) => feed.emit_from("permission.asked", card, at),
                             Ask::Question(_) => feed.emit_from("form.created", json!({ "form": card }), at),
                         }
@@ -303,10 +305,10 @@ fn pending(
         .iter()
         .find(|(key, ask)| {
             key.session == id
-                && matches!(ask, Ask::Question(_)) == questions
+                && matches!(&ask.ask, Ask::Question(_)) == questions
                 && key.client_id(questions) == request
         })
-        .map(|(key, ask)| (key.clone(), ask.clone()))
+        .map(|(key, ask)| (key.clone(), ask.ask.clone()))
         .ok_or_else(gone)
 }
 

@@ -292,6 +292,7 @@ impl Work {
                     refused: failed,
                     delivery: None,
                     started_session: None,
+                    answered_session: None,
                 };
             }
         }
@@ -310,6 +311,7 @@ impl Work {
                 refused: answer["isError"] == true,
                 delivery: None,
                 started_session: None,
+                answered_session: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",
@@ -359,6 +361,7 @@ impl Work {
                 refused: error,
                 delivery: None,
                 started_session: None,
+                answered_session: None,
             };
         }
         let mut reset =
@@ -388,6 +391,7 @@ impl Work {
                 refused: answer["isError"] == true,
                 delivery: None,
                 started_session: None,
+                answered_session: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",

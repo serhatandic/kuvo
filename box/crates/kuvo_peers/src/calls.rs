@@ -221,6 +221,8 @@ pub struct Answer {
     pub refused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "startedSession")]
     pub started_session: Option<kuvo_engine::StartedSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "answeredSession")]
+    pub answered_session: Option<kuvo_engine::StartedSession>,
 }
 
 impl Answer {
@@ -229,6 +231,7 @@ impl Answer {
             text: text.into(),
             refused: true,
             started_session: None,
+            answered_session: None,
         }
     }
 
@@ -241,6 +244,7 @@ impl Answer {
                     text,
                     refused: false,
                     started_session: None,
+                    answered_session: None,
                 };
             }
             if rows.len() > 1 {
@@ -1035,6 +1039,12 @@ impl Calls {
                     .flatten()
                     .and_then(|value| serde_json::from_value::<kuvo_engine::StartedSession>(value.clone()).ok())
                     .filter(|started| session(&started.session) && started.computer.id == encode(&key)),
+                answered_session: (queued.call.tool == Tool::AnswerAsk && !mail.letter.refused)
+                    .then(|| mail.letter.other.get("answeredSession")).flatten()
+                    .and_then(|value| serde_json::from_value::<kuvo_engine::StartedSession>(value.clone()).ok())
+                    .filter(|answered| session(&answered.session)
+                        && queued.call.session() == Some(answered.session.as_str())
+                        && answered.computer.id == encode(&key)),
             },
             note: !queued.call.tool.is_list(),
         })
@@ -1203,6 +1213,9 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
     if let Some(started) = &answer.started_session {
         letter["startedSession"] = json!(started);
     }
+    if let Some(answered) = &answer.answered_session {
+        letter["answeredSession"] = json!(answered);
+    }
     if done.tool.is_list() {
         letter["read"] = json!({});
         if packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT {
@@ -1220,11 +1233,11 @@ fn answer_letter(id: &Id, done: &Completed, here: &str, now: Millis) -> Option<E
         }
         letter["made"] = done.at.into();
     }
-    if letter.get("startedSession").is_some()
+    if (letter.get("startedSession").is_some() || letter.get("answeredSession").is_some())
         && packet(json!({"letter":letter, "at":now})).encode().len() > MAX_PLAINTEXT
     {
         // An exceptionally long title must not stop the existing tool answer reaching its lead.
-        if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); }
+        if let Some(fields) = letter.as_object_mut() { fields.remove("startedSession"); fields.remove("answeredSession"); }
     }
     Some(packet(json!({"letter":letter, "at":now})))
 }

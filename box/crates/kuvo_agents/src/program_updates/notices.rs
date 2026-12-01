@@ -274,10 +274,8 @@ impl UpdateNotices {
         if notice.kind == Kind::Updated {
             served.title = format!("{name} updated to {}", notice.version);
             served.body = match &notice.from {
-                Some(from) => {
-                    format!("It was {from}. It updates itself, as set in Settings › Computer.")
-                }
-                None => "It updates itself, as set in Settings › Computer.".into(),
+                Some(from) => format!("It was {from}."),
+                None => String::new(),
             };
             return served;
         }

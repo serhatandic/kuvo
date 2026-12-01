@@ -140,12 +140,18 @@ impl Projection {
         projection.summary = match &input.kind {
             TurnKind::Compact => true,
             // A summary taken up again: its row is there, under the turn's own ID.
-            TurnKind::Recover { .. } => projection
-                .store
-                .turn_messages(&projection.session, input.id.clone())
-                .await?
-                .iter()
-                .any(|row| row["id"] == input.id.as_str() && row["type"] == "compaction"),
+            TurnKind::Recover { .. } => {
+                let saved = projection
+                    .store
+                    .turn_messages(&projection.session, input.id.clone())
+                    .await?;
+                let summary = saved
+                    .iter()
+                    .find(|row| row["id"] == input.id.as_str() && row["type"] == "compaction");
+                projection.summary_started =
+                    summary.and_then(|row| row["time"]["created"].as_u64());
+                summary.is_some()
+            }
             _ => false,
         };
         if matches!(input.kind, TurnKind::Compact) {
@@ -366,7 +372,8 @@ impl Projection {
         step.usage = usage;
         step.finish = finish;
         step.error = error;
-        end_blocks(step, &mut self.told, completed);
+        let prior = self.prior.get(&step.id);
+        end_blocks(step, &mut self.told, completed, prior);
         let row = step.render(&self.agent);
         self.told.push(Told::StepEnded {
             step: step.id.clone(),
@@ -387,36 +394,63 @@ impl Projection {
             )),
         };
         let time = now();
+        let prior = self.prior.get(&step.id);
         let index = matched.unwrap_or_else(|| {
-            end_blocks(step, &mut self.told, time);
+            end_blocks(step, &mut self.told, time, prior);
+            let created = saved_text(prior, step.parts.len(), kind)
+                .and_then(|part| part["time"]["created"].as_u64())
+                .unwrap_or(time);
             step.parts.push(Part::Text {
                 kind,
                 block,
                 text: String::new(),
-                created: time,
+                created,
                 streamed: time,
                 ended: None,
             });
             step.parts.len() - 1
         });
         let ordinal = ordinal(&step.parts, index);
-        let Part::Text { text, streamed, ended, .. } = &mut step.parts[index] else {
+        let Part::Text {
+            text,
+            streamed,
+            ended,
+            ..
+        } = &mut step.parts[index]
+        else {
             unreachable!("a block of words")
         };
         // (More to one of its agent's own blocks after another part: it's open again, and its
         // end says it whole again.)
         *ended = None;
         if matched.is_none() || std::mem::take(&mut self.retried) {
-            self.told.push(Told::Block { step: step.id.clone(), kind, ordinal, change: Block::Started });
+            self.told.push(Told::Block {
+                step: step.id.clone(),
+                kind,
+                ordinal,
+                change: Block::Started,
+            });
         }
         self.told.push(Told::Block {
             step: step.id.clone(),
             kind,
             ordinal,
-            change: Block::Delta { delta: delta.into(), at: turn_told::units(text) },
+            change: Block::Delta {
+                delta: delta.into(),
+                at: turn_told::units(text),
+            },
         });
         text.push_str(delta);
-        *streamed = time;
+        // While replaying a saved prefix, its old time still describes those words.
+        // A genuinely new delta advances it normally.
+        *streamed = saved_text(prior, index, kind)
+            .filter(|part| {
+                part["text"]
+                    .as_str()
+                    .is_some_and(|saved| saved.starts_with(text.as_str()))
+            })
+            .and_then(|part| part["time"]["streamed"].as_u64())
+            .unwrap_or(time);
         step.render(&self.agent)
     }
 
@@ -431,8 +465,12 @@ impl Projection {
             let step = &mut self.steps[step];
             if let Part::Tool { body } = &mut step.parts[part] {
                 let created = body["time"]["created"].as_u64().unwrap_or_else(now);
-                let ran = body["time"]["ran"].as_u64();
-                let before = std::mem::replace(body, tool(&id, &name, state, metadata, created, ran));
+                let prior = saved_tool(self.prior.get(&step.id), &id, &name);
+                let ran = body["time"]["ran"]
+                    .as_u64()
+                    .or_else(|| prior.and_then(|part| part["time"]["ran"].as_u64()));
+                let before =
+                    std::mem::replace(body, tool(&id, &name, state, metadata, created, ran, prior));
                 let changes = turn_told::tool_changes(Some(&before), body);
                 tell_tool(&mut self.told, &step.id, &id, changes);
             }
@@ -440,10 +478,26 @@ impl Projection {
         }
         let index = self.step();
         let step = &mut self.steps[index];
-        end_blocks(step, &mut self.told, now());
+        let prior = self.prior.get(&step.id);
+        end_blocks(step, &mut self.told, now(), prior);
         self.calls.insert(id.clone(), (index, step.parts.len()));
-        let body = tool(&id, &name, state, metadata, now(), None);
-        tell_tool(&mut self.told, &step.id, &id, turn_told::tool_changes(None, &body));
+        let prior = saved_tool(prior, &id, &name);
+        let ran = prior.and_then(|part| part["time"]["ran"].as_u64());
+        let body = tool(
+            &id,
+            &name,
+            state,
+            metadata,
+            saved_time(prior, "created"),
+            ran,
+            prior,
+        );
+        tell_tool(
+            &mut self.told,
+            &step.id,
+            &id,
+            turn_told::tool_changes(None, &body),
+        );
         step.parts.push(Part::Tool { body });
         step.render(&self.agent)
     }
@@ -511,8 +565,16 @@ impl Projection {
     fn finish_compaction(&mut self, success: bool) -> Option<Value> {
         let mut row = self.compact.take()?;
         row["status"] = json!(if success { "completed" } else { "failed" });
-        self.told.push(Told::Compaction(if success { Compaction::Ended } else { Compaction::Failed }));
-        row["time"]["completed"] = json!(now());
+        self.told.push(Told::Compaction(if success {
+            Compaction::Ended
+        } else {
+            Compaction::Failed
+        }));
+        let prior = row["id"]
+            .as_str()
+            .and_then(|id| self.prior.get(id))
+            .filter(|prior| prior["type"] == "compaction" && prior["status"] == row["status"]);
+        row["time"]["completed"] = json!(saved_time(prior, "completed"));
         Some(row)
     }
 
@@ -525,9 +587,16 @@ impl Projection {
     }
 
     fn compaction_row(&mut self) -> Value {
+        let id = self.id();
+        let created = saved_time(
+            self.prior
+                .get(&id)
+                .filter(|row| row["type"] == "compaction"),
+            "created",
+        );
         let row = json!({
-            "type":"compaction", "id":self.id(), "reason":"auto",
-            "status":"running", "time":{"created":now()}
+            "type":"compaction", "id":id, "reason":"auto",
+            "status":"running", "time":{"created":created}
         });
         self.compact = Some(row.clone());
         self.told.push(Told::Compaction(Compaction::Started));
@@ -592,8 +661,15 @@ impl Projection {
                     .finish_step(None, None, None)
                     .into_iter()
                     .collect::<Vec<_>>();
+                let id = self.id();
+                let created = saved_time(
+                    self.prior
+                        .get(&id)
+                        .filter(|row| row["type"] == "synthetic" && row["text"] == text.as_str()),
+                    "created",
+                );
                 rows.push(json!({
-                    "type":"synthetic", "id":self.id(), "text":text, "time":{"created":now()},
+                    "type":"synthetic", "id":id, "text":text, "time":{"created":created},
                     "metadata":{"kuvo":{"notice":true}}
                 }));
                 self.told.push(Told::Notice(text.clone()));
@@ -740,6 +816,23 @@ fn failed(error: &io::Error) -> EventEnvelope {
 
 fn row_prefix(turn: &str) -> String {
     format!("msg_{turn}_")
+}
+
+/// A text block has its position and kind within its saved step; a tool has its native ID.
+fn saved_text(row: Option<&Value>, index: usize, kind: TextKind) -> Option<&Value> {
+    let part = row?.get("content")?.get(index)?;
+    let kind = match kind {
+        TextKind::Text => "text",
+        TextKind::Reasoning => "reasoning",
+    };
+    (part["type"] == kind).then_some(part)
+}
+
+fn saved_tool<'a>(row: Option<&'a Value>, id: &str, name: &str) -> Option<&'a Value> {
+    row?.get("content")?
+        .as_array()?
+        .iter()
+        .find(|part| part["type"] == "tool" && part["id"] == id && part["name"] == name)
 }
 
 fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
@@ -1033,13 +1126,20 @@ enum Part {
 
 /// The words and thinking still open in `step` end, `at`: another part follows them, or the
 /// step ends.
-fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64) {
+fn end_blocks(step: &mut Step, told: &mut Vec<Told>, at: u64, prior: Option<&Value>) {
     for index in 0..step.parts.len() {
         let ordinal = ordinal(&step.parts, index);
-        if let Part::Text { kind, text, ended, .. } = &mut step.parts[index]
+        if let Part::Text {
+            kind, text, ended, ..
+        } = &mut step.parts[index]
             && ended.is_none()
         {
-            *ended = Some(at);
+            *ended = Some(
+                saved_text(prior, index, *kind)
+                    .filter(|part| part["text"] == text.as_str())
+                    .and_then(|part| part["time"]["completed"].as_u64())
+                    .unwrap_or(at),
+            );
             told.push(Told::Block {
                 step: step.id.clone(),
                 kind: *kind,
@@ -1128,6 +1228,7 @@ fn tool(
     metadata: &Map<String, Value>,
     created: u64,
     ran: Option<u64>,
+    prior: Option<&Value>,
 ) -> Value {
     let now = now();
     let (mut state, running, completed) = match state {
@@ -1156,7 +1257,10 @@ fn tool(
         time["ran"] = json!(ran.unwrap_or(now));
     }
     if completed {
-        time["completed"] = json!(now);
+        time["completed"] = json!(saved_time(
+            prior.filter(|part| part["state"]["status"] == state["status"]),
+            "completed"
+        ));
     }
     json!({"type":"tool", "id":id, "name":name, "state":state, "time":time})
 }

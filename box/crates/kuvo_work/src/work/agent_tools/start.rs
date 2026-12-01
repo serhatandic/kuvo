@@ -168,6 +168,7 @@ impl Work {
                     refused: false,
                     delivery: None,
                     started_session: self.started_session(&started),
+                    answered_session: None,
                 })
             }
             Err(refusal) => {
@@ -268,6 +269,7 @@ impl Work {
             refused: false,
             delivery: None,
             started_session: self.started_session(&started),
+            answered_session: None,
         }))
     }
 
@@ -421,6 +423,7 @@ impl Work {
                         refused: false,
                         delivery: None,
                         started_session: None,
+                        answered_session: None,
                     },
                     Some(session) => {
                         // Made there: it lives there, so a stop or an answer for it goes there at
@@ -438,6 +441,7 @@ impl Work {
                             refused: answer.refused,
                             delivery: None,
                             started_session: started,
+                            answered_session: None,
                         }
                     }
                 }

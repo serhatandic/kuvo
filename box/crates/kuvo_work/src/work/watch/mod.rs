@@ -291,12 +291,15 @@ impl Watcher {
                     .map(|now| now.lines.clone())
                     .unwrap_or_default(),
             );
-            let asks = waiting.asks || now.is_some_and(|now| now.asks);
+            let mut ask_lines = waiting.ask_lines;
+            let asks = waiting.asks || now.as_ref().is_some_and(|now| now.asks);
+            if let Some(now) = now { ask_lines.extend(now.ask_lines); }
             let back = Waiting {
                 lines,
                 asks,
                 since: waiting.since,
                 tried: waiting.tried,
+                ask_lines,
             };
             all.insert(starter.to_owned(), json!(back));
         });
@@ -386,6 +389,9 @@ impl Watcher {
                     words: &line,
                     steer: asks,
                 };
+                // Reserve the exact news id before delivery: it may be held, or
+                // its delivery acknowledgement lost. The queue retries this same id.
+                self.kept().note_ask_news(lines.iter().filter_map(|line| waiting.ask_lines.get(line).cloned()), &id);
                 let told = engine.tell(starter, message).await;
                 told.map(drop).map_err(|_| Some(id))
             }
@@ -405,6 +411,7 @@ impl Watcher {
                     asks: asks || rest_asks,
                     since: waiting.since,
                     tried,
+                    ask_lines: waiting.ask_lines,
                 };
                 self.put_back(starter, back);
                 let tries = {
@@ -431,6 +438,7 @@ impl Watcher {
         self.put_back(
             starter,
             Waiting {
+                ask_lines: waiting.ask_lines.into_iter().filter(|(line, _)| rest.contains(line)).collect(),
                 lines: rest,
                 asks: rest_asks,
                 since: waiting.since,
@@ -639,7 +647,10 @@ impl Watcher {
     /// (`Kept::tell_asks`).
     fn tell_asks_once(&self, session: &str, starter: &str, asks: Vec<(Option<String>, String)>) {
         let caught = self.inner.caught.load(Ordering::Relaxed) && !self.inner.over();
-        if self.kept().tell_asks(session, starter, asks, caught.then_some(ENGINE)) {
+        if self
+            .kept()
+            .tell_asks(session, starter, asks, caught.then_some(ENGINE))
+        {
             self.soon(starter, GATHER);
         }
     }
@@ -730,10 +741,15 @@ impl Watcher {
                 .filter(|last| !yours && turns::is_news(&was, last))
             {
                 let rows = turns::newest(engine, id, 6).await.unwrap_or_default();
-                let left = still.as_ref().map(background::Running::words).unwrap_or_default();
-                let line = self
-                    .work()
-                    .still_working_line(session, turns::final_message(turns::latest_turn(&rows)), &left);
+                let left = still
+                    .as_ref()
+                    .map(background::Running::words)
+                    .unwrap_or_default();
+                let line = self.work().still_working_line(
+                    session,
+                    turns::final_message(turns::latest_turn(&rows)),
+                    &left,
+                );
                 self.tell(starter, line, false);
                 let said = (!last.text.is_empty()).then(|| turns::hashed(&last.text));
                 self.note_told(
@@ -773,8 +789,11 @@ impl Watcher {
                 .as_ref()
                 .map(background::Running::services_words)
                 .unwrap_or_default();
-            self.work()
-                .finished_line(session, turns::final_message(turns::latest_turn(&rows)), &serving)
+            self.work().finished_line(
+                session,
+                turns::final_message(turns::latest_turn(&rows)),
+                &serving,
+            )
         };
         let seen = upto.max(last.as_ref().and_then(|last| last.at));
         // Told meanwhile by another look at the same finish.

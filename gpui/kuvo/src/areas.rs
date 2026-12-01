@@ -966,8 +966,6 @@ impl Render for AreaView {
             Area::Settings | Area::Insights | Area::Library | Area::Marketplace => Vec::new(),
             Area::Sessions => Vec::new(),
         };
-        // A sheet open on the area's page: the sidebar waits under the same dimming.
-        let dimmed = self.page.as_ref().is_some_and(|page| page.read(cx).sheet().is_some()) || self.queue_page.as_ref().is_some_and(|page| page.read(cx).sheet().is_some());
         div()
             .id("area-frame")
             .relative()
@@ -984,7 +982,6 @@ impl Render for AreaView {
                     .when(compact, |d| d.flex().flex_col().items_center().gap(space::S1))
                     .children(rows),
             )
-            .when(dimmed, |d| d.child(div().id("area-sidebar-dim").debug_selector(|| "area-sidebar-dim".into()).absolute().inset_0().bg(crate::bots::dim(cx)).occlude()))
     }
 }
 
