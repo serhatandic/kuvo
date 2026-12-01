@@ -26,7 +26,8 @@ pub(in crate::queue) struct SignIn {
     /// This computer's name, as the other computers know it (none: not named yet).
     name: Arc<dyn Fn() -> String + Send + Sync>,
     returns: Arc<super::returns::Returns>,
-    /// The box's `run` folder; its parent holds the plan readings ended subscriptions come from.
+    /// The box's `run` folder; its parent is the box's home, where the usage service reads the
+    /// engine's kept keys to tell which plan subscriptions ended.
     run: PathBuf,
     temporary: PathBuf,
     directory: PathBuf,
