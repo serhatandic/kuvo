@@ -35,7 +35,8 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
     let gap = space::S0_5;
     let divider_gap = space::S1;
     let divider_width = px(1.);
-    let toggle = buttons(
+    // (Only where the page has a sidebar: Insights has none.)
+    let toggle = workspace.sidebar_here(cx).then(|| buttons(
         Button::icon_only("toggle-sidebar", IconName::SidebarLeft, if workspace.sidebar_shown() { "Hide Sidebar" } else { "Show Sidebar" })
             .ghost()
             .size(button_size)
@@ -43,7 +44,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
             .track_focus(workspace.sidebar_toggle_focus().clone())
             .tooltip_keys("⌘B")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))),
-    );
+    ));
     let navigation = div().flex().flex_none().items_center().gap(gap)
         .child(buttons(
             Button::icon_only("back", IconName::ArrowLeft, "Back")
@@ -122,7 +123,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .when_some(edge, |zone, edge| zone.w(edge))
                 .h_full()
                 // The window's buttons' room (Windows: the app menu's button in it) and the toggle,
-                // together at the start.
+                // together at the start (kept without the toggle, so back and forward stay at the end).
                 .child(
                     div()
                         .flex()
@@ -134,7 +135,7 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                             Some(menu) => start.child(div().flex_none().w(px(LIGHTS) - divider_gap).h_full().flex().items_center().child(menu)),
                             None => start.pl(px(LIGHTS)),
                         })
-                        .child(toggle),
+                        .children(toggle),
                 )
                 .when(edge.is_some(), |zone| zone.justify_between())
                 .child(end),
