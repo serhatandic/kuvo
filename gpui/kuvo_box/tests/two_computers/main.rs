@@ -219,6 +219,6 @@ fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     // A's own box finds nothing of B's, and a section by its own words.
     let here = two.app().settings_search("reviews changes").expect("A's search");
     assert_eq!(here.found, Some(Vec::new()));
-    let sandbox = two.app().settings_search("sandbox").expect("A's search");
-    assert!(sandbox.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
+    let mode = two.app().settings_search("full access").expect("A's search");
+    assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
 }

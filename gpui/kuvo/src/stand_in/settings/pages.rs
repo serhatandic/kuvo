@@ -48,26 +48,38 @@ fn refused(status: u16, message: &str) -> (u16, Value) {
 }
 
 impl Settings {
-    /// What a search finds on its pages, as a box finds it (`kuvo/settings?q=`): a section by its
-    /// own words, then the rows and list items whose own title and line have every word.
+    /// What a search finds on its pages, as a box finds it (`kuvo/settings?q=`, the box's
+    /// `settings/search.rs`): a section by its own words; then each row and list item with every
+    /// word in its own title and line, or in them with its card's and page's titles (at least one
+    /// in its own).
     fn found(&self, sections: &Value, query: &str, name: &str, here: bool) -> Vec<Value> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let has_all = |text: String| !words.is_empty() && words.iter().all(|word| text.to_lowercase().contains(word.as_str()));
+        let has_all = |text: &str| !words.is_empty() && words.iter().all(|word| text.to_lowercase().contains(word.as_str()));
         let said = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let row_found = |row: &Value, around: &str| {
+            let own = format!("{} {}", said(&row["title"]), said(&row["line"])).to_lowercase();
+            !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"))
+        };
         let mut found = Vec::new();
-        for section in sections.as_array().into_iter().flatten().filter(|section| section["id"] != "archived") {
+        for section in sections.as_array().into_iter().flatten().filter(|section| !["archived", "skills", "mcp"].contains(&section["id"].as_str().unwrap_or_default())) {
             let id = said(&section["id"]);
             let keywords = section["keywords"].as_array().into_iter().flatten().map(said).collect::<Vec<_>>().join(" ");
-            if has_all(format!("{} {} {keywords}", said(&section["title"]), said(&section["line"]))) {
+            if has_all(&format!("{} {} {keywords}", said(&section["title"]), said(&section["line"]))) {
                 found.push(json!({ "section": id, "title": section["title"], "line": section["line"] }));
             }
             let Some(page) = self.page(&id, name, here) else { continue };
             for group in page["groups"].as_array().into_iter().flatten() {
-                for row in group["rows"].as_array().into_iter().flatten().flat_map(|row| std::iter::once(row).chain(row["items"].as_array().into_iter().flatten())) {
-                    if !said(&row["title"]).is_empty() && has_all(format!("{} {}", said(&row["title"]), said(&row["line"]))) {
-                        let mut each = json!({ "section": id, "row": row["id"], "title": row["title"], "line": row["line"], "group": group["title"] });
-                        each.as_object_mut().expect("an object").retain(|_, value| !value.is_null());
-                        found.push(each);
+                let around = format!("{} {}", said(&section["title"]), said(&group["title"]));
+                for row in group["rows"].as_array().into_iter().flatten() {
+                    let list = format!("{around} {}", said(&row["title"]));
+                    let items = row["items"].as_array().into_iter().flatten().map(|item| (item, list.as_str()));
+                    for (each, around) in std::iter::once((row, around.as_str())).chain(items) {
+                        if row_found(each, around) {
+                            let title = [said(&each["title"]), said(&group["title"])].into_iter().find(|title| !title.is_empty()).unwrap_or_else(|| id.clone());
+                            let mut one = json!({ "section": id, "row": each["id"], "title": title, "line": each["line"], "group": group["title"] });
+                            one.as_object_mut().expect("an object").retain(|_, value| !value.is_null() && value != &json!(""));
+                            found.push(one);
+                        }
                     }
                 }
             }
@@ -93,6 +105,8 @@ impl Settings {
                     listed.insert(3.min(listed.len()), Settings::computer_section(name, here));
                 }
                 match search {
+                    // (A box that doesn't search, as the TypeScript one: its sections alone.)
+                    Some(_) if self.no_search => (200, json!({ "sections": sections })),
                     Some(query) => {
                         let found = self.found(&sections, query, name, here);
                         (200, json!({ "sections": sections, "found": found }))

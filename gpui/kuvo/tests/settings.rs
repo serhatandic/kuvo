@@ -564,10 +564,18 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     // A computer that couldn't answer says so; the others still show what they found.
     devbox.settings_readable(false);
     cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("sandbox");
+    cx.simulate_input("full access");
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Permissions".to_owned()]);
     assert!(shown(cx, "search-no-answer-key_devbox"));
+    // One that doesn't search (the TypeScript box) is found by its sections' own words alone.
+    devbox.settings_readable(true);
+    devbox.settings_searchable(false);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("search engine");
+    cx.run_until_parked();
+    assert!(shown(cx, "found-key_devbox-browser-browser") && !shown(cx, "found-key_devbox-browser-search-engine"));
+    assert!(shown(cx, "found-here-browser-search-engine") && !shown(cx, "search-no-answer-key_devbox"));
     // Nothing anywhere says so.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("zzzz");
@@ -587,14 +595,17 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1280.), px(560.)));
     side(&workspace, cx, Side::Yours);
     click(cx, "settings-search");
-    cx.simulate_input("search engine");
+    // (A folder devbox's agents may also write in: last on its Permissions, below the fold.)
+    cx.simulate_input("billing");
     cx.run_until_parked();
-    click(cx, "found-key_devbox-browser-search-engine");
+    click(cx, "found-key_devbox-permissions-allowed-alw_srv");
     let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/browser");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/permissions");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
     assert!(!view.read_with(cx, |view, _| view.is_searching()), "the search is left");
-    assert!(shown(cx, "row-search-engine"), "landed on the row");
+    // Scrolled to its row (not the page's top), drawn.
+    assert!(view.read_with(cx, |view, _| view.page_scrolled_to()) > 0);
+    assert!(shown(cx, "row-allowed-alw_srv"), "landed on the row");
     // One of your own: its topic, at its row.
     click(cx, "settings-search");
     cx.simulate_input("dark");
@@ -604,7 +615,7 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     assert!(shown(cx, "row-theme"));
     // Picking from the sidebar leaves the search too.
     click(cx, "settings-search");
-    cx.simulate_input("sandbox");
+    cx.simulate_input("full access");
     cx.run_until_parked();
     click(cx, "setting-general");
     assert!(!view.read_with(cx, |view, _| view.is_searching()) && shown(cx, "row-editor"));
@@ -1460,16 +1471,18 @@ mod live {
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Clock", cx)));
         cx.run_until_parked();
         click(cx, "settings-search");
-        cx.simulate_input("sand");
+        cx.simulate_input("full");
         cx.run_until_parked();
-        cx.simulate_input("box");
+        cx.simulate_input(" access");
         cx.run_until_parked();
         let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/settings").into_iter().filter(|seen| seen.path.contains("q=")).map(|seen| seen.path).collect::<Vec<_>>();
         assert!(asked(&stand_in).is_empty(), "nothing asked while typing");
+        let words = host.read_with(cx, |host, cx| host.settings.read(cx).page_words());
+        assert!(words.contains("Searching…") && !shown(cx, "settings-nothing-found"), "{words}");
         cx.executor().advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
-        assert_eq!(asked(&stand_in), vec!["kuvo/settings?q=sandbox".to_owned()]);
-        assert!(shown(cx, "found-here-permissions-sandbox"));
+        assert_eq!(asked(&stand_in), vec!["kuvo/settings?q=full%20access".to_owned()]);
+        assert!(shown(cx, "found-here-permissions-permissions"));
         let _ = host;
     }
 

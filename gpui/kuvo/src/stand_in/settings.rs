@@ -74,6 +74,8 @@ pub struct Settings {
     pub analytics_off: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
+    /// It answers a search with its sections alone, as a box that doesn't search.
+    pub no_search: bool,
     /// How this computer stands (`kuvo/settings/computer`).
     pub computer: Computer,
     /// Its MCP servers (`kuvo/settings/mcp`), listed once it's on.
@@ -312,6 +314,7 @@ impl Default for Settings {
             activity_older: false,
             analytics_off: false,
             pages_down: false,
+            no_search: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),
             agent_settings: agents::Agents::default(),
