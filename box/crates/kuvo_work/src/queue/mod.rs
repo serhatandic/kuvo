@@ -11,6 +11,7 @@ mod mentions;
 mod migration;
 mod moves;
 mod numbers;
+mod pages;
 mod peer_reads;
 mod refs;
 

@@ -969,81 +969,113 @@ test("a paired device changes an item another computer keeps, decided once for e
   assert.notEqual((await main("GET", studioRoute)).json.item.priority, "low");
 });
 
-test("closed Work Queue counts include items older than the peer's recent list", {
-  timeout: 90000,
-  skip: boxBinary().typescript && "The frozen TypeScript box still sends only the latest 100 closed rows.",
-}, async t => {
-  const { computer, leases } = await bench(t);
+// Another computer's Work Queue is asked of it, a page at a time, never cut (#5334).
+const pagedRows = (count, status, more = () => ({})) => Array.from({ length: count }, (_, index) => {
+  const stamp = { at: 1760000000000 + index, by: { user: true } };
+  return {
+    id: "wqi_" + status.slice(0, 4).padEnd(4, "x") + String(index).padStart(16, "0"),
+    owner: "usr_you", title: status + " item " + index, number: (status === "done" ? 1 : 301) + index, order: index,
+    status, created: stamp, updated: stamp, ...(status === "done" ? { doneAt: stamp.at } : {}), ...more(index),
+  };
+});
+
+async function twoQueues(t, rows, options = {}, prepareLab = () => {}) {
+  const { computer } = await bench(t, options);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   const queue = path.join(studio.home, "run", "work-queue");
-  const rows = Array.from({ length: 150 }, (_, index) => {
-    const stamp = { at: 1760000000000 + index, by: { user: true } };
-    return {
-      id: "wqi_" + String(index).padStart(20, "0"),
-      title: "Work item " + index, number: index + 1,
-      status: index === 149 ? "todo" : index % 2 ? "canceled" : "done",
-      created: stamp, updated: stamp, doneAt: stamp.at,
-    };
-  });
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
-  write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({
-    formatVersion: 1, owner: "usr_you", items: rows,
-  }));
+  write(path.join(queue, "labels.json"), JSON.stringify({ formatVersion: 1, labels: [{ id: "lbl_paged", name: "Paged", color: "blue" }] }));
+  write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
+  // (A main alone claims no number lease: one comes once Lab joins.)
   const main = studio.connect(await studio.start().ready());
-  const setup = await main("GET", "kuvo/setup");
   const enrollment = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(enrollment.status, 201, enrollment.text);
-  await until(() => leases.leaseFor(setup.json.setup), "The main did not obtain its number lease.");
   const joined = await lab.join(enrollment.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const member = lab.connect(await lab.start().ready());
-  const last = rows.at(-1).id;
-  const closed = await main("PATCH", "kuvo/work-queue/items/" + last, { status: "done" }, { "x-kuvo-from": "app" });
+  prepareLab(lab);
+  return { studio, lab, main, member: lab.connect(await lab.start().ready()) };
+}
+
+test("another computer's Work Queue is listed a page at a time, asked of it, with all of its counts", {
+  timeout: 120000,
+  skip: boxBinary().typescript && "The frozen TypeScript box lists another computer's queue from its capped copy.",
+}, async t => {
+  const done = pagedRows(250, "done", index => ({ labels: index % 2 ? ["lbl_paged"] : [], ...(index === 7 ? { body: "Only its description says zebraledger." } : {}) }));
+  const open = pagedRows(130, "todo");
+  const { main, member } = await twoQueues(t, [...done, ...open]);
+  const route = "kuvo/work-queue?owner=all&glance=1&counts=1&rows=40";
+  const first = await until(async () => {
+    const answer = await member("GET", route);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.counts.statuses.done === 250 && answer.json;
+  }, "Lab never counted all of Studio's Done items.", 60000);
+  const key = first.items[0].computer.key;
+  assert.deepEqual([first.counts.statuses.todo, first.counts.open, first.counts.computers[key]], [130, 130, 380]);
+  assert.equal(first.counts.labels.lbl_paged, 125);
+  assert.deepEqual(first.more, { done: 210, todo: 90 });
+  assert.equal(first.items.filter(row => row.status === "done").length, 40);
+  // Further down Done: every one of them, in Studio's order, each once.
+  const ids = [];
+  for (let rows = 40; ; rows += 40) {
+    const page = await member("GET", route + "&more=done:" + rows);
+    assert.equal(page.status, 200, page.text);
+    const listed = page.json.items.filter(row => row.status === "done");
+    assert.equal(listed.length, Math.min(rows, 250));
+    assert.equal(listed.length + (page.json.more?.done ?? 0), 250);
+    ids.splice(0, ids.length, ...listed.map(row => row.id));
+    if (!page.json.more?.done) break;
+  }
+  assert.deepEqual(ids, done.map(row => row.id));
+  // Narrowed there, counted there: a label, words, an owner.
+  const labelled = await member("GET", route + "&labels=lbl_paged");
+  assert.deepEqual([labelled.json.counts.statuses.done, labelled.json.counts.open, labelled.json.more], [125, 0, { done: 85 }]);
+  // (Only Studio can find what only a description says: what it tells of its items leaves that out.)
+  const described = await member("GET", route + "&q=zebraledger");
+  assert.deepEqual([described.json.counts.statuses.done, described.json.items.map(row => row.id)], [1, [done[7].id]]);
+  const nobody = await member("GET", route + "&owners=ses_nobody");
+  assert.deepEqual([nobody.json.counts.open, nobody.json.items.length, nobody.json.more], [0, 0, undefined]);
+  // Without rows, the view lists all of it.
+  const whole = await member("GET", "kuvo/work-queue?owner=all&glance=1&counts=1");
+  assert.equal(whole.json.items.length, 380);
+  assert.equal(whole.json.more, undefined);
+  // A change there is listed here at once (Lab is told of it, and asks again).
+  const closed = await main("PATCH", "kuvo/work-queue/items/" + open[0].id, { status: "done" }, { "x-kuvo-from": "app" });
   assert.equal(closed.status, 200, closed.text);
-  const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
-  const view = await until(async () => {
+  await until(async () => {
     const answer = await member("GET", route);
+    return answer.json.counts.statuses.done === 251 && answer.json.counts.open === 129;
+  }, "Lab never listed Studio's change.", 30000);
+});
+
+test("queue_list lists every Done item on another computer, a page at a time", {
+  timeout: 120000,
+  skip: boxBinary().typescript && "The frozen TypeScript box lists only the latest 30 closed items.",
+}, async t => {
+  const done = pagedRows(260, "done");
+  const scout = { id: "ses_pagedScout", title: "Scout", time: { created: 1, updated: 2 } };
+  const { lab, member } = await twoQueues(t, [...done, ...pagedRows(5, "todo")], { agents: true }, lab => seedSessions(lab, scout));
+  await until(async () => (await member("GET", "kuvo/work-queue?owner=all&glance=1&counts=1&rows=0")).json?.counts?.statuses?.done === 260,
+    "Lab never counted Studio's Done items.", 60000);
+  const call = async args => {
+    await lab.agents.holdTurn(scout.id, { name: "queue_list", args });
+    const answer = await member("POST", "kuvo/work-queue/tools", { name: "queue_list", arguments: args, session: scout.id });
     assert.equal(answer.status, 200, answer.text);
-    return answer.json.items.length === 100
-      && answer.json.items.some(row => row.id === last && row.status === "done")
-      && answer.json;
-  }, "Lab did not receive the latest closed queue.", 30000);
-  const key = view.items[0].computer.key;
-  assert.equal(view.counts.statuses.done, 76);
-  assert.equal(view.counts.statuses.canceled, 74);
-  assert.equal(view.counts.open, 0);
-  assert.equal(view.counts.computers[key], 150);
-  const filtered = await member("GET", route + "&computers=" + encodeURIComponent(key));
-  assert.equal(filtered.status, 200, filtered.text);
-  assert.equal(filtered.json.counts.statuses.done + filtered.json.counts.statuses.canceled, 150);
-  const searched = await member("GET", route + "&q=Work+item+150");
-  assert.equal(searched.status, 200, searched.text);
-  assert.equal(searched.json.counts.statuses.done, 1);
-  assert.equal(searched.json.counts.statuses.canceled, 0);
-  const old = rows[0].id;
-  assert.ok(!view.items.some(row => row.id === old));
-  const reopened = await member("PATCH", "kuvo/work-queue/items/" + old, { status: "todo" }, { "x-kuvo-from": "app" });
-  assert.equal(reopened.status, 200, reopened.text);
-  const after = await member("GET", route);
-  assert.equal(after.status, 200, after.text);
-  assert.equal(after.json.counts.statuses.done, 75);
-  assert.equal(after.json.counts.statuses.canceled, 74);
-  assert.equal(after.json.counts.open, 1);
-  assert.equal(after.json.counts.computers[key], 150);
-  const reclosed = await main("PATCH", "kuvo/work-queue/items/" + old, { status: "canceled" }, { "x-kuvo-from": "app" });
-  assert.equal(reclosed.status, 200, reclosed.text);
-  const retold = await until(async () => {
-    const answer = await member("GET", route);
-    assert.equal(answer.status, 200, answer.text);
-    return answer.json.items.length === 100
-      && answer.json.items.some(row => row.id === old && row.status === "canceled")
-      && answer.json;
-  }, "Lab did not receive Studio's reclosed item.", 30000);
-  assert.equal(retold.counts.statuses.done, 75);
-  assert.equal(retold.counts.statuses.canceled, 75);
-  assert.equal(retold.counts.open, 0);
-  assert.equal(retold.counts.computers[key], 150);
+    return answer.json;
+  };
+  const first = await call({ done: true });
+  assert.equal(first.isError, false, first.text);
+  assert.match(first.text, /^Work Queue \(5 open\):\n\nTodo:\n- #301 "todo item 0" · Todo.* · on Studio, updated /);
+  assert.match(first.text, /Items 1–200 of 265\. For the next ones, call queue_list again with page: 2\.$/);
+  const second = await call({ done: true, page: 2 });
+  assert.match(second.text, /Items 201–265 of 265: the last page\.$/);
+  const listed = [first.text, second.text].join("\n").match(/#\d+ "done item \d+"/g);
+  assert.equal(new Set(listed).size, 260);
+  const only = await call({ status: "done", page: 2 });
+  assert.match(only.text, /Items 201–260 of 260: the last page\.$/);
+  const beyond = await call({ done: true, page: 3 });
+  assert.equal(beyond.isError, true);
+  assert.match(beyond.text, /There's no page 3: what it lists is 265 items, 2 pages\./);
 });
 
 test("a Markdown backlog keeps its numbers, headings and previous imports", { timeout: 40000 }, async t => {

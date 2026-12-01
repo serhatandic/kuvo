@@ -39,6 +39,7 @@ pub const FEATURES: &[&str] = &[
     "phones",
     "sessions.location",
     crate::WORK_QUEUE_SNAPSHOTS,
+    crate::WORK_QUEUE_PAGES,
     "work-queue.forward",
     "work-queue.forward.agent",
     "work-queue.attachments",
