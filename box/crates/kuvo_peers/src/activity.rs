@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use kuvo_wire::keys::encode;
@@ -270,6 +270,36 @@ pub struct ActivitySession {
     pub last_seen: Option<Millis>,
 }
 
+/// What a view's `activity` was read from (`View::activity_read`): the copies themselves, held
+/// weakly, so a later view can say whether it still reads the same without the old one kept.
+pub struct ActivityRead {
+    local: Weak<Local>,
+    roster: Weak<crate::directory::Roster>,
+    reach: Weak<crate::reach::Reach>,
+    announced: Weak<crate::directory::Announcements>,
+    activities: Vec<(ComputerKey, Weak<Saved>)>,
+}
+
+impl ActivityRead {
+    /// Whether `view` reads the very same copies: a view that changed only in what else it holds
+    /// says the same of every conversation and bot (until a computer goes quiet:
+    /// `View::next_activity_change`).
+    pub fn same(&self, view: &View) -> bool {
+        Weak::ptr_eq(&self.local, &Arc::downgrade(&view.local))
+            && Weak::ptr_eq(&self.roster, &Arc::downgrade(&view.roster))
+            && Weak::ptr_eq(&self.reach, &Arc::downgrade(&view.reach))
+            && Weak::ptr_eq(&self.announced, &Arc::downgrade(&view.announced))
+            && self.activities.len() == view.activities.len()
+            && self
+                .activities
+                .iter()
+                .zip(&view.activities)
+                .all(|((was, before), (key, copy))| {
+                    was == key && Weak::ptr_eq(before, &Arc::downgrade(copy))
+                })
+    }
+}
+
 type ActivityRows<'a> = BTreeMap<&'a str, (&'a Fact, Option<ComputerKey>, Option<Millis>)>;
 
 impl View {
@@ -324,6 +354,21 @@ impl View {
                 bot: fact.bot.clone(),
             })
             .collect()
+    }
+
+    /// What `activity` reads in this view, marked without keeping it.
+    pub fn activity_read(&self) -> ActivityRead {
+        ActivityRead {
+            local: Arc::downgrade(&self.local),
+            roster: Arc::downgrade(&self.roster),
+            reach: Arc::downgrade(&self.reach),
+            announced: Arc::downgrade(&self.announced),
+            activities: self
+                .activities
+                .iter()
+                .map(|(key, copy)| (*key, Arc::downgrade(copy)))
+                .collect(),
+        }
     }
 
     /// Where a kept live activity copy can become last-seen without new mail.
