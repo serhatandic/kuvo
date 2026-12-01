@@ -128,6 +128,7 @@ fn an_older_machine_adopts_its_settings_and_keeps_its_work_once() {
             "permissions": [{ "action": "edit", "resource": "*/bots/bot_*/MEMORY.md", "effect": "allow" }],
         })
     );
+    assert_eq!(read(root, kuvo_store::settings::FILE), read(root, "box/opencode.json"));
     assert_eq!(
         read(root, "box/git.json"),
         json!({ "moved": true, "formatVersion": 1 })

@@ -308,7 +308,7 @@ test("a seed keeps existing sign-ins and keys and takes portable credentials jus
   assert.deepEqual(copy, { status: 200, taken: 1, keys: 1 });
   assert.deepEqual(remote.engine.credentials, [own, { ...credentials[2], activate: true }]);
   assert.equal(fs.readFileSync(key, "utf8"), keys.KUVO_KEY_GITHUB_TOKEN);
-  const integration = readJSON(path.join(remote.home, "box", "opencode.json")).mcp.github;
+  const integration = readJSON(path.join(remote.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json")).mcp.github;
   assert.equal(integration.disabled, true);
   assert.equal(integration.url, "https://api.githubcopilot.com/mcp/");
   assert.ok(integration.headers.Authorization.endsWith("/KUVO_KEY_GITHUB_TOKEN}"));

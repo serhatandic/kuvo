@@ -161,12 +161,30 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a new conversation's turn streams its words", { timeout: 90000 }, async () => {
+    if (!binary.typescript) {
+      const old = path.join(home, "config/opencode/opencode.json");
+      const before = fs.readFileSync(old, "utf8");
+      const changed = await call("PATCH", "kuvo/config", { changes: [
+        { path: ["branch_prefix"], value: "kuvo-only/" },
+        { path: ["permissions"], value: [{action:"shell", resource:"printf projection-marker", effect:"deny"}] },
+        { path: ["mcp","servers","test-off"], value: {type:"local", command:["unused"], disabled:true} },
+      ]});
+      assert.equal(changed.status, 200, changed.text);
+      assert.equal(fs.readFileSync(old, "utf8"), before, "Kuvo's edit must not touch OpenCode yet.");
+    }
     script.push({ text: "Hello from the stand-in." });
     const id = await begin();
     await send(id, "Say hello.");
     const rows = await answered(id, "Hello from the stand-in.");
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
+    if (!binary.typescript) {
+      const projected = JSON.parse(fs.readFileSync(path.join(home, "config/opencode/opencode.json"), "utf8"));
+      assert.equal(projected.branch_prefix, undefined);
+      assert.deepEqual(projected.permissions, [{action:"shell", resource:"printf projection-marker", effect:"deny"}]);
+      assert.deepEqual(projected.mcp.servers["test-off"], {type:"local", command:["unused"], disabled:true});
+    }
+
   });
 
   test("its words reach the app's feed as the model writes them, while it's still writing", { timeout: 90000 }, async () => {

@@ -599,7 +599,7 @@ test("an output change doesn't republish an unchanged Library to another compute
 test("an installed Marketplace app follows an external settings change without waiting for a round", {timeout:30000,skip:boxBinary().typescript}, async t => {
   const {computer}=await bench(t);
   const box=await computer("MarketplaceWatch");
-  const config=path.join(box.home,"box","opencode.json");
+  const config=path.join(box.home,boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
   mkdirSync(path.dirname(config),{recursive:true});
   writeFileSync(config,"{}\n");
   const ready=await box.start().ready();
@@ -621,7 +621,7 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   const box = await computer("MarketBox");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
   mkdirSync(path.join(box.home, "bin"), { recursive: true });
-  writeFileSync(path.join(box.home, "box", "opencode.json"), "{}\n");
+  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
   writeFileSync(path.join(box.home, "bin", "mcp-catalog.json"), JSON.stringify({
     servers: [
       { id: "context7", title: "Context7", summary: "Docs", access: "open", settings: { type: "remote", url: "https://c7.example/mcp" } },
@@ -676,10 +676,10 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     });
     assert.equal(cust.status, 200);
     assert.equal(cust.json.id, "docs-mcp");
-    const cfg1 = JSON.parse(readFileSync(path.join(box.home, "box", "opencode.json"), "utf8"));
+    const cfg1 = JSON.parse(readFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "utf8"));
     assert.equal(cfg1.mcp.servers["marketplace-docs-mcp"].url, "https://docs.example.com/mcp");
     assert.equal((await appAsk("DELETE", "kuvo/marketplace/apps/docs-mcp")).status, 200);
-    const cfg2 = JSON.parse(readFileSync(path.join(box.home, "box", "opencode.json"), "utf8"));
+    const cfg2 = JSON.parse(readFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "utf8"));
     assert.equal(cfg2.mcp?.servers?.["marketplace-docs-mcp"], undefined);
 
     // Create -> toggle enabled -> edit -> delete -> restore skill

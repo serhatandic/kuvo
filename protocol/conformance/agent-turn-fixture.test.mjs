@@ -88,7 +88,7 @@ test("a new Block keeps an outgoing approval from releasing a pending action",
         return session?.running && session;
       }, "The current agent turn did not reach the shared session list.");
       assert.equal(active.title, "Fixture approval");
-      write(path.join(home, "box", "opencode.json"), JSON.stringify({
+      write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({
         policies: [{ action: "tool.use", resource: "edit:fixture.txt", effect: "deny" }],
       }));
       const reply = `/permission/${ask.id}/reply`;
