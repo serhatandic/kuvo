@@ -468,6 +468,79 @@ fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
 }
 
+// MARK: B switched off and on, with its conversation open in the app on A (#5325)
+
+/// How long A's list of computers may take to say B is away: about 40 s, with room for a busy
+/// test machine.
+const AWAY_WITHIN: Duration = Duration::from_secs(75);
+/// How much later than the list the open conversation may say it: one read on its timer, with
+/// room for a busy test machine.
+const AS_THE_LIST: Duration = Duration::from_secs(10);
+
+#[test]
+fn a_conversation_on_b_open_in_the_app_on_a_says_b_is_away_as_the_list_does_and_goes_on_once_its_back() {
+    let two = TwoComputers::start();
+    let session = "ses_awayAndBackOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["sent while B was off", [words("Back on B.")]]));
+    // Opened as the app on A opens another computer's conversation: through A's box, which keeps
+    // its last copy for while B is away.
+    let app = two.app();
+    until("A to list the conversation on B", Duration::from_secs(30), || app.where_is(session).ok().filter(|location| matches!(location, kuvo_box::messages::Location::Peer { .. })));
+    let follow = app.follow_conversation(session, FollowTiming::default());
+    let mut shown: Option<Conversation> = None;
+    let take = |shown: &mut Option<Conversation>| {
+        while let Ok(update) = follow.updates().try_recv() {
+            match update {
+                ConversationUpdate::Conversation(conversation) => *shown = Some(conversation),
+                ConversationUpdate::Gone(refusal) => panic!("the conversation on B is gone from A: {refusal:?}"),
+                ConversationUpdate::Failed(_) | ConversationUpdate::EarlierFailed(_) => {}
+            }
+        }
+    };
+    until("the conversation on B to open in the app on A", Duration::from_secs(30), || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+
+    // B switched off: the open conversation says so, as A's list of computers does.
+    two.stop_box("B");
+    let listed_away = || app.computers().ok()?.into_iter().find(|row| row.key == two.b.key).filter(|row| row.reach == "away").map(|_| ());
+    let (mut listed, mut said) = (None, None);
+    until("A's list and the open conversation to say B isn't answering", AWAY_WITHIN, || {
+        take(&mut shown);
+        let now = std::time::Instant::now();
+        listed = listed.or_else(|| listed_away().map(|_| now));
+        said = said.or_else(|| shown.as_ref().and_then(|conversation| conversation.away.as_ref()).map(|_| now));
+        listed.zip(said)
+    });
+    let (listed, said) = (listed.unwrap(), said.unwrap());
+    assert!(said <= listed + AS_THE_LIST, "the conversation said B is away {:?} after the list did", said - listed);
+    let away = shown.as_ref().and_then(|conversation| conversation.away.clone()).unwrap();
+    assert_eq!(away.computer.name, "B", "{away:?}");
+
+    // Sent meanwhile: it waits on A, said not sent yet (#5281).
+    let delivery = DeliveryBox::new(app.clone(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    let sent = delivery.send(session, &Draft::new(BoxClient::new_id(), "sent while B was off"), None).expect("kept on A");
+    assert!(matches!(sent, Sent::Pending { .. }), "it can't reach B yet: {sent:?}");
+    let line = until("the queue to say it's not sent yet", Duration::from_secs(30), || delivery.queue(session).ok()?.delivery_line);
+    assert!(line.starts_with("Not sent yet"), "{line}");
+    take(&mut shown);
+    assert!(shown.as_ref().is_some_and(|conversation| conversation.away.is_some()), "still away");
+
+    // B switched on again: the line goes, the message reaches it, and its reply streams in on A.
+    two.start_box("B");
+    until("the open conversation to say B is back", AWAY_WITHIN, || {
+        take(&mut shown);
+        shown.as_ref().filter(|conversation| conversation.away.is_none()).map(|_| ())
+    });
+    until("B's reply to the message sent while it was off, in the app on A", Duration::from_secs(60), || {
+        take(&mut shown);
+        shown.as_ref().and_then(last_words).filter(|words| words == "Back on B.").map(|_| ())
+    });
+    until("nothing to wait on A any more", Duration::from_secs(30), || delivery.queue(session).ok().filter(|queue| queue.delivery_line.is_none()).map(|_| ()));
+}
+
 // MARK: A message written while B is away says it isn't sent yet (#5281)
 
 /// A message for a conversation on B, written on A while B is off: A's box keeps it and the app on
@@ -506,4 +579,74 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
         let queue = delivery.queue(session).ok()?;
         queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
     });
+}
+
+// MARK: Nothing in another computer's Work Queue is cut (#5334)
+
+/// B keeps 300 Done items labelled X and 2,000 open ones. The app on A lists every one of the Done
+/// ones in X's list, a page at a time as it's scrolled (asked of B, filtered and sorted there,
+/// never a copy of B's whole queue), and its counts are B's real ones: 300 Done, 2,000 open.
+#[test]
+fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
+    use std::collections::HashSet;
+    use kuvo_box::work_queue::{Narrow, PAGE};
+    let two = TwoComputers::start();
+    let on_b = two.on_b();
+    let (_, made) = on_b.add_label("X", None).expect("a label made on B");
+    let label = made.expect("B names the label it made").id;
+    until("B to list label X", Duration::from_secs(30), || on_b.work_queue_view().ok()?.labels.iter().any(|each| each.id == label).then_some(()));
+
+    two.stop_box("B");
+    let stamp = |at: u64| json!({ "at": 1_760_000_000_000u64 + at, "by": { "user": true } });
+    let items: Vec<_> = (0..2_300u64).map(|at| {
+        let done = at < 300;
+        let mut item = json!({
+            "id": format!("wqi_{at:020}"), "owner": "usr_you", "number": 5_001 + at,
+            // (Long titles: more than B's summary for your other computers holds, so what A lists
+            // of them is asked of B.)
+            "title": format!("{} item {at} {}", if done { "Done" } else { "Open" }, "of a long list ".repeat(11)),
+            "status": if done { "done" } else { "todo" }, "priority": "normal", "order": at,
+            "labels": if done { json!([label]) } else { json!([]) },
+            "created": stamp(at), "updated": stamp(at),
+        });
+        if done {
+            item["doneAt"] = json!(1_760_000_000_000u64 + at);
+        }
+        item
+    }).collect();
+    let queues = two.b.home.join("run/work-queue/queues");
+    std::fs::create_dir_all(&queues).expect("B's queues");
+    std::fs::write(queues.join("usr_you.json"), json!({ "formatVersion": 1, "owner": "usr_you", "items": items }).to_string()).expect("B's queue written");
+    two.start_box("B");
+
+    let app = two.app();
+    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.computer.as_ref().is_some_and(|there| there.key == two.b.key)).count();
+    // The whole queue on A: B's open items counted whole, though the first page lists 100.
+    let mut last = None;
+    let whole = until("A to count B's queue", Duration::from_secs(120), || {
+        let said = app.work_queue_view().ok()?;
+        last = Some((said.counts.open, said.counts.statuses.get("done").copied()));
+        (from_b(&said.items) > 0 && said.counts.open == 2_000).then_some(said)
+    });
+    assert_eq!(whole.counts.statuses.get("todo"), Some(&2_000), "B's open items, counted on A (last {last:?})");
+    assert_eq!(whole.counts.statuses.get("done"), Some(&300), "B's Done items, counted on A");
+    assert_eq!(whole.counts.labels.get(&label), Some(&300), "X's count on A");
+    assert_eq!(whole.items.iter().filter(|item| item.status == "todo").count(), PAGE, "a page of what's open");
+    assert_eq!(whole.more.get("todo"), Some(&(2_000 - PAGE)), "the rest of what's open, said");
+
+    // X's list on A: every Done item, a page at a time.
+    let mut by = Narrow { labels: vec![label.clone()], ..Narrow::default() };
+    let mut said = app.work_queue_narrowed(&by).expect("X's list on A");
+    assert_eq!(said.counts.statuses.get("done"), Some(&300), "X's Done count on A");
+    let mut seen = HashSet::new();
+    loop {
+        let done: Vec<_> = said.items.iter().filter(|item| item.status == "done").collect();
+        assert!(done.iter().all(|item| item.labels.contains(&label)), "only X's items");
+        seen.extend(done.iter().map(|item| item.id.clone()));
+        let Some(more) = said.more.get("done").copied().filter(|more| *more > 0) else { break };
+        assert_eq!(done.len() + more, 300, "what's listed and what's said to be more are all of it");
+        by.more.insert("done".into(), done.len() + PAGE);
+        said = app.work_queue_narrowed(&by).expect("X's list further down");
+    }
+    assert_eq!(seen.len(), 300, "every Done item of X's, listed on A");
 }

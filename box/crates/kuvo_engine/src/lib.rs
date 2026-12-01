@@ -66,7 +66,7 @@ pub const FEATURES: &[&str] = &[
     "typed.submission-recovery",
 ];
 
-pub use active_tool::{ActiveTool, StartedComputer, StartedSession};
+pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
 pub use send_result::{SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,

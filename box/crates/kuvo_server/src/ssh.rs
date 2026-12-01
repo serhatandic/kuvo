@@ -1023,7 +1023,6 @@ fn tool_call(bytes: Vec<u8>) -> (Vec<u8>, bool) {
             "kuvo/agent-tools"
                 | "kuvo/work-queue/tools"
                 | "kuvo/vault/tools"
-                | "kuvo/sandbox/tools"
         )
     ) {
         return (bytes, false);

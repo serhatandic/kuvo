@@ -152,6 +152,42 @@ mod parity_corpus {
         let (windows, facts, _) = grok(&json!({"config":config}), 0).unwrap();
         assert!(windows.is_empty());
         assert_eq!(facts.no_allowance, Some(true));
+        // A paid tier establishes the allowance; the protobuf JSON default
+        // is zero when the maker omits its numeric usage field.
+        let (windows, facts, _) = grok(
+            &json!({"config":config,"subscription_tier":"x_premium_plus"}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(windows[0].used, 0.0);
+        assert_eq!(facts.plan.as_deref(), Some("X Premium+"));
+        assert_eq!(
+            grok(&json!({"config":config,"subscription_tier":"expired"}), 0)
+                .unwrap_err()
+                .kind,
+            ProblemKind::Failed
+        );
+        // A future tier can still report an explicit usage reading.
+        assert_eq!(
+            grok(&json!({"config":paid,"subscription_tier":"future"}), 0)
+                .unwrap()
+                .0[0]
+                .used,
+            0.3
+        );
+        for invalid in [Value::Null, json!("not a number")] {
+            let mut malformed = config.clone();
+            malformed["creditUsagePercent"] = invalid;
+            assert_eq!(
+                grok(
+                    &json!({"config":malformed,"subscription_tier":"x_premium_plus"}),
+                    0,
+                )
+                .unwrap_err()
+                .kind,
+                ProblemKind::Failed
+            );
+        }
         let (windows, facts, _) = grok(
             &json!({"config":{"isUnifiedBillingUser":true},"subscription_tier":"free"}),
             0,
@@ -166,4 +202,53 @@ mod parity_corpus {
         assert_eq!(windows[0].used, 0.0);
         assert_eq!(facts.no_allowance, Some(false));
     }
+}
+
+#[tokio::test]
+async fn a_grok_refusal_pauses_passive_reads_only_until_the_next_read_is_due() {
+    use crate::usage::{
+        plan_facts::{Facts, Problem, ProblemKind},
+        settings,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = Service::new(
+        home.path().to_owned(),
+        settings::Service::new(home.path().to_owned(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture-local".into(),
+    );
+    let account = Account {
+        provider: "grok-cli".into(),
+        service: Provider::Grok,
+        account: Some("default".into()),
+        identity: Some("abcdefabcdefabcd".into()),
+        sign_in: "fixture-sign-in".into(),
+        label: None,
+        login: None,
+        notice_card: None,
+    };
+    let at = 1_800_000_000_000;
+    let every = 10 * MINUTE;
+    limits.confirm_standalone_accounts(&[account.clone()], &Default::default(), at);
+    limits
+        .observe_facts(
+            account.clone(),
+            vec![],
+            Some(Facts {
+                checked: Some(at),
+                next: Some(at + every),
+                problem: Some(Problem::new(ProblemKind::Expired, "Fixture sign-in refused")),
+                ..Default::default()
+            }),
+            at,
+        )
+        .unwrap();
+    assert!(limits.defer_passive(&account, at + every - 1, every));
+    assert!(!limits.defer_passive(&account, at + every, every));
 }

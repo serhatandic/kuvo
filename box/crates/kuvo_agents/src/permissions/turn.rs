@@ -113,6 +113,20 @@ impl TurnRules {
                     .agent_rules
                     .retain(|rule| rule.effect == Effect::Deny);
             }
+            let asks_first = policy.session_rules.iter().any(|rule| {
+                rule.effect == Effect::Ask
+                    && matches!(
+                        rule.action.as_str(),
+                        "edit" | "shell" | "write" | "patch" | "*"
+                    )
+            });
+            // A Work Queue write is classified here, not by the vendor's
+            // native permission hook. Treat Ask First as its default rule:
+            // explicit queue rules and remembered approvals still take effect.
+            let queue_write = ask.unclassified && ask.action.starts_with("kuvo-browser_queue_");
+            if queue_write && asks_first {
+                policy.agent_rules.insert(0, Rule::new(&ask.action, "*", Effect::Ask));
+            }
             policy.observe_paths(&ask);
             let verdict = check(&policy, &ask, plan, |path| {
                 weighed || thread.owns_path(path)
@@ -120,13 +134,8 @@ impl TurnRules {
             if interactive
                 && verdict.is_none()
                 && ask.unclassified
-                && policy.session_rules.iter().any(|rule| {
-                    rule.effect == Effect::Ask
-                        && matches!(
-                            rule.action.as_str(),
-                            "edit" | "shell" | "write" | "patch" | "*"
-                        )
-                })
+                && !queue_write
+                && asks_first
             {
                 return Some(Ask);
             }

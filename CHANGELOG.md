@@ -8,9 +8,19 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Read marks for OpenCode's older subagents are kept and sent to your other computers; the computer can also mark all unread conversations read in one project or everywhere.
 - Coding agent update notices name their computer and wait until seen, even if Kuvo Code was closed.
+- The Work Queue on one computer lists every item kept on your other computers again, Done ones included, more as you scroll, with their real counts: since the Rust box it showed only the 100 most recently closed. Agents' queue_list lists every item too, a page of 200 at a time.
+- Kuvo keeps its own computer settings independently of OpenCode, so editing those settings no longer changes OpenCode’s configuration file.
+- Deleting a conversation also removes its saved attachments when no conversation or move still needs them.
+
 - In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - A refused Terminal (or anything else a computer turns down) shows that computer's own words, and no longer says the computer needs a newer Kuvo Code when every computer is on the same version.
+- A conversation on another of your computers says that computer isn't answering as soon as your list of computers does, when it's switched off while the conversation is open, and goes on by itself once it's back. Before, it could act as if that computer were still there.
+- Subagents can read and change their parent conversation’s Work Queue while it is running, with the parent’s permissions and name in the history.
+- Codex usage no longer gets stuck on a false 100%-left week when newer, independently supported readings show its actual week. Unidentified readings cannot make circles, and a named account stays named when another is signed in.
+- Grok's usage is checked even when its last subscription ended, so a renewed X Premium+ or SuperGrok plan with nothing used gets its circle without restarting Kuvo.
+- OpenCode Go with an ended subscription says Subscription ended in Accounts while its key is still entered, and its usage circle stays hidden.
+
 - Try Again on a computer's failed setup, update or uninstall over SSH tries it again on that computer, and its page shows the new try as it goes, instead of doing nothing or listing it apart from the computer.
 - A long message you send no longer fills the conversation. What you paste long, such as a log or some code, shows in a box of its own in your message: in a monospaced font with no line wrapping, the first 12 lines with "Show all N lines" under them, and "Show less" to fold it again. A long message with nothing pasted in it fades out after 12 lines, with "Show more". Copy still takes the whole message.
 - Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.

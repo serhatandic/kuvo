@@ -22,9 +22,13 @@ const LIFETIME: Duration = Duration::from_secs(900);
 pub(in crate::queue) struct SignIn {
     /// Where OpenCode's providers' sign-ins go (its server).
     engine: Option<kuvo_engine::Engine>,
+    limits: Option<kuvo_services::usage::limits::Service>,
     /// This computer's name, as the other computers know it (none: not named yet).
     name: Arc<dyn Fn() -> String + Send + Sync>,
     returns: Arc<super::returns::Returns>,
+    /// The box's `run` folder; its parent is the box's home, where the usage service reads the
+    /// engine's kept keys to tell which plan subscriptions ended.
+    run: PathBuf,
     temporary: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
@@ -172,7 +176,8 @@ impl SignIn {
                 };
                 let accounts = side.map_err(|why| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why))?;
                 let ended = if agents { Default::default() } else { service.ended_sign_ins().await? };
-                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &ended, &computer)
+                let ended_subscriptions = if agents { Default::default() } else { service.ended_subscriptions().await };
+                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &ended, &computer, &ended_subscriptions)
                     .into_iter()
                     .map(|(_, facts)| facts)
                     .collect();
@@ -339,8 +344,10 @@ impl SignIn {
     pub fn new(temporary: PathBuf, directory: PathBuf, run: &std::path::Path) -> Self {
         Self {
             engine: None,
+            limits: None,
             name: Arc::new(String::new),
             returns: Arc::new(super::returns::Returns::new(run)),
+            run: run.to_owned(),
             temporary,
             directory,
             attempt: Arc::default(),
@@ -357,6 +364,18 @@ impl SignIn {
     pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
         self.engine = Some(engine);
         self
+    }
+
+    pub fn with_limits(mut self, limits: kuvo_services::usage::limits::Service) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    async fn ended_subscriptions(&self) -> std::collections::BTreeSet<String> {
+        match (&self.limits, self.run.parent()) {
+            (Some(limits), Some(home)) => limits.ended_engine_subscriptions(home.to_owned()).await,
+            _ => Default::default(),
+        }
     }
 
     /// This computer named by `name`, as its sentences name it.
@@ -389,9 +408,10 @@ impl SignIn {
                 Default::default()
             }
         };
+        let ended_subscriptions = self.ended_subscriptions().await;
         let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
             let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
-            super::account_facts::describe(listed, agents, &ended, &computer)
+            super::account_facts::describe(listed, agents, &ended, &computer, &ended_subscriptions)
                 .into_iter()
                 .filter(|(account, facts)| facts["listed"] == true && account["name"].is_string())
                 .map(|(account, mut facts)| {

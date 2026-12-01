@@ -13,7 +13,6 @@ mod mcp_sign_in;
 mod new_sessions;
 mod pages;
 mod permissions;
-mod sandbox;
 mod search;
 mod sizes;
 mod skills;
@@ -647,7 +646,6 @@ pub fn register(
     archive_forward: Arc<dyn ArchiveForward>,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
-    sandbox::register(routes, home.clone());
     let config_file = crate::config::ConfigPaths::for_home(&home, is_mac).config_file;
     let settings = Arc::new(Settings {
         home,

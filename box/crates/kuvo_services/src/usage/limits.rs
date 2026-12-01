@@ -656,6 +656,43 @@ impl Service {
         }
         by_computer
     }
+    /// A local maker's ended subscription still belongs to the currently active engine
+    /// credential. Never attach a kept refusal to a replacement key or to a removed key.
+    /// Accounts uses the current local credential, with explicit Go entitlement
+    /// observations from other admitted holders of that same key.
+    pub async fn ended_engine_subscriptions(&self, home: PathBuf) -> BTreeSet<String> {
+        let Ok(Some(credentials)) = super::engine_readers::kept_credentials(home).await else {
+            return BTreeSet::new();
+        };
+        let Some(accounts) = super::engine_readers::admitted_accounts(&credentials) else {
+            return BTreeSet::new();
+        };
+        let state = self.state.lock().expect("limits lock");
+        let book = self.peer_book.lock().expect("peer limits");
+        accounts
+            .into_iter()
+            .filter(|account| {
+                let local = state.entries.get(&account.provider)
+                    .filter(|entry| entry.account.account.is_none()
+                        && entry.account.sign_in == account.sign_in)
+                    .map(|entry| &entry.facts);
+                if account.service != Provider::Opencode {
+                    return local.is_some_and(|facts| facts.subscription_ended());
+                }
+                let peer = book.peers.iter()
+                    // Same admitted peers as the rail; scope changes do not
+                    // erase an account's established subscription reading.
+                    .filter(|(key, _)| book.roster.contains_key(*key))
+                    .flat_map(|(_, peer)| &peer.accounts)
+                    .filter(|other| same_account(account, &other.account()))
+                    .map(|other| &other.facts);
+                super::plan_facts::latest_go_entitlement(local.into_iter().chain(peer))
+                    .is_some_and(|entitlement| entitlement.ended)
+            })
+            .map(|account| account.provider)
+            .collect()
+    }
+
     pub fn answer(&self, now: u64) -> Value {
         let state = self.state.lock().expect("limits lock");
         self.publish(&state, now).0

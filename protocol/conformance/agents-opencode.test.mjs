@@ -161,12 +161,30 @@ describe("OpenCode conversations", { skip }, () => {
   });
 
   test("a new conversation's turn streams its words", { timeout: 90000 }, async () => {
+    if (!binary.typescript) {
+      const old = path.join(home, "config/opencode/opencode.json");
+      const before = fs.readFileSync(old, "utf8");
+      const changed = await call("PATCH", "kuvo/config", { changes: [
+        { path: ["branch_prefix"], value: "kuvo-only/" },
+        { path: ["permissions"], value: [{action:"shell", resource:"printf projection-marker", effect:"deny"}] },
+        { path: ["mcp","servers","test-off"], value: {type:"local", command:["unused"], disabled:true} },
+      ]});
+      assert.equal(changed.status, 200, changed.text);
+      assert.equal(fs.readFileSync(old, "utf8"), before, "Kuvo's edit must not touch OpenCode yet.");
+    }
     script.push({ text: "Hello from the stand-in." });
     const id = await begin();
     await send(id, "Say hello.");
     const rows = await answered(id, "Hello from the stand-in.");
     const user = rows.find(row => role(row) === "user");
     assert.ok(user, "Its message isn't there.");
+    if (!binary.typescript) {
+      const projected = JSON.parse(fs.readFileSync(path.join(home, "config/opencode/opencode.json"), "utf8"));
+      assert.equal(projected.branch_prefix, undefined);
+      assert.deepEqual(projected.permissions, [{action:"shell", resource:"printf projection-marker", effect:"deny"}]);
+      assert.deepEqual(projected.mcp.servers["test-off"], {type:"local", command:["unused"], disabled:true});
+    }
+
   });
 
   test("its words reach the app's feed as the model writes them, while it's still writing", { timeout: 90000 }, async () => {
@@ -463,6 +481,47 @@ describe("OpenCode conversations", { skip }, () => {
     const childRows = await answered(child, "I see a folder.");
     assert.match(said(childRows), /I see a folder/);
     assert.doesNotMatch(said(rows), /I see a folder/);
+  });
+
+  // OpenCode has one MCP server key and supplies the native child session ID.
+  // Unlike a per-conversation key, this must match the child's own live block.
+  test("a native OpenCode subagent reads and changes the parent queue with its approval", {
+    timeout:90000, skip: binary.typescript && "Rust native tool relay."
+  }, async () => {
+    const id = await begin({approval:"askFirst"});
+    const made = await call("POST","kuvo/work-queue/items",{owner:id,title:"Parent queue work",operation:"opencode-child-queue"});
+    assert.equal(made.status,200,made.text);
+    const item = made.json.item.id;
+    script.push(
+      {tools:[{name:"subagent",args:{agent:"general",description:"Update queue",prompt:"Read and update the queue."}}]},
+      {tools:[{name:"kuvo-browser_queue_show",args:{item}}]},
+      {tools:[{name:"kuvo-browser_queue_update",args:{item,note:"From OpenCode child"}}]},
+      {text:"Child finished."},
+      {text:"Parent finished."},
+    );
+    await send(id,"Delegate queue work.");
+    let parentRows, childRows, pending;
+    const permission = await until(async()=>{
+      const result = await call("GET",`kuvo/agents/api/session/${id}/permission`);
+      pending = result.json?.data;
+      parentRows = await messages(id);
+      const child = tools(parentRows).find(part=>part.name==="subagent")?.state?.metadata?.sessionID;
+      if (child) childRows = await messages(child);
+      return pending?.find(row=>row.action==="kuvo-browser_queue_update");
+    },()=>["The child did not ask the parent.",JSON.stringify({parentRows,childRows,pending}).slice(-6000),box.log()].join("\n"),30000);
+    assert.deepEqual((await call("GET","kuvo/work-queue/items/"+item)).json.item.notes,[]);
+    const reply = await call("POST",`kuvo/agents/api/session/${id}/permission/${permission.id}/reply`,{decision:"once"});
+    assert.equal(reply.status,200,reply.text);
+    const rows = await answered(id,"Parent finished.");
+    const child = tools(rows).find(part=>part.name==="subagent")?.state?.metadata?.sessionID;
+    assert.ok(child,JSON.stringify(tools(rows)));
+    childRows = await messages(child);
+    const read = tools(childRows).find(part=>part.name==="kuvo-browser_queue_show");
+    assert.equal(read?.state?.status,"completed",JSON.stringify(read));
+    assert.match(JSON.stringify(read.state),/Parent queue work/);
+    const changed = (await call("GET","kuvo/work-queue/items/"+item)).json.item;
+    assert.equal(changed.notes.at(-1).text,"From OpenCode child");
+    assert.equal(changed.notes.at(-1).by.session,id);
   });
 
   test("Stop reaches an OpenCode child's native turn while its parent can continue",{timeout:120000},async()=>{

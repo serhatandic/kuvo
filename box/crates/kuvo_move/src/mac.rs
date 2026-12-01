@@ -262,6 +262,7 @@ fn prepare(
     snapshots::rewrite(&Disk(data.join("opencode")), &map, changes)?;
     for name in [
         "config/opencode/opencode.json",
+        kuvo_store::settings::FILE,
         "box/projects.json",
         "box/worktrees.json",
         "bots.json",
@@ -272,6 +273,10 @@ fn prepare(
             && let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && map.json(&mut value)
         {
+            if name == kuvo_store::settings::FILE {
+                let fields = value.as_object().ok_or_else(|| invalid("Kuvo's settings aren't an object"))?;
+                kuvo_store::settings::validate(fields).map_err(|source| Error::Input { path: file.clone(), source })?;
+            }
             let next = paths::serialize_json(&value, &bytes).map_err(|source| Error::Input {
                 path: file.clone(),
                 source,

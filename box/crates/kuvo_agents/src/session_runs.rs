@@ -92,6 +92,10 @@ pub enum Cancelled {
 
 enum Command {
     Start(Box<Start>),
+    ToolAskSink {
+        session: String,
+        reply: Reply<Option<Arc<dyn crate::session::AskSink>>>,
+    },
     Retire {
         session: String,
         reply: Reply<Option<Live>>,
@@ -398,6 +402,50 @@ impl SessionRuns {
 
     pub fn asks(&self) -> &LiveAsks {
         &self.asks
+    }
+
+    /// Queue calls use the current parent's own live ask port. Never make
+    /// a new ask handle for an idle or stopping conversation.
+    pub async fn approve_queue_tool(
+        &self,
+        session: &str,
+        name: &str,
+        writing: bool,
+        ask_id: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        use crate::session::PermissionAsk;
+        let sink = self
+            .call(|reply| Command::ToolAskSink {
+                session: session.to_owned(),
+                reply,
+            })
+            .await?;
+        let Some(sink) = sink else {
+            return Ok(false);
+        };
+        let id = format!("queue-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        let ask = PermissionAsk {
+            id: id.clone(),
+            tool_call_id: None,
+            action: format!("kuvo-browser_{name}"),
+            resources: vec!["*".into()],
+            save: vec![],
+            message: None,
+            metadata: Default::default(),
+            already_weighed: false,
+            // Like another MCP tool that changes things: Ask First's
+            // command/edit rules require approval, but reads don't.
+            unclassified: writing,
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                sink.cancel_ask(&id).await?;
+                Ok(false)
+            }
+            decision = sink.permission(ask) => Ok(decision? != Decision::Reject && !cancel.is_cancelled()),
+        }
     }
 
     /// The line's changes, as clients are told them.
@@ -1044,6 +1092,17 @@ impl Service {
                     return;
                 }
                 self.spawn_start(state, session, input, policy, note, shown, reply);
+            }
+            Command::ToolAskSink { session, reply } => {
+                let sink = state
+                    .conversations
+                    .get(&session)
+                    .filter(|conversation| !conversation.retired)
+                    .and_then(|conversation| match &conversation.doing {
+                        Doing::Running(live) => live.turn.ask_sink(),
+                        _ => None,
+                    });
+                let _ = reply.send(Ok(sink));
             }
             Command::Retire { session, reply } => {
                 if matches!(state.conversation(&session).doing, Doing::Files)

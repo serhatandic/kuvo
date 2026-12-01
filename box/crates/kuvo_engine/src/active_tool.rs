@@ -18,6 +18,15 @@ pub struct StartedComputer {
     pub name: String,
 }
 
+/// The native MCP relay's identity, carried only by the in-process dispatcher.
+#[derive(Clone)]
+pub struct QueueToolOrigin {
+    pub session: String,
+    /// False for the shared OpenCode server key, where only a matching call
+    /// in the engine-reported session can establish identity.
+    pub session_bound: bool,
+}
+
 pub struct ActiveTool {
     /// The transcript row and tool block that made this call.
     pub call: Option<(String, String)>,
@@ -44,8 +53,143 @@ impl Engine {
         if !source.running_changes()?.borrow().contains(session) {
             return None;
         }
-        let found = source.recent(session, 6).await.ok()?;
         let current = native_root(source.as_ref(), record).await?;
+        self.match_active_tool(source.as_ref(), session, current, name, input)
+            .await
+    }
+
+    /// A native child uses the parent's MCP key. Accept only an exact live
+    /// transcript call of that parent or one of its resident-recorded children.
+    /// A body naming a parent is not proof of that relationship.
+    pub async fn queue_active_tool(
+        &self,
+        session: &str,
+        name: &str,
+        input: &Value,
+        origin: Option<&QueueToolOrigin>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<ActiveTool> {
+        if origin.is_none() {
+            return self.queue_active_tool_now(session, name, input, origin).await;
+        }
+        let source = self.agent_source()?;
+        // Subscribe before reading, so neither a new child becoming active
+        // nor its first tool block being saved can be missed.
+        let changes = source.message_changes();
+        let running = source.running_changes();
+        if let Some(caller) = self.queue_active_tool_now(session, name, input, origin).await {
+            return Some(caller);
+        }
+        let (Some(mut changes), Some(mut running)) = (changes, running) else {
+            return None;
+        };
+        // The MCP request can arrive before the native event. Give its
+        // projection a short bounded chance to catch up, never accepting
+        // solely because the request claims an identity.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return None,
+                    changed = changes.changed() => changed.ok()?,
+                    changed = running.changed() => changed.ok()?,
+                }
+                if let Some(caller) = self.queue_active_tool_now(session, name, input, origin).await {
+                    return Some(caller);
+                }
+            }
+        }).await.ok().flatten()
+    }
+
+    /// Recheck the verified block after an approval without waiting for a
+    /// different invocation to appear.
+    pub async fn queue_active_tool_now(
+        &self,
+        session: &str,
+        name: &str,
+        input: &Value,
+        origin: Option<&QueueToolOrigin>,
+    ) -> Option<ActiveTool> {
+        if !session_id(session) || origin.is_some_and(|origin| origin.session != session) {
+            return None;
+        }
+        let source = self.agent_source()?;
+        let running = source.running_changes()?.borrow().clone();
+        if !running.contains(session) {
+            return None;
+        }
+        let record = Value::Object(source.session(session).await.ok()??);
+        if origin.is_some_and(|origin| !origin.session_bound)
+            && !source.is_engine_tool_session(&record)
+        {
+            return None;
+        }
+        let root = native_root(source.as_ref(), record).await?;
+        let root_id = root["id"].as_str()?.to_owned();
+        if !running.contains(&root_id) {
+            return None;
+        }
+        // The shared engine key is not a per-conversation credential. Never
+        // use it to search descendants of an id supplied in MCP metadata.
+        if let Some(caller) = self
+            .match_active_tool(source.as_ref(), session, root.clone(), name, input)
+            .await
+        {
+            return Some(caller);
+        }
+        if !origin.is_some_and(|origin| origin.session_bound) || root_id != session {
+            return None;
+        }
+        for child in running.iter().filter(|id| id.as_str() != session) {
+            let Some(record) = source.session(child).await.ok().flatten() else {
+                continue;
+            };
+            let record = Value::Object(record);
+            if record["metadata"]["kuvoSubagent"] != true || record["parentID"].as_str().is_none() {
+                continue;
+            }
+            let Some(parent) = native_root(source.as_ref(), record).await else {
+                continue;
+            };
+            if parent["id"] != root_id {
+                continue;
+            }
+            if let Some(caller) = self
+                .match_active_tool(source.as_ref(), child, root.clone(), name, input)
+                .await
+            {
+                return Some(caller);
+            }
+        }
+        None
+    }
+
+    pub async fn approve_queue_tool(
+        &self,
+        caller: &ActiveTool,
+        name: &str,
+        writing: bool,
+        operation: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        let Some(source) = self.agent_source() else {
+            return Ok(false);
+        };
+        // A forwarder retries the same operation after a resident update.
+        // Its pending permission must retain the same identity too.
+        source
+            .approve_queue_tool(&caller.root, name, writing, operation, cancel)
+            .await
+    }
+
+    async fn match_active_tool(
+        &self,
+        source: &dyn crate::AgentSessionSource,
+        session: &str,
+        current: Value,
+        name: &str,
+        input: &Value,
+    ) -> Option<ActiveTool> {
+        let found = source.recent(session, 6).await.ok()?;
         let empty = serde_json::json!({});
         let expected = kuvo_wire::json::canonical(input);
         let matches = |block: &Value| {
@@ -185,13 +329,17 @@ impl Engine {
 }
 
 async fn native_root(source: &dyn crate::AgentSessionSource, mut record: Value) -> Option<Value> {
-    for _ in 0..5 {
+    let mut visited = std::collections::BTreeSet::new();
+    loop {
+        let id = record["id"].as_str().filter(|id| session_id(id))?;
+        if !visited.insert(id.to_owned()) {
+            return None;
+        }
         let Some(parent) = above(&record) else {
-            break;
+            return Some(record);
         };
         record = Value::Object(source.session(parent).await.ok()??);
     }
-    Some(record)
 }
 
 fn session_id(id: &str) -> bool {

@@ -895,57 +895,6 @@ async fn watching_a_windows_drive_on_wsl_selects_polling_and_delivers_changes() 
     changed(&mut watcher, Path::new("watched")).await;
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn seatbelt_launch_uses_the_generated_profile_and_preserves_the_command() {
-    let temp = scratch();
-    let root = temp.path().canonicalize().unwrap();
-    let profile = root.join("rules.sb");
-    let guarded = root.join("guarded");
-    fs::create_dir(&guarded).unwrap();
-    fs::write(
-        &profile,
-        format!(
-            "(version 1)\n(allow default)\n(deny file-write* (subpath \"{}\"))\n",
-            guarded.display()
-        ),
-    )
-    .unwrap();
-    let mut command = Spawn::new("/bin/sh", Environment::new());
-    command.cwd = Some(root.clone());
-    command.args = [
-        "-c",
-        "printf '%s' \"$1\" > allowed; printf fail > guarded/denied",
-        "sh",
-        "with spaces",
-    ]
-    .into_iter()
-    .map(Into::into)
-    .collect();
-    let spec = kuvo_os::sandbox::seatbelt(command, &profile).unwrap();
-    let status = spec.spawn().unwrap().wait().unwrap();
-    assert_eq!(
-        fs::read_to_string(root.join("allowed")).unwrap(),
-        "with spaces"
-    );
-    assert!(!status.success());
-    assert!(!guarded.join("denied").exists());
-}
-
-#[cfg(windows)]
-#[test]
-fn native_windows_keeps_auto_unavailable() {
-    assert!(!kuvo_os::sandbox::supported_platform());
-    let command = child_spec("environment");
-    assert_eq!(
-        kuvo_os::sandbox::seatbelt(command, Path::new(r"C:\no-profile"))
-            .err()
-            .unwrap()
-            .kind(),
-        std::io::ErrorKind::Unsupported
-    );
-}
-
 #[cfg(windows)]
 #[tokio::test]
 async fn named_pipe_acl_is_protected_and_grants_access_only_to_its_account_sid() {

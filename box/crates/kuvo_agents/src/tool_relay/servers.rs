@@ -1,6 +1,6 @@
 //! The computer's MCP servers, for every agent, each at `/mcp/<name>`: a
-//! command's server started for each of an agent's connections (in the
-//! box's sandbox where the host has one), with its keys in its environment;
+//! command's server started for each of an agent's connections, with
+//! its keys in its environment;
 //! a URL's reached with its headers and sign-in added. The agent is given
 //! only the relay's address and its conversation's key.
 //!
@@ -88,7 +88,7 @@ pub struct Launch {
 }
 
 /// Where the computer's servers come from: the engine reads them, renews
-/// their sign-ins and connects them again; the sandbox runs their commands.
+/// their sign-ins and connects them again.
 pub trait ServerHost: Send + Sync + 'static {
     /// The servers for a conversation's `directory` as the host has them,
     /// read `fresh` (your sign-ins renewed where they ran out) or as it last
@@ -101,12 +101,6 @@ pub trait ServerHost: Send + Sync + 'static {
     /// needs one (and says so where you sign in).
     fn reconnect<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
         async {}.boxed()
-    }
-
-    /// How a command's server runs: in the box's sandbox while it's on.
-    /// None runs it as it is. An error says why it can't start.
-    fn sandboxed(&self, _launch: &Launch, _directory: &Path) -> Result<Option<Launch>, String> {
-        Ok(None)
     }
 }
 
@@ -723,7 +717,6 @@ impl ToolRelay {
             format!("The {} server can't start: {} isn't installed here.", entry.name, named.to_string_lossy())
         })?;
         let launch = Launch { command: program, args: args.to_vec(), env: environment };
-        let launch = self.0.host.sandboxed(&launch, directory)?.unwrap_or(launch);
         let cwd = cwd.clone().unwrap_or_else(|| directory.to_owned());
         Program::start(String::new(), launch, Some(cwd), format!("The {} server", entry.name), Some(self.0.idle_changed.clone()))
             .map_err(|error| format!("The {} server couldn't start: {error}", entry.name))
