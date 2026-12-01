@@ -29,6 +29,27 @@ pub(super) fn lower_child() -> io::Result<()> {
     Ok(())
 }
 
+/// A short background subprocess using Tokio's piped I/O and kill-on-drop.
+/// Like the owned process group's background starts, it yields to interactive work.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = tokio::process::Command::new("/usr/sbin/taskpolicy");
+        command.args(["-c", "utility"]).arg(program);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = tokio::process::Command::new(program);
+    #[cfg(unix)]
+    // SAFETY: only async-signal-safe priority syscalls on the new child.
+    unsafe {
+        command.pre_exec(lower_child);
+    }
+    #[cfg(windows)]
+    command.creation_flags(0x00004000); // BELOW_NORMAL_PRIORITY_CLASS
+    command
+}
+
 /// Wait before starting another agent or heavy command; never stop existing
 /// work. Call before starting the process's own handshake or execution timeout.
 pub async fn wait_for_background_memory() {

@@ -9,7 +9,7 @@ import { agentsOn } from "./acp.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 import { routeFixtures, seed } from "./fixtures.mjs";
-import { filled, mismatch, offShape, pathIn, unnamed } from "./match.mjs";
+import { filled, mismatch, offShape, pathIn, rustOnlyFeatures, unnamed } from "./match.mjs";
 import { referenceGaps } from "./reference-gaps.mjs";
 
 const vectors = new URL("../../box/test/fixtures/routes/", import.meta.url);
@@ -129,8 +129,8 @@ async function run(t, scenario, kind, features, opencode) {
         const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
           .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
         const reference = expect.json.features;
-        expect.json.features = (Array.isArray(reference) ? reference : reference["<includes>"])
-          .filter(name => !omitted.has(name)).sort();
+        expect.json.features = [...(Array.isArray(reference) ? reference : reference["<includes>"])
+          .filter(name => !omitted.has(name)), ...rustOnlyFeatures].sort();
       }
       // The fixture spells the subfolder with a slash; the worktree folder
       // is a native path assembled by the resident, not the supplied spelling.

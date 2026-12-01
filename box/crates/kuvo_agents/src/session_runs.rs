@@ -736,6 +736,10 @@ impl SessionRuns {
         self.store.branch(session, before).await
     }
 
+    pub async fn revert_status(&self, session: &str, message: &str) -> io::Result<Value> {
+        self.store.revert_status(session, message).await
+    }
+
     pub async fn stage_revert(&self, session: String, message: String) -> io::Result<Value> {
         let agent = crate::turn_facts::agent_in(&session);
         let staged = self

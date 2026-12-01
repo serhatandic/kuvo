@@ -240,8 +240,9 @@ Computers in a setup update one after another, and a box meets clients and peers
 - Peer mail is gated by the peer's features too (`work-queue.forward`, `bots.held` and others). Such
   mail waits until the peer's list names the feature.
 - The lists are `FEATURES` in `box/src/shared/features.ts` (every box), and `MACHINE_FEATURES` and
-  `MAC_FEATURES` in `shared/routes/mac.ts`; every route names one. Add a name on a line of its own,
-  in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
+  `MAC_FEATURES` in `shared/routes/mac.ts`; while TypeScript is frozen, new Rust-only names
+  go in `box/crates/kuvo_protocol/FEATURES` and extend the generated info shape. Every route
+  names one. Add a name on a line of its own, in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
   `api/…` and sockets are always there.
 
 **Format versions.** Every stored file and every wire body says which format it is, and readers take
@@ -491,6 +492,26 @@ every client, and with no client connected.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
+
+### Undo a coding-agent message
+
+Check the owning computer's `kuvo/info.features` for `agents.undo.status` before using this
+contract. Ask
+`GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
+Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
+`warning` when there is something to explain. When files can be restored, `paths` lists
+the affected repository-relative paths for confirmation. If the files are no longer kept, it says:
+"Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
+
+`POST kuvo/agents/api/session/<id>/revert/stage` with `{messageID}` rechecks these facts;
+its `data` contains the availability flags and warning (if any), plus `messageID` and `files` (file changes).
+A successful stage restores the available files, and the session's `revert.messageID`
+marks the inclusive conversation cutoff. The original rows remain saved for Redo.
+The next accepted prompt commits the cutoff and starts a native conversation from
+the surviving history. `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
+and restores the saved files if any were changed; it refuses if those Redo files
+are no longer kept. Send all three requests to the owning computer, using its
+ordinary authenticated connection (including through the relay).
 
 ### A conversation's asks
 
