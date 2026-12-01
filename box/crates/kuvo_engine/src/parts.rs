@@ -107,6 +107,69 @@ pub(crate) struct Parts<'a> {
     phone: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mail: Option<Agent<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pasted: Vec<Pasted>,
+}
+
+/// A part of the words that was pasted (a log, some code), by where it is in them: UTF-8 byte
+/// offsets, `start` to `end`. A client shows it apart from what was typed.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pasted {
+    start: usize,
+    end: usize,
+}
+
+/// The most pasted parts one message keeps.
+const PASTED_MOST: usize = 100;
+
+/// The pasted parts a client gave (`pasted`, of `words` as it sent them) as they are in `kept`,
+/// the words the box keeps: moved past what trimming took off the start, each one inside them, on
+/// character bounds, after the one before it; one that isn't is left out. None where the box
+/// keeps other words than those sent (a block's tag in them escaped).
+fn pasted_parts(given: Option<&Value>, words: &str, kept: &str) -> Vec<Pasted> {
+    let trimmed = trim(words);
+    if trimmed != kept {
+        return Vec::new();
+    }
+    let lead = words.len() - words.trim_start_matches(is_js_space).len();
+    let at = |value: &Value| value.as_u64().and_then(|at| usize::try_from(at).ok()).map(|at| at.saturating_sub(lead).min(kept.len()));
+    let mut after = 0;
+    let mut pasted = Vec::new();
+    for each in given.and_then(Value::as_array).into_iter().flatten() {
+        let (Some(start), Some(end)) = (at(&each["start"]), at(&each["end"])) else { continue };
+        if start < after || start >= end || !kept.is_char_boundary(start) || !kept.is_char_boundary(end) {
+            continue;
+        }
+        pasted.push(Pasted { start, end });
+        after = end;
+        if pasted.len() == PASTED_MOST {
+            break;
+        }
+    }
+    pasted
+}
+
+/// The pasted parts a draft gave of `from` (what was typed), for `to`, the words it's sent with:
+/// the same where they're the same; moved past what it replies to where `to` ends with `from`
+/// trimmed, as a client writes a quote ahead of it, each kept inside it; none where they're other
+/// words (a typed command's).
+pub(crate) fn moved_pasted(given: &Value, from: &str, to: &str) -> Option<Value> {
+    if to == from {
+        return Some(given.clone());
+    }
+    let trimmed = from.trim();
+    let by = to.len().checked_sub(trimmed.len()).filter(|_| to.ends_with(trimmed))?;
+    let lead = from.len() - from.trim_start().len();
+    let at = |value: &Value| {
+        let at = usize::try_from(value.as_u64()?).ok()?;
+        by.checked_add(at.saturating_sub(lead).min(trimmed.len()))
+    };
+    let moved = given
+        .as_array()?
+        .iter()
+        .filter_map(|each| Some(json!({ "start": at(&each["start"])?, "end": at(&each["end"])? })))
+        .collect::<Vec<_>>();
+    Some(Value::Array(moved))
 }
 
 #[derive(Serialize)]
@@ -211,6 +274,7 @@ pub(crate) fn read_parts(text: &str) -> Parts<'_> {
         agents,
         phone,
         mail: None,
+        pasted: Vec::new(),
     }
 }
 
@@ -539,8 +603,10 @@ pub(crate) fn compose(
             text.insert_str(0, "\n\n");
         }
     }
+    let kept_words = shown.as_deref().unwrap_or(&text);
     let parts = json!(Parts {
-        words: shown.as_deref().unwrap_or(&text),
+        words: kept_words,
+        pasted: pasted_parts(given.get("pasted"), words, kept_words),
         widget,
         comments: comments
             .into_iter()
@@ -581,4 +647,35 @@ fn given_comment(value: &Value) -> Option<Comment<'_>> {
         snippet: value["snippet"].as_str()?,
         text: value["text"].as_str()?.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod pasted_tests {
+    use super::*;
+
+    #[test]
+    fn pasted_parts_move_past_what_trimming_took_and_leave_out_what_doesnt_fit() {
+        let words = "  Here's the log:\n\nline 1\nline 2\n";
+        let kept = trim(words);
+        let given = json!([{ "start": 20, "end": 35 }, { "start": 30, "end": 34 }, { "start": 0, "end": 1 }, { "start": "x", "end": 3 }]);
+        // (The second starts inside the first, the third before it ends, the last isn't a number.)
+        assert_eq!(pasted_parts(Some(&given), words, kept), [Pasted { start: 18, end: kept.len() }]);
+        // Words kept otherwise (a block's tag escaped in them): none.
+        assert!(pasted_parts(Some(&given), words, "Other words").is_empty());
+        // Not on a character's bounds: left out.
+        assert!(pasted_parts(Some(&json!([{ "start": 1, "end": 2 }])), "é and more", "é and more").is_empty());
+        assert!(pasted_parts(None, words, kept).is_empty());
+    }
+
+    #[test]
+    fn a_drafts_pasted_parts_follow_its_words_past_a_quote_and_go_with_other_words() {
+        let given = json!([{ "start": 4, "end": 7 }]);
+        assert_eq!(moved_pasted(&given, "See log", "See log"), Some(given.clone()));
+        assert_eq!(moved_pasted(&given, "See log", "> quoted\n\nSee log"), Some(json!([{ "start": 14, "end": 17 }])));
+        assert_eq!(moved_pasted(&given, "/plan See log", "See log"), None);
+        // A quote writes what was typed trimmed: what was pasted at its ends stays inside it.
+        let edges = json!([{ "start": 6, "end": 13 }]);
+        assert_eq!(moved_pasted(&edges, "  See log\n", "> q\n\nSee log"), Some(json!([{ "start": 9, "end": 12 }])));
+        assert_eq!(moved_pasted(&json!([{ "start": u64::MAX, "end": u64::MAX }]), "See log", "> q\n\nSee log"), Some(json!([{ "start": 12, "end": 12 }])));
+    }
 }

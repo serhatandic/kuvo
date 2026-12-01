@@ -656,6 +656,12 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in
   all), stops the send; it's never quietly left out.
+- **Pasted parts.** A client marks what was pasted (over 14 lines, or 1,500 characters) as
+  `pasted: [{start, end}]`, UTF-8 byte offsets in `words` as sent (a draft's `message.pasted`, in
+  its `text`). The box keeps them in `parts.pasted`, of the words it keeps: moved past trimming
+  and a quote, leaving out any outside them, off a character's bounds or out of order, and all of
+  them when it keeps other words. Clients draw each apart (monospaced, folded); without them a
+  long message folds as words. The Rust box only; an edit in place drops them.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
   client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
   Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards
