@@ -517,6 +517,19 @@ const SCREENS: &[Screen] = &[
     // Delete Bot hovered, its fill the card's shape (#5327); the title bar in a wide window, back
     // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
     // total (#5174, #5173); a long Chats list, open and folded (#5170).
+    // Batch 2: the last icon-only marks' tooltips (#5174); sub-items under their parent and an
+    // item's Related (#5247); Remove Project (#5169); the rail's sections (#5178); Chats' + and
+    // Move to Project (#5204).
+    Screen { slug: "tooltip-rail-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
+    Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
+    Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
+    Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
+    Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "titlebar-wide-folded", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_folded) },
@@ -974,6 +987,30 @@ fn bot_deleted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         page.act(BotAct::Delete, cx);
         page.save_editor(cx);
     });
+}
+
+/// #231's sub-items folded under it.
+fn queue_sub_items_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::FoldSubItems("wqi_231".into()), cx));
+}
+
+/// #234's page: its sub-item once under Sub-items, and Related with a long title, in a narrow window.
+fn queue_item_related(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, "item:wqi_234", window, cx);
+}
+
+/// Remove Project's confirm for Website.
+fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project(&format!("{}/Projects/website", kuvo::stand_in::HOME), window, cx);
+}
+
+/// Settings › Appearance with the Work Queue and Insights hidden from the rail.
+fn yours_appearance_sidebar(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    for slug in ["queue", "insights"] {
+        kuvo::yours::change(kuvo::yours::Change::ShowInSidebar(slug.into(), false), cx);
+    }
+    yours_appearance(workspace, window, cx);
 }
 
 /// Chats folded under their header.
@@ -3415,6 +3452,10 @@ fn main() -> anyhow::Result<()> {
             cx.update(|cx| {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
+                // (Every area in the rail again: a screen that hid some kept it only for itself.)
+                for area in Area::HIDEABLE {
+                    change(Change::ShowInSidebar(area.slug().into(), true), cx);
+                }
                 let width = match screen.slug {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" => 228.,
@@ -3434,6 +3475,21 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
+            }
+            if screen.slug == "tooltip-rail-dot" {
+                stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+            }
+            if screen.slug == "tooltip-bot-mark" {
+                stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
+            }
+            if screen.slug.starts_with("queue-sub-items-") {
+                stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
+            }
+            if screen.slug == "queue-item-related" {
+                stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
+                stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [
+                    { "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_245", "kind": "mentions" }, { "item": "wqi_244", "kind": "mentioned-in" },
+                ] }), None);
             }
             if screen.slug.starts_with("sidebar-chats-") {
                 use kuvo_box::transport::{Request, Transport as _};
@@ -4543,6 +4599,51 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // The pointer resting on a row or mark, where the batch's screens say.
+            // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
+            // right-click on the rail's Work Queue.
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide") {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+                let name = match screen.slug {
+                    "tooltip-rail-dot" => "rail-bots",
+                    "tooltip-bot-mark" => "bot-bot_mira-mark",
+                    "tooltip-computer-dot" => "computer-dot-key_studio",
+                    _ => "rail-queue",
+                };
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(name).copied()).expect("the mark is drawn").center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    if screen.slug == "rail-menu-hide" {
+                        mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
+                        // (On the menu, as a hand would go: the button's tooltip doesn't show.)
+                        let on_menu = position + gpui::point(px(90.), px(150.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: on_menu, pressed_button: None, modifiers: Modifiers::default() }));
+                    }
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
+            // A right-click on the chat "Recipe ideas" (its row under Chats), then Move to Project….
+            if screen.slug == "chat-move-to-project" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                let position = gpui::point(px(180.), px(674.));
+                cx.update_window(any, |root, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.move_to_project_menu("ses_recipes", &kuvo::session_menu::PopoverAnchor::Row("session-chat:ses_recipes".into()), window, cx);
+                    });
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+            }
             if matches!(screen.slug, "bot-delete-row-hover" | "queue-priority-tooltip") {
                 use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
                 cx.update_window(any, |root, window, cx| {
