@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- You can choose which sections show in the left rail: right-click one ("Hide Work Queue"), or use Show in Sidebar in Settings › Appearance. A hidden section still opens from its keyboard shortcut, and your choice is kept on this device.
 - A project can be removed: Remove Project… in its ••• menu in the sidebar (or a right-click on it). It asks first and says what happens: the project leaves Kuvo and its sessions are archived, while its folder and files stay on disk.
 - In the Work Queue, an item's sub-items sit under it even when they're in another status, and its sub-item count ("2/5") folds them and opens them again. On an item's page, Related no longer lists its sub-items again as mentions, and a long title there ends in "…" instead of running off the page.
 - The rest of the icon-only marks say what they mean on hover: the dots on the rail's icons ("Bots · Waiting on you"), a bot's mark in the sidebar ("At work", "Waiting on you"), a computer's dot ("Connected", "Can’t be reached"), a group chat's new-reply dot and the colour swatches ("Violet").

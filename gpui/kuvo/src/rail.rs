@@ -8,7 +8,7 @@ use kuvo_ui::anchor::{Placement, Popover};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, LineCap, MouseButton, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, LineCap, MouseButton, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
     StatefulInteractiveElement, StrokeOptions, Styled, Task, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
@@ -16,7 +16,7 @@ use kuvo_box::error::Offered;
 use kuvo_box::{BoxClient, Refusal, follow::Followed};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
-    menu::{Tooltip, card_frame},
+    menu::{ContextMenuArea, Menu, MenuEntry, Tooltip, card_frame},
     small::spinner,
     theme::{radius, space},
 };
@@ -58,12 +58,16 @@ pub fn render(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement 
     // (The Library only where this computer's Kuvo has one: nothing to explain where it hasn't.)
     let library = workspace.client().drawn_gate().has("library");
     let marketplace = workspace.client().drawn_gate().has("marketplace");
-    let top = [Area::Bots, Area::Sessions, Area::Queue, Area::Library, Area::Marketplace, Area::Computers, Area::Insights]
+    // (Those you hid don't show, but for the one open now: its keys still open it.)
+    let appearance = crate::yours::now(cx).appearance;
+    let top = Area::HIDEABLE
         .into_iter()
         .filter(|area| (*area != Area::Library || library) && (*area != Area::Marketplace || marketplace))
+        .filter(|area| *area == open || appearance.shows_area(area.slug()))
         .map(|area| {
         let dot = area_dot(workspace, &waiting, area, cx);
-        area_button(area, area == open, dot, cx)
+        let button = area_button(area, area == open, dot, cx);
+        ContextMenuArea::new(SharedString::from(format!("rail-{}-menu", area.slug())), button, rail_menu(Some(area), cx)).into_any_element()
     });
     div()
         .id("rail")
@@ -102,8 +106,35 @@ fn foot(workspace: &Workspace, open: Area, cx: &mut Context<Workspace>) -> impl 
         .items_center()
         .gap(space::S1_5)
         .child(help)
-        .child(area_button(Area::Settings, open == Area::Settings, None, cx))
+        .child(ContextMenuArea::new("rail-settings-menu", area_button(Area::Settings, open == Area::Settings, None, cx), rail_menu(None, cx)))
         .children(crate::help::menu_popover(&menu))
+}
+
+/// The rail's menu, from a right-click on one of its areas: Hide that one, and which show.
+fn rail_menu(area: Option<Area>, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<Menu> + 'static {
+    let workspace = cx.entity().downgrade();
+    move |_: &mut Window, cx: &mut App| {
+        let appearance = crate::yours::now(cx).appearance;
+        let workspace = workspace.clone();
+        cx.new(|cx| {
+            let show = |area: Area, on: bool| {
+                let workspace = workspace.clone();
+                move |window: &mut Window, cx: &mut App| {
+                    workspace.update(cx, |workspace, cx| workspace.show_in_sidebar(area, on, window, cx)).ok();
+                }
+            };
+            let mut menu = Menu::new(cx).width(px(200.));
+            if let Some(area) = area {
+                menu = menu.entry(MenuEntry::new(format!("Hide {}", area.name())).on_select(show(area, false))).separator();
+            }
+            menu = menu.header("Show in Sidebar");
+            for each in Area::HIDEABLE {
+                let on = appearance.shows_area(each.slug());
+                menu = menu.entry(MenuEntry::new(each.name()).checked(on).on_select(show(each, !on)));
+            }
+            menu
+        })
+    }
 }
 
 /// An area's dot: blue where something waits on you there, as the box counts it (`kuvo/waiting`);
