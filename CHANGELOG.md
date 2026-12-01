@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Remove from Library now works for items kept on another of your computers.
 - Accounts shows when an OpenCode plan’s sign-in has ended, and Disconnect removes its saved sign-ins and keys again.
 - Computers remembers where to reach your other computers over SSH, including their WSL distribution, and Try Again works for an interrupted SSH uninstall.
 - The Work Queue badge updates when an item on any of your computers needs you, including when a linked conversation asks a question.

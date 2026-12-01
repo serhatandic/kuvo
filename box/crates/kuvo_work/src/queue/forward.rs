@@ -306,6 +306,7 @@ impl Forward {
         let feature = match area.as_deref() {
             Some("computers") => "computers.manage",
             Some("marketplace") => "marketplace",
+            Some("library") => "library",
             _ => "work-queue.forward",
         };
         if !view.advertises(&peer, feature) {
@@ -445,7 +446,7 @@ impl Forward {
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
                             let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
                             tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value)).await.map_err(internal)?.map_err(storage_refusal)?;
-                            if feature == "marketplace" {
+                            if matches!(feature, "marketplace" | "library") {
                                 return Ok(reply);
                             }
                             if reply.status != 200 {
@@ -510,6 +511,53 @@ impl MarketplaceForward {
                     Err(_) => json!({"message":"Marketplace couldn’t complete that action. Try again."}),
                 };
                 (status, value)
+            }
+        }
+    }
+}
+
+/// Library item changes use tracked acts, not the read-only memory lane.
+#[derive(Clone)]
+pub struct LibraryForward(pub(super) Forward);
+
+impl LibraryForward {
+    pub async fn hide(
+        &self,
+        peer: ComputerKey,
+        computer: Value,
+        item: String,
+        body: Option<Value>,
+    ) -> Result<(u16, Value), (u16, String)> {
+        use http_body_util::BodyExt;
+        let result = self
+            .0
+            .request_answer(
+                peer,
+                computer,
+                Outgoing {
+                    item,
+                    named: Some("The Library".into()),
+                    method: Method::Post,
+                    action: None,
+                    area: Some("library".into()),
+                    body,
+                    id: None,
+                    agent: None,
+                    released: false,
+                    device: None,
+                },
+            )
+            .await;
+        match result {
+            Ok(answer) => Ok((answer.status, answer.value)),
+            Err(error) => {
+                let reply = error.reply();
+                let status = reply.status.as_u16();
+                let value: Value = match reply.body.collect().await {
+                    Ok(body) => serde_json::from_slice(&body.to_bytes()).unwrap_or_default(),
+                    Err(_) => Value::Null,
+                };
+                Err((status, value["message"].as_str().unwrap_or("This computer’s Library can’t be read right now. Try again in a moment.").into()))
             }
         }
     }
