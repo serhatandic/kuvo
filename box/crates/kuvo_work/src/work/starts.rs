@@ -31,6 +31,8 @@ const LIMITS: &[&str] = &["atOnce", "perDay", "depth", "tokensPerDay"];
 struct Done {
     text: String,
     refused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "startedSession")]
+    started_session: Option<kuvo_engine::StartedSession>,
 }
 
 /// A start's call, as it's kept here: from whom, what it asked and who it is (`given`, `start`),
@@ -243,6 +245,19 @@ pub fn started_words(started: &Value) -> String {
 }
 
 impl Work {
+    /// The new session and this computer, from the start itself, not its reply wording.
+    pub(super) fn started_session(&self, started: &Value) -> Option<kuvo_engine::StartedSession> {
+        let here = self.peers.view().roster.local();
+        Some(kuvo_engine::StartedSession {
+            session: started["session"].as_str()?.to_owned(),
+            title: started["startedTitle"].as_str().or_else(|| started["title"].as_str()).unwrap_or("New Session").to_owned(),
+            computer: kuvo_engine::StartedComputer {
+                id: here.id,
+                name: here.name,
+            },
+        })
+    }
+
     /// A start's call from `sender` (checked who it's from, and that this computer takes work from
     /// your other computers): done once, from the step it got to, and what it said.
     pub async fn take_start(
@@ -268,6 +283,10 @@ impl Work {
             return Ok(Answer {
                 text: done.text,
                 refused: done.refused,
+                started_session: done.started_session.or_else(|| {
+                    if done.refused { return None; }
+                    self.started_session(&kept.as_ref()?.making.as_ref()?["started"])
+                }),
             });
         }
         let start = call
@@ -316,6 +335,7 @@ impl Work {
         Ok(Answer {
             text: done.text,
             refused: done.refused,
+            started_session: done.started_session,
         })
     }
 
@@ -339,6 +359,7 @@ impl Work {
             return Ok(Done {
                 text: started_words(&making["started"]),
                 refused: false,
+                started_session: self.started_session(&making["started"]),
             });
         }
         let start = &journal.start;
@@ -370,10 +391,12 @@ impl Work {
             Ok(started) => Ok(Done {
                 text: started_words(&started),
                 refused: false,
+                started_session: self.started_session(&started),
             }),
             Err(refusal) => Ok(Done {
                 text: refusal_words(refusal).await,
                 refused: true,
+                started_session: None,
             }),
         }
     }

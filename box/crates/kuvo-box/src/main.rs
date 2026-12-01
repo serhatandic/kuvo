@@ -83,6 +83,20 @@ fn run() -> Outcome {
                 ))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Bun(args) => {
+            let home = named_home()?;
+            let environment = env::vars_os().collect();
+            let bun = tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(kuvo_agents::cursor::bun::ensure(home.root(), &environment))?;
+            let cache = home.root().join("cache/bun");
+            kuvo_store::files::create_private_dirs(&cache)?;
+            let status = std::process::Command::new(bun.executable()).args(args)
+                .env("BUN_INSTALL", &cache)
+                .env("BUN_INSTALL_CACHE_DIR", cache.join("install"))
+                .env("BUN_RUNTIME_TRANSPILER_CACHE_PATH", cache.join("transpiler"))
+                .status()?;
+            Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)))
+        }
         Command::Update(args) => Ok(kuvo_keeper::prepare_command::run(args)?),
         #[cfg(target_os = "macos")]
         Command::HelperHandOver => {
@@ -114,10 +128,7 @@ fn run() -> Outcome {
             Ok(ExitCode::SUCCESS)
         }
         Command::Labels(args) => kuvo_work::label_restore::run(args),
-        Command::Selftest { engine } => {
-            if engine != kuvo_engine::pinned_version() {
-                return Err("The release names a different engine.".into());
-            }
+        Command::Selftest => {
             println!("ok");
             Ok(ExitCode::SUCCESS)
         }
@@ -147,7 +158,6 @@ fn run() -> Outcome {
 }
 
 /// The home `KUVO_HOME` names, as it is.
-#[cfg(unix)]
 fn named_home() -> io::Result<Home> {
     Home::new(PathBuf::from(
         env::var_os("KUVO_HOME").ok_or_else(|| io::Error::other("Expected KUVO_HOME"))?,

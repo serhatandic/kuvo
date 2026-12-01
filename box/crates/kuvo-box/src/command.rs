@@ -115,6 +115,8 @@ pub enum Command<'a> {
     Hold(&'a [OsString]),
     /// The stdio MCP forwarder an agent starts in its sandbox.
     Mcp,
+    /// The independently installed Bun runtime for npm tools.
+    Bun(&'a [OsString]),
     /// The keeper's update preparation. Its own words are read by the keeper.
     Update(&'a [OsString]),
     /// Kuvo Helper's commands. Its own words are read by the keeper.
@@ -127,10 +129,8 @@ pub enum Command<'a> {
     /// The one switch from a TypeScript beta: its rollback copy.
     #[cfg(unix)]
     PreserveBeforeRust(BeforeRust),
-    /// A release checks that it carries the engine it names.
-    Selftest {
-        engine: &'a str,
-    },
+    /// A release checks that its own executable starts.
+    Selftest,
     Rehome {
         root: &'a OsString,
         action: Rehome,
@@ -219,6 +219,7 @@ impl<'a> Command<'a> {
             [Some("fixture-write"), _] => Ok(Self::FixtureWrite(&args[1])),
             [Some("hold"), ..] => Ok(Self::Hold(rest)),
             [Some("mcp")] => Ok(Self::Mcp),
+            [Some("bun"), ..] => Ok(Self::Bun(rest)),
             [Some("update"), ..] => Ok(Self::Update(rest)),
             #[cfg(target_os = "macos")]
             [Some("helper-hand-over")] => Ok(Self::HelperHandOver),
@@ -266,7 +267,9 @@ impl<'a> Command<'a> {
                 Ok(Self::PreserveBeforeRust(BeforeRust::Prepare))
             }
             [Some("box"), Some("labels"), ..] => Ok(Self::Labels(&args[2..])),
-            [Some("selftest"), Some("--engine"), Some(engine)] => Ok(Self::Selftest { engine }),
+            // COMPAT: older Rust staging invokes --engine. Drop that form once those
+            // readers no longer update to this release. It no longer checks an agent version.
+            [Some("selftest")] | [Some("selftest"), Some("--engine"), Some(_)] => Ok(Self::Selftest),
             [Some("rehome"), ..] => rehome(rest),
             [Some("here")] => Ok(Self::Here { root: None }),
             [Some("here"), _] => Ok(Self::Here {
@@ -354,7 +357,7 @@ impl<'a> Command<'a> {
     pub fn leases_release(&self) -> bool {
         matches!(
             self,
-            Self::Hold(_) | Self::Mcp | Self::AtHome(AtHome::Serve { .. } | AtHome::Keep(_))
+            Self::Hold(_) | Self::Mcp | Self::Bun(_) | Self::AtHome(AtHome::Serve { .. } | AtHome::Keep(_))
         )
     }
 }
@@ -550,7 +553,8 @@ mod tests {
                 r#"Update(["--phase", "prepare"])"#,
             ),
             ("box labels restore f", r#"Labels(["restore", "f"])"#),
-            ("selftest --engine 1.2.3", r#"Selftest { engine: "1.2.3" }"#),
+            ("selftest", "Selftest"),
+            ("selftest --engine 1.2.3", "Selftest"),
             ("here", "Here { root: None }"),
             (
                 "rehome .kuvo-code --status",

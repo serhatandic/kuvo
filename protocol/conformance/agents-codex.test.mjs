@@ -2044,3 +2044,108 @@ test("a Custom Auto turn held through a resident replacement continues down its 
     }finally{await control(["off"]);}
   }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
 });
+
+// Codex 0.172 uses absolute thread/revert; the older app-server uses thread/rollback.
+// The maker's stand-in records its actual retained context at the next turn, not just calls.
+for (const [mode, action] of [["paginated", "edit"], ["legacy", "undo"], ["unsupported", "edit"], ["legacy", "crash"], ["paginated", "mixed"]]) {
+  test(`Codex ${mode}: ${action} keeps only the context before the cut`, { skip: boxBinary().typescript, timeout: 120000 }, async () => {
+    const codex = await scriptedCodex();
+    const id = "ses_nativeRewind";
+    try {
+      const directory = path.join(codex.home, "projects", id);
+      write(path.join(directory, "notes.txt"), "before\n");
+      const { execFileSync } = await import("node:child_process");
+      if (process.platform === "win32") codex.env.PATH += path.delimiter + path.dirname(execFileSync("where.exe", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0]);
+      execFileSync("git", ["-C", directory, "init", "-q"], { env: codex.env });
+      write(path.join(codex.root, "codex-rewind-mode"), mode);
+      codex.seed(id, { directory });
+      const mixed = action === "mixed";
+      let grok;
+      if (mixed) {
+        const { agentsOn } = await import("./acp.mjs");
+        grok = agentsOn(codex.home, codex.env);
+        Object.assign(codex.env, { ...grok.env, PATH: codex.env.PATH });
+        grok.script("Keep the other maker's words", [{update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Other maker's reply"}}}]);
+      }
+      await codex.start();
+      let count = 0;
+      for (const [num, [message, text]] of [["msg_nativeKept", "Remember exact details"], ["msg_nativeCut", "Remove this"], ["msg_nativeLater", "Remove later too"]].entries()) {
+        codex.script(text, [["item/completed", {item: {
+          type: "commandExecution", id: message + "_command", command: "cat notes.txt",
+          cwd: directory, status: "completed", aggregatedOutput: "native-output-" + num, exitCode: 0,
+        }}]]);
+        await codex.prompt(id, text, { id: message });
+        await codex.idles(id, ++count);
+        if (mixed && num === 0) {
+          const choose = async model => {
+            const r = await request(codex.listener, "POST", codex.route(id) + "/model", {model}, headers);
+            assert.equal(r.status, 200, r.text);
+          };
+          await choose({providerID: "grok-cli", id: "acp-test"});
+          await codex.prompt(id, "Keep the other maker's words", {id: "msg_nativeMixed"});
+          await codex.idles(id, ++count);
+          await choose({providerID: provider, id: "gpt-test"});
+        }
+      }
+      const record = path.join(codex.home, "agents/sessions", id, "agent.json");
+      await until(() => {
+        try { return Array.isArray(JSON.parse(fs.readFileSync(record, "utf8")).snapshots.msg_nativeLater.files); } catch { return false; }
+      }, "Snapshot did not finish.");
+      const old = codex.sent("turn/start")[0].params.threadId;
+      const ask = (method, suffix, body) => request(codex.listener, method, codex.route(id) + suffix, body, headers, 45000);
+      const replacement = {id: "msg_nativeReplacement", text: "Start here again"};
+      if (action === "crash") codex.go("codex-rewind-hold-ack");
+      if (action === "undo") {
+        const staged = await ask("POST", "/revert/stage", { messageID: "msg_nativeCut" });
+        assert.equal(staged.status, 200, staged.text);
+        await codex.prompt(id, replacement.text, { id: replacement.id });
+      } else {
+        const edited = await ask("POST", "/edit-resend", { messageID: "msg_nativeCut", ...replacement });
+        assert.equal(edited.status, 200, edited.text);
+      }
+      if (action === "crash") {
+        // Lose the answer to a native rollback that already reached durable history.
+        // After reboot the next message must neither repeat the cut nor replay stale turns.
+        await until(() => codex.heard().some(line => line.rewound === old), () => codex.log(), 30000);
+        await codex.crash();
+        codex.go("codex-rewind-release-ack");
+        await codex.start();
+        await codex.prompt(id, "After restart", { id: "msg_nativeAfterRestart" });
+        const continued = await until(() => codex.heard().find(line => line.incoming === "msg_nativeAfterRestart"), () => codex.log(), 30000);
+        const first = codex.heard().find(line => [replacement.id, "msg_nativeAfterRestart"].includes(line.incoming));
+        assert.equal(first.threadId, old);
+        assert.deepEqual(first.context, ["msg_nativeKept"]);
+        assert.deepEqual(first.outputs, ["native-output-0"]);
+        assert.equal(continued.threadId, old);
+        assert.equal(codex.sent("thread/rollback").length, 1, "A retry rolled the thread back a second time");
+        return;
+      }
+      const incoming = await until(() => codex.heard().find(line => line.incoming === replacement.id), () => codex.log(), 30000);
+      const next = codex.sent("turn/start").find(line => line.params.clientUserMessageId === replacement.id);
+      if (mode === "unsupported") {
+        assert.notEqual(incoming.threadId, old);
+        assert.deepEqual(incoming.context, []);
+        assert.deepEqual(incoming.outputs, []);
+        assert.match(JSON.stringify(next.params.input), /Remember exact details/);
+      } else {
+        assert.equal(incoming.threadId, old);
+        assert.deepEqual(incoming.context, ["msg_nativeKept"]);
+        assert.deepEqual(incoming.outputs, ["native-output-0"]);
+        assert.doesNotMatch(JSON.stringify(next.params.input), /Remember exact details/);
+        if (mixed) {
+          assert.match(JSON.stringify(next.params.input), /Keep the other maker's words/);
+          assert.match(JSON.stringify(next.params.input), /Other maker's reply/);
+        }
+        const request = codex.sent(mode === "paginated" ? "thread/revert" : "thread/rollback");
+        assert.equal(request.length, 1);
+        assert.deepEqual(request[0].params, mode === "paginated"
+          ? { threadId: old, beforeTurnId: codex.heard().find(line => line.incoming === "msg_nativeCut").turnId }
+          : { threadId: old, numTurns: 2 });
+        assert.deepEqual(codex.heard().find(line => line.rewound === old).context, ["msg_nativeKept"]);
+      }
+      assert.doesNotMatch(JSON.stringify(next.params.input), /Remove this|Remove later too/);
+      const final = await codex.idles(id, mixed ? 3 : 2);
+      assert.deepEqual(final.filter(row => row.type === "user").map(row => row.id), ["msg_nativeKept", ...(mixed ? ["msg_nativeMixed"] : []), replacement.id]);
+    } finally { await codex.close(); }
+  });
+}

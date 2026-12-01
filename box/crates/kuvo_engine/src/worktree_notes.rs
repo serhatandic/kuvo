@@ -84,6 +84,14 @@ pub(crate) enum Location {
 }
 
 impl Records {
+    pub(crate) fn kept_folders(&self) -> impl Iterator<Item = &Path> {
+        self.active
+            .iter()
+            .chain(&self.restorable)
+            .map(|tree| Path::new(&tree.root))
+            .chain(self.filed.keys().map(Path::new))
+    }
+
     pub(crate) fn at(&self, folder: &str) -> Option<(&Worktree, Location)> {
         if folder.is_empty() {
             return None;

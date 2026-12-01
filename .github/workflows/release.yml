@@ -204,7 +204,7 @@ jobs:
           CARGO_TARGET_DIR="$RUNNER_TEMP/cargo-target" ./scripts/cargo-box.sh build --locked --release -j 2 --target "$TARGET" -p kuvo-box "${programs[@]}"
           program="$RUNNER_TEMP/cargo-target/$TARGET/release/$executable"
           if [[ "$TARGET" != *-pc-windows-gnullvm ]]; then
-            "$program" selftest --engine "$(node -p 'require("./box/src/shared/engine-pin.json").version')"
+            "$program" selftest
           else
             cp "$RUNNER_TEMP/cargo-target/$TARGET/release/kuvo-starter.exe" "$out/"
           fi
@@ -385,20 +385,14 @@ jobs:
       # the files this version puts on every box, from the box's sources, with Kuvo Helper, packed,
       # and boxes.json, a manifest naming the pack and the engine's builds, signed. The key goes to
       # this step alone.
-      # The release check of its engines (protocol/PROTOCOL.md, "A new engine"): the link and the
-      # bridge answer selftest on the pinned engine and the one the release before ran, and that one
-      # opens what the new one wrote. What it found goes in box.json (`engines`, `downgradeSafe`).
-      - name: Check the engines
-        shell: bash
-        run: node scripts/engine-check.mjs "$RUNNER_TEMP/engine-check.json"
-
+      # Engine metadata is compatibility-only for old readers. The Rust programs self-test above;
+      # OpenCode is installed independently and is not downloaded by the release workflow.
       - name: Package the box release
         shell: bash
         env:
           KUVO_BOX_SIGNING_KEY: ${{ secrets.KUVO_BOX_SIGNING_KEY }}
           # (A release for everyone: your computers hand it to each other.)
           KUVO_BOX_SPREADS: "1"
-          ENGINE_CHECK: ${{ runner.temp }}/engine-check.json
         run: |
           set -euo pipefail
           mkdir dist
@@ -490,7 +484,7 @@ jobs:
             case "$target" in
               *-apple-darwin) args+=("build/helper/Kuvo Helper.app") ;;
             esac
-            env -u BOX_SOURCES -u ENGINE_CHECK ./scripts/box-release.sh "${args[@]}"
+            env -u BOX_SOURCES ./scripts/box-release.sh "${args[@]}"
             cp "$folder/box-$VERSION-$target.tar.gz" "$RUNNER_TEMP/rust-release/"
             # (The Mac's installer program, which kuvo-install hands making and moving to.)
             if [[ "$target" == aarch64-apple-darwin ]]; then cp "$folder/kuvo-install-bin" "$RUNNER_TEMP/rust-release/"; fi

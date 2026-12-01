@@ -6,12 +6,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { request, until, write } from "./adapter.mjs";
-import { sessionOf } from "./engine.mjs";
 import { offShape } from "./match.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 test("a conversation suggests its project's files and other named conversations in order", async t => {
-  const { computer } = await bench(t);
+  const { computer } = await bench(t, { agents: true });
   const here = await computer("mention-files");
   const app = path.join(here.home, "app"), api = path.join(here.home, "api");
   for (const [file, at] of [["app/App.swift", 10], ["app/src/App.swift", 40], ["app/src/AppDelegate.swift", 30], ["app/docs/app-notes.md", 20], ["app/lib/map.ts", 50], ["api/README.md", 60]]) {
@@ -19,13 +18,13 @@ test("a conversation suggests its project's files and other named conversations 
     write(full, "");
     fs.utimesSync(full, at, at);
   }
-  write(path.join(here.home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory: app, folders: [api], name: "App" }] }));
+  write(path.join(here.home, "box/projects.json"), JSON.stringify({ version: 1, projects: [{ directory: app, folders: [api], name: "App" }, { directory: path.join(here.home, "fixes"), name: "Fixes" }] }));
   for (const [id, title, updated] of [["ses_here", "Here", 100], ["ses_fix", "Fix login", 90], ["ses_fixture", "Fixture cleanup", 80], ["ses_word", "Login fix", 70], ["ses_prefix", "Prefix tests", 60], ["ses_cafe", "Café menu", 50]]) {
-    here.engine.sessions.push(sessionOf({ id, title, directory: app, updated }));
+    here.agents.seed(id, { title, directory: app, created: updated, updated });
   }
   const fixes = path.join(here.home, "fixes");
   fs.mkdirSync(fixes);
-  here.engine.sessions.push(sessionOf({ id: "ses_docs", title: "Docs", directory: fixes, updated: 40 }));
+  here.agents.seed("ses_docs", { title: "Docs", directory: fixes, created: 40, updated: 40 });
   const record = await here.start().ready();
   await until(async () => {
     try {

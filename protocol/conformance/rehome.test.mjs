@@ -271,7 +271,22 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     assert.deepEqual(fs.readFileSync(note), original);
   });
 
-  await t.test("a missing engine leaves the move ready to retry online", () => {
+  await t.test("a historical move does not need OpenCode installed on Rust", () => {
+    if (binary.typescript) return;
+    reset();
+    fs.rmSync(app.engine, { recursive: true });
+    fs.mkdirSync(app.engine);
+    const source = path.join(app.S, "opencode/data/opencode/opencode.db");
+    const before = fs.readFileSync(source);
+    assert.equal(move(0).result, "done");
+    const made = path.join(app.K, "data/opencode/opencode.db");
+    const sqlite = sql => spawnSync("/usr/bin/sqlite3", [made, sql], {env, encoding:"utf8"}).stdout.trim();
+    assert.equal(sqlite("SELECT count(*) FROM migration"), "59");
+    assert.equal(sqlite("SELECT count(*) FROM session_v2"), "5");
+    assert.deepEqual(fs.readFileSync(source), before);
+    assert.deepEqual(fs.readdirSync(path.join(app.K, "engine")), []);
+  });
+  await t.test("a missing compatibility input folder leaves the move ready to retry", () => {
     reset();
     fs.rmSync(app.engine, { recursive: true });
     const reply = move(1);
@@ -506,7 +521,12 @@ keeper.listen(0, "127.0.0.1", () => console.log(keeper.address().port));
   await t.test("a failed engine upgrade leaves the source intact", () => {
     reset();
     const world = path.join(app.home, "world.json");
-    write(world, JSON.stringify({ ...readJSON(world), cannotMigrate: true }));
+    if (binary.typescript) write(world, JSON.stringify({ ...readJSON(world), cannotMigrate: true }));
+    else {
+      // A conflicting table in the old schema fails the whole migration transaction.
+      const db = path.join(app.S, "opencode/data/opencode/opencode.db");
+      assert.equal(spawnSync("/usr/bin/sqlite3", [db, "CREATE TABLE blob (id TEXT);"], {env}).status, 0);
+    }
     const reply = move(1);
     assert.equal(reply.result, "failed");
     assert.equal(reply.status.failed.step, "database");

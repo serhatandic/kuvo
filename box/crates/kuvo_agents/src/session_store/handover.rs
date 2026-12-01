@@ -413,21 +413,41 @@ impl SessionStore {
                 let had_slots = agent.get("threads").is_some_and(Value::is_object);
                 let mut changed = !had_slots;
                 let threads = slots(folder, &header, &mut agent)?;
-                let slot = threads.get_mut(&provider).and_then(Value::as_object_mut);
-                let (seen, steers) = match slot {
-                    Some(slot) if fresh => {
-                        changed |= slot.remove("seen").is_some();
-                        changed |= slot.remove("seenSteers").is_some();
-                        (None, Vec::new())
-                    }
-                    Some(slot) => (
+                let slot = threads
+                    .entry(provider)
+                    .or_insert_with(|| json!({"state":{}}));
+                if !slot.is_object() {
+                    *slot = json!({"state":{}});
+                }
+                let slot = slot.as_object_mut().expect("slot is an object");
+                let (seen, steers) = if fresh {
+                    changed |= slot.remove("seen").is_some();
+                    changed |= slot.remove("seenSteers").is_some();
+                    (None, Vec::new())
+                } else {
+                    (
                         slot.get("seen").and_then(Value::as_str).map(str::to_owned),
                         list(slot.get("seenSteers").unwrap_or(&Value::Null))
                             .cloned()
                             .collect(),
-                    ),
-                    None => (None, Vec::new()),
+                    )
                 };
+                if !prompt.is_empty() {
+                    // Rewinding the next native turn also removes the handover
+                    // text attached to it. Keep the actual cursor before that
+                    // handover, rather than assuming the agent knew all prior
+                    // rows (another maker may have answered some of them).
+                    let checkpoints = slot.entry("beforePrompts").or_insert_with(|| json!({}));
+                    if let Some(checkpoints) = checkpoints.as_object_mut() {
+                        if !checkpoints.contains_key(&prompt) {
+                            checkpoints.insert(
+                                prompt.clone(),
+                                json!({"seen": seen, "seenSteers": steers}),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
                 let rows = after(folder, seen.as_deref())?
                     .into_iter()
                     .filter(|row| !steers.contains(&row["id"]))

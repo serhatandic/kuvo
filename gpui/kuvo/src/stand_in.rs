@@ -478,6 +478,12 @@ impl StandIn {
         self.state().settings.pages_down = !readable;
     }
 
+    /// Whether it searches its settings (else it answers a search with its sections alone, as a
+    /// box that doesn't search).
+    pub fn settings_searchable(&self, searches: bool) {
+        self.state().settings.no_search = !searches;
+    }
+
     /// The activity card's sections chosen, by id (the rest as a box shows them at first).
     pub fn set_activity_card(&self, chosen: &[(&str, bool)]) {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();

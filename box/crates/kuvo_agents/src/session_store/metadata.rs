@@ -442,7 +442,16 @@ impl SessionStore {
                 if !kuvo.is_object() {
                     *kuvo = Value::Object(Map::new());
                 }
-                kuvo.as_object_mut().expect("an object").insert(key, mark);
+                let kuvo = kuvo.as_object_mut().expect("an object");
+                if key == "startedSessions" {
+                    let starts = kuvo.entry(key).or_insert_with(|| serde_json::json!({}));
+                    if !starts.is_object() { *starts = serde_json::json!({}); }
+                    if let Value::Object(mark) = mark {
+                        starts.as_object_mut().expect("an object").extend(mark);
+                    }
+                } else {
+                    kuvo.insert(key, mark);
+                }
                 super::write_messages(folder, vec![body])?;
                 Ok(Some(
                     read_header(folder, &session)?

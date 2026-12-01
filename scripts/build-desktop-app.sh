@@ -298,7 +298,7 @@ else
         for target in $RUST_TARGETS; do
             case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
             case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
-            env -u BOX_SOURCES -u ENGINE_CHECK NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
+            env -u BOX_SOURCES NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \
                 "$RUST_PROGRAMS/rust-program-$target/$program" "$VERSION" "$work/rust-$target" ${bundle:+"$bundle"}
             cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$RELEASE_DIR/"
             [ "$target" != aarch64-apple-darwin ] || cp "$work/rust-$target/kuvo-install-bin" "$RELEASE_DIR/"

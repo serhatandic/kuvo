@@ -64,3 +64,19 @@ impl Home {
         self.0.join("integrations")
     }
 }
+
+/// OpenCode releases are installed side by side under the historical engine directory.
+pub fn opencode_executable(root: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
+    let engine = root.join("engine");
+    if !std::fs::symlink_metadata(&engine).ok()?.is_dir() { return None; }
+    std::fs::read_dir(engine).ok()?.flatten()
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() { return None; }
+            let version = entry.file_name().into_string().ok()?;
+            let parts = version.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>, _>>().ok()?;
+            let executable = entry.path().join(name);
+            (parts.len() == 3 && executable.is_file()).then_some((parts, executable))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0)).map(|(_, path)| path)
+}

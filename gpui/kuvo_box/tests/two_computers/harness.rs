@@ -181,13 +181,13 @@ impl TwoComputers {
         self.command(on, call, args, ANSWERING);
     }
 
-    /// Computer `on` gone: its box stopped, as one switched off.
-    pub fn stop(&self, on: &str) {
+    /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
+    pub fn stop_box(&self, on: &str) {
         self.command(on, "box.stop", json!([]), STOPPING);
     }
 
-    /// Computer `on` back: its box started again in the same home, ready.
-    pub fn start_again(&self, on: &str) {
+    /// Starts computer `on`'s box again (after `stop_box`), in the same home, and waits till it's ready.
+    pub fn start_box(&self, on: &str) {
         self.command(on, "box.start", json!([]), RESTARTING);
     }
 

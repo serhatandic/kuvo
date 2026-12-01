@@ -91,7 +91,6 @@ pub(super) fn check(run: &Run<'_>, real: bool) -> Result<(), Error> {
             return Err(super::invalid(DAMAGED));
         }
     }
-    let pinned = super::super::engine_version(&manifest).ok_or_else(|| super::invalid(DAMAGED))?;
     if !release
         .join("bin/Kuvo Helper.app/Contents/MacOS/Kuvo Helper")
         .is_file()
@@ -103,9 +102,6 @@ pub(super) fn check(run: &Run<'_>, real: bool) -> Result<(), Error> {
         return Err(super::invalid(
             "The release and engine must be in the installer's staging folder.",
         ));
-    }
-    if !engine.join(pinned).join("opencode").is_file() {
-        return Err(super::invalid(NO_ENGINE));
     }
     if real
         && !metadata(&run.bundle.join("Contents/MacOS/kuvo-keys"))?
