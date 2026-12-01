@@ -423,6 +423,44 @@ fn follow_sessions(client: BoxClient, timing: Timing, latest: &Latest<ListUpdate
     while !stop.wait(Duration::from_secs(3600)) {}
 }
 
+/// How many conversations' last copies a client keeps.
+const SHOWN_LATELY: usize = 8;
+/// A copy read further back than this many messages isn't kept (it's read again as it opens).
+const MOST_KEPT_MESSAGES: usize = 500;
+
+/// The conversations followed lately on a box, each as it showed last (the latest last): one
+/// opened again shows that at once, and its follow goes on from it as its box is read again. What
+/// was drawn, kept to draw again: whether it runs, or its computer is away, is left for its box to
+/// say again.
+#[derive(Default)]
+pub(crate) struct ShownLately(Mutex<Vec<Conversation>>);
+
+impl ShownLately {
+    fn get(&self, session: &str) -> Option<Conversation> {
+        let kept = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.iter().find(|conversation| conversation.session == session).cloned()
+    }
+
+    fn keep(&self, conversation: &Conversation) {
+        let mut kept = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.retain(|each| each.session != conversation.session);
+        if conversation.messages.len() > MOST_KEPT_MESSAGES {
+            return;
+        }
+        if kept.len() == SHOWN_LATELY {
+            kept.remove(0);
+        }
+        let mut copy = conversation.clone();
+        copy.running = false;
+        copy.away = None;
+        kept.push(copy);
+    }
+
+    fn forget(&self, session: &str) {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|each| each.session != session);
+    }
+}
+
 /// A followed conversation: what's shown, and while a read is on its way, the events that came
 /// meanwhile (to apply again on top of it).
 struct Shown {
@@ -575,15 +613,18 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
     };
     let read = page.and_then(|page| reconnect_page(client, location, place, &session, page, known.as_ref()));
     let (parts, running) = match &read {
-        Ok((messages, _)) => {
-            let owner = client.conversation_owner(location);
-            let parts = owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages));
+        // Its parts and whether it runs, read together: on another computer each is a trip there.
+        Ok((messages, _)) => thread::scope(|scope| {
+            let parts = scope.spawn(|| {
+                let owner = client.conversation_owner(location);
+                owner.as_ref().map_or_else(Vec::new, |owner| read_parts(owner, shown, messages))
+            });
             let running = match location {
                 messages::Location::Here(_) => is_running(client, place, &session),
                 messages::Location::Peer { .. } => client.conversation_runtime(&session, location).ok().map(|runtime| runtime.running),
             };
-            (parts, running)
-        }
+            (parts.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), running)
+        }),
         Err(_) => (Vec::new(), None),
     };
     // A missing page from one runtime or computer cannot say the setup lost the conversation.
@@ -604,11 +645,13 @@ fn read(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown>,
             now.live = true;
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);
+            client.shown.keep(&now.conversation);
             latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
             Read::Shown
         }
         Err(error) => {
             if let Some(refusal) = absent {
+                client.shown.forget(&session);
                 latest.put(ConversationUpdate::Gone(refusal));
                 return Read::Gone;
             }
@@ -635,6 +678,7 @@ fn read_earlier(client: &BoxClient, location: &messages::Location, shown: &Mutex
             now.conversation.take_earlier(older, earlier);
             let Shown { conversation, parts, .. } = &mut *now;
             conversation.take_parts(parts);
+            client.shown.keep(&now.conversation);
             latest.put(ConversationUpdate::Conversation(now.conversation.clone()));
         }
         Err(error) => latest.put(ConversationUpdate::EarlierFailed(error)),
@@ -708,6 +752,11 @@ fn reader(client: &BoxClient, location: &messages::Location, shown: &Mutex<Shown
 fn follow_conversation(client: BoxClient, session: String, timing: Timing, latest: &Latest<ConversationUpdate>, stop: &Stop, wants: &Arc<Wants>) {
     let mut backoff = Backoff::new(timing);
     let mut patience = Patience::new(timing);
+    // Shown here lately: that at once, as its box is read again.
+    let kept = client.shown.get(&session);
+    if let Some(kept) = &kept {
+        latest.put(ConversationUpdate::Conversation(kept.clone()));
+    }
     // Where it lives, once.
     let (location, place) = loop {
         // Only the setup's lookup can say a conversation is gone.
@@ -716,6 +765,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                 if error.status() == Some(404) { Error::Unreachable(error.to_string()) } else { error }
             }),
             Err(Error::Refused(refusal)) if refusal.status == 404 => {
+                client.shown.forget(&session);
                 latest.put(ConversationUpdate::Gone(refusal));
                 return;
             }
@@ -736,7 +786,10 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
             }
         }
     };
-    let shown = Arc::new(Mutex::new(Shown { conversation: Conversation::new(&session, place), during: None, reconnecting: None, parts: ReadParts::default(), live: false }));
+    // (Going on from what was shown, where it was: its rows keep their revisions, the pages read
+    // back stay while the newest reaches them, and what streams meanwhile goes on top of it.)
+    let conversation = kept.filter(|kept| kept.place == place).unwrap_or_else(|| Conversation::new(&session, place));
+    let shown = Arc::new(Mutex::new(Shown { conversation, during: None, reconnecting: None, parts: ReadParts::default(), live: false }));
 
     if !client.streams() {
         // Read now, then again on the timer, and earlier ones as asked.
