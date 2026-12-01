@@ -1,5 +1,6 @@
-//! The title bar: the window's buttons, the sidebar toggle, back and forward
-//! as one group over the rail and the area's sidebar, a thin divider after it; then the main view's title, and the side panel's button.
+//! The title bar: over the rail and the area's sidebar, the window's buttons and the sidebar
+//! toggle, then back and forward at the end of that side (as Codex has them), a thin divider
+//! after them; then the main view's title, and the side panel's button.
 //! Dragging it moves the window.
 
 use kuvo_ui::motion::{MotionExt as _};
@@ -68,10 +69,11 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
     } else {
         (Some(navigation), None)
     };
-    let group = div().flex().flex_none().items_center().gap(gap)
-        .child(toggle)
-        .children(left_navigation);
     let divider = div().id("title-bar-divider").debug_selector(|| "title-bar-divider".into()).flex_none().w(divider_width).h(px(16.)).bg(c.border);
+    // Back and forward end the sidebar's side, against the divider.
+    let end = div().flex().flex_none().items_center().gap(divider_gap)
+        .children(left_navigation)
+        .child(divider);
     let panel_button = workspace.panel_here().then(|| {
         Button::icon_only("toggle-panel", IconName::PanelRight, if workspace.is_panel_open() { "Hide Panel" } else { "Show Panel" })
             .ghost()
@@ -119,14 +121,23 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
                 .gap(divider_gap)
                 .when_some(edge, |zone, edge| zone.w(edge))
                 .h_full()
-                .map(|zone| match crate::chrome::menu_button() {
-                    // (Windows: the app menu's button in the same room.)
-                    Some(menu) => zone.child(div().flex_none().w(px(LIGHTS) - divider_gap).h_full().flex().items_center().child(menu)),
-                    None => zone.pl(px(LIGHTS)),
-                })
-                .child(group)
+                // The window's buttons' room (Windows: the app menu's button in it) and the toggle,
+                // together at the start.
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(divider_gap)
+                        .h_full()
+                        .map(|start| match crate::chrome::menu_button() {
+                            Some(menu) => start.child(div().flex_none().w(px(LIGHTS) - divider_gap).h_full().flex().items_center().child(menu)),
+                            None => start.pl(px(LIGHTS)),
+                        })
+                        .child(toggle),
+                )
                 .when(edge.is_some(), |zone| zone.justify_between())
-                .child(divider),
+                .child(end),
         )
         .child(
             div()

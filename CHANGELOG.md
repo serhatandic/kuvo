@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Back and forward sit at the right end of the sidebar's side of the top bar, as in Codex, with the sidebar button on the left.
 - A hovered row on a bot's page, such as Delete Bot, fills the whole row up to the card's rounded corners, with no unhovered strips at its sides; the first and last bots in a group chat's list take the card's corners too.
 - Restoring a backup no longer fails when the replacement computer has just made a record with the same name: Kuvo keeps the local record and recovers the backup copy for review.
 
