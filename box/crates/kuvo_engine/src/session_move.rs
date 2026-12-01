@@ -676,6 +676,19 @@ impl AgentMove {
             .map(Some)
             .map_err(MoveEngineError::Storage)
     }
+    /// Read the owning store in transcript order, anchored at the actual message ID.
+    pub async fn messages_after(
+        &self,
+        session: &str,
+        message: &str,
+        limit: u32,
+    ) -> Result<Vec<Value>, MoveEngineError> {
+        self.source
+            .after(session, message, limit)
+            .await
+            .map_err(MoveEngineError::Storage)
+    }
+
     pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
         settle_writes(&self.engine, sessions).await?;
         let Some(mut running) = self.source.running_changes() else {

@@ -470,6 +470,55 @@ async fn connecting_client(url: &str, key: u8, peers: Vec<Host>) -> Relay {
     relay
 }
 
+/// The peer-list publisher with a saved session projection. Synthetic running
+/// and asking facts belong to this boundary, not to an agent's transcript:
+/// a full resident would rightly replace them with its actual agent state.
+async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
+    use kuvo_peers::directory::{Member, Roster};
+    let peer = host(1);
+    let relay = Relay::start(Config {
+        url: url.into(),
+        grants: HashMap::new(),
+        key: [2; 32],
+        secret: [52; 32],
+        peers: vec![peer.clone()],
+        legacy_enrollers: vec![],
+        hello: BoxHello {
+            v: 1,
+            name: "Computer 2".into(),
+            app: "test".into(),
+            kind: ComputerKind::Machine,
+            engine: None,
+        },
+    });
+    let resident = ResidentPeers::start(
+        home,
+        Roster {
+            here: Some(public(2)),
+            main: Some(public(1)),
+            name: "Computer 2".into(),
+            members: vec![Member {
+                key: peer.key,
+                address: Some(peer.address),
+                name: "Computer 1".into(),
+                kind: ComputerKind::Machine,
+            }],
+        },
+        Some(relay),
+        None,
+        true,
+        Arc::new(system_clock),
+    )
+    .await
+    .unwrap();
+    // Modern peers wait for an authoritative bot projection before publishing
+    // their session list; this fixture has no bots, rather than unread bots.
+    let mut local = kuvo_peers::lists::Local::load(&home.join("run"));
+    local.bots = Some(Default::default());
+    resident.local(local).await;
+    resident
+}
+
 async fn open_desktop(relay: &mut Relay, target: Host, pairing: String) -> Option<session::Id> {
     let id = relay
         .sender
@@ -754,11 +803,11 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
                 SESSION:{"seq":1,"facts":{
                     "kind":"chat","directory":"/scratch","title":"Peer's session",
                     "created":10,"updated":20,"asked":30,"running":true,
-                },"place":"engine"},
+                },"place":"bridge"},
                 ACTIVE:{"seq":1,"facts":{
                     "kind":"chat","directory":"/scratch","title":"Active session",
                     "created":10,"updated":21,"running":true,
-                },"place":"engine"}
+                },"place":"bridge"}
             },"projects":{},"needsYou":[{"session":SESSION,"asks":{"kind":"question","summary":"asks for a choice"}}]
         }));
         let (mut a_process, a_record) = start(&a).await;
@@ -778,8 +827,9 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
             assert_eq!(state["pendingComputers"], pending, "{route}");
             assert_eq!(state[field], json!([]), "{route}");
         }
-        let _relay = run_relay(listener);
-        let (mut b_process, _) = start(&b).await;
+        let destinations = Destinations::default();
+        let _relay = run_relay_with(listener, destinations.clone());
+        let b_process = start_peer_projection(&b, &url).await;
         loop {
             let state = next_line(&mut states).await;
             if state["sessions"][SESSION]["computer"]["id"] == key {
@@ -794,7 +844,9 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(copy["sessions"].as_array().unwrap().len(), 2);
 
         a_process.kill().await.unwrap();
-        b_process.kill().await.unwrap();
+        let endpoint = destinations.lock().await[&host(2).address].clone();
+        drop(b_process);
+        endpoint.closed().await;
         // Re-open the real kept copy with both computers silent. Age only the recorded times, so
         // the away scenario is deterministic and does not wait a minute on the wall clock.
         let old = kuvo_peers::setup_lists::system_clock() - 190_000;
@@ -827,7 +879,7 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(status, 200);
         assert_eq!(computers["computers"][1]["reach"], "away");
         assert_eq!(computers["computers"][1]["working"], 0);
-        let (_returned, _) = start(&b).await;
+        let _returned = start_peer_projection(&b, &url).await;
         loop {
             let state = next_line(&mut states).await;
             if state["sessions"][SESSION]["on"]["away"] == false {
@@ -1672,7 +1724,9 @@ async fn kept_activity_and_notices_keep_their_origin_and_dock_deduplicates_a_bot
         }]));
         assert_eq!(first["origins"][1]["telling"], false);
         let (_, counts) = request(&record, "GET", "kuvo/setup/waiting/counts", None, false).await;
-        assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(1), Some(1), Some(1)));
+        // A bot's own asking conversation counts under Bots, not Sessions,
+        // and is counted only once in the dock.
+        assert_eq!((counts["sessions"].as_u64(), counts["bots"].as_u64(), counts["dock"].as_u64()), (Some(0), Some(1), Some(1)));
 
         let bootstrap = kuvo_peers::devices::Devices::load(home.path(), "Here".into(), kuvo_peers::session::ComputerKind::Machine).await.unwrap();
         let peers = kuvo_peers::setup_lists::ResidentPeers::start(
@@ -1717,10 +1771,16 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
             "offered":{"known":{"engine":false,"agents":true},"models":[]},
         });
         write(home.path(), "run/lists/runs-on.json", catalog.clone());
+        for id in ["ses_here", "ses_switched"] {
+            write(home.path(), &format!("agents/sessions/{id}/session.json"), json!({
+                "id": id, "title": "Conversation", "time": {"created":1,"updated":2},
+                "location":{"directory":"/scratch"},
+            }));
+        }
         write(home.path(), "run/lists/sessions.json", json!({
             "epoch":"here","seq":1,"floor":0,"gone":{},"projects":{},"sessions":{
-                "ses_here":{"seq":1,"place":"engine","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
-                "ses_switched":{"seq":1,"place":"engine","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
+                "ses_here":{"seq":1,"place":"bridge","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
+                "ses_switched":{"seq":1,"place":"bridge","facts":{"kind":"chat","created":1,"updated":2,"directory":"/scratch"}},
             },
         }));
         write(home.path(), &format!("run/peers/{key}/lists-v1.json"), json!({
@@ -1775,13 +1835,13 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
         let (status, announced) = request(&record, "GET", &location("ses_onlyAnnouncement"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(announced["on"]["id"], key);
-        // The kept list is pending on its engine until that is read again, so an unknown
-        // session may still appear: not ready, not gone (as TypeScript's `savedList`).
-        assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (503, json!({
-            "message":"The conversation’s engine isn’t answering.",
+        // The box reads the agents' store without starting a runtime. An ID
+        // that neither computer owns is absent, not waiting for an engine.
+        assert_eq!(request(&record, "GET", &location("ses_absent"), None, false).await, (404, json!({
+            "message":"That conversation isn’t there any more.",
         })));
         let (status, here) = request(&record, "GET", &location("ses_here"), None, false).await;
-        assert_eq!((status, here), (200, json!({"place":"engine","running":false})));
+        assert_eq!((status, here), (200, json!({"place":"agents","running":false})));
         let (status, moved) = request(&record, "GET", &location("ses_switched"), None, false).await;
         assert_eq!(status, 200);
         assert_eq!(moved["on"]["id"], key);
