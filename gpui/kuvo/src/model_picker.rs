@@ -448,6 +448,9 @@ pub struct ModelPicker {
     on_pick: OnPick,
     reasoning: Option<Reasoning>,
     on_starred: Option<OnStarred>,
+    /// The side its conversation runs on, where its box doesn't say which models it can use
+    /// (`scoped`): only that side's are listed. (COMPAT: boxes before conversation-scoped offerings.)
+    side: Option<Side>,
     /// Standard | Fast shows, where the current model has a speed.
     speed: bool,
     /// The speed picked here for each provider since it opened (`None`: Standard), shown at once.
@@ -527,6 +530,7 @@ impl ModelPicker {
             on_pick,
             reasoning: None,
             on_starred: None,
+            side: None,
             speed: false,
             speeds: Default::default(),
             speed_sending: None,
@@ -595,10 +599,10 @@ impl ModelPicker {
     }
 
     /// Keep the last catalog visible while the host reads it again.
-    pub fn refresh_when_opened(self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn refresh_when_opened(mut self, before: Option<Offered>, scope: RefreshModels, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Some(client) = self.client.clone() else { return self };
         let wanted = self.current.clone();
-        let side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
+        self.side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
         let read = cx.background_executor().spawn(async move {
             match scope {
                 RefreshModels::Offered { folder, session, .. } => client.refresh_offered_models(wanted.as_ref(), folder.as_deref(), session.as_deref()),
@@ -611,6 +615,8 @@ impl ModelPicker {
         cx.spawn_in(window, async move |this, cx| {
             let Some(offered) = read.await else { return };
             this.update_in(cx, |this, window, cx| {
+                // (The side as it is now: its conversation's place may have been found meanwhile.)
+                let side = this.side;
                 let mut catalog = Catalog::new(&offered, |model| offered.scoped || side.is_none_or(|side| model.side == side));
                 catalog.unset = this.catalog.unset.clone();
                 this.replace_catalog(catalog, window, cx);
@@ -640,6 +646,59 @@ impl ModelPicker {
     pub fn notice(mut self, notice: Option<SharedString>) -> Self {
         self.notice = notice;
         self
+    }
+
+    /// What's said instead of the list, changed while it's open: the list (and Reasoning) shows
+    /// once there's nothing to say (its conversation's place found after it opened).
+    pub fn set_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.notice == notice {
+            return;
+        }
+        self.notice = notice;
+        cx.notify();
+    }
+
+    /// Its conversation found on another side than the one it opened for: that side's models, and
+    /// what's said under them, while it's open. (COMPAT: only a box before conversation-scoped
+    /// offerings lists another side's models.)
+    pub fn set_side(&mut self, side: Option<Side>, catalog: Catalog, note: Option<SharedString>, cx: &mut Context<Self>) {
+        self.side = side;
+        self.note = note;
+        if let Shown::Rail(at) = self.shown {
+            let rail = self.catalog.rails.get(at);
+            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
+        }
+        self.height = list_rows(&catalog) as f32 * ROW + 8.;
+        self.catalog = Arc::new(catalog);
+        if self.query.trim().is_empty() {
+            self.show_list();
+        } else {
+            let found = matching(&self.catalog, &self.query, &AtomicBool::new(false)).unwrap_or_default();
+            self.rows = found.into_iter().map(Row::Model).collect();
+        }
+        self.selected = (!self.rows.is_empty()).then_some(0);
+        cx.notify();
+    }
+
+    /// What's said instead of the list now (tests).
+    pub fn notice_shown(&self) -> Option<&SharedString> {
+        self.notice.as_ref()
+    }
+
+    /// The models listed now, by their ids (tests).
+    pub fn models_listed(&self) -> Vec<String> {
+        if self.notice.is_some() {
+            return Vec::new();
+        }
+        self.rows.iter().filter_map(|row| match row {
+            Row::Model(ix) => self.catalog.entries.get(*ix).map(|entry| entry.reference.id.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    /// Reasoning shows beside the list, not beside what's said instead of it.
+    fn reasoning_shown(&self) -> Option<&Reasoning> {
+        self.reasoning.as_ref().filter(|_| self.notice.is_none())
     }
 
     /// Said under the list.
@@ -900,6 +959,10 @@ impl ModelPicker {
     }
 
     fn pick_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // (Rows hidden behind what's said instead of them aren't picked, by Return or ⌘1.)
+        if self.notice.is_some() {
+            return;
+        }
         let Some(row) = self.rows.get(row).copied() else { return };
         let picked = match row {
             Row::Unset => None,
@@ -942,7 +1005,7 @@ impl ModelPicker {
     }
 
     fn pick_effort(&mut self, effort: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(reasoning) = self.reasoning.clone() else { return };
+        let Some(reasoning) = self.reasoning_shown().cloned() else { return };
         let unchanged = match &reasoning.given {
             Some((_, held)) => *held == effort,
             None => self.current.as_ref().is_some_and(|current| current.variant == effort),
@@ -1383,7 +1446,7 @@ impl ModelPicker {
     /// Reasoning, on the right: the current model's efforts (and "Default" where the choice can be
     /// left to it), the one picked checked; the model's name over them.
     fn reasoning_column(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let reasoning = self.reasoning.clone()?;
+        let reasoning = self.reasoning_shown().cloned()?;
         let c = cx.theme().colors.clone();
         let entry = self.current_entry().cloned();
         let picked = self.current.as_ref().and_then(|current| current.variant.clone());
@@ -1642,7 +1705,7 @@ impl Render for ModelPicker {
         let theme = cx.theme().clone();
         let c = &theme.colors;
         // (Tall enough for Reasoning's efforts too.)
-        let rows_tall = if self.reasoning.is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
+        let rows_tall = if self.reasoning_shown().is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
         let height = scaled(px(rows_tall));
         let rows = if self.notice.is_some() { 0 } else { self.rows.len() };
         let list = if rows == 0 {
