@@ -148,6 +148,15 @@ impl QueueView {
         false
     }
 
+    /// Where item `id`'s priority mark is drawn, for a shot to rest the pointer on it.
+    #[cfg(feature = "shots")]
+    pub fn priority_mark_for_shot(&self, id: &str) -> Option<gpui::Point<gpui::Pixels>> {
+        let ix = self.rows.iter().position(|row| matches!(row, Row::Item { item, depth: 0, .. } if item.id == id))?;
+        let bounds = self.list.bounds_for_item(ix)?;
+        // (Its row starts past the list's side padding, and its mark past the row's lead.)
+        Some(gpui::point(bounds.left() + space::S6 + LEAD + px(MARK / 2.), bounds.bottom() - px(ROW / 2.)))
+    }
+
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let Some(row) = self.rows.get(ix).cloned() else { return div().into_any_element() };
