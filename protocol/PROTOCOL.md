@@ -458,6 +458,11 @@ sent to the box that lists `to`.
   host: the bots it names first, then each member once in order, the lead first. A bot's &name
   in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
   nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Group cards.** A group's incoming card in a bot's conversation is an entry of
+  `metadata.kuvo.news` with `{group, title, said}`. `group` is the group's id, also when
+  that conversation is read from another computer. On older stored cards the box supplies it
+  when the resumed turn or its posted answer identifies the group; otherwise it is absent, never guessed
+  from a group name.
 - **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
   the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
   `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
@@ -548,6 +553,12 @@ values (`reach`, `working`, `state`), never on the words. Every client groups to
 way: the steps between two blocks of agent words form one group, a group of two or more folds to a
 counted line, and a failed step still shows. A write that sends `was` gets `409` if the session
 changed since it was read.
+
+A successful `start_session` tool step carries optional `startedSession: {session, title, computer:
+{id, name}}`, naming the session it made and the computer it was started on (id is its computer
+key, or `here` on an unpaired computer). This is kept on the step, including remote starts and
+receipt replays. For completed steps without a saved identity the box supplies it when recoverable;
+the client never reads it from the reply wording.
 
 ### Session lists
 

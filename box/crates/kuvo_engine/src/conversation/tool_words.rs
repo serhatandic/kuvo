@@ -19,6 +19,7 @@ pub(crate) struct ToolWords {
     reasons: RegexSet,
     exit: Regex,
     notes: notes::Notes,
+    old_start: Regex,
 }
 
 #[derive(Serialize)]
@@ -44,10 +45,11 @@ impl ToolWords {
             ])?,
             exit: Regex::new(r"^exit code ([0-9]+)")?,
             notes: notes::Notes::new()?,
+            old_start: Regex::new(r#"^(?:\[On ([^\n]+)\] )?Started (?:"([^\n]*)"|a new session)(?: in [^\n]*?)? \(address (ses_[a-zA-Z0-9]{1,60})\)[.:]"#)?,
         })
     }
 
-    pub(crate) async fn fill_page(&self, engine: &Engine, page: &mut Value) {
+    pub(crate) async fn fill_page(&self, engine: &Engine, session: Option<&str>, page: &mut Value) {
         let Some(data) = page.get_mut("data") else {
             return;
         };
@@ -58,6 +60,9 @@ impl ToolWords {
         // (The box's own notes, drawn as cards: a lead's sessions' news, a wake-up.)
         for row in messages.iter_mut().filter(|row| row["type"] == "user") {
             self.notes.fill(row);
+            if let Some(session) = session {
+                self.notes.recover_group(engine, session, row).await;
+            }
         }
         if !messages.iter().any(|row| row["type"] == "assistant") {
             return;
@@ -74,6 +79,7 @@ impl ToolWords {
             .unwrap_or_default();
         let servers = Servers::new(&settings);
         for row in messages.iter_mut().filter(|row| row["type"] == "assistant") {
+            let starts = row["metadata"]["kuvo"]["startedSessions"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -82,6 +88,8 @@ impl ToolWords {
                     continue;
                 };
                 let state = &step["state"];
+                let started = step["id"].as_str().and_then(|id| starts.get(id)).cloned()
+                    .or_else(|| self.old_started_session(engine, name, state));
                 let words = servers.words(
                     name,
                     if name.eq_ignore_ascii_case("taskstop") {
@@ -96,12 +104,53 @@ impl ToolWords {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
                 }
+                if let Some(started) = started {
+                    step["startedSession"] = started;
+                }
                 if let Some(failure) = failure {
                     step["failure"] =
                         serde_json::to_value(failure).expect("a tool failure serializes");
                 }
             }
         }
+    }
+
+    /// Compatibility for stored steps from releases before the box marked the result.
+    /// New starts normally carry the structured mark; a native transcript can arrive too late to mark.
+    fn old_started_session(&self, engine: &Engine, name: &str, state: &Value) -> Option<Value> {
+        if !matches!(name, "kuvo-browser_start_session" | "mcp__kuvo-browser__start_session")
+            || state["status"] != "completed"
+        {
+            return None;
+        }
+        let printed = printed(state);
+        let capture = self.old_start.captures(&printed)?;
+        let id = capture.get(3)?.as_str();
+        let title = capture.get(2).map_or("New Session", |title| title.as_str());
+        let ownership = engine.ownership.as_ref()?;
+        let owner = if let Some(remote) = capture.get(1) {
+            // A remote answer's prefix names the computer it started on. Prefer the
+            // actual session owner if known; otherwise require a unique named computer.
+            ownership.scope(id, None).ok().and_then(|scope| scope.owner)
+                .or_else(|| {
+                    let mut matching = ownership.members().into_iter()
+                        .filter(|owner| owner.name == remote.as_str());
+                    let member = matching.next()?;
+                    matching.next().is_none().then_some(member)
+                })?
+        } else {
+            ownership.scope(id, None).ok().and_then(|scope| scope.owner)
+                .or_else(|| ownership.here())?
+        };
+        let started = crate::StartedSession {
+            session: id.to_owned(),
+            title: title.to_owned(),
+            computer: crate::StartedComputer {
+                id: owner.key.as_ref().map_or_else(|| "here".into(), |key| kuvo_wire::keys::encode(key)),
+                name: owner.name,
+            },
+        };
+        serde_json::to_value(started).ok()
     }
 
     fn failure(&self, name: &str, state: &Value, said: Option<&str>) -> Option<Failure<'static>> {

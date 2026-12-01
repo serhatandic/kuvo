@@ -886,7 +886,7 @@ pub(crate) fn register(
                     }
                 });
             Ok(RouteReply::json::<200>(transcript::Status200 {
-                data: engine.shown_rows(page.messages).await,
+                data: engine.shown_rows(&id, page.messages).await,
                 cursor: Cursor { next },
             }))
         }

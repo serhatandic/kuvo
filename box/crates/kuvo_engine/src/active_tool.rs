@@ -4,7 +4,23 @@ use crate::Engine;
 use serde_json::Value;
 use std::{io, path::PathBuf};
 
+/// The session a successful start made, at the time it was made.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StartedSession {
+    pub session: String,
+    pub title: String,
+    pub computer: StartedComputer,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StartedComputer {
+    pub id: String,
+    pub name: String,
+}
+
 pub struct ActiveTool {
+    /// The transcript row and tool block that made this call.
+    pub call: Option<(String, String)>,
     pub root: String,
     pub name: Option<String>,
     pub group: Option<String>,
@@ -47,14 +63,17 @@ impl Engine {
                 && kuvo_wire::json::canonical(block["state"].get("input").unwrap_or(&empty))
                     == expected
         };
-        if !found
-            .iter()
-            .filter_map(|msg| msg["content"].as_array())
-            .flatten()
-            .any(matches)
-        {
-            return None;
-        }
+        let mut matching = found.iter().flat_map(|row| {
+            row["content"].as_array().into_iter().flatten()
+                .filter(|block| matches(block)).map(move |block| (row, block))
+        });
+        let (row, block) = matching.next()?;
+        let call = if matching.next().is_none() {
+            row["id"].as_str().zip(block["id"].as_str())
+                .map(|(row, block)| (row.to_owned(), block.to_owned()))
+        } else {
+            None
+        };
         let seat = current.pointer("/metadata/kuvo/seat");
         let group = seat
             .and_then(|seat| seat["group"].as_str())
@@ -71,6 +90,7 @@ impl Engine {
             .or_else(|| current["directory"].as_str())
             .map(PathBuf::from);
         Some(ActiveTool {
+            call,
             root,
             name,
             group,
