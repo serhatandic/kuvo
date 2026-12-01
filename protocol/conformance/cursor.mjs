@@ -226,6 +226,7 @@ export const Agent = {
       agents: options?.agents,
       mcpServers: options?.mcpServers,
     });
+    if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
     return makeAgent(agentId, options);
   },
   async resume(id, options) {

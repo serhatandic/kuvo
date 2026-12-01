@@ -681,8 +681,11 @@ impl Actor {
             }
             Command::Handover(reply) => {
                 // The next resident goes on with the turn: this one answers nothing more of it.
+                let mut result = Ok(());
                 for (_, child) in self.children.drain() {
-                    child.handle.detach().await;
+                    if let Err(error) = child.handle.detach().await {
+                        result = Err(error);
+                    }
                 }
                 if let Some(active) = self.active.take() {
                     lock(&self.handed).push(active.sink);
@@ -691,7 +694,7 @@ impl Actor {
                     ask.task.abort();
                 }
                 self.closing = true;
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(result);
             }
             Command::LetGo(note, reply) => {
                 let result = self.let_go(note).await;

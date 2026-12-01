@@ -317,7 +317,7 @@ impl Work {
             .of(
                 data,
                 bot.is_some(),
-                approvals.since(),
+                approvals.since_for_read(),
                 approvals.default_approval(),
             )
             .effective;

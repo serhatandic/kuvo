@@ -179,7 +179,7 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", file.display())),
         };
-        let text = substitute(&text, file.parent().unwrap_or(folder));
+        let text = substitute(&text, file.parent().unwrap_or(folder))?;
         let settings = settings_object(text.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?;
         layers.push(settings["mcp"]["servers"].clone());
     }
@@ -189,7 +189,7 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
 /// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and
 /// `{file:path}` (relative to the file's folder; not on a `//` line), as JSON
 /// string contents.
-fn substitute(text: &str, folder: &Path) -> String {
+fn substitute(text: &str, folder: &Path) -> Result<String, String> {
     let quoted = |value: &str| json!(value).to_string().trim_matches('"').to_owned();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -208,12 +208,14 @@ fn substitute(text: &str, folder: &Path) -> String {
                 Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
                 None => folder.join(path),
             };
-            out.push_str(&quoted(std::fs::read_to_string(path).unwrap_or_default().trim()));
+            let contents = std::fs::read_to_string(&path)
+                .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
+            out.push_str(&quoted(contents.trim()));
         }
         rest = &rest[at + length + 1..];
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
 /// OpenCode's name for a URL server's sign-in.

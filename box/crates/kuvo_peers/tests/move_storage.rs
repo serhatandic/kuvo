@@ -161,6 +161,7 @@ fn protects_attachments_covers_active_moves_departures_and_recent_drops() {
         &serde_json::to_vec(&json!({
             "mov_dropLegacy": { "as": "dropped", "at": now, "sessions": ["ses_droppedLegacy"] },
             "mov_dropOld": { "as": "dropped", "at": expired, "sessions": ["ses_droppedOld"] },
+            "mov_bad": { "formatVersion": "broken", "as": "dropped", "at": now, "sessions": ["ses_bad"] },
         }))
         .unwrap(),
     )
@@ -192,7 +193,7 @@ fn protects_attachments_covers_active_moves_departures_and_recent_drops() {
             "{session} should stay protected"
         );
     }
-    for session in ["ses_oldMoved", "ses_droppedOld", "ses_unrelated"] {
+    for session in ["ses_oldMoved", "ses_droppedOld", "ses_bad", "ses_unrelated"] {
         assert!(
             !kuvo_peers::moves::protects_attachments(&run, session, now),
             "{session} should not stay protected"

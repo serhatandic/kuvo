@@ -1,7 +1,7 @@
 // The actual settings routes, with a private home and the same stored records on both boxes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
@@ -2298,4 +2298,68 @@ test("a computer's own page says Kuvo is running while its engine waits to be ne
   const state = row(page.json, "state");
   assert.equal(state.title, "Running", JSON.stringify(state));
   assert.equal(state.tone, undefined);
+});
+
+test("an unreadable approval file refuses a change without replacing it", { skip: !rust && "Rust approvals." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Approvals");
+  const ask = box.connect(await box.start().ready());
+  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
+  const file = path.join(box.home, "box", "approval.json");
+  write(file, "{ broken");
+  const refused = await ask("PATCH", "kuvo/approval", { fullAccess: false });
+  assert.equal(refused.status, 503, refused.text);
+  assert.equal(readFileSync(file, "utf8"), "{ broken");
+  assert.equal((await ask("GET", "kuvo/approval")).json.otherComputers, false);
+  const malformed = '{"fullAccess":"true","otherComputers":true}';
+  write(file, malformed);
+  assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: false })).status, 503);
+  assert.equal(readFileSync(file, "utf8"), malformed);
+  rmSync(file);
+  mkdirSync(file);
+  const failedSave = await ask("PATCH", "kuvo/approval", { fullAccess: false });
+  assert.equal(failedSave.status, 503, failedSave.text);
+  rmSync(file, { recursive: true });
+  write(file, JSON.stringify({ fullAccess: true, last: "fullAccess" }));
+  const saved = await ask("PATCH", "kuvo/approval", { fullAccess: false });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.json.fullAccess, false);
+  assert.equal(saved.json.default, "askFirst");
+});
+
+// OpenCode itself is the external boundary here. Its stand-in sends malformed
+// OAuth answers over HTTP; the resident, routing and sign-in projection are real.
+test("a provider's missing sign-in page is refused without losing the box", { skip: !rust || process.platform === "win32" }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("MissingSignInPage");
+  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const program = path.join(box.home, "engine", pin.version, "opencode");
+  write(program, `#!${process.execPath}
+const http = require("node:http");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((req, res) => {
+  res.setHeader("content-type", "application/json");
+  const url = req.url;
+  if (url.includes("/connect/oauth/att_malformed")) res.end(JSON.stringify(["not an OAuth response"]));
+  else if (url.includes("/connect/oauth/att_waiting")) res.end(JSON.stringify({data:{status:"pending",url:""}}));
+  else if (url.includes("/connect/oauth")) res.end(JSON.stringify({data:{status:"pending",attemptID:"att_missing"}}));
+  else res.end(JSON.stringify({data:[]}));
+}).listen(port,"127.0.0.1");
+`);
+  chmodSync(program, 0o700);
+  const ask = box.connect(await box.start().ready());
+  try {
+    const status = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_missing");
+    assert.deepEqual([status.status, status.json?.message], [502, "The sign-in's status couldn't be read."]);
+    const start = await ask("POST", "kuvo/sign-in/start?integration=github-copilot", { methodID: "device" });
+    assert.deepEqual([start.status, start.json?.message], [502, "The sign-in couldn't be started."]);
+    const malformed = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_malformed");
+    assert.deepEqual([malformed.status, malformed.json?.message], [502, "The sign-in's status couldn't be read."]);
+    const waiting = await ask("GET", "kuvo/sign-in/status?integration=github-copilot&attempt=att_waiting");
+    assert.deepEqual([waiting.status, waiting.json.status, waiting.json.url], [200, "pending", ""]);
+    assert.equal((await ask("GET", "kuvo/info")).status, 200);
+  } finally {
+    const pid = opencodePid(box.home);
+    if (pid) await stopPids([pid]);
+  }
 });

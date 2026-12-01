@@ -117,3 +117,32 @@ describe("Kuvo's tools for every agent, on a box started as a released one is", 
   });
 });
 
+
+test("an unreadable file credential never reaches an agent as an empty credential", { timeout: 90000, skip }, async () => {
+  const claude = await scriptedClaude({ released: true });
+  try {
+    for (const [id, readable] of [["ses_missingFileCredential", false], ["ses_keptFileCredential", true]]) {
+      const dir = folder(claude.home, id);
+      fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ mcp: { servers: {
+        docs: { type: "remote", url: "https://docs.example.invalid/mcp", oauth: false, headers: { Authorization: "Bearer {file:token.txt}" } },
+      } } }));
+      if (readable) fs.writeFileSync(path.join(dir, "token.txt"), "fixture-token");
+      claude.seed(id, { directory: dir, model: "default" });
+    }
+    await claude.start();
+    for (const [id, readable] of [["ses_missingFileCredential", false], ["ses_keptFileCredential", true]]) {
+      const text = `go ${id}`;
+      claude.script(text, [...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
+      await claude.prompt(id, text);
+      await claude.idles(id, 1);
+      const heard = claude.heard();
+      const user = heard.find(line => line.type === "user" && line.message?.content?.some(part => part.type === "text" && part.text.startsWith(text)));
+      assert.ok(user, "Claude Code wasn't asked.");
+      const told = heard.filter(line => line.pid === user.pid && line.request?.subtype === "mcp_set_servers").at(-1)?.request.servers;
+      assert.ok(told?.["kuvo-browser"]);
+      assert.equal(Object.hasOwn(told, "docs"), readable, "The agent must only be given this server when its credential can be read.");
+    }
+  } finally {
+    await claude.close();
+  }
+});

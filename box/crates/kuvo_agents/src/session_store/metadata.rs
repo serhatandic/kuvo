@@ -233,7 +233,7 @@ impl SessionStore {
                 return Ok(());
             };
             let mut agent = super::read_agent(folder)?;
-            if !agent.get("threads").is_some_and(super::truthy)
+            if !agent.contains_key("threads")
                 && !super::legacy_state(&agent).is_empty()
             {
                 super::slots(folder, &header, &mut agent)?;

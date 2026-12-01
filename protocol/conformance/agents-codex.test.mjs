@@ -2044,3 +2044,102 @@ test("a Custom Auto turn held through a resident replacement continues down its 
     }finally{await control(["off"]);}
   }finally{await keeper?.stop();await stopPids(residents);await stopFixtureHolders(home);await relay.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:5});}
 });
+
+// Corrupt data must not be replaced with a new conversation and an empty queue.
+test("a prompt cannot overwrite an unreadable coding-agent record", {
+  timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+}, async () => {
+  const id = "ses_unreadable_agent";
+  const corrupt = '{"threads":{"codex-cli":{"state":{"codexThread":"thr_old"}}}';
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+      { id: "msg_corrupt_record", text: "Do not lose the prior native ID." }, headers);
+    assert.ok(answer.status >= 400, answer.text);
+    assert.match(answer.text, /agent\.json/);
+    assert.equal(fs.readFileSync(file(codex), "utf8"), corrupt);
+    assert.equal(codex.sent("turn/start").length, 0);
+  }, codex => {
+    codex.seed(id);
+    write(file(codex), corrupt);
+  });
+});
+
+test("a restored unreadable queue still settles its uncertain handoff", {
+  timeout: 60000, skip: boxBinary().typescript && "The Rust resident reconciles the saved receipts.",
+}, async () => {
+  const id = "ses_unreadable_receipt";
+  const message = "msg_uncertain_receipt";
+  const native = "thr_uncertain";
+  const turn = "turn_uncertain";
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    // A queue edit is answered only after the resident completes its startup read.
+    const bad = await request(codex.listener, "DELETE", `kuvo/sessions/${id}/queue/${message}`, undefined, headers);
+    assert.ok(bad.status >= 400, bad.text);
+    write(file(codex), JSON.stringify({ threads: { [provider]: { state: { codexThread: native } } },
+      inbox: [{ id: message, text: "Already taken.", delivery: "steer",
+        steerReceipt: { provider, receipt: { thread: native, turn, message } } }] }));
+    const rows = await until(async () => {
+      const rows = await codex.rows(id);
+      const inbox = JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox;
+      return rows.some(row => row.id === message) && inbox.length === 0 && rows;
+    }, "the restored uncertain handoff was not settled", 8000);
+    assert.equal(rows.filter(row => row.id === message).length, 1);
+    assert.equal(rows.find(row => row.id === message).text, "Already taken.");
+    assert.equal(codex.sent("turn/start").length, 0, "the message was sent again");
+    assert.equal(codex.sent("turn/steer").length, 0);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file(codex), "utf8")).inbox, []);
+  }, codex => {
+    codex.seed(id, { state: { codexThread: native } });
+    write(file(codex), JSON.stringify({ threads: { [provider]: { state: { codexThread: native } } }, inbox: [{}] }));
+    write(path.join(codex.root, `codex-steered-${native}.json`), JSON.stringify({
+      id: turn, status: "completed", items: [{ type: "userMessage", id: "native-message", clientId: message, content: [{ type: "text", text: "Already taken." }] }],
+    }));
+  });
+});
+
+for (const [field, record] of [
+  ["threads", { threads: [] }],
+  ["provider slot", { threads: { [provider]: "not a slot" } }],
+  ["native state", { threads: { [provider]: { state: ["lost native ID"] } } }],
+  ["inbox", { inbox: { lost: "waiting message" } }],
+]) {
+  test(`a prompt refuses parseable corruption in the saved agent's ${field}`, {
+    timeout: 60000, skip: boxBinary().typescript && "The Rust resident refuses unreadable conversation data.",
+  }, async () => {
+    const id = "ses_malformed_state";
+    const corrupt = JSON.stringify(record);
+    const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+    await withCodex({}, async codex => {
+      const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+        { id: "msg_malformed_state", text: "Keep the existing record." }, headers);
+      assert.ok(answer.status >= 400, answer.text);
+      assert.match(answer.text, /agent\.json/);
+      assert.equal(fs.readFileSync(file(codex), "utf8"), corrupt);
+      assert.equal(codex.sent("turn/start").length, 0);
+    }, codex => {
+      codex.seed(id);
+      write(file(codex), corrupt);
+    });
+  });
+}
+
+test("a prompt refuses an agent record whose symlink target cannot be read", {
+  timeout: 60000,
+  skip: boxBinary().typescript || process.platform === "win32" ? "Creating a Unix symlink requires no special permissions." : false,
+}, async () => {
+  const id = "ses_dangling_agent";
+  const file = codex => path.join(codex.home, "agents/sessions", id, "agent.json");
+  await withCodex({}, async codex => {
+    const answer = await request(codex.listener, "POST", codex.route(id) + "/prompt",
+      { id: "msg_dangling_agent", text: "Keep the unreadable file." }, headers);
+    assert.ok(answer.status >= 400, answer.text);
+    assert.match(answer.text, /agent\.json/);
+    assert.equal(fs.readlinkSync(file(codex)), "missing-agent.json");
+    assert.equal(codex.sent("turn/start").length, 0);
+  }, codex => {
+    codex.seed(id);
+    fs.symlinkSync("missing-agent.json", file(codex));
+  });
+});

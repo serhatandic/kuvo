@@ -535,19 +535,22 @@ impl Actor {
                 let _ = reply.send(Ok(()));
             }
             Command::Handover(reply) => {
+                let mut result = Ok(());
                 if let Some(records) = self.records.as_mut() {
-                    records.detach().await;
+                    result = records.detach().await;
                 }
                 // The next resident goes on with the turn: this one answers nothing more of it.
                 if let Some(mut active) = self.active.take() {
                     for (_, child) in active.children.drain() {
-                        child.handle.detach().await;
+                        if let Err(error) = child.handle.detach().await {
+                            result = Err(error);
+                        }
                     }
                     lock(&self.handed).push(active.sink);
                 }
                 self.asks.abort_all();
                 self.closing = true;
-                let _ = reply.send(Ok(()));
+                let _ = reply.send(result);
             }
             Command::LetGo(note, reply) => {
                 let result = self.shared.let_go(&note.session).await;
@@ -670,6 +673,7 @@ impl Actor {
         model: &str,
         mode: &Mode,
         cancel: &CancellationToken,
+        sink: &dyn TurnSink,
     ) -> io::Result<bool> {
         let flavour = self.shared.flavour.clone();
         let key = {
@@ -712,13 +716,13 @@ impl Actor {
         if self.opened_with.as_ref() == Some(&(process.id, servers_key.clone())) {
             return Ok(false);
         }
-        let started_over = match self.open_session(&process, servers.clone()).await {
+        let started_over = match self.open_session(&process, servers.clone(), sink).await {
             Err(error)
                 if error.kind() == io::ErrorKind::PermissionDenied
                     && !flavour.authenticates_first() =>
             {
                 self.shared.authenticate(&process).await?;
-                self.open_session(&process, servers).await?
+                self.open_session(&process, servers, sink).await?
             }
             other => other?,
         };
@@ -740,6 +744,7 @@ impl Actor {
         &mut self,
         process: &Arc<Process>,
         servers: Vec<Value>,
+        sink: &dyn TurnSink,
     ) -> io::Result<bool> {
         let flavour = self.shared.flavour.clone();
         let capabilities = process.capabilities();
@@ -800,23 +805,31 @@ impl Actor {
             }
         };
         let native = answer["sessionId"].as_str().map(str::to_owned);
+        let started_over = previous.is_some() && previous != native;
+        let mut state = self.state.clone();
+        if started_over {
+            // In place of one it had: its instructions go again.
+            state.remove("acpInstructions");
+            state.remove("acpInstructed");
+        }
+        state.insert("acpSession".into(), native.clone().into());
+        if let Err(error) = sink.save_state(state.clone()).await {
+            self.shared.opened(process, &self.session, None, false);
+            // Never publish or use a native session whose identity was not committed.
+            self.opened_with = None;
+            return Err(io::Error::other(format!(
+                "Could not save {}'s conversation state: {error}",
+                self.shared.name()
+            )));
+        }
         let early = self
             .shared
             .opened(process, &self.session, native.as_deref(), true);
         self.setup = Setup::read(&answer);
         // (A conversation of its own from here: what it is to be on is set once, as it starts.)
         self.setup.set("kuvoFresh", true);
-        let started_over = previous.is_some() && previous != native;
-        self.native = native.clone();
-        if started_over {
-            // In place of one it had: its instructions go again.
-            self.state.remove("acpInstructions");
-            self.state.remove("acpInstructed");
-        }
-        self.state.insert("acpSession".into(), native.into());
-        if let Some(active) = &self.active {
-            let _ = active.sink.save_state(self.state.clone()).await;
-        }
+        self.native = native;
+        self.state = state;
         for (update, sequence) in early {
             Box::pin(self.event(Event::Update {
                 process: process.id,
@@ -848,16 +861,14 @@ impl Actor {
             .unwrap_or_default();
         let model = input.model.id.clone();
         let previous = self.native.clone();
-        if let Err(error) = self.ensure_open(&model, &mode, &input.start_cancel).await {
+        if let Err(error) = self
+            .ensure_open(&model, &mode, &input.start_cancel, sink.as_ref())
+            .await
+        {
             if input.start_cancel.is_cancelled() {
                 return Err(error);
             }
             return unsent(sink.as_ref(), error).await;
-        }
-        // A new native session is known before sending the prompt, even when there
-        // are no app instructions to checkpoint at the end of the turn.
-        if previous != self.native {
-            sink.save_state(self.state.clone()).await?;
         }
         let process = self
             .process
@@ -2012,7 +2023,8 @@ impl Actor {
             active.start_cancel.clone(),
         );
         let name = self.shared.name();
-        match self.ensure_open(&model, &mode, &cancel).await {
+        let sink = active.sink.clone();
+        match self.ensure_open(&model, &mode, &cancel, sink.as_ref()).await {
             Err(_) if cancel.is_cancelled() => return self.end(Outcome::Interrupted).await,
             Err(error) => return self.end(Outcome::Failed(failure(error.to_string()))).await,
             Ok(true) => return self.end(Outcome::Failed(failure(format!("{name} started again and couldn't take up this conversation. Send your message again.")))).await,
