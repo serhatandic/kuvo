@@ -725,7 +725,7 @@ pub fn register(
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },
                         result = async { match &mut peer { Some(p) => p.changed().await.is_ok(), None => std::future::pending().await } } => if !result { peer = None; },
-                        result = async { match &mut sessions { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { sessions = None; },
+                        result = async { match &mut sessions { Some(s) => s.changed_beyond_moments().await, None => std::future::pending().await } } => if !result { sessions = None; },
                     }
                 }
             }))

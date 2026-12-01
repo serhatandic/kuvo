@@ -10,7 +10,7 @@ use std::{
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
-use super::Observed;
+use crate::sessions::Session;
 
 const BUSY: Duration = Duration::from_secs(2);
 const LEGACY: &str = "SELECT id, coalesce((SELECT time_created FROM message WHERE session_id = session.id ORDER BY time_created DESC LIMIT 1), time_created) FROM session";
@@ -22,6 +22,17 @@ pub(super) struct EngineFacts {
     pub(super) databases: Arc<Databases>,
     linked: BTreeMap<PathBuf, PathBuf>,
 }
+
+/// Each linked worktree's repository as last read from its `.git` file, and when: one read
+/// within `LOOK_AGAIN` isn't read again for each change (#5263). Whether a folder is in a linked
+/// worktree is looked at each time, as before.
+#[derive(Clone, Default)]
+pub(super) struct Linked {
+    origins: Arc<BTreeMap<PathBuf, Option<PathBuf>>>,
+    at: Option<std::time::Instant>,
+}
+
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Databases {
@@ -51,9 +62,21 @@ impl EngineFacts {
         })
     }
 
-    pub(super) async fn add_linked<'a>(&mut self, rows: impl Iterator<Item = &'a Observed>) {
+    /// What the whole list's rows are filed by: when it changes, every row is made again.
+    pub(super) fn filing(&self) -> (BTreeMap<PathBuf, PathBuf>, BTreeMap<PathBuf, PathBuf>) {
+        (self.linked.clone(), self.databases.roots.clone())
+    }
+
+    /// The linked worktrees the rows' folders are in. Each worktree's repository is read again
+    /// only once the last read is older than `LOOK_AGAIN`. What was read, for the next time.
+    pub(super) async fn add_linked<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a Session>,
+        previous: Linked,
+    ) -> Linked {
+        let fresh = previous.at.is_some_and(|at| at.elapsed() < LOOK_AGAIN);
         let folders = rows
-            .map(|row| Path::new(row.session.directory()))
+            .map(|session| Path::new(session.directory()))
             .filter(|folder| folder.is_absolute())
             .collect::<BTreeSet<_>>();
         let mut origins = BTreeMap::new();
@@ -70,22 +93,28 @@ impl EngineFacts {
                 }
             }
             let Some(worktree) = worktree else { continue };
-            let origin = match origins.entry(worktree) {
+            let origin = match origins.entry(worktree.to_owned()) {
                 std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
                 std::collections::btree_map::Entry::Vacant(missing) => {
-                    let origin =
-                        crate::start_session::linked_location(worktree)
+                    let origin = match previous.origins.get(worktree).filter(|_| fresh) {
+                        Some(known) => known.clone(),
+                        None => crate::start_session::linked_location(worktree)
                             .await
                             .map(|origin| {
                                 kuvo_os::platform::windows_conventional_path(&origin)
                                     .unwrap_or(origin)
-                            });
+                            }),
+                    };
                     missing.insert(origin)
                 }
             };
             if let Some(origin) = origin {
                 self.linked.insert(folder.to_owned(), origin.clone());
             }
+        }
+        Linked {
+            origins: Arc::new(origins),
+            at: if fresh { previous.at } else { Some(std::time::Instant::now()) },
         }
     }
 }
