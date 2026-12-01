@@ -238,6 +238,7 @@ pub struct Runtime {
             kuvo_server::WeakDispatcher,
         )>,
     >,
+    pub(super) session_write_forward: Arc<dyn kuvo_engine::SessionWriteForward>,
     pub(super) archive_forward: Arc<dyn kuvo_services::settings::ArchiveForward>,
     pub(super) library_forward: super::forward::LibraryForward,
     pub(super) library: Arc<tokio::sync::OnceCell<kuvo_services::library::LibraryHandle>>,
@@ -269,6 +270,7 @@ impl Writer {
         let link = session_links::StartLink(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
+        let session_write_forward = Arc::new(self.forward.clone());
         let marketplace_forward = super::forward::MarketplaceForward(self.forward.clone());
         let marketplace = self.marketplace.clone();
         let library = self.library.clone();
@@ -383,6 +385,7 @@ impl Writer {
             review,
             archives,
             archive_forward,
+            session_write_forward,
             library_forward,
             library,
             marketplace_forward,
@@ -515,7 +518,7 @@ impl Writer {
             && let Some(act) = queue.get("act").and_then(Act::parse)
         {
             let id = act.id.clone();
-            let answer = match self.respond_to_act(&by, act, now).await {
+            let answer = match self.respond_to_act(&by, act, now, None).await {
                 Ok(answer) => answer,
                 Err(error) => {
                     eprintln!("Work Queue forwarded action: {error}");

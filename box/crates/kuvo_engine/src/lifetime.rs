@@ -54,6 +54,8 @@ pub struct Engine {
     pub(crate) submission_turns: Turns,
     pub(crate) draft_turns: Turns,
     pub(crate) decision_writer: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) session_writes:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::SessionWriteForward>>>,
     pub(crate) work_stops:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<dyn crate::WorkStops>>>,
     pub(crate) version: String,
@@ -114,6 +116,7 @@ impl Engine {
             submission_turns: Turns::new(),
             draft_turns: Turns::new(),
             decision_writer: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
+            session_writes: Default::default(),
             work_stops: std::sync::Arc::default(),
             context_windows: crate::context::Windows::open(&home),
             catalogs: crate::models::CatalogCache::new(),

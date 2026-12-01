@@ -939,9 +939,13 @@ async fn holding(
     session: &str,
     given: Vec<String>,
     stopping: bool,
+    caller: Option<(&kuvo_server::Caller, &tokio_util::sync::CancellationToken)>,
 ) -> Result<Value, Refusal> {
     let _admitted = crate::session_move::admit_queue_hold(engine, session).await?;
     let lease = command_target(engine, session).await?;
+    if let Some((caller, cancel)) = caller {
+        crate::consent::current(caller, cancel)?;
+    }
     if stopping {
         if !given.is_empty() {
             engine
@@ -966,6 +970,9 @@ async fn holding(
         return hold_admitted(engine, lease.target(), session, given, Hold::UserStop).await;
     }
     let _turn = engine.turn(session).await;
+    if let Some((caller, cancel)) = caller {
+        crate::consent::current(caller, cancel)?;
+    }
     hold_admitted(engine, lease.target(), session, given, Hold::Queue).await
 }
 
@@ -1141,10 +1148,15 @@ async fn is_running(
     target.is_running(engine, session).await
 }
 
-async fn resume_queue(engine: &Engine, session: &str) -> Result<Value, Refusal> {
+async fn resume_queue(
+    engine: &Engine,
+    session: &str,
+    call: &RouteCall<()>,
+) -> Result<Value, Refusal> {
     let _turn = engine.turn(session).await;
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let lease = command_target(engine, session).await?;
+    crate::consent::current(&call.request.caller, &call.cancel)?;
     resume_on(engine, lease.target(), session).await
 }
 
@@ -1614,7 +1626,13 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<hold::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
-        async move { pause_reply(&engine, call, false).await }
+        async move {
+            let session = sessions::id(&call)?;
+            if let Some(reply) = engine.forward_session_write(&session, &call).await? {
+                return Ok(reply);
+            }
+            pause_reply(&engine, call, false).await
+        }
     });
     let local = engine.clone();
     routes.register::<stop::Spec, _, _>(Access::Any, move |call| {
@@ -1626,8 +1644,11 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
         let engine = local.clone();
         async move {
             let session = sessions::id(&call)?;
+            if let Some(reply) = engine.forward_session_write(&session, &call).await? {
+                return Ok(reply);
+            }
             Ok(RouteReply::json::<200>(sessions::typed(
-                resume_queue(&engine, &session).await?,
+                resume_queue(&engine, &session, &call).await?,
             )?))
         }
     });
@@ -1644,7 +1665,13 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<reorder::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
-        async move { reorder_reply(&engine, call).await }
+        async move {
+            let session = sessions::id(&call)?;
+            if let Some(reply) = engine.forward_session_write(&session, &call).await? {
+                return Ok(reply);
+            }
+            reorder_reply(&engine, call).await
+        }
     });
     let local = engine.clone();
     routes.register::<remove::Spec, _, _>(Access::Any, move |call| {
@@ -1686,7 +1713,14 @@ where
         return Ok(RouteReply::json::<200>(sessions::typed(stopped?)?));
     }
     Ok(RouteReply::json::<200>(sessions::typed(
-        holding(engine, &session, items, stopping).await?,
+        holding(
+            engine,
+            &session,
+            items,
+            stopping,
+            Some((&call.request.caller, &call.cancel)),
+        )
+        .await?,
     )?))
 }
 
@@ -1801,6 +1835,7 @@ async fn reorder_reply(
         .position(|id| id == &given.anchor)
         .ok_or_else(bad_order)?;
     order.insert(anchor + usize::from(!given.before), given.item);
+    crate::consent::current(&call.request.caller, &call.cancel)?;
     let queue = engine
         .queues
         .put(&session, |queue| queue.order = order)
@@ -2219,7 +2254,7 @@ impl Engine {
         if holds {
             // (Paused first, as Stop is: kept so even where what waits can't be held now.)
             self.pause_for_user(session, false).await?;
-            return holding(self, session, items, true).await;
+            return holding(self, session, items, true, None).await;
         }
         let lease = command_target(self, session).await?;
         let _turn = self.turn(session).await;

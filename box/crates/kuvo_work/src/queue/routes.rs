@@ -227,6 +227,10 @@ impl Runtime {
         super::waiting::follow(self.reads.store.clone(), self.reads.sessions.clone(), peers)
     }
 
+    pub fn session_write_forward(&self) -> Arc<dyn kuvo_engine::SessionWriteForward> {
+        self._writer.session_write_forward.clone()
+    }
+
     pub fn archive_forward(&self) -> Arc<dyn kuvo_services::settings::ArchiveForward> {
         self._writer.archive_forward.clone()
     }

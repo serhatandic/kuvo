@@ -428,6 +428,7 @@ pub async fn run(
         },
     )
     .await?;
+    engine.attach_session_writes(work_queue.session_write_forward());
     let queue_reads = work_queue.peer_reads();
     let search_engine = engine.clone();
     let read_owner = kuvo_peers::owner_read::Service::new(
