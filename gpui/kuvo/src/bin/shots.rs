@@ -376,6 +376,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "side-chat-quote-1129", width: 1400., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(side_chat_quote) },
     Screen { slug: "quotes-answers", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_answered) },
     // Then sent: each answer under its quote in the conversation, in the order written.
+    // #5282: a long paste in its own box, folded and whole; long words with nothing pasted, faded.
+    Screen { slug: "long-messages", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "long-messages-whole", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole) },
+    Screen { slug: "long-messages-whole-end", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole_end) },
+    Screen { slug: "long-messages-typed", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "long-messages-typed-whole", width: 1280., height: 820., session: Some("ses_webhook"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(long_message_whole_end) },
     Screen { slug: "quotes-sent", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Then run the sign-up tests again"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(quotes_sent) },
     // #5060, #5107 (`queue.edit`): one sent while it works shows in the conversation with its quiet
     // line, one queued beside it; the same once the agent has it; each open in the composer to
@@ -3250,6 +3256,71 @@ fn thinking_replies(stand_in: &StandIn) {
     ] }));
 }
 
+/// The long message in a conversation (`long_messages`) shown whole: what was pasted in it, or its
+/// words with nothing pasted.
+fn long_message_open(workspace: &mut Workspace, top: bool, cx: &mut Context<Workspace>) {
+    let Some(view) = workspace.conversation() else { return };
+    view.update(cx, |view, cx| {
+        let typed = view.entries().iter().any(|entry| matches!(entry, kuvo::entries::Entry::Message(message) if matches!(&**message, kuvo_box::messages::Message::User(user) if user.id == "msg_lm3" && user.parts().pasted.is_empty())));
+        view.toggle(kuvo::entries::Fold::Said("msg_lm3".to_owned(), if typed { usize::MAX } else { 0 }), cx);
+        if top {
+            let at = view.entries().iter().position(|entry| entry.key() == "msg_lm3").unwrap_or(0);
+            let list = view.list().list_state();
+            list.pause_following_tail();
+            list.scroll_to(gpui::ListOffset { item_ix: at.saturating_sub(1), offset_in_item: px(0.) });
+        }
+    });
+}
+
+/// Its paste shown whole, from its start.
+fn long_message_whole(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    long_message_open(workspace, true, cx);
+}
+
+/// Shown whole, at its end (its Show less).
+fn long_message_whole_end(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    long_message_open(workspace, false, cx);
+}
+
+/// A short message, a reply, a long one (`typed`: 21 lines written; else a line written and a
+/// 150-line log pasted under it, marked as pasted), and the reply to it.
+fn long_messages(stand_in: &StandIn, typed: bool) {
+    let t = NOW - 20.0 * 60_000.;
+    let user = |id: &str, at: f64, words: &str, pasted: serde_json::Value| {
+        let mut parts = serde_json::json!({ "words": words });
+        if !pasted.is_null() {
+            parts["pasted"] = pasted;
+        }
+        serde_json::json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "metadata": { "kuvo": { "parts": parts } } })
+    };
+    let reply = |id: &str, at: f64, words: &str| serde_json::json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 20_000. }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "finish": "stop", "content": [{ "type": "text", "text": words }] });
+    stand_in.add_message("ses_webhook", user("msg_lm1", t, "The retry test failed again on the build machine overnight. Can you see why?", serde_json::Value::Null));
+    stand_in.add_message("ses_webhook", reply("msg_lm2", t + 1000., "It passes here every time. Could you paste what the machine logged around 3am? I suspect it slept through the retry window."));
+    if typed {
+        let words = (1..=21).map(|n| format!("{n}. The retry waits 30 seconds, then asks again; the test gives it 45 seconds in all.")).collect::<Vec<_>>().join("\n");
+        stand_in.add_message("ses_webhook", user("msg_lm3", t + 60_000., &words, serde_json::Value::Null));
+    } else {
+        let mut log = String::new();
+        let mut minute = 0u32;
+        for n in 0..150u32 {
+            minute += 3 + (n * 13) % 7;
+            let (h, m, s) = (minute / 60 % 24, minute % 60, (n * 17) % 60);
+            let line = match n % 5 {
+                0 | 3 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Wake Requests        [process=mDNSResponder request=Maintenance deltaSecs={} wakeAt=2026-11-30 {h:02}:{:02}:00]", 3200 + (n * 7) % 40, (m + 54) % 60),
+                1 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Assertions           PID 63931(Microsoft Edge) Created NoDisplaySleepAssertion \"Video Wake Lock\" 00:00:00 id:0x0x{:x} [System: PrevIdle DeclUser kDisp]", 0x5000a0000u64 + n as u64),
+                2 => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 Assertions           PID 63931(Microsoft Edge) Released NoDisplaySleepAssertion \"Video Wake Lock\" 00:00:0{} id:0x0x{:x} [System: PrevIdle DeclUser kDisp]", n % 9, 0x5000a0000u64 + n as u64),
+                _ => format!("2026-11-30 {h:02}:{m:02}:{s:02} +0300 DarkWake             DarkWake from Deep Idle [CDNP] : due to EC.RTC (Alarm)/Maintenance Using AC (Charge:100%) {}s", 30 + n % 25),
+            };
+            log.push_str(&line);
+            log.push('\n');
+        }
+        let lead = "Here's pmset -g log from the build machine, last night:\n\n";
+        let words = format!("{lead}{}", log.trim_end());
+        stand_in.add_message("ses_webhook", user("msg_lm3", t + 60_000., &words, serde_json::json!([{ "start": lead.len(), "end": words.len() }])));
+    }
+    stand_in.add_message("ses_webhook", reply("msg_lm4", t + 61_000., "That's it: the machine goes into DarkWake for maintenance every hour, and the retry's 30-second timer is suspended while it sleeps, so the retry fires late and the test's 45-second deadline passes. I'll make the test's clock a fake one, so sleep can't move it."));
+}
+
 fn main() -> anyhow::Result<()> {
     let only: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../shots");
@@ -3337,6 +3408,9 @@ fn main() -> anyhow::Result<()> {
             }
             if matches!(screen.slug, "ui1127-use-reset" | "ui1127b-rail-two-accounts") {
                 stand_in.set_usage_sample(kuvo::stand_in::areas::UsageSample::Cards);
+            }
+            if let Some(rest) = screen.slug.strip_prefix("long-messages") {
+                long_messages(&stand_in, rest.starts_with("-typed"));
             }
             if screen.slug == "warn-failed-send" {
                 stand_in.fail_sends();

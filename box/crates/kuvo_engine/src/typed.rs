@@ -297,6 +297,12 @@ pub(crate) async fn submit(
         } else {
             text
         };
+        // (Its pasted parts are of what was typed: moved onto the words it's sent with.)
+        if let Some(pasted) = message.remove("pasted")
+            && let Some(moved) = crate::parts::moved_pasted(&pasted, &receipt.draft.text, words)
+        {
+            message.insert("pasted".into(), moved);
+        }
         message.insert("words".into(), json!(words));
         if let Some(mode) = delivery_mode {
             message.insert("delivery".into(), json!(mode.as_str()));
@@ -305,7 +311,7 @@ pub(crate) async fn submit(
         message.retain(|key, _| {
             matches!(
                 key.as_str(),
-                "id" | "words" | "files" | "notes" | "delivery" | "comments" | "named" | "widget"
+                "id" | "words" | "files" | "notes" | "delivery" | "comments" | "named" | "widget" | "pasted"
             )
         });
         // Record the model decision before the effect. A retry can reconcile an accepted

@@ -339,7 +339,7 @@ impl StandIn {
                 (computer.clone(), session.clone(), draft.clone(), peer.clone())
             };
             let sent = Transport::send(&peer, &Request::post(format!("kuvo/sessions/{session}/send"), json!({
-                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"],
+                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"], "pasted": draft["message"]["pasted"],
             })));
             if !sent.is_ok_and(|response| response.is_success()) { return; }
             let mut state = self.state();
@@ -3340,6 +3340,12 @@ impl StandIn {
                         }
                         if !carried.is_empty() && !state.drops_files {
                             message["files"] = json!(carried);
+                        }
+                        // What was pasted in its words, kept with its parts as the box keeps them.
+                        let given: Vec<kuvo_box::parts::Pasted> = serde_json::from_value(body["pasted"].clone()).unwrap_or_default();
+                        let pasted = kuvo_box::parts::pasted_in(&words, given);
+                        if !pasted.is_empty() {
+                            message["metadata"]["kuvo"]["parts"]["pasted"] = json!(pasted);
                         }
                         message
                     }
