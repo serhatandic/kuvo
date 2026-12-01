@@ -239,6 +239,25 @@ fn with_command_return_to_send_return_adds_a_line_and_command_return_sends(cx: &
 }
 
 #[gpui::test]
+fn the_card_follows_the_send_setting_changed_while_its_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    edit(cx, "msg_edit");
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::CommandReturn), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(card_words(&view, cx).0, format!("{ASKED}\n"), "Return adds a line now");
+    assert!(asked_edits(&stand_in, HERE).is_empty());
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SendWith(kuvo::yours::SendWith::Return), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(asked_edits(&stand_in, HERE).len(), 1, "Return sends again");
+}
+
+#[gpui::test]
 fn a_refusal_is_said_in_the_card_in_the_boxs_words_and_keeps_what_was_written(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     with_messages(&stand_in, HERE);

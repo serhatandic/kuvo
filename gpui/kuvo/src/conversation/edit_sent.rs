@@ -135,8 +135,9 @@ impl ConversationView {
             edit.sending = false;
             match sent {
                 Ok(_) => edit.sent = true,
-                // Its message already read gone, its answer lost on the way: it went.
-                Err(_) if gone => edit.sent = true,
+                // Its message already read gone and its answer lost on the way (not turned down):
+                // it went.
+                Err(ref error) if gone && !matches!(error, kuvo_box::Error::Refused(_)) => edit.sent = true,
                 // Refused: said in the card, in its box's words, with what was written kept.
                 Err(error) => edit.field.update(cx, |field, cx| {
                     field.set_disabled(false, cx);
