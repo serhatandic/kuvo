@@ -4,6 +4,7 @@ mod check;
 pub mod gate;
 #[doc(hidden)]
 pub mod json;
+pub mod notices;
 pub mod shape;
 pub mod version;
 

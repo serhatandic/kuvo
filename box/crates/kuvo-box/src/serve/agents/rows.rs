@@ -22,9 +22,48 @@ use kuvo_protocol::routes::{
     post_kuvo_agents_api_kuvo_updates_provider as update_one,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_work::notices::{Notice, Notices};
 use serde_json::{Value, json};
 
 use super::{located, provider};
+
+/// Forward the agent updater's newly decided notice to the common history. The updater decides
+/// when a version is news and keeps the longer-lived, actionable notice in its own list.
+pub(crate) fn tell_update(notices: &Notices, event: &Value) {
+    let given = &event["notice"];
+    let (Some(id), Some(program), Some(title), Some(at)) = (
+        given["id"].as_str(),
+        given["program"].as_str(),
+        given["title"].as_str(),
+        given["at"].as_i64(),
+    ) else {
+        return;
+    };
+    let notice = Notice {
+        category: "update".into(),
+        title: title.into(),
+        body: given["body"].as_str().map(str::to_owned),
+        thread: Some(format!("update:{program}")),
+        data: [("notice".into(), json!(id))].into_iter().collect(),
+        ..Notice::default()
+    };
+    let _ = notices.keep_at(notice, false, at, |kept| {
+        kept.iter()
+            .any(|entry| {
+                entry.notice.category == "update"
+                    && entry.notice.data.get("notice").and_then(Value::as_str) == Some(id)
+            })
+            .then(|| "Already told.".into())
+    });
+}
+
+/// An update decision is saved before its event is sent. Recover any still-recent news if
+/// the resident stopped in that gap, or missed events. Keeping it again is idempotent.
+pub(crate) fn replay_updates(rows: &AccountRows, notices: &Notices) {
+    for notice in rows.notices() {
+        tell_update(notices, &json!({"notice": notice}));
+    }
+}
 
 fn answer<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
     serde_json::from_value(value).map_err(|error| super::refuse(error.into()))
