@@ -985,3 +985,26 @@ test("Disconnect removes only a plan's saved sign-ins and keys", { timeout: 4500
     assert.deepEqual((await request(record, "GET", "kuvo/accounts/ended")).json, { providers: [] });
   } finally { await box.stop(); }
 });
+
+// OpenCode runs only while something uses it, so by the time you press Disconnect it may have
+// stopped since Accounts read its plans. Disconnect starts it again rather than refusing.
+test("Disconnect works after OpenCode stopped since Accounts read the plan", { timeout: 60000, skip: !rust }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("disconnect-after-stop");
+  const provider = "github-copilot";
+  const credential = { id: "cred_plan", integrationID: provider, label: "Work", active: true, value: { type: "oauth" } };
+  here.engine.credentials.push(credential);
+  here.engine.integrations.push({ id: provider, name: "GitHub Copilot",
+    methods: [{ type: "oauth", id: "device" }], connections: [{ type: "credential", id: credential.id, method: "oauth" }] });
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    await until(async () => (await request(record, "GET", "kuvo/accounts/catalog")).json?.engine?.some(a => a.id === provider),
+      "the plan to be listed before disconnecting");
+    const server = path.join(here.home, "run/agents/opencode/server.json");
+    await until(() => !fs.existsSync(server), () => "OpenCode never stopped once nothing used it: " + box.log(), 30000);
+    const removed = await request(record, "POST", `kuvo/accounts/${provider}/forget`, {});
+    assert.equal(removed.status, 200, removed.text);
+    assert.deepEqual(here.engine.credentials, []);
+  } finally { await box.stop(); }
+});
