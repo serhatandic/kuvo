@@ -339,6 +339,56 @@ fn what_the_box_cant_say_is_said_with_a_way_to_ask_again(cx: &mut TestAppContext
     assert!(shown(cx, "first-run-folder-0") && !shown(cx, "first-run-folders-failed"));
 }
 
+/// A first run whose box is still reading its providers says so in its words, asks again a second
+/// on, then more slowly up to every four seconds, and lists them once they're read.
+#[gpui::test]
+fn the_accounts_step_asks_again_while_the_providers_are_read(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Running);
+    stand_in.providers_reading(true);
+    let client = BoxClient::new(stand_in.clone());
+    // Live: read on threads of their own, as the app reads, with its timers.
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.executor().allow_parking();
+    cx.simulate_resize(size(px(1280.), px(1400.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    // The welcome waits a few seconds for the box to say whether there's anything to ask.
+    for _ in 0..15 {
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+    click(cx, "first-run-next");
+    assert_eq!(step(&workspace, cx), Step::Agents);
+    let reads = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/accounts/catalog").len();
+    assert!(shown(cx, "first-run-down"), "the box's words");
+    assert!(!shown(cx, "first-run-account-github-copilot-signed-in"));
+    assert!(reads(&stand_in) >= 5, "asked again soon all along: {}", reads(&stand_in));
+    // By now every four seconds, no slower.
+    let first = reads(&stand_in);
+    for n in 1..3 {
+        cx.executor().advance_clock(std::time::Duration::from_secs(4));
+        cx.run_until_parked();
+        assert_eq!(reads(&stand_in), first + n, "every four seconds");
+    }
+    stand_in.providers_reading(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 3);
+    assert!(shown(cx, "first-run-account-github-copilot-signed-in") && !shown(cx, "first-run-down"));
+    cx.executor().advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), first + 3, "no more asking once listed");
+}
+
 /// The window as the app starts it: the box not reached yet, nothing asked.
 fn starting(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {

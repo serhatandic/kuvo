@@ -135,6 +135,8 @@ pub enum Act {
     TakeAction(Offered),
     /// Marketplace › Apps, where agents' servers and apps are.
     Marketplace,
+    /// A search's result picked: its place, and the row it's at there (by key).
+    Found { place: String, row: Option<String> },
 }
 
 /// What Settings › Updates asks of the app's updater.
@@ -529,7 +531,6 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Reading::Ready(analytics) => {
                     let why = match analytics.why.as_deref() {
                         _ if analytics.sending || !analytics.enabled => None,
-                        Some("notShown") => Some("Nothing is sent until Kuvo has told you about it."),
                         Some("doNotTrack") => Some("Nothing is sent: Do Not Track is set where Kuvo runs."),
                         Some("ci") | Some("development") => Some("Nothing is sent from this build of Kuvo."),
                         _ => None,
@@ -824,47 +825,6 @@ fn models(facts: &Facts) -> Vec<Block> {
         blocks.push(note("note-offered", format!("The models offered couldn’t be read: {why}"), false));
     }
     blocks
-}
-
-/// A page's blocks with only the rows `query` (lowercase) finds; all of them where `whole` (its
-/// section's own name or words matched), and none where nothing does.
-pub fn found(whole: bool, blocks: Vec<Block>, query: &str) -> Vec<Block> {
-    if query.is_empty() || whole {
-        return blocks;
-    }
-    blocks
-        .into_iter()
-        .filter_map(|block| match block {
-            Block::Group(label, note, rows) if label.to_lowercase().contains(query) => Some(Block::Group(label, note, rows)),
-            Block::Group(label, note, rows) => {
-                let rows: Vec<Row> = rows.into_iter().filter(|row| row.matches(query)).collect();
-                (!rows.is_empty()).then_some(Block::Group(label, note, rows))
-            }
-            Block::Keys(keys) => {
-                let keys: Vec<Shortcut> = keys.into_iter().filter(|shortcut| shortcut.matches(query)).collect();
-                (!keys.is_empty()).then_some(Block::Keys(keys))
-            }
-            Block::Note { .. } => None,
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_keeps_the_rows_it_finds_and_whole_sections_it_names() {
-        let blocks = vec![Block::Group("Browser".into(), String::new(), vec![Row::new("a", "Search engine", "For the address field", Control::None), Row::new("b", "Offer to save sign-ins", "", Control::None)]), note("n", "words", false)];
-        let found_rows = found(false, blocks.clone(), "engine");
-        assert_eq!(found_rows.len(), 1);
-        let Block::Group(_, _, rows) = &found_rows[0] else { panic!() };
-        assert_eq!(rows.len(), 1);
-        assert_eq!(found(true, blocks.clone(), "browser").len(), 2, "the section's name keeps it whole");
-        assert!(found(false, blocks, "nothing like it").is_empty());
-    }
-
-
 }
 
 #[cfg(test)]

@@ -320,7 +320,18 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
           return send({ data: catalog.defaultModel });
         }
         if (route === "GET /api/provider") return send({ data: catalog.providers });
+        if (engine.holdIntegrationRead) {
+          const hold = engine.holdIntegrationRead;
+          engine.holdIntegrationRead = null;
+          const answer = { data: catalog.integrations ?? [] };
+          hold.entered();
+          hold.finish.then(() => send(answer));
+          return;
+        }
         return send({ data: catalog.integrations ?? [] });
+      }
+      if (engine.integrationAction && request.method === "POST" && url.pathname.startsWith("/api/integration/")) {
+        return send(engine.integrationAction(url.pathname, given));
       }
       if (request.method === "GET" && url.pathname.startsWith("/api/integration/")) {
         const account = engine.integrations.find(each => each.id === decodeURIComponent(url.pathname.slice("/api/integration/".length)));

@@ -51,6 +51,7 @@ pub(in crate::queue) enum RequestKind<'a> {
     OfflineRead,
     LabelRestore,
     LabelEdit,
+    Marketplace,
     Archive { session: &'a str, action: &'a str },
     Agent,
     File(&'a str),
@@ -74,6 +75,12 @@ impl Act {
                 .then_some(RequestKind::Agent);
         }
         if let Some(area) = self.area.as_deref() {
+            if area == "marketplace" && self.action.is_none() {
+                // The Marketplace service checks the item and method, and whether a shared
+                // change is addressed to the main computer.
+                return matches!(self.method, Method::Get | Method::Post)
+                    .then_some(RequestKind::Marketplace);
+            }
             if area != "ownership" || self.action.is_some() {
                 return None;
             }

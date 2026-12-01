@@ -347,6 +347,11 @@ impl View {
     }
 
     /// What `key` (one of your other computers) last told this box of its agents.
+    /// The most recent complete list (including accepted delta mail) of a peer.
+    pub fn peer_sessions(&self, key: &ComputerKey) -> Option<&[lists::Session]> {
+        Some(&self.lists.get(key)?.value.sessions)
+    }
+
     pub fn announcement(&self, key: &str) -> Option<&crate::directory::Announcement> {
         self.announced.get(key)
     }
@@ -387,6 +392,8 @@ impl View {
         // (The setup's values this release reads, so a computer keeps them from one that doesn't.)
         features.extend(SETUP_VALUES);
         features.push("box.atWork");
+        // Peer mail capability, not a new client route feature.
+        features.push(crate::setup_lists::LIST_DELTA_FEATURE);
         // (Edits held for a bot here are taken, its effort and its job's two fields too; its bots
         // answer groups elsewhere, in their own conversations: `groups.seats` says so to the
         // releases that made seats, until they go.)
@@ -494,7 +501,10 @@ impl View {
                             .filter(|job| !job.is_empty()),
                         project: (!is_bot).then(|| project_name(lists, &row.facts)).flatten(),
                         machine: None,
-                        marketplace_agent: None,
+                        marketplace_agent: bot
+                            .and_then(|bot| bot.marketplace_agent.as_deref())
+                            .filter(|agent| crate::directory::valid_marketplace_agent(agent))
+                            .map(str::to_owned),
                         unfinished: bot.and_then(|bot| bot.unfinished),
                     })
                 })

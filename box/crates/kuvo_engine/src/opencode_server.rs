@@ -18,6 +18,7 @@ pub type Requests = Arc<dyn Fn(Method, &str) -> reqwest::RequestBuilder + Send +
 pub struct ServerUse {
     pub pid: u32,
     pub port: u16,
+    pub version: String,
     pub requests: Requests,
     pub held: Box<dyn Any + Send + Sync>,
 }
@@ -81,16 +82,17 @@ impl Engine {
         // which a Refresh Models waits for.)
         let catalogs = self.catalogs.clone();
         let (refresh, _refreshing) = crate::model_refresh::watch(self.clone());
-        let (state, version) = (self.state.clone(), self.version.clone());
+        let state = self.state.clone();
         tokio::spawn(async move {
             while let Some((kind, data)) = events.recv().await {
                 // (Running as it's heard from, until it ends; a stop you asked for stays.)
                 let running = kind != SERVER_EXITED;
                 state.send_if_modified(|now| match (running, &*now) {
-                    (_, State::Stopped) | (true, State::Running { .. }) => false,
+                    (_, State::Stopped) => false,
+                    (true, State::Running { .. }) if kind != "kuvo.server.started" => false,
                     (true, _) => {
                         *now = State::Running {
-                            version: Some(version.clone()),
+                            version: data["version"].as_str().map(str::to_owned),
                             started: None,
                         };
                         true
@@ -102,7 +104,10 @@ impl Engine {
                     (false, _) => false,
                 });
                 catalogs.event(&kind, &data);
-                if crate::model_refresh::work_ended(&kind) {
+                // A replacement server can leave a deferred refresh from the
+                // previous one. Check its identity as soon as this server is
+                // heard, not only after an unrelated turn finishes.
+                if kind == "server.connected" || crate::model_refresh::work_ended(&kind) {
                     let _ = refresh.try_send(());
                 }
             }
@@ -126,6 +131,15 @@ impl Engine {
                 .ok(),
             false => server.running().await,
         };
+        if let Some(used) = &used {
+            self.state.send_if_modified(|now| {
+                if matches!(now, State::Stopped) { return false; }
+                let next = State::Running { version: Some(used.version.clone()), started: None };
+                if *now == next { return false; }
+                *now = next;
+                true
+            });
+        }
         Some(used.map(|used| Lease {
             run: Run {
                 pid: used.pid,

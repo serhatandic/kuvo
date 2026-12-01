@@ -92,6 +92,17 @@ impl Operation {
             serde_json::to_vec(value).map(|bytes| kuvo_store::files::write_secret(file, &bytes));
     }
 
+    /// A worktree's start settles even when the caller disconnects. A repeat with the same
+    /// operation must not resume it while its original task is still making the checkout.
+    pub async fn hold_checkout(&self) -> std::io::Result<kuvo_store::locks::OwnedLock> {
+        let path = self.folder.join(format!("{}.lock", self.key));
+        tokio::task::spawn_blocking(move || {
+            kuvo_store::locks::OwnedLock::acquire(&path, std::time::Duration::from_secs(3))
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     /// Claimed for this call: its answer where it was answered already; refused where the id is
     /// another call's, or one cut short that can't be gone on with.
     pub fn claim(&self) -> Result<Option<Value>, Refusal> {

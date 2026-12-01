@@ -46,6 +46,8 @@ mod view;
 pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS};
 pub use view::*;
 mod publish;
+mod delta;
+pub const LIST_DELTA_FEATURE: &str = delta::FEATURE;
 use publish::*;
 
 const LIST_FILE: &str = "lists-v1.json";
@@ -478,6 +480,7 @@ struct Resident {
     move_files: Option<FileStamp>,
     view: View,
     list_parts: BTreeMap<ComputerKey, Parts>,
+    list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
     archive_parts: BTreeMap<ComputerKey, Parts>,
     activity_parts: BTreeMap<ComputerKey, activity::Receiving>,
@@ -491,7 +494,9 @@ impl Resident {
         telling: bool,
         endpoint: Option<Arc<relay::Endpoint>>,
     ) -> Self {
-        let lists = read_copies(&run, &roster, LIST_FILE);
+        let mut lists = read_copies(&run, &roster, LIST_FILE);
+        let mut list_journals = delta::Journals::default();
+        list_journals.replay(&run, &mut lists);
         let notice_copies = read_copies(&run, &roster, NOTICE_FILE);
         let archive_copies = read_copies(&run, &roster, ARCHIVE_FILE);
         let activities = roster
@@ -535,6 +540,7 @@ impl Resident {
             move_files: None,
             view,
             list_parts: BTreeMap::new(),
+            list_journals,
             notice_parts: BTreeMap::new(),
             archive_parts: BTreeMap::new(),
             activity_parts: BTreeMap::new(),
@@ -770,6 +776,15 @@ impl Resident {
                                 self = resident;
                                 match result {
                                     Ok(received) => {
+                                        if let (Some((key, at)), Some(publisher)) = (received.list_ack, &mut publisher) {
+                                            if at > 0 {
+                                                publisher.acknowledge(key, at);
+                                                publisher.request(self.view.clone(), now, Refresh::Ack);
+                                            }
+                                        }
+                                        if let (Some((host, reply)), Some(relay)) = (received.list_reply, &relay) {
+                                            let _ = relay.sender.mail(host, reply).await;
+                                        }
                                         if let (Some(key), Some(publisher)) = (received.refresh, &mut publisher) {
                                             publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
                                         }
@@ -932,7 +947,8 @@ impl Resident {
                     kept::write(&self.run.join("peer-agents.json"), &all)?;
                     self.view.announced = Arc::new(all);
                 }
-                take_copy(
+                let before = self.view.lists.get(&key).map(|copy| copy.at);
+                let received = take_copy(
                     &self.run,
                     key,
                     LIST_FILE,
@@ -941,7 +957,19 @@ impl Resident {
                     &mut self.list_parts,
                     &mut self.view.lists,
                 )?;
-                take_copy(
+                if received.is_some() && received != before
+                    && let Err(error) = self.list_journals.clear(&self.run, key)
+                {
+                    eprintln!("Removing covered list journal: {error}");
+                }
+                let supports = self.view.announced.get(&id).is_some_and(|entry| entry.supports(delta::FEATURE));
+                let mut list_reply = if supports { received } else { None };
+                if let Some(value) = payload.remove("setupListsDelta") {
+                    list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)?;
+                }
+                let list_ack = payload.remove("setupListsAck").and_then(|value| value.as_i64()).map(|at| (key, at));
+                let list_reply = list_reply.and_then(|at| peer.host().map(|host| (host, envelope(json!({"at":now,"setupListsAck":at})))));
+                let _ = take_copy(
                     &self.run,
                     key,
                     NOTICE_FILE,
@@ -950,7 +978,7 @@ impl Resident {
                     &mut self.notice_parts,
                     &mut self.view.notice_copies,
                 )?;
-                take_copy(
+                let _ = take_copy(
                     &self.run,
                     key,
                     ARCHIVE_FILE,
@@ -993,9 +1021,11 @@ impl Resident {
                     None
                 };
                 return Ok(Received {
-                    refresh: (back || was_quiet || ask).then_some(key),
+                    refresh: (back || was_quiet || ask || list_ack == Some((key, 0))).then_some(key),
                     ask,
                     reply,
+                    list_reply,
+                    list_ack,
                 });
             }
             _ => {}
@@ -1103,9 +1133,9 @@ fn take_copy<T: DeserializeOwned + Serialize>(
     seen: Millis,
     pending: &mut BTreeMap<ComputerKey, Parts>,
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<T>>>,
-) -> io::Result<()> {
+) -> io::Result<Option<Millis>> {
     let Some(value) = value else {
-        return Ok(());
+        return Ok(None);
     };
     let told: Option<Told<T>> = if let Some(part) = value.get("part") {
         serde_json::from_value::<Part>(part.clone())
@@ -1116,10 +1146,10 @@ fn take_copy<T: DeserializeOwned + Serialize>(
         serde_json::from_value(value).ok()
     };
     let Some(told) = told else {
-        return Ok(());
+        return Ok(None);
     };
-    if copies.get(&key).is_some_and(|before| before.at >= told.at) {
-        return Ok(());
+    if let Some(before) = copies.get(&key).filter(|before| before.at >= told.at) {
+        return Ok(Some(before.at));
     }
     let copy = Copy {
         at: told.at,
@@ -1128,7 +1158,7 @@ fn take_copy<T: DeserializeOwned + Serialize>(
     };
     kept::write(&copy_path(run, &key, file), &copy)?;
     copies.insert(key, Arc::new(copy));
-    Ok(())
+    Ok(Some(told.at))
 }
 
 #[cfg(test)]

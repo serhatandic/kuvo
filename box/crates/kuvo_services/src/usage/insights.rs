@@ -76,7 +76,7 @@ fn get(db: &Connection, key: &str) -> Result<Option<Value>> {
 }
 fn set(db: &Connection, key: &str, value: &Value) -> Result<()> {
     db.execute(
-        "INSERT INTO state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
+        "INSERT INTO state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET body=excluded.body WHERE state.body IS NOT excluded.body",
         params![key, serde_json::to_string(value)?],
     )?;
     Ok(())

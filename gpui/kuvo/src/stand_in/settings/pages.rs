@@ -48,9 +48,48 @@ fn refused(status: u16, message: &str) -> (u16, Value) {
 }
 
 impl Settings {
+    /// What a search finds on its pages, as a box finds it (`kuvo/settings?q=`, the box's
+    /// `settings/search.rs`): a section by its own words; then each row and list item with every
+    /// word in its own title and line, or in them with its card's and page's titles (at least one
+    /// in its own).
+    fn found(&self, sections: &Value, query: &str, name: &str, here: bool) -> Vec<Value> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let has_all = |text: &str| !words.is_empty() && words.iter().all(|word| text.to_lowercase().contains(word.as_str()));
+        let said = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let row_found = |row: &Value, around: &str| {
+            let own = format!("{} {}", said(&row["title"]), said(&row["line"])).to_lowercase();
+            !own.trim().is_empty() && words.iter().any(|word| own.contains(word.as_str())) && has_all(&format!("{own} {around}"))
+        };
+        let mut found = Vec::new();
+        for section in sections.as_array().into_iter().flatten().filter(|section| !["archived", "skills", "mcp"].contains(&section["id"].as_str().unwrap_or_default())) {
+            let id = said(&section["id"]);
+            let keywords = section["keywords"].as_array().into_iter().flatten().map(said).collect::<Vec<_>>().join(" ");
+            if has_all(&format!("{} {} {keywords}", said(&section["title"]), said(&section["line"]))) {
+                found.push(json!({ "section": id, "title": section["title"], "line": section["line"] }));
+            }
+            let Some(page) = self.page(&id, name, here) else { continue };
+            for group in page["groups"].as_array().into_iter().flatten() {
+                let around = format!("{} {}", said(&section["title"]), said(&group["title"]));
+                for row in group["rows"].as_array().into_iter().flatten() {
+                    let list = format!("{around} {}", said(&row["title"]));
+                    let items = row["items"].as_array().into_iter().flatten().map(|item| (item, list.as_str()));
+                    for (each, around) in std::iter::once((row, around.as_str())).chain(items) {
+                        if row_found(each, around) {
+                            let title = [said(&each["title"]), said(&group["title"]), said(&section["title"])].into_iter().find(|title| !title.is_empty()).unwrap_or_else(|| id.clone());
+                            let mut one = json!({ "section": id, "row": each["id"], "title": title, "line": each["line"], "group": group["title"] });
+                            one.as_object_mut().expect("an object").retain(|_, value| !value.is_null() && value != &json!(""));
+                            found.push(one);
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Its answer to one of `kuvo/settings`' routes; `name` the computer's, `here` whether the
     /// app asking runs beside it.
-    pub(super) fn pages_answer(&mut self, method: &str, segments: &[&str], body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
+    pub(super) fn pages_answer(&mut self, method: &str, segments: &[&str], search: Option<&str>, body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
         let ["kuvo", "settings", rest @ ..] = segments else { return None };
         if let Some(answer) = self.mcp_answer(method, rest, body, name, here) {
             return Some(answer);
@@ -65,7 +104,15 @@ impl Settings {
                 if let Some(listed) = sections.as_array_mut() {
                     listed.insert(3.min(listed.len()), Settings::computer_section(name, here));
                 }
-                (200, json!({ "sections": sections }))
+                match search {
+                    // (A box that doesn't search, as the TypeScript one: its sections alone.)
+                    Some(_) if self.no_search => (200, json!({ "sections": sections })),
+                    Some(query) => {
+                        let found = self.found(&sections, query, name, here);
+                        (200, json!({ "sections": sections, "found": found }))
+                    }
+                    None => (200, json!({ "sections": sections })),
+                }
             }
             ("GET", [section]) | ("GET", [section, "events"]) => match self.page(section, name, here) {
                 Some(page) => (200, page),
@@ -125,7 +172,7 @@ impl Settings {
             json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
             json!({ "id": "activity", "title": "Activity Card", "group": "General", "icon": "sparkle", "line": "What the card over a conversation shows.", "keywords": ["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"] }),
             json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent and thinking a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning"] }),
-            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in and what agents may do without asking.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "auto", "ask first", "allow", "don't allow", "sandbox", "also allowed", "other computers", "rules"] }),
+            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in and what agents may do without asking.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "other computers", "rules"] }),
             json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
         ];
         if self.agent_settings.on {

@@ -478,6 +478,12 @@ impl StandIn {
         self.state().settings.pages_down = !readable;
     }
 
+    /// Whether it searches its settings (else it answers a search with its sections alone, as a
+    /// box that doesn't search).
+    pub fn settings_searchable(&self, searches: bool) {
+        self.state().settings.no_search = !searches;
+    }
+
     /// The activity card's sections chosen, by id (the rest as a box shows them at first).
     pub fn set_activity_card(&self, chosen: &[(&str, bool)]) {
         self.state().settings.activity_card = chosen.iter().map(|(id, on)| ((*id).to_owned(), *on)).collect();
@@ -1203,6 +1209,16 @@ impl StandIn {
     /// started them for two minutes, with Try Again (PROTOCOL.md, "The coding agents' state").
     pub fn agents_running(&self, running: bool) {
         self.state().settings.agents_away = (!running).then(|| json!({ "message": "The coding agents haven't started.", "reason": "agentsDown", "action": { "label": "Try Again", "route": "kuvo/agents/start" } }));
+    }
+
+    /// The anonymous usage note not shown yet: on, but nothing sent (`why: notShown`).
+    pub fn analytics_unnoted(&self) {
+        self.state().settings.analytics_unnoted = true;
+    }
+
+    /// The engine still reading its providers (`providersReading`), or done (`false`).
+    pub fn providers_reading(&self, reading: bool) {
+        self.state().settings.providers_reading = reading.then(|| json!({ "message": "Reading OpenCode’s providers. This may take a few seconds.", "reason": "providersReading" }));
     }
 
     /// The coding agents' bridge restarting (a newer build taking over), as a box says it after

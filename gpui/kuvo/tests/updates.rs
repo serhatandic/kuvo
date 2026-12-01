@@ -175,8 +175,8 @@ fn the_search_finds_updates_from_the_computers_side(cx: &mut TestAppContext) {
     click(opened.cx, "settings-search");
     opened.cx.simulate_input("beta");
     opened.cx.run_until_parked();
-    assert!(shown(opened.cx, "setting-updates"));
-    click(opened.cx, "setting-updates");
+    assert!(shown(opened.cx, "found-topic-updates"));
+    click(opened.cx, "found-topic-updates");
     let view = settings(&mut opened);
     assert_eq!(view.read_with(opened.cx, |view, _| view.place()), "yours/updates");
     assert!(shown(opened.cx, "row-update-betas"));

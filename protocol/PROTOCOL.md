@@ -190,6 +190,15 @@ Features `line.setup-lists`, `line.merged-sessions` and `line.merged-waiting`. T
 merges what every computer in the setup last told it. A client follows the merged topics on that
 one box's line (`kuvo/setup/…/events`). Each topic sends a whole snapshot.
 
+Between boxes, `line.setup-list-deltas` negotiates revisioned list mail. A full `setupLists`
+establishes an `at` revision; `setupListsAck: at` acknowledges the kept copy. A
+`setupListsDelta` names `base` and `at`, changed session rows in `sessions`, deleted
+IDs in `gone`, and replacement sections (projects, waiting, queues, catalog, bots) only
+where changed. The receiver applies it only to the exact base, acknowledges the result,
+or asks for a full copy with `setupListsAck: 0`. Reconnects and missing acknowledgements
+fall back to full copies; old peers keep receiving the original full format. Client topics
+are unchanged.
+
 - Every row has `computer: {id, name}`; key rows by computer and row id. The answering box's rows
   have `here: true`. Another computer's have `away`, and while it's away `lastSeen` (ms). One rule
   says it, the box's (`standingOf`): a computer quiet under a minute isn't away, nor one that said
@@ -242,8 +251,9 @@ Computers in a setup update one after another, and a box meets clients and peers
 - Peer mail is gated by the peer's features too (`work-queue.forward`, `bots.held` and others). Such
   mail waits until the peer's list names the feature.
 - The lists are `FEATURES` in `box/src/shared/features.ts` (every box), and `MACHINE_FEATURES` and
-  `MAC_FEATURES` in `shared/routes/mac.ts`; every route names one. Add a name on a line of its own,
-  in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
+  `MAC_FEATURES` in `shared/routes/mac.ts`; while TypeScript is frozen, new Rust-only names
+  go in `box/crates/kuvo_protocol/FEATURES` and extend the generated info shape. Every route
+  names one. Add a name on a line of its own, in `LC_ALL=C sort` order. Git merges the file by union, so change nothing but names. `kuvo/info`,
   `api/…` and sockets are always there.
 
 **Format versions.** Every stored file and every wire body says which format it is, and readers take
@@ -446,6 +456,14 @@ sent to the box that lists `to`.
   with its own task answers after it, and the home says so (`busy`). The host asks again every
   15 s and stops the turn after 45 s of silence. A home without `groups.own` (earlier releases
   made a separate seat, `groups.seats`) is said to need an update.
+- **A round** is what one message from you (or a meeting starting, or Keep Going) opens on the
+  host: the bots it names first, then each member once in order, the lead first. A bot's &name
+  in its own turn gives the bot named one reply (a guest, one answer); a name in a reply opens
+  nothing. Then the chat waits for you. The turn limit only guards against a runaway.
+- **Posted answers.** A bot is never told its own lines again: its conversation has them. Once
+  the host posts a bot's answer it marks the rows the words came from (`metadata.kuvo.posted`,
+  `{group, title}`) where the bot lives, by word (`posted`, once, to a home that knows it) for a
+  bot on another computer, and that box tells clients `session.message.updated` to read it again.
 
 ## Moves
 
@@ -493,6 +511,26 @@ every client, and with no client connected.
 - A client of a `queue.edit` box draws a message for the agent's next step (`steer`, not `held`)
   in the conversation, wherever it waits, until the conversation has it. The queue over the
   composer is what waits for the run to end.
+
+### Undo a coding-agent message
+
+Check the owning computer's `kuvo/info.features` for `agents.undo.status` before using this
+contract. Ask
+`GET kuvo/agents/api/session/<id>/revert/status/<messageID>` before confirming Undo.
+Its `data` contains `canRestoreFiles` and `canRestoreConversation` (booleans), and
+`warning` when there is something to explain. When files can be restored, `paths` lists
+the affected repository-relative paths for confirmation. If the files are no longer kept, it says:
+"Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now."
+
+`POST kuvo/agents/api/session/<id>/revert/stage` with `{messageID}` rechecks these facts;
+its `data` contains the availability flags and warning (if any), plus `messageID` and `files` (file changes).
+A successful stage restores the available files, and the session's `revert.messageID`
+marks the inclusive conversation cutoff. The original rows remain saved for Redo.
+The next accepted prompt commits the cutoff and starts a native conversation from
+the surviving history. `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
+and restores the saved files if any were changed; it refuses if those Redo files
+are no longer kept. Send all three requests to the owning computer, using its
+ordinary authenticated connection (including through the relay).
 
 ### A conversation's asks
 
@@ -642,8 +680,7 @@ Every route that needs the coding agents' bridge answers from one state the box 
 
 - **Releases.** A box takes only releases signed by a key pinned in `kuvo-link.js` (`UPDATE_KEYS`).
   `boxes.json` is `{manifest, signature, key}`: an Ed25519 signature over `"kuvo-box v1\n"`
-  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256, plus `engines`
-  and `downgradeSafe`. A box holds the newest signed release and passes it on to its peers
+  followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256. A box holds the newest signed release and passes it on to its peers
   (`release` mail, in 30,000-byte parts), checked against the signed hash.
 - **Prepared everywhere, switched together** (`update.fleet`). The main picks the target. Each
   computer prepares it beside the running release, checks the staged pieces, and reports `staged`
@@ -666,7 +703,26 @@ Every route that needs the coding agents' bridge answers from one state the box 
   one replays them into the same sessions. Turns that can't transfer wait for a quiet moment. A
   restart never cuts a turn.
 
-### A new engine
+### OpenCode program updates
+
+The Rust box lists OpenCode under Coding Agents (`opencode-agent`), separately from its provider
+sign-ins, with the same version, update and install actions as other agents. It updates from
+OpenCode's own releases, not a Kuvo release. The legacy `kuvo/info` engine pieces are
+installed/running versions, not a release target; Accounts supplies update availability.
+Only one server uses its data: active operations
+finish before the next installed version is started.
+
+**Compatibility only:** `engine`, `engines`, `downgradeSafe` and the per-system engine build
+catalogue in `box.json` / `boxes.json`, plus the accepted `selftest --engine <version>` invocation,
+remain for updates from older Rust releases and the TypeScript bridge (which still need the
+historical runtime). New Rust releases probe `selftest` alone and never fetch the engine
+catalogue. Remove these fields and the obsolete invocation when updates from those readers are
+no longer supported. Historical Mac import reads the 2.2.6 schema as data.
+The SSH copy settings phase may say `openCodeSignIns: false`: the receiving box needs no
+OpenCode installation for that copy. Older senders omit it and retain the original ready
+handshake; older receivers ignore it.
+
+### A new engine (legacy TypeScript boxes only)
 
 Two engines never run on one box's data, and a turn can't move between engines, so a newer engine
 takes over between turns. The release check makes sure the previous engine can open what the new one
@@ -690,6 +746,10 @@ previous one. A compatible engine stays running across the release switch.
   characters; titles and box-worded lines to 60.
 - Categories: asks are `permission`, `question`, `ask` and `blocked`; news is `finished`, `failed`,
   `report`, `message`, `update` and `usage`. A category a client doesn't know is shown plainly.
+- The notice history also serves system notifications. The box marks conversation news
+  (`finished`, `report`, `message`) with `data.bell: "0"`, including older entries and copies from
+  other computers. Clients must never list or count these in the bell, but still post system
+  notifications as before. Other notices, including updates and usage warnings, remain bell news.
 - `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
   `id`, and shows none of those on its first read. `telling: false` means that box sends no news
   until its bridge runs.
@@ -782,6 +842,9 @@ What a client must know that the routes don't say.
   box describes its own settings pages (`kuvo/settings`): its sections, rows by kind, and every word
   and icon by name. A client shows them under that computer, never one computer's under another's
   name. Changes are checked against the revision read, and go through the box's own routes.
+  A search is asked of each computer's box (`kuvo/settings?q=`), which finds on its own pages; a
+  client keeps no index of them. A box answering no `found` doesn't search: its sections' own words
+  are all a client finds it by.
 - **Your time zone.** One pick for all your computers, carried in the agents mail. A pick is counted
   past what the box had, and is at least its time in ms. The higher count wins, then the name that
   sorts later, so every box keeps the same one. Until you pick one, each box goes by its own clock.
@@ -810,6 +873,10 @@ What a client must know that the routes don't say.
 - **Signing in.** An account's state, line, actions and words are the box's. A client groups by
   `state` (an unknown one is `signedOut`), shows only `listed` accounts and unknown actions
   disabled, and never offers a way in of its own; a browser sign-in starts with `kuvo/sign-in/start`.
+  Accounts discovers OpenCode's providers from its server on demand, never from the model
+  picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
+  provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
+  leaves them out with its own message. The coding agents' accounts remain independent.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another

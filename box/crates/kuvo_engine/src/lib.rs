@@ -80,7 +80,7 @@ pub use external_asks::{
     AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
-pub use launch::{agent_program, pinned_version};
+pub use launch::agent_program;
 pub use lifetime::{Engine, EngineEvent, State};
 pub use queue::{WorkStopped, WorkStops};
 pub use read::Read;
@@ -97,7 +97,7 @@ pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
-pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions};
+pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
 pub use session_move::{
     AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };

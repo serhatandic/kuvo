@@ -23,6 +23,14 @@ pub struct Told {
     pub card: Option<String>,
 }
 
+/// The group a bot's answer was posted to, as its own conversation marks that answer
+/// (`metadata.kuvo.posted`): the group, and its name then.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Posted {
+    pub group: String,
+    pub title: String,
+}
+
 /// How a bot's answer is going.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Progress {
@@ -377,6 +385,18 @@ impl Voices {
         io::ErrorKind::Interrupted.into()
     }
 
+    /// The rows its answer is from, marked in the bot's conversation as posted to a group.
+    pub async fn posted(&self, bot: &str, rows: &[String], posted: Posted) -> io::Result<()> {
+        let bot = self.bot(bot)?;
+        let mark = serde_json::to_value(posted)?;
+        for row in rows {
+            self.source
+                .mark_row(&bot.session, row, "posted", mark.clone())
+                .await?;
+        }
+        Ok(())
+    }
+
     /// The recap of its groups that the bot's conversation keeps in its instructions.
     pub async fn remember(&self, bot_id: &str, text: Option<String>) -> io::Result<()> {
         let Ok(bot) = self.bot(bot_id) else {
@@ -435,6 +455,8 @@ pub trait Port: Send + Sync {
         watch: Option<Watch>,
     ) -> kuvo_engine::AgentCall<'a, Said>;
     fn retire<'a>(&'a self, seat: &'a str, group: &'a str, bot: &'a str) -> kuvo_engine::AgentCall<'a, ()>;
+    /// The bot's answer, from `rows` of its conversation, marked as posted.
+    fn posted<'a>(&'a self, bot: &'a str, rows: &'a [String], posted: Posted) -> kuvo_engine::AgentCall<'a, ()>;
 }
 
 impl Port for Voices {
@@ -465,5 +487,8 @@ impl Port for Voices {
     }
     fn retire<'a>(&'a self, seat: &'a str, group: &'a str, bot: &'a str) -> kuvo_engine::AgentCall<'a, ()> {
         Box::pin(Voices::retire(self, seat, group, bot))
+    }
+    fn posted<'a>(&'a self, bot: &'a str, rows: &'a [String], posted: Posted) -> kuvo_engine::AgentCall<'a, ()> {
+        Box::pin(Voices::posted(self, bot, rows, posted))
     }
 }
