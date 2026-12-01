@@ -9,7 +9,7 @@ and the model and session projections share the resident routes.
 
 | Case | Boundary and outcome |
 |---|---|
-| H1 | [Agents conformance](../../protocol/conformance/holder.test.mjs). A successor replays an active turn, receives an acknowledged open ask again, answers once, and takes the same child to its end. Wrong keys and older generations are refused. The old controller is fenced. The finished holder removes its journal and record. |
+| H1 | [Agents conformance](../../protocol/conformance/holder.test.mjs). A successor replays an active turn, receives an acknowledged open ask again, answers once, and takes the same child to its end. Wrong keys and older generations are refused. The old controller is fenced. The finished holder removes its live journal and record. |
 | H2 | A five-megabyte line and the following line reach the current controller with a tiny journal. A complete replay request for the pruned range is refused, and the current controller can still write. |
 | H3 | The live controller receives a control request in the Claude framing mode. The replay omits it so the CLI can redeliver it on reinitialization. |
 | H4 | A pinned turn streams over five megabytes, replays each line in order, and releases the pin and compacts on the successor's command. |
@@ -21,6 +21,8 @@ and the model and session projections share the resident routes.
 | H10 | A raw worker keeps blank lines and carriage returns when streaming and when replaying. |
 | H11 | A disconnected holder with a full, pinned journal still stops its agent when it times out. |
 | H12 | An agent exits while a descendant in its own session keeps its output open. The controller hears the exit within the TypeScript holder's two-second allowance. |
+| H13 | Rust retains the finished holder's private journal apart from recovery files, with the sessions it carried and its last sequence and acknowledgement in the lifecycle log. Old journals are pruned. |
+| H14 | A holder whose computer has asked it to stop refuses a successor while its old agent is still exiting. A rapid restart cannot adopt the agent with closed stdin. |
 | R1 | [Rust controller process test](../../box/crates/kuvo-box/tests/agent_holders.rs). Kill the original controller while the stand-in agent waits for a reply. A replacement controller launched from another release directory reads the record, replays the turn, answers the ask, and checks that both PIDs are unchanged. This tests the process and wire boundary used by a resident replacement. The test uses the same Rust build in both directories. |
 | R2 | The Rust controller scans a scratch recovery directory with a stale Rust record and a TypeScript record. It returns neither as adoptable and leaves the TypeScript record untouched. Unix removes the stale Rust files. Native Windows preserves files when it cannot match the recorded start identity. |
 
@@ -32,6 +34,21 @@ are adoption candidates. The Rust controller gets exclusive socket halves
 and the holder gives each direction bounded queues. Replay reads the disk
 journal through its index. The adapter supplies the rule for which
 outstanding request methods can survive a transfer.
+
+For local delivery diagnosis, Rust keeps nonempty closed journals in
+`run/agents/hold/evidence/<holder-id>.journal`, separate from the live files.
+On holder cleanup it retains at most 16 journals, 128 MB total, and prunes
+journals whose last write was over seven days ago. No idle timer is needed.
+The adjacent `lifecycle.log` associates holder IDs and sequence positions
+with conversation IDs, even after the controller clears its turn metadata.
+These diagnostics stay in the computer's private home; the authentication
+key and the live recovery record are not archived.
+
+The resident also keeps the original first-heard time of an ask in its
+conversation's `ask-times.json` (at most the latest 256 ask IDs). A recovered
+ask keeps this time in both its card and the session list. Replaying a held
+turn likewise keeps the saved times of its transcript rows and their parts,
+while new output takes its own time.
 
 ## Verification
 

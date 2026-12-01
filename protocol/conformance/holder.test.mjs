@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -334,6 +334,80 @@ test("an orphaned agent closes its stdin and leaves no record or journal",
     assert.deepEqual(await holder.exited, { code: 0, signal: null });
     assert.equal(existsSync(recordPath), false);
     assert.equal(existsSync(path.join(folder, id + ".journal")), false);
+}));
+
+test("a finished holder keeps private evidence of its last journal and the sessions it carried",
+  { timeout: 15000, skip: boxBinary().typescript && "The reference removes its journals." },
+  t => withHolder(t, {}, async ({ connect, folder, holder }) => {
+    const evidenceFolder = path.join(folder, "evidence");
+    // Older diagnostic copies must not grow without limit.
+    const stale = path.join(evidenceFolder, "111111111111.journal");
+    write(stale, "old");
+    utimesSync(stale, new Date(0), new Date(0));
+    const earlier = new Date(Date.now() - 60_000);
+    for (let i = 0; i < 16; i++) {
+      const file = path.join(evidenceFolder, i.toString(16).padStart(12, "0") + ".journal");
+      write(file, "earlier");
+      utimesSync(file, earlier, earlier);
+    }
+    const original = connect();
+    original.send(boot);
+    assert.equal((await original.read()).generation, 1);
+    original.send({ meta: { turns } });
+    original.send({ i: "begin" });
+    assert.deepEqual(await original.read(), { s: 1, o: "before" });
+    assert.deepEqual(await original.read(), { s: 2, o: ask });
+    original.send({ ack: 2 });
+    original.send({ i: reply });
+    assert.deepEqual(await original.read(), { s: 3, o: "after" });
+    original.send({ meta: { turns: {} } });
+    original.send({ end: true });
+    assert.deepEqual(await original.read(), { x: { code: 0, signal: null } });
+    original.send({ bye: true });
+    assert.deepEqual(await holder.exited, { code: 0, signal: null });
+    assert.equal(existsSync(path.join(folder, id + ".journal")), false);
+    const evidence = path.join(evidenceFolder, id + ".journal");
+    assert.equal(readFileSync(evidence, "utf8"), ["before", ask, "after"].join("\n") + "\n");
+    if (!windows) assert.equal(statSync(evidence).mode & 0o077, 0);
+    const lifecycle = readFileSync(path.join(folder, "lifecycle.log"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.ok(lifecycle.some(row => row.id === id && row.sessions?.includes("ses_held")));
+    const final = lifecycle.find(row => row.event === "holder journal retained");
+    assert.equal(final.id, id);
+    // Clearing the active turn must not erase the earlier mapping from
+    // holder to conversation, and later events needn't repeat its history.
+    assert.deepEqual(final.sessions, []);
+    assert.deepEqual([final.first, final.seq, final.acked], [1, 3, 2]);
+    assert.ok(!JSON.stringify(lifecycle).includes(key));
+    assert.equal(existsSync(stale), false);
+    assert.equal(readdirSync(evidenceFolder).length, 16);
+}));
+
+test("a holder asked to stop refuses a replacement controller while the agent is still exiting",
+  { timeout: 15000, skip: boxBinary().typescript && "The reference has no holder stop request file." },
+  t => withHolder(t, {
+    agent: `
+import { writeFileSync, watch } from "node:fs";
+process.stdin.resume();
+const watcher = watch(process.cwd(), (_event, name) => {
+  if (name === "finish") watcher.close();
+});
+process.stdin.on("end", () => writeFileSync("stdin-closed", ""));
+console.log("waiting");
+`,
+  }, async ({ connect, folder, root, holder }) => {
+    const original = connect();
+    original.send(boot);
+    assert.equal((await original.read()).generation, 1);
+    assert.deepEqual(await original.read(), { s: 1, o: "waiting" });
+    write(path.join(folder, id + ".stop"), "");
+    await until(() => existsSync(path.join(root, "stdin-closed")), "The holder didn't stop its agent.");
+    const successor = connect();
+    successor.send({ ...boot, generation: 2 });
+    assert.deepEqual(await successor.read(), { refused: "This holder is stopping." });
+    write(path.join(root, "finish"), "");
+    assert.deepEqual(await original.read(), { x: { code: 0, signal: null } });
+    original.send({ bye: true });
+    assert.deepEqual(await holder.exited, { code: 0, signal: null });
 }));
 
 test("a replacement hears the output and exit of an agent that finished while detached",
