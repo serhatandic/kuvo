@@ -82,6 +82,7 @@ impl SessionStore {
         id: &str,
         message: &str,
         mut input: Input,
+        roster: Option<std::sync::Arc<crate::roster::Roster>>,
     ) -> io::Result<()> {
         self.recover_edit(id).await?;
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
@@ -151,6 +152,7 @@ impl SessionStore {
                 return Err(error);
             }
         }
+        let session = id.to_owned();
         let result = async {
             self.snapshots.restore(&directory, before, &paths, mark.at).await?;
             let cut = message.to_owned();
@@ -164,12 +166,14 @@ impl SessionStore {
                 let removed = stmt.query_map([&cut], |row| row.get::<_, String>(0)).map_err(io::Error::other)?
                     .collect::<Result<std::collections::BTreeSet<_>, _>>().map_err(io::Error::other)?;
                 drop(stmt);
-                tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut]).map_err(io::Error::other)?;
+                let rows = super::cut_rows(&tx, &cut)?;
+                let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
+                super::cut_threads(folder, &header, &mut agent, &rows, roster.as_deref())?;
+                tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut]).map_err(io::Error::other)?;
                 let mut marks = notes(&agent);
                 marks.retain(|id, _| !removed.contains(id));
                 agent.insert("snapshots".into(), json!(marks));
-                agent.insert("threads".into(), json!({}));
                 for key in super::LEGACY { agent.remove(key); }
                 // Everything waiting after the edited message leaves too.
                 for key in ["inboxHeld", "inboxInTurn", "revertNow", "revertAt", "revertFiles"] { agent.remove(key); }

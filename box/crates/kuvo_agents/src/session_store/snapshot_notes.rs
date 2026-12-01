@@ -24,6 +24,15 @@ pub(crate) struct Note {
     failed: bool,
 }
 
+// Once committing Undo has published the native cut plan, Redo must not
+// restore files in the middle of that forward-only recovery.
+fn committing_revert(header: &Map<String, Value>, agent: &Map<String, Value>) -> bool {
+    header
+        .get("revert")
+        .and_then(|value| value["messageID"].as_str())
+        .is_some_and(|cut| agent.get("revertCommit").and_then(Value::as_str) == Some(cut))
+}
+
 const UNDO_WARNING: &str = "Files from before this message are no longer kept (Undo keeps 7 days). You can still take the conversation back to here; your files stay as they are now.";
 const INCOMPLETE_WARNING: &str = "Kuvo couldn't keep what the files were around one of these messages. You can still take the conversation back to here; your files stay as they are now.";
 
@@ -456,6 +465,12 @@ impl SessionStore {
         let header = header.into_fields();
         let (after, message_at, _) = self.after_user(id, message).await?;
         let agent = self.snapshot_agent(id).await?;
+        if committing_revert(&header, &agent) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "Undo is being committed.",
+            ));
+        }
         let notes = notes(&agent);
         let _pin = self.snapshots.pin(&directory).await?;
         let availability = self
@@ -553,6 +568,12 @@ impl SessionStore {
         }
         let _pin = self.snapshots.pin(&directory).await?;
         let agent = self.snapshot_agent(id).await?;
+        if committing_revert(&header, &agent) {
+            return Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "Undo is being committed.",
+            ));
+        }
         if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
             let files: Vec<String> = agent
                 .get("revertFiles")
@@ -591,9 +612,31 @@ impl SessionStore {
         .await
     }
 
-    /// A new message after Undo takes the cut transcript and all native slots
-    /// away: the next native conversation sees only the surviving history.
-    pub(crate) async fn commit_revert(&self, id: &str) -> io::Result<Option<String>> {
+    pub(crate) async fn recover_revert(
+        &self,
+        id: &str,
+        roster: std::sync::Arc<crate::roster::Roster>,
+    ) -> io::Result<()> {
+        let agent = self.snapshot_agent(id).await?;
+        if agent.contains_key("revertCommit") {
+            let header = self
+                .read(id)
+                .await?
+                .ok_or(ErrorKind::NotFound)?
+                .into_fields();
+            if committing_revert(&header, &agent) {
+                self.commit_revert(id, roster).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Commit the cut and durably prepare native rewind before the next prompt.
+    pub(crate) async fn commit_revert(
+        &self,
+        id: &str,
+        roster: std::sync::Arc<crate::roster::Roster>,
+    ) -> io::Result<Option<String>> {
         let header = self
             .read(id)
             .await?
@@ -607,29 +650,63 @@ impl SessionStore {
             return Ok(None);
         };
         let cut_row = cut.clone();
+        let session = id.to_owned();
         self.mutate_existing(id, move |folder| {
             let db = folder.join(TRANSCRIPT);
-            if !db.exists() { write_messages(folder, vec![])?; }
+            if !db.exists() {
+                write_messages(folder, vec![])?;
+            }
             let mut db = open_transcript(&db)?;
+            db.pragma_update(None, "synchronous", "FULL")
+                .map_err(io::Error::other)?;
             let tx = db.transaction().map_err(io::Error::other)?;
-            let mut stmt = tx.prepare("SELECT id FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)").map_err(io::Error::other)?;
-            let removed = stmt.query_map([&cut_row], |row| row.get::<_, String>(0)).map_err(io::Error::other)?.collect::<Result<BTreeSet<_>, _>>().map_err(io::Error::other)?;
-            drop(stmt);
-            tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut_row]).map_err(io::Error::other)?;
-            tx.commit().map_err(io::Error::other)?;
             let mut agent = read_agent(folder)?;
-            let mut notes = notes(&agent);
-            notes.retain(|id, _| !removed.contains(id));
-            agent.insert("snapshots".into(), json!(notes));
-            agent.insert("threads".into(), json!({}));
-            for key in ["revertNow", "revertAt", "revertFiles"] { agent.remove(key); }
-            for key in super::LEGACY { agent.remove(key); }
-            files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
-        }).await?;
+            if agent.get("revertCommit").and_then(Value::as_str) != Some(&cut_row) {
+                let rows = super::cut_rows(&tx, &cut_row)?;
+                if rows.removed.is_empty() {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
+                super::cut_threads(folder, &header, &mut agent, &rows, Some(&roster))?;
+                let removed = rows
+                    .removed
+                    .iter()
+                    .filter_map(|row| row["id"].as_str())
+                    .collect::<BTreeSet<_>>();
+                let mut notes = notes(&agent);
+                notes.retain(|id, _| !removed.contains(id.as_str()));
+                agent.insert("snapshots".into(), json!(notes));
+                for key in ["revertNow", "revertAt", "revertFiles"] {
+                    agent.remove(key);
+                }
+                // The durable plan is the forward recovery record. If the
+                // process stops before the SQLite commit or header write,
+                // finish the same cut without planning a second rewind.
+                agent.insert("revertCommit".into(), json!(cut_row));
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            tx.execute(
+                "DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)",
+                [&cut_row],
+            )
+            .map_err(io::Error::other)?;
+            tx.commit().map_err(io::Error::other)
+        })
+        .await?;
         self.change_header(id, |header| {
             header.remove("revert");
         })
         .await?;
+        // The header is the completion point. A crash before removing this
+        // marker is harmless; recovery only acts on a matching staged Undo.
+        if let Err(error) = self
+            .snapshot_edit(id, |agent| {
+                agent.remove("revertCommit");
+            })
+            .await
+        {
+            eprintln!("Kuvo could not clear the completed Undo record for {id}: {error}");
+        }
         Ok(Some(cut))
     }
 }

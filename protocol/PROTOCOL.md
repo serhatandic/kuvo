@@ -529,8 +529,9 @@ the affected repository-relative paths for confirmation. If the files are no lon
 its `data` contains the availability flags and warning (if any), plus `messageID` and `files` (file changes).
 A successful stage restores the available files, and the session's `revert.messageID`
 marks the inclusive conversation cutoff. The original rows remain saved for Redo.
-The next accepted prompt commits the cutoff and starts a native conversation from
-the surviving history. `DELETE kuvo/agents/api/session/<id>/revert` clears the stage
+The next accepted prompt commits the cutoff and resumes the native conversation at
+the cut when the agent supports it; otherwise it starts from the surviving transcript.
+`DELETE kuvo/agents/api/session/<id>/revert` clears the stage
 and restores the saved files if any were changed; it refuses if those Redo files
 are no longer kept. Send all three requests to the owning computer, using its
 ordinary authenticated connection (including through the relay).
@@ -544,7 +545,8 @@ using the ordinary prompt's text and attachment format). The owner validates
 the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
 The accepted reply is `{data:{id}}`: the replacement is durably in the delivery
-line and starts in a fresh native conversation with the retained history.
+line and resumes the native conversation at the cut when possible, otherwise starting
+from the retained transcript.
 No staged revert is shown. Before acceptance, an interrupted edit rolls back
 the cut and file restoration; an already-stopped turn remains stopped. After
 acceptance ordinary prompt delivery and agent failures follow the usual rules. Retry with the same replacement ID
