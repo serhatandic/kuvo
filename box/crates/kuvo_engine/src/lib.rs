@@ -33,6 +33,7 @@ mod read;
 mod receipt_index;
 mod search;
 mod send;
+mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
@@ -66,6 +67,7 @@ pub const FEATURES: &[&str] = &[
 ];
 
 pub use active_tool::{ActiveTool, StartedComputer, StartedSession};
+pub use send_result::{SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
@@ -100,7 +102,7 @@ pub use search::{
 };
 pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
 pub use session_move::{
-    AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
+    AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,

@@ -125,6 +125,33 @@ impl Engine {
         }).await
     }
 
+    /// Some native agents emit the transcript block only after the tool result.
+    /// Keep the box's result and a digest of its exact reply so a call with
+    /// the same input does not borrow the result of a different invocation.
+    pub async fn remember_late_send(
+        &self, session: &str, input: &Value, text: &str, result: &crate::SendResult,
+    ) -> Result<(), kuvo_server::Refusal> {
+        let Some(engine) = self.bot_engine() else { return Ok(()); };
+        let _turn = self.note_turn(session).await;
+        let _write = crate::session_move::admit(self, session, None).await?;
+        let key = answer_key(input, text.trim());
+        engine.rewrite(session, |header| {
+            let mut kept = header["metadata"]["kuvo"]["lateSends"].as_object().cloned().unwrap_or_default();
+            kept.shift_remove(&key);
+            kept.insert(key, serde_json::json!({
+                "input": answer_key(input, ""), "replyBytes": text.trim().len(), "result": result,
+            }));
+            while kept.len() > 100 {
+                let Some(oldest) = kept.keys().next().cloned() else { break; };
+                kept.shift_remove(&oldest);
+            }
+            Some(crate::NoteEdits {
+                kuvo: [("lateSends".into(), Some(Value::Object(kept)))].into(),
+                ..Default::default()
+            })
+        }).await
+    }
+
     /// Resolve a handoff recipient in the local session catalog.
     pub async fn tool_session_owner(
         &self,

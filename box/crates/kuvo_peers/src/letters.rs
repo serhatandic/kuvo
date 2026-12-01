@@ -105,6 +105,8 @@ struct Note {
     delivery: NoteDelivery,
     line: Option<String>,
     about: Option<Value>,
+    #[serde(rename = "sendResult")]
+    send_result: Option<kuvo_engine::SendResult>,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -739,10 +741,14 @@ impl Letters {
         let mut sender = None;
         let (immediate, when_queued, from, words, steer) = if let Some(ref note) = note {
             let from = cut(&note.from, 200).to_owned();
-            let metadata = note
+            let mut metadata = note
                 .line
                 .as_ref()
                 .map(|line| json!({"kuvo":{"note":{"from":from,"line":cut(line,32_000)}}}));
+            if let Some(result) = &note.send_result {
+                let fields = metadata.get_or_insert_with(|| json!({"kuvo":{}}));
+                fields["kuvo"]["sendResult"] = json!(result);
+            }
             (
                 LetterText { text, metadata },
                 None,

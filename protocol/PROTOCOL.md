@@ -587,6 +587,19 @@ resolved on the computer that answered the ask (even when the tool was given a n
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
 
+A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
+conversation pages (a `session.message.updated` event tells clients to read that row again) and,
+for a completed call, on the `POST kuvo/agent-tools` answer. The same field may accompany a
+`503 retryToolCall` response; a same-ID retry can replace the attempt’s result. `outcome` is
+`refused` (not sent), `sent` (accepted or uncertain, with words that say when delivery could
+not be confirmed), or `failed` (a terminal delivery failure, not just a lost confirmation).
+`target` is the recipient, including the input's target when a call is refused; `words` are
+box-authored presentation words, such as “It had no text.” or “It wasn't delivered.”
+The tool response's `text` and `isError` remain for the agent, not the card. The box also puts
+the same `sendResult` in `metadata.kuvo` of a later outbox-failure note to the sending
+conversation. Clients show delivery failure only for `failed`, never for `refused`, and never
+read raw tool output or schema to interpret either result. Older boxes may omit the field.
+
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,

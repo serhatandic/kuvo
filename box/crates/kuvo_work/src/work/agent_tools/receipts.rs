@@ -33,6 +33,19 @@ fn digest(value: &Value) -> String {
     kuvo_wire::keys::encode(&kuvo_wire::json::digest(value))
 }
 
+/// An interrupted operation might have written its reserved message before
+/// keeping an outcome. An explicit prior refusal establishes that it did not;
+/// an interrupted write without that evidence must remain uncertain.
+pub(super) fn pending_send(got: &Value, target: &str) -> Option<kuvo_engine::SendResult> {
+    match serde_json::from_value::<kuvo_engine::SendResult>(got["sendResult"].clone()) {
+        Ok(result) if result.outcome == kuvo_engine::SendOutcome::Sent => Some(result),
+        Ok(_) => None,
+        Err(_) if got["left"] == true => Some(kuvo_engine::SendResult::on_its_way(target)),
+        Err(_) if got["message"].is_string() => Some(kuvo_engine::SendResult::pending(target)),
+        Err(_) => None,
+    }
+}
+
 impl Operation {
     /// The call's operation, if it names one: its key, from the conversation calling and the id.
     pub fn of(

@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
 - Activity names the waiting question’s message from the first asking row, also on your other computers.
 - A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
+- Messages an agent was unable to send have a different result from messages that failed in delivery, with the recipient and plain words instead of a raw tool error.
 - The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
 - Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
 - Icon-only marks and buttons say what they are on hover: the Work Queue's priority bars, status rings and assignees, the marks beside sessions in the sidebar (not sent yet, at work, waiting on you, new reply, pinned), the ••• and × buttons, and the › on a message line.

@@ -134,6 +134,28 @@ fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// The TypeScript export remains frozen. This optional field is the Rust
+// box's presentation of a send (distinct from the agent's tool-protocol text).
+fn extend_send_result(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let mismatch = || "The exported agent-tools shape has changed";
+    let route = answers.routes.iter_mut().find(|route| route.route == "POST kuvo/agent-tools")
+        .ok_or_else(mismatch)?;
+    let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+        else { return Err(mismatch().into()); };
+    let send_result: Child = serde_json::from_str(r#"{"object":{"outcome":{"oneOf":[{"literal":"refused"},{"literal":"sent"},{"literal":"failed"}]},"target":"string","words":"string"}}"#)?;
+    fields.0.to_mut().push(shape::Field {
+        name: "sendResult".into(),
+        optional: true,
+        shape: send_result.clone(),
+    });
+    route.answers.insert(503, Shape::Compound(Compound::Object(shape::Fields(vec![
+        shape::Field { name: "retryToolCall".into(), optional: false, shape: serde_json::from_str(r#""bool""#)? },
+        shape::Field { name: "message".into(), optional: false, shape: serde_json::from_str(r#""string""#)? },
+        shape::Field { name: "sendResult".into(), optional: true, shape: send_result },
+    ].into()))));
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -153,6 +175,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     }
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
+    extend_send_result(&mut answers)?;
     features.extend(native);
     features.sort();
 
