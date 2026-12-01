@@ -12,6 +12,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In a bot's own chat, its answer to one of its group chats shows once, with a quiet "Posted to" line naming the chat (click it to open the chat), and the next card shows only what the others said: before, the answer came back as the first line of the next card.
 - Settings › Privacy no longer shows a line under Share anonymous usage saying nothing is sent until Kuvo has told you about it.
 - Accounts asks again within seconds while OpenCode's providers are still being read, in Settings and on the first run, so Add a Provider fills in as soon as they're read instead of half a minute later.
+- OpenCode installs and updates from its own releases in Accounts, just like the other coding agents. It no longer waits for a Kuvo update.
+
 - Long conversations open at once, also on your other computers: the first opening after Kuvo started (as after each update) took seconds for a long bot conversation, as Kuvo read through all of it first. A conversation you opened before shows right away when you go back to it, and earlier messages come as you scroll up.
 - Activity opens as a column of its own right of the conversation, with one card at its top, instead of a tab in the side panel. The conversation narrows to make room; only Activity's button closes it, and the side panel opens beside it. Its card is quieter: how many sessions work is said once, each working session shows its agent's mark turning, there are no dark count chips or blue links, and the finished sessions' filter keeps one size.
 - Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names.

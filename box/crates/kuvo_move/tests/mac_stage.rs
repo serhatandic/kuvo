@@ -982,18 +982,10 @@ fn a_damaged_072_database_moves_what_is_valid_and_says_what_it_left_out() {
         &fs::read(tagged.root.join("v0.7.2/app-world.json")).unwrap(),
     )
     .unwrap();
-    let stand_in = app.home.join("world.json");
-    let mut world: serde_json::Value =
-        serde_json::from_slice(&fs::read(&stand_in).unwrap()).unwrap();
-    // (What the stand-in's recording of the update doesn't hold, it's told: the damaged fields, as
-    // the real engine carries them. The orphan rule is the earlier database's own, carried.)
-    world["damage"] = serde_json::json!([
-        "UPDATE session_v2 SET model = '{\"id\":' WHERE title = 'plain'",
-        "UPDATE session_v2 SET cost = 'a lot' WHERE title = 'in worktree'",
-    ]);
-    fs::write(&stand_in, serde_json::to_vec(&world).unwrap()).unwrap();
     {
         let db = Connection::open(app.source.join("opencode/data/opencode/opencode.db")).unwrap();
+        db.execute("UPDATE session_v2 SET model = '{\"id\":' WHERE title = 'plain'", []).unwrap();
+        db.execute("UPDATE session_v2 SET cost = 'a lot' WHERE title = 'in worktree'", []).unwrap();
         // (As the app's engine wrote it: with foreign keys off, as SQLite starts.)
         db.pragma_update(None, "foreign_keys", false).unwrap();
         assert_eq!(
@@ -1395,22 +1387,18 @@ fn an_unreadable_old_journal_fences_both_sides() {
 }
 
 #[test]
-fn a_missing_pinned_engine_reports_offline_before_copying() {
+fn a_released_mac_moves_without_an_installed_opencode() {
     let root = tempfile::tempdir().unwrap();
     let app = staged_release(root.path());
     fs::remove_dir_all(&app.engine).unwrap();
+    fs::create_dir_all(&app.engine).unwrap();
     let before = snapshot(&app.source);
-    let outcome = publish(&app, |step| panic!("Reached {step:?}"));
-    assert_eq!(outcome.exit_code(), 1);
-    let reply = serde_json::to_value(outcome).unwrap();
-    assert_eq!(reply["result"], "refused");
-    assert_eq!(reply["status"]["state"], "failed");
-    assert_eq!(reply["status"]["failed"]["step"], "plan");
-    assert_eq!(
-        reply["message"],
-        "Kuvo's engine couldn't be downloaded. Check that this Mac is online, then try again."
-    );
-    assert!(!app.destination.join(layout::FILE).exists());
+    let outcome = publish(&app, |_| {});
+    let reply = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(outcome.exit_code(), 0, "{reply}");
+    assert_eq!(reply["result"], "done");
+    assert!(app.destination.join(layout::FILE).exists());
+    assert!(kuvo_store::home::opencode_executable(&app.destination).is_none());
     assert_eq!(snapshot(&app.source), before);
 }
 

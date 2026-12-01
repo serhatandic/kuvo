@@ -32,7 +32,9 @@ const COLUMNS: &str = "id, parent_id, project_id, directory, title, metadata, pe
 pub struct OpenCodeHistory(Arc<Inner>);
 
 struct Inner {
+    home: PathBuf,
     database: PathBuf,
+    server: Option<crate::opencode::Server>,
     program: Option<OpenCodeProgram>,
     store: SessionStore,
     /// One conversation taken at a time.
@@ -40,15 +42,22 @@ struct Inner {
 }
 
 impl OpenCodeHistory {
-    /// OpenCode's database in the box's `home` (its `data`), the pinned program, if it's here, to
+    /// OpenCode's database in the box's `home` (its `data`), its program environment, to
     /// export with, and the store they go to.
     pub fn new(home: &Path, program: Option<OpenCodeProgram>, store: SessionStore) -> Self {
         Self(Arc::new(Inner {
+            home: home.to_owned(),
+            server: None,
             database: home.join("data/opencode/opencode.db"),
             program,
             store,
             taking: Mutex::new(()),
         }))
+    }
+
+    pub fn with_server(mut self, server: Option<crate::opencode::Server>) -> Self {
+        Arc::get_mut(&mut self.0).expect("new history").server = server;
+        self
     }
 
     /// Its conversations the store doesn't have (`kept`), each as its header: the fields OpenCode's
@@ -152,10 +161,40 @@ impl OpenCodeHistory {
         else {
             return Ok(false);
         };
-        let program = self.0.program.as_ref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "OpenCode isn’t on this computer.")
-        })?;
-        let mut export = export(program, id).await?;
+        // Resolve from the shared server at read time, not from the program path
+        // captured when the resident started. A standalone export guards its start gate.
+        let exported = if let Some(program) = self.0.program.clone() {
+            if let Some(server) = &self.0.server {
+                server.with_export_program(|executable| async move {
+                    let mut program = program;
+                    program.executable = executable;
+                    export(&program, id).await
+                }).await?
+            } else if let Some(executable) = kuvo_store::home::opencode_executable(&self.0.home) {
+                let mut program = program;
+                program.executable = executable;
+                Some(export(&program, id).await?)
+            } else { None }
+        } else { None };
+        let mut export = if let Some(exported) = exported {
+            exported
+        } else {
+            // A Mac import of the known historical schema was deliberately made without an
+            // executable. Its original messages and headers are already readable as data.
+            let database = self.0.database.clone();
+            let historical = tokio::task::spawn_blocking(move || -> io::Result<bool> {
+                let Some(db) = open(&database)? else { return Ok(false); };
+                Ok(db.query_row("SELECT count(*), max(id) FROM migration", [], |row| {
+                    Ok(row.get::<_, u64>(0)? == 59 && row.get::<_, String>(1)? == "20261030054400_job")
+                }).unwrap_or(false))
+            }).await??;
+            if !historical {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "OpenCode isn’t on this computer."));
+            }
+            let info = self.header(id).await?.ok_or_else(unreadable)?;
+            let messages = self.transcript(id).await?.ok_or_else(unreadable)?;
+            json!({"info": info, "messages": messages})
+        };
         let messages = match export.get_mut("messages").map(Value::take) {
             Some(Value::Array(messages)) => messages,
             _ => return Err(unreadable()),

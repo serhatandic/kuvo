@@ -93,3 +93,20 @@ async fn its_words_are_read_in_order_without_taking_it_in() {
     assert!(history.transcript("ses_unknown").await.unwrap().is_none());
     assert!(store.read("ses_old").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_historical_mac_conversation_opens_without_an_opencode_executable() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("data/opencode");
+    std::fs::create_dir_all(&path).unwrap();
+    let db = Connection::open(path.join("opencode.db")).unwrap();
+    db.execute_batch(include_str!("../../../../test/fixtures/rehome/engine-2.2.6.sql")).unwrap();
+    let id: String = db.query_row("SELECT id FROM session_v2 WHERE EXISTS (SELECT 1 FROM session_message WHERE session_id = session_v2.id) LIMIT 1", [], |row| row.get(0)).unwrap();
+    drop(db);
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store.clone());
+    let before = history.transcript(&id).await.unwrap().unwrap();
+    assert!(!before.is_empty());
+    assert!(history.take(&id).await.unwrap());
+    assert!(store.read(&id).await.unwrap().is_some());
+}
