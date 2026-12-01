@@ -86,6 +86,11 @@ impl Query {
         Some(self.further.get(status).map_or(rows, |further| rows.max(*further)))
     }
 
+    /// Whether it lists a long way down some status (or all of it): an answer that takes longer.
+    pub(super) fn deep(&self) -> bool {
+        self.rows.is_none_or(|rows| rows.max(self.further.values().copied().max().unwrap_or(0)) > 1_000)
+    }
+
     /// Whether the view lists what's on the computer with this key.
     pub(super) fn asks(&self, key: &str) -> bool {
         self.filters
