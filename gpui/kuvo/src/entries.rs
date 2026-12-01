@@ -7,7 +7,7 @@
 
 use kuvo_ui::motion::{MotionExt as _};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -249,9 +249,10 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
 }
 
 /// Whether a tool step sends words elsewhere, drawn as a message line: a message to a session or
-/// bot (`send_message`), or a session started with a task once its box names the session.
+/// bot (`send_message`), or a session started with a task or a session's question answered, once
+/// its box names the session.
 fn sends(content: &Content) -> bool {
-    matches!(content, Content::Tool { name, started, .. } if crate::tool_step::is_send_message(name) || started.is_some())
+    matches!(content, Content::Tool { name, started, answered, .. } if crate::tool_step::is_send_message(name) || started.is_some() || answered.is_some())
 }
 
 /// Whether a step has anything to show: words, thinking, a tool step, or an error.
@@ -1741,14 +1742,16 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
 
 /// The letters for words this agent sent elsewhere: "To <name>" with the sent text (and any error
 /// if it failed), followed by "From <name>" if a `send_message` waited and got a reply back; or a
-/// session it started, "To <its title>" with its task.
+/// session it started, "To <its title>" with its task; or a session whose question it answered,
+/// "To <its title>" with its answer.
 pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
-    let Some(Content::Tool { state, title, started, .. }) = step.content.get(part) else {
+    let Some(Content::Tool { state, title, started, answered, .. }) = step.content.get(part) else {
         return Vec::new();
     };
-    let sent = match started {
-        Some(started) => crate::tool_step::started_session(started, state),
-        None => crate::tool_step::sent_message(title.as_deref(), state),
+    let sent = match (started, answered) {
+        (Some(started), _) => crate::tool_step::started_session(started, state),
+        (None, Some(answered)) => crate::tool_step::answered_session(answered, state),
+        (None, None) => crate::tool_step::sent_message(title.as_deref(), state),
     };
     let mut cards = vec![Letter {
         kind: Kind::Sent,
@@ -1775,24 +1778,29 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
     cards
 }
 
-/// The latest question of each of `asking` (sessions its box says wait on this conversation now),
-/// among `rows`: each a session's news that it asks, and the last news of that session here.
-/// BOX-NEEDED: the box naming the question that waits (its news message on the Activity's asking
-/// row), so a session asking again before its news comes doesn't reopen the one answered.
-pub fn waiting_asks(rows: &[Entry], asking: &HashSet<String>) -> HashSet<Fold> {
+/// The questions that wait on this conversation now, among `rows`: for each session in `asking`,
+/// the news of it in the message its box names (session → message id). Only what the box names:
+/// none is guessed.
+pub fn waiting_asks(rows: &[Entry], asking: &HashMap<String, String>) -> HashSet<Fold> {
     let mut waiting = HashSet::new();
     if asking.is_empty() {
         return waiting;
     }
-    let mut seen: HashSet<String> = HashSet::new();
-    for row in rows.iter().rev() {
+    for row in rows {
         let Entry::Message(message) = row else { continue };
         let Message::User(user) = &**message else { continue };
-        for (n, news) in user.news().into_iter().enumerate().rev() {
-            if news.session.is_empty() || !seen.insert(news.session.clone()) {
+        for (session, id) in asking {
+            if *id != user.id {
                 continue;
             }
-            if news.status.as_deref() == Some("asks") && asking.contains(&news.session) {
+            let news = user.news();
+            // (Its last question of that session in the message, which can hold several of its
+            // lines; else its last news of it; a message of one piece of news is that one.)
+            let of_it = |news: &&News| news.session == *session;
+            let n = news.iter().rposition(|news| of_it(&news) && news.status.as_deref() == Some("asks"))
+                .or_else(|| news.iter().rposition(|news| of_it(&news)))
+                .or_else(|| (news.len() == 1).then_some(0));
+            if let Some(n) = n {
                 waiting.insert(Fold::Card(user.id.clone(), n));
             }
         }
@@ -2668,18 +2676,54 @@ mod tests {
         assert!(matches!(&rows[3], Entry::Steps { .. }), "unnamed by its box: a step");
     }
 
-    /// The question kept open is the latest news of each session its box says is asking now.
+    /// A question answered is words sent to that session, named by its box on the step (never read
+    /// from the tool's `session` argument, which may be a name); one its box doesn't name stays a step.
     #[test]
-    fn only_the_latest_question_of_a_session_still_asking_waits() {
+    fn a_named_answer_is_words_sent_to_the_session() {
+        let answer = |id: &str, named: Option<Value>| {
+            let mut tool = json!({ "type": "tool", "id": id, "name": "kuvo-browser_answer_ask", "title": "Answered a session", "state": {
+                "status": "completed", "input": { "session": "Pricing", "ask": "ask_1", "decision": "deny", "reason": "Not on production." },
+                "content": [{ "type": "text", "text": "Answered." }] } });
+            if let Some(named) = named {
+                tool["answeredSession"] = named;
+            }
+            tool
+        };
+        let (rows, _) = entries(conversation(
+            json!([step("a1", 1.0, json!([answer("t1", Some(json!({ "session": "ses_copy", "title": "Pricing copy", "computer": { "id": "here", "name": "Studio" } }))), answer("t2", None)]))]),
+            false,
+            None,
+        ));
+        let Entry::Sent { step, part, .. } = &rows[0] else { panic!("the answer, as words sent") };
+        let sent = sent_letters(step, *part);
+        assert_eq!(sent, [Letter { kind: Kind::Sent, from: "Pricing copy".into(), status: None, said: "Not on production.".into(), preview: None, target: Some(Opens::Session("ses_copy".into())), busy: false, error: None }]);
+        assert_eq!(sent[0].line(), "To Pricing copy");
+        assert!(matches!(&rows[1], Entry::Steps { .. }), "unnamed by its box: a step");
+    }
+
+    /// The question kept open is the one its box names, and only that: never a guess.
+    #[test]
+    fn only_the_question_its_box_names_waits() {
         let news = |id: &str, at: u64, session: &str, status: &str| json!({ "type": "user", "id": id, "time": { "created": at }, "text": "[Session] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [{ "session": session, "title": session, "status": status, "said": "May I?" }] } } });
         let (rows, _) = entries(conversation(
             json!([news("n1", 1, "ses_a", "asks"), news("n2", 2, "ses_a", "asks"), news("n3", 3, "ses_b", "asks"), news("n4", 4, "ses_b", "finished"), news("n5", 5, "ses_c", "asks")]),
             false,
             None,
         ));
-        let asking = HashSet::from(["ses_a".to_owned(), "ses_b".to_owned()]);
-        assert_eq!(waiting_asks(&rows, &asking), HashSet::from([Fold::Card("n2".into(), 0)]));
-        assert!(waiting_asks(&rows, &HashSet::new()).is_empty());
+        let asking = HashMap::from([("ses_a".to_owned(), "n1".to_owned()), ("ses_b".to_owned(), "n3".to_owned())]);
+        assert_eq!(waiting_asks(&rows, &asking), HashSet::from([Fold::Card("n1".into(), 0), Fold::Card("n3".into(), 0)]));
+        assert_eq!(waiting_asks(&rows, &HashMap::from([("ses_a".to_owned(), "n9".to_owned())])), HashSet::new(), "a message not here yet: none");
+        assert!(waiting_asks(&rows, &HashMap::new()).is_empty(), "none named, none guessed");
+        // A message holding several lines of that session: its question, not its first line.
+        let (rows, _) = entries(conversation(
+            json!([{ "type": "user", "id": "m1", "time": { "created": 1 }, "text": "[Session] …", "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [
+                { "session": "ses_a", "title": "A", "status": "finished", "said": "Done." },
+                { "session": "ses_b", "title": "B", "status": "asks", "said": "May I?" },
+                { "session": "ses_a", "title": "A", "status": "asks", "said": "And now?" }] } } }]),
+            false,
+            None,
+        ));
+        assert_eq!(waiting_asks(&rows, &HashMap::from([("ses_a".to_owned(), "m1".to_owned())])), HashSet::from([Fold::Card("m1".into(), 2)]));
     }
 
     #[test]

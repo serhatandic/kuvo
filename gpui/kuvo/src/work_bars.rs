@@ -465,9 +465,15 @@ impl WorkBars {
         self.box_activity().unwrap_or(&self.legacy_activity)
     }
 
-    /// The sessions waiting on this conversation now, as its box says (not its subagents).
-    pub fn asking_sessions(&self) -> HashSet<String> {
-        self.activity().sessions.iter().filter(|row| row.state == WorkState::Asking && !row.subagent).map(|row| row.session.clone()).collect()
+    /// The questions waiting on this conversation now, as its box names them (not its subagents'):
+    /// each asking session, and the message here that tells of its question.
+    pub fn waiting_questions(&self) -> HashMap<String, String> {
+        self.activity()
+            .sessions
+            .iter()
+            .filter(|row| row.state == WorkState::Asking && !row.subagent)
+            .filter_map(|row| Some((row.session.clone(), row.asking.clone()?)))
+            .collect()
     }
 
     fn box_activity(&self) -> Option<&Activity> {
@@ -515,11 +521,11 @@ impl WorkBars {
             let mut ids = HashSet::new();
             for session in sessions.iter().filter(|row| row.session != self.session && row.is_at_work()) {
                 ids.insert(session.session.as_str());
-                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false });
+                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None });
             }
             for subagent in self.background.subagents.iter().filter(|row| row.session != self.session && ids.insert(&row.session)) {
                 let state = if subagent.asking { WorkState::Asking } else { WorkState::Working };
-                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true });
+                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None });
             }
             activity.asking = activity.sessions.iter().filter(|row| row.state == WorkState::Asking).count();
             activity.working = activity.sessions.len() - activity.asking;

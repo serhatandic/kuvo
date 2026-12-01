@@ -72,6 +72,16 @@ pub struct ActivitySession {
     /// A subagent's row, drawn with the conversation's subagents rather than as a session.
     #[serde(default)]
     pub subagent: bool,
+    /// An asking row's question, as its box names it: the message in this conversation that tells
+    /// of it (`asking: {messageID}`); none until that message has its id, and once it's answered.
+    #[serde(default, deserialize_with = "asked_in")]
+    pub asking: Option<String>,
+}
+
+/// `asking: {messageID}`: the message, where it names one.
+fn asked_in<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let asking = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(asking.and_then(|asking| asking.get("messageID")?.as_str().filter(|id| !id.is_empty()).map(str::to_owned)))
 }
 
 /// What runs for one conversation besides its turn, the oldest first.
