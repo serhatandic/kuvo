@@ -756,6 +756,11 @@ pub(super) fn summary(
     }
     seen.apply(references, &mut row);
     row["can"] = can(&row);
+    if item.waiting && item.saved.get("waitingFixed") == Some(&Value::Bool(true)) {
+        // (An agent's item the main hasn't made yet: its id is the main's to give.)
+        let why = format!("Waiting for {}", row["waitingFor"].as_str().unwrap_or_default());
+        row["can"] = json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why});
+    }
     row
 }
 

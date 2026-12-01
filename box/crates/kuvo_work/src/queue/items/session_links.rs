@@ -59,6 +59,10 @@ impl Writer {
 impl Writer {
     /// The computer a conversation is on, by key: links name it with the conversation (#5340).
     pub(in crate::queue::items) fn session_computer(&self, session: &str) -> Option<String> {
+        let sent = self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned();
+        if sent.is_some() {
+            return sent;
+        }
         let scope = self.owners.scope(session, None).ok()?;
         let key = match scope.owner {
             Some(owner) if !owner.local => owner.key?,

@@ -116,6 +116,10 @@ struct Writer {
     /// The Work Queue on the main (#5340): its copies, and the writes waiting for it.
     copies: Copies,
     waiting_changed: Arc<tokio::sync::Notify>,
+    /// Writes from other computers being made here now, by sender and act: a resend waits.
+    main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
+    /// The computer each conversation that wrote from another computer is on.
+    session_computers: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     sending_waiting: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -141,6 +145,8 @@ pub(super) fn register(
         copies,
         waiting_changed: Default::default(),
         sending_waiting: Default::default(),
+        main_acts: Default::default(),
+        session_computers: Default::default(),
         retell,
         tool_operations: Default::default(),
         revisions: Arc::new(offline::Revisions::new()),
@@ -470,8 +476,13 @@ impl Writer {
         if self.retell.take() {
             exchange.snapshots.again();
         }
-        if let Some(at) = self.copies.round().await? {
-            earlier(&mut next, at);
+        match self.copies.round().await {
+            Ok(Some(at)) => earlier(&mut next, at),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Work Queue copies: {error}");
+                earlier(&mut next, now.saturating_add(5_000));
+            }
         }
         self.send_waiting_soon();
         if fs::read_dir(self.store.root.join("to-main")).is_ok_and(|mut entries| entries.next().is_some()) {
@@ -552,7 +563,12 @@ impl Writer {
         {
             if act.area.as_deref() == Some(MAIN_AREA) {
                 // (Made off the exchange: the main's answer waits for another computer to hold the
-                // change, which this loop takes in.)
+                // change, which this loop takes in. A resend while it's being made is left
+                // unanswered: the sender waits for the first's answer.)
+                let running = format!("{by} {}", act.id);
+                if !self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).insert(running.clone()) {
+                    return Ok(());
+                }
                 let (writer, relay, peer, by) = (self.clone(), relay.clone(), peer.clone(), by.clone());
                 tokio::spawn(async move {
                     let id = act.id.clone();
@@ -565,6 +581,7 @@ impl Writer {
                             let _ = relay.sender.mail(peer.clone(), mail).await;
                         }
                     }
+                    writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
                 });
                 return Ok(());
             }

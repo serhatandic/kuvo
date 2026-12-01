@@ -37,25 +37,57 @@ fn main_route(method: &http::Method, path: &str) -> bool {
         return false;
     };
     match (method.as_str(), tail.split('/').collect::<Vec<_>>().as_slice()) {
-        ("POST", ["items"]) | ("POST", ["import"]) => true,
+        ("POST", ["items"]) => true,
         ("PATCH" | "DELETE", ["items", _]) => true,
         ("POST", ["items", _, "restore"]) => true,
         _ => false,
     }
 }
 
+/// The request headers that go along to the main: the operation that names the write.
+const HEADERS: [&str; 2] = ["x-kuvo-operation", "idempotency-key"];
+
+/// Files that came from another computer: each carried in the request itself, never a path on the
+/// main.
+fn carried(files: &Value) -> bool {
+    files.is_null()
+        || files.as_array().is_some_and(|files| {
+            files.iter().all(|file| file["uri"].as_str().is_some_and(|uri| uri.starts_with("data:")))
+        })
+}
+
 fn act_id(waiting: &str) -> String {
     format!("wqa_{}", waiting.trim_start_matches("wqm_"))
 }
 
-fn shown_fields(given: &Value) -> Fields {
-    ["title", "body", "status", "priority", "labels"]
-        .into_iter()
-        .filter_map(|name| given.get(name).filter(|value| !value.is_null()).map(|value| (name.into(), value.clone())))
-        .collect()
-}
 
 impl Writer {
+    /// What a waiting write shows of the fields it sets, as the main would take them (a status,
+    /// priority or label by its id, whatever word was given); one it can't tell is left out.
+    async fn shown_fields(&self, given: &Value) -> Result<Fields, Refusal> {
+        let (store, setup, given) = (self.store.clone(), self.setup.queue_setup(), given.clone());
+        blocking(move || {
+            let book = labels::shown(&store, setup.as_ref())?;
+            let mut fields = Fields::new();
+            for name in ["title", "body"] {
+                if let Some(text) = given.get(name).filter(|value| value.is_string()) {
+                    fields.insert(name.into(), text.clone());
+                }
+            }
+            if let Some(status) = given.get("status").and_then(|value| status_of(value).ok()) {
+                fields.insert("status".into(), status.into());
+            }
+            if let Some(Some(priority)) = given.get("priority").and_then(|value| priority_of(value).ok()) {
+                fields.insert("priority".into(), priority.into());
+            }
+            if let Some(labels) = given.get("labels").filter(|value| !value.is_null()).and_then(|value| labels_of(value, &book).ok()) {
+                fields.insert("labels".into(), labels.into());
+            }
+            Ok(fields)
+        })
+        .await
+    }
+
     /// Whether a change to `reference` is made on the main: it's one of the main's items (in this
     /// computer's copy, or waiting for it), not one this computer keeps itself.
     async fn goes_to_main(&self, reference: &str) -> Result<bool, Refusal> {
@@ -81,6 +113,7 @@ impl Writer {
         request: &DispatchRequest,
         item: Option<&str>,
     ) -> Result<Option<Value>, Refusal> {
+        let paired = !local_work_queue_app(&request.caller);
         let Some((main, computer)) = self.copies.main_for_writes() else {
             return Ok(None);
         };
@@ -105,10 +138,11 @@ impl Writer {
         let headers: Fields = request
             .headers
             .iter()
-            .filter(|(name, _)| name.as_str().starts_with("x-kuvo-") && name.as_str() != "x-kuvo-from")
+            .filter(|(name, _)| HEADERS.contains(&name.as_str()))
             .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.into())))
             .collect();
-        let shown = self.shown_for_app(request, &body, item).await?;
+        // (A paired device's change isn't kept to send later: its grant is checked here, now.)
+        let shown = if paired { None } else { self.shown_for_app(request, &body, item).await? };
         let act = json!({"method":request.method.as_str(),"path":request.path,"headers":headers,"body":body});
         let answer = self.to_main(main, computer, Kind::Route, act, shown, None).await?;
         Ok(Some(answer))
@@ -132,7 +166,7 @@ impl Writer {
                 item: format!("wqi_{}", &operation[..20]),
                 create: true,
                 owner: body["owner"].as_str().map(str::to_owned),
-                fields: shown_fields(body),
+                fields: self.shown_fields(body).await?,
                 by,
                 ..Shown::default()
             }));
@@ -143,10 +177,11 @@ impl Writer {
         let removed = match request.method {
             http::Method::DELETE => Some(true),
             http::Method::POST if path.ends_with("/restore") => Some(false),
-            http::Method::PATCH if body.get("files").is_none() && body.get("itemRelation").is_none() => None,
+            http::Method::PATCH
+                if ["files", "itemRelation", "removeInlineImages"].iter().all(|name| body.get(*name).is_none()) => None,
             _ => return Ok(None),
         };
-        Ok(Some(Shown { item: id, fields: shown_fields(body), removed, by, ..Shown::default() }))
+        Ok(Some(Shown { item: id, fields: self.shown_fields(body).await?, removed, by, ..Shown::default() }))
     }
 
     /// The item a reference names, among those shown here.
@@ -207,22 +242,27 @@ impl Writer {
         let shown = match name {
             "queue_add" if args.get("issue").is_none() => {
                 let id = waiting::new_id(Timestamp::now().as_millisecond()).map_err(internal)?;
+                // (Its id is the main's to give: until then it can't be changed.)
                 Some(Shown {
                     item: format!("wqi_{}", &key(json!(["waiting", id]))[..20]),
                     create: true,
+                    fixed: true,
                     owner: Some(owner.clone()),
-                    fields: shown_fields(&args),
+                    fields: self.shown_fields(&args).await?,
                     by: who,
                     ..Shown::default()
                 })
             }
-            "queue_update" => self.item_id(item.as_deref()).await?.map(|id| Shown {
-                item: id,
-                fields: shown_fields(&args),
-                note: args["note"].as_str().filter(|note| !note.trim().is_empty()).map(str::to_owned),
-                by: who,
-                ..Shown::default()
-            }),
+            "queue_update" => match self.item_id(item.as_deref()).await? {
+                Some(id) => Some(Shown {
+                    item: id,
+                    fields: self.shown_fields(&args).await?,
+                    note: args["note"].as_str().filter(|note| !note.trim().is_empty()).map(str::to_owned),
+                    by: who,
+                    ..Shown::default()
+                }),
+                None => None,
+            },
             "queue_remove" => self.item_id(item.as_deref()).await?.map(|id| Shown {
                 item: id,
                 removed: Some(args["undo"] != true),
@@ -256,11 +296,11 @@ impl Writer {
             return false;
         }
         let Ok(id) = waiting::new_id(Timestamp::now().as_millisecond()) else {
-            return true;
+            return false;
         };
         let body = json!({"item":reference,"task":task,"starter":starter,"session":session});
-        if let Err(error) = self.forward.main_call(main, computer, "link", body, act_id(&id)).await {
-            let _ = refusal_value(error.reply()).await;
+        if self.forward.main_call(main, computer, "link", body, act_id(&id)).await.is_err() {
+            eprintln!("Work Queue: a started session couldn't be linked on the main computer.");
         }
         true
     }
@@ -281,8 +321,8 @@ impl Writer {
         let store = self.store.clone();
         let behind = blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
-        // (One made while others wait goes after them, in order.)
-        if !behind {
+        // (One made while others wait goes after them, in order; one that can't wait goes now.)
+        if !behind || shown.is_none() {
             match self.forward.main_call(main, computer.clone(), kind.item(), act.clone(), act_id(&id)).await {
                 Ok(reply) if reply.status == 503 => {}
                 Ok(reply) => return answer(reply, &kind),
@@ -331,7 +371,7 @@ impl Writer {
     }
 
     /// On the main: a write another computer sent, made as this computer's app's or agent's own.
-    pub(super) async fn from_member(&self, act: Act) -> Reply {
+    pub(super) async fn from_member(&self, act: Act, sender: &str) -> Reply {
         let here = self.peers.view().roster.name.clone();
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
@@ -340,6 +380,10 @@ impl Writer {
             return Reply { status: 503, value: json!({"message":refusal}) };
         }
         let body = act.body.unwrap_or_default();
+        // (Its conversations are on the computer that sent it: their links say so.)
+        for session in [body["agent"]["session"].as_str(), body["session"].as_str()].into_iter().flatten() {
+            self.session_computers.lock().unwrap_or_else(|error| error.into_inner()).insert(session.to_owned(), sender.to_owned());
+        }
         match act.item.as_str() {
             "route" => self.member_route(body).await,
             "tool" => self.member_tool(body).await,
@@ -366,6 +410,9 @@ impl Writer {
         if !main_route(&method, &path) {
             return refused("That isn't a Work Queue write.");
         }
+        if !carried(&body["body"]["files"]) {
+            return refused("Files from another computer come in the request itself.");
+        }
         let Some(dispatcher) = self.archives.get().and_then(|(_, dispatch)| dispatch.upgrade()) else {
             return Reply { status: 503, value: json!({"message":"The Work Queue isn't ready yet. Try again in a moment."}) };
         };
@@ -374,7 +421,7 @@ impl Writer {
             if let (Ok(name), Some(Ok(value))) = (
                 http::HeaderName::from_bytes(name.as_bytes()),
                 value.as_str().map(http::HeaderValue::from_str),
-            ) && name.as_str().starts_with("x-kuvo-")
+            ) && HEADERS.contains(&name.as_str())
             {
                 headers.insert(name, value);
             }
@@ -410,6 +457,9 @@ impl Writer {
         };
         let operation = body["operation"].as_str().map(str::to_owned);
         let args = body["args"].clone();
+        if !carried(&args["files"]) {
+            return Reply { status: 200, value: tools::refused("Files from another computer come with the call itself.") };
+        }
         let value = match self.run_tool(name, args, caller, operation, &self.engine).await {
             Ok(answer) => answer,
             Err(error) => {
@@ -429,28 +479,51 @@ impl Writer {
     /// Sends what waited for the main, in order, once it's back. A refused one is told to the
     /// conversation that made it, and in the bell.
     pub(super) async fn send_waiting(&self) -> Result<(), Error> {
-        let Some((main, computer)) = self.copies.main_for_writes() else {
-            return Ok(());
+        // Sent to the main; or, where this computer has become the main (or keeps the queue alone),
+        // made here, as the main makes another computer's.
+        let target = match self.copies.role() {
+            Role::Main { .. } if self.copies.refusal().is_none() => None,
+            Role::Main { .. } => return Ok(()),
+            Role::Alone => None,
+            Role::Member { .. } => {
+                let Some((main, computer)) = self.copies.main_for_writes() else {
+                    return Ok(());
+                };
+                let view = self.peers.view();
+                if !view.relay_connected || view.away(&main) || !view.advertises(&main, copies::FEATURE) {
+                    return Ok(());
+                }
+                Some((main, computer))
+            }
         };
-        let view = self.peers.view();
-        if !view.relay_connected || view.away(&main) || !view.advertises(&main, copies::FEATURE) {
-            return Ok(());
-        }
         let store = self.store.clone();
         let entries = tokio::task::spawn_blocking(move || waiting::entries(&store)).await.map_err(io::Error::other)?;
         for entry in entries {
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
-            let refusal = match self.forward.main_call(main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
-                Ok(reply) if reply.status == 503 => return Ok(()),
-                Ok(reply) if reply.status == 200 && reply.value["isError"] != true => None,
-                Ok(reply) => Some(reply.value["message"].as_str().or(reply.value["text"].as_str()).unwrap_or_default().to_owned()),
-                Err(error) => {
-                    let reply = error.reply();
-                    if reply.status == StatusCode::SERVICE_UNAVAILABLE {
-                        return Ok(());
+            let reply = match &target {
+                Some((main, computer)) => {
+                    match self.forward.main_call(*main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
+                        Ok(reply) => reply,
+                        // (Not the main's answer: it's tried again.)
+                        Err(_) => return Ok(()),
                     }
-                    Some(refusal_value(reply).await["message"].as_str().unwrap_or_default().to_owned())
                 }
+                None => match kind {
+                    Kind::Route => self.member_route(entry.act.clone()).await,
+                    Kind::Tool => {
+                        let reply = self.member_tool(entry.act.clone()).await;
+                        self.copies.confirm().await;
+                        reply
+                    }
+                },
+            };
+            // Made, refused for good, or (the main busy or not sure) tried again.
+            let refusal = match reply.status {
+                200..=299 if reply.value["isError"] != true => None,
+                200..=299 => Some(reply.value["text"].as_str().unwrap_or_default().to_owned()),
+                408 | 429 => return Ok(()),
+                400..=499 => Some(reply.value["message"].as_str().or(reply.value["text"].as_str()).unwrap_or_default().to_owned()),
+                _ => return Ok(()),
             };
             let (store, id) = (self.store.clone(), entry.id.clone());
             tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
@@ -507,8 +580,12 @@ impl Writer {
 
 /// The main's answer, as the app or the tool gets it.
 fn answer(reply: Reply, kind: &Kind) -> Result<Value, Refusal> {
-    if reply.status == 200 || matches!(kind, Kind::Tool) {
+    if (200..300).contains(&reply.status) {
         return Ok(reply.value);
+    }
+    if matches!(kind, Kind::Tool) {
+        let message = reply.value["message"].as_str().unwrap_or("The main computer couldn't do that.");
+        return Ok(tools::refused(message));
     }
     Err(Refusal::json(
         StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -533,7 +610,7 @@ mod tests {
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items"));
         assert!(main_route(&http::Method::PATCH, "kuvo/work-queue/items/wqi_x"));
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items/%2312/restore"));
-        assert!(main_route(&http::Method::POST, "kuvo/work-queue/import?x=1"));
+        assert!(!main_route(&http::Method::POST, "kuvo/work-queue/import"));
         assert!(!main_route(&http::Method::GET, "kuvo/work-queue/items/wqi_x"));
         assert!(!main_route(&http::Method::POST, "kuvo/settings"));
         assert!(!main_route(&http::Method::POST, "kuvo/work-queue/labels"));

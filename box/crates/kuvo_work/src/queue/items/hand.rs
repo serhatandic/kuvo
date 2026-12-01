@@ -25,6 +25,10 @@ pub(super) struct Destination {
 
 impl Writer {
     pub(super) fn hand_peer(&self, owner: &str) -> Option<Member> {
+        // (The main keeps every queue: an item handed to a conversation elsewhere stays here.)
+        if matches!(self.copies.role(), crate::queue::copies::Role::Main { .. }) {
+            return None;
+        }
         let view = self.peers.view();
         let location = view.owner_of(RecordScope::Session, owner, self.peers.now())?;
         if location.local {

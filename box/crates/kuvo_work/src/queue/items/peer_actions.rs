@@ -564,7 +564,7 @@ impl Writer {
             }
             RequestKind::Agent => Ok(self.peer_tool(act).await),
             RequestKind::Main => {
-                let reply = self.from_member(act).await;
+                let reply = self.from_member(act, peer).await;
                 status = reply.status;
                 Ok(reply.value)
             }
