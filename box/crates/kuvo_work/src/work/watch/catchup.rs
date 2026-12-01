@@ -367,8 +367,16 @@ pub(super) async fn work_sessions_as(engine: &BotEngine, archived: bool) -> Opti
             && (archived || !is_archived(data))
             && started_by(data).is_some()
     };
+    // (Only theirs copied: on a computer of thousands of conversations, a few are a bot's work.)
     let mut found: Vec<Value> = engine
-        .agent_sessions()
+        .agent_sessions_where(|header, _| {
+            header.get("id").is_some_and(Value::is_string)
+                && header.get("parentID").is_none_or(Value::is_null)
+                && header
+                    .get("metadata")
+                    .and_then(|metadata| metadata["kuvo"]["startedBy"].as_str())
+                    .is_some_and(|by| !by.is_empty())
+        })
         .await
         .into_iter()
         .map(|(data, _)| data)
