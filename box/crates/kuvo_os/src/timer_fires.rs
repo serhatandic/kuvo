@@ -77,6 +77,7 @@ timers! {
     DeliveryFollow => "delivery.follow",
     BotsHeld => "bots.held",
     BotsFollow => "bots.follow",
+    BotsTold => "bots.told",
     WorkFollow => "work.follow",
     WorkAtWorkFollow => "work.at-work-follow",
     WorkKeepAwake => "work.keep-awake",

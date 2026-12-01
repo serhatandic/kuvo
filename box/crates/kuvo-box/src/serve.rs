@@ -1206,6 +1206,14 @@ fn bot_activity(
         .ok()
 }
 
+/// How long after the setup's view changes this computer's bots are read again: what arrives
+/// together is read once.
+const BOTS_TOLD_SETTLES: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// This computer's sessions and bots, handed to the setup's lists as they change. A bot's state
+/// counts its sessions here and on your other computers, as the setup has them: it's read again
+/// whenever either changes, and handed over when it did, so every computer's bot list follows it
+/// live whether or not its conversation is open anywhere.
 async fn publish_local_sessions(
     run: std::path::PathBuf,
     peers: Arc<ResidentPeers>,
@@ -1213,33 +1221,52 @@ async fn publish_local_sessions(
     bots: kuvo_work::bots::Bots,
     mut wakes: tokio::sync::watch::Receiver<u64>,
 ) {
+    let mut views = peers.reader();
+    // What was last handed over, and whether this computer's own list may have changed since.
+    let mut handed: Option<Local> = None;
+    let mut list_changed = true;
     loop {
-        if let Some(record) = sessions.latest_record()
-            && let Ok(list) = serde::Deserialize::deserialize(&*record)
-        {
-            let (run, listed) = (run.clone(), bots.clone());
-            if let Ok(mut local) = tokio::task::spawn_blocking(move || {
-                let mut local = Local::load(&run);
-                local.bots = bot_activity(&listed);
-                local
-            })
-            .await
+        if list_changed {
+            if let Some(record) = sessions.latest_record()
+                && let Ok(list) = serde::Deserialize::deserialize(&*record)
             {
-                local.list = Some(list);
-                peers.local(local.clone()).await;
-                // (What a bot's sessions ask and do is read from that list as the setup has it:
-                // read again now it has this one, so the bots never lag a change behind.)
-                let bots = bots.clone();
-                let now = tokio::task::spawn_blocking(move || bot_activity(&bots)).await.ok().flatten();
-                if serde_json::to_value(&now).ok() != serde_json::to_value(&local.bots).ok() {
-                    local.bots = now;
-                    peers.local(local).await;
+                let (run, listed) = (run.clone(), bots.clone());
+                if let Ok(mut local) = tokio::task::spawn_blocking(move || {
+                    let mut local = Local::load(&run);
+                    local.bots = bot_activity(&listed);
+                    local
+                })
+                .await
+                {
+                    local.list = Some(list);
+                    peers.local(local.clone()).await;
+                    handed = Some(local);
                 }
             }
         }
+        // (What a bot's sessions ask and do is read from the lists as the setup has them, this
+        // computer's own just handed over among them: read again now, so a bot is never told a
+        // change behind.)
+        if let Some(local) = &mut handed {
+            let listed = bots.clone();
+            let now = tokio::task::spawn_blocking(move || bot_activity(&listed))
+                .await
+                .ok()
+                .flatten();
+            if serde_json::to_value(&now).ok() != serde_json::to_value(&local.bots).ok() {
+                local.bots = now;
+                peers.local(local.clone()).await;
+            }
+        }
+        // (Each hand-over changes the view too; read again, its bots are as handed, so it ends.)
         tokio::select! {
-            changed = sessions.changed() => if !changed { break },
-            _ = wakes.changed() => {}
+            changed = sessions.changed() => if changed { list_changed = true } else { break },
+            _ = wakes.changed() => list_changed = true,
+            changed = views.changed() => {
+                if changed.is_err() { break }
+                list_changed = false;
+                timer_fires::sleep(Timer::BotsTold, BOTS_TOLD_SETTLES).await;
+            }
         }
     }
 }
