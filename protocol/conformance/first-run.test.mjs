@@ -54,3 +54,20 @@ test("a fresh computer is ready for its first run with OpenCode installed and no
   assert.deepEqual([said.runs, said.needsYou, said.pending.includes("engine")], [true, [], false]);
   assert.deepEqual(under(started.child.pid).filter(name => /opencode/i.test(name)), [], "no OpenCode was started for it");
 });
+
+test("a fresh computer with another signed-in agent is ready without OpenCode", {
+  timeout: 60000, skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Fresh without OpenCode");
+  fs.rmSync(path.join(lab.home, "run", "engine.json"), {force:true});
+  const started = lab.start();
+  const ask = lab.connect(await started.ready());
+  let said;
+  await until(async () => {
+    said = (await ask("GET", "kuvo/setup/ready", undefined, {"x-kuvo-from":"app"})).json;
+    return said?.ready;
+  }, () => `The first run never became ready: ${JSON.stringify(said)}`, 30000, 250);
+  assert.deepEqual([said.runs, said.needsYou, said.pending.includes("engine")], [true, [], false]);
+  assert.deepEqual(under(started.child.pid).filter(name => /opencode/i.test(name)), []);
+});

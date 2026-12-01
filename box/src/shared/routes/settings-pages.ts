@@ -170,8 +170,14 @@ export const SETTINGS_PAGE = object({ ...PENDING_COMPUTERS, id: string, title: s
  * Advanced. */
 export const SETTINGS_SECTION = object({ id: string, title: string, group: string, icon: string, line: string, keywords: list(string), "tab?": string });
 
-/** A box's sections, in order. */
-export const SETTINGS_SECTIONS = object({ sections: list(SETTINGS_SECTION) });
+/** What a search found on a box's settings (`GET kuvo/settings?q=words`): a section by its own
+ * words (no `row`), or a row or a list's item on its page (`row`: its id), with its title, its line
+ * and the title of the card it's in (`group`). Each of the query's words is in what it was found by. */
+export const SETTINGS_FOUND = object({ section: string, "row?": string, title: string, "line?": string, "group?": string });
+
+/** A box's sections, in order; asked with `q`, also what it finds on its pages (`found`, in order:
+ * a box that doesn't search answers none). */
+export const SETTINGS_SECTIONS = object({ sections: list(SETTINGS_SECTION), "found?": list(SETTINGS_FOUND) });
 
 /** A change refused because a row changed since it was read: the page as it is now (`page`). A 409
  * without one is the route underneath refusing (a settings file that can't be used), in words. */
@@ -213,7 +219,7 @@ export type SettingsPage = Infer<typeof SETTINGS_PAGE>;
 export type SettingsSection = Infer<typeof SETTINGS_SECTION>;
 
 export const SETTINGS_PAGE_ROUTES: RouteShape[] = [
-  // The box's settings sections, in order, for a sidebar and search.
+  // The box's settings sections, in order, for a sidebar; with `?q=words`, what's found on them.
   { route: "GET kuvo/settings", feature: "settings", answers: { 200: SETTINGS_SECTIONS } },
   // A section's page of rows; a client draws each row by its `kind` alone.
   { route: "GET kuvo/settings/:section", feature: "settings", answers: { 200: SETTINGS_PAGE, 404: REFUSED } },

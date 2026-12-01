@@ -571,6 +571,47 @@ impl Snapshots {
             .success())
     }
 
+    /// A page of edit buttons shares one store lookup and one Git subprocess.
+    pub(crate) async fn available_trees(
+        &self,
+        directory: &Path,
+        trees: &BTreeSet<String>,
+    ) -> io::Result<BTreeSet<String>> {
+        if trees.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        for tree in trees {
+            tree_id(tree)?;
+        }
+        let Some(repo) = self.repository(directory).await? else {
+            return Ok(BTreeSet::new());
+        };
+        let _guard = self.open(&repo, false).await?;
+        if !repo.store.join("HEAD").is_file() {
+            return Ok(BTreeSet::new());
+        }
+        let input = trees
+            .iter()
+            .map(|tree| format!("{tree}^{{tree}}\n"))
+            .collect::<String>()
+            .into_bytes();
+        let output = checked(
+            repo.run(
+                ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                Some(input),
+            )
+            .await?,
+            "check the kept file trees",
+        )?;
+        Ok(trees
+            .iter()
+            .zip(String::from_utf8_lossy(&output.stdout).lines())
+            .filter_map(|(tree, line)| {
+                (line.strip_suffix(" tree") == Some(tree.as_str())).then(|| tree.clone())
+            })
+            .collect())
+    }
+
     /// The private index is itself a capture of tracked paths. Legacy stores
     /// didn't record their after-trees, and a checkout during Undo changes the
     /// index without another working-tree capture. Keep its actual tree at the
@@ -979,12 +1020,140 @@ impl Snapshots {
         Ok(changes)
     }
 
+    /// Ensure the rollback tree really contains every affected file that is
+    /// here now. A file/directory transition is safe only if all the files
+    /// underneath the replaced path are also included in the edit.
+    pub(crate) async fn check_edit_paths(
+        &self,
+        directory: &Path,
+        tree: &str,
+        paths: &[String],
+    ) -> io::Result<()> {
+        let repo = self
+            .repository(directory)
+            .await?
+            .ok_or(io::ErrorKind::NotFound)?;
+        let _guard = self.open(&repo, false).await?;
+        let captured = checked(
+            repo.run(["ls-tree", "-r", "-z", "--full-tree", tree], None)
+                .await?,
+            "read the rollback tree",
+        )?;
+        let captured: BTreeSet<PathBuf> = fields(&captured.stdout)
+            .filter_map(|entry| {
+                let text = String::from_utf8_lossy(entry);
+                text.split_once('\t').map(|(_, path)| PathBuf::from(path))
+            })
+            .collect();
+        let selected: BTreeSet<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let conflict = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A file to restore has changed in a way that isn't kept.",
+            )
+        };
+        let covered = |path: &Path| -> bool {
+            path.strip_prefix(&repo.top)
+                .ok()
+                .is_some_and(|relative| selected.contains(relative) && captured.contains(relative))
+        };
+        for name in paths {
+            let target = repo.scoped_path(name).ok_or_else(conflict)?;
+            // Walk root-first. Do not even inspect children through a replaced
+            // parent link, or into a nested repository.
+            let parents: Vec<_> = target
+                .ancestors()
+                .skip(1)
+                .take_while(|parent| *parent != repo.top)
+                .collect();
+            let mut replaced_parent = false;
+            for parent in parents.into_iter().rev() {
+                match parent.symlink_metadata() {
+                    Ok(meta) if !meta.is_dir() => {
+                        if !covered(parent) {
+                            return Err(conflict());
+                        }
+                        replaced_parent = true;
+                        break;
+                    }
+                    Ok(_) if parent.join(".git").symlink_metadata().is_ok() => {
+                        return Err(conflict());
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            if replaced_parent {
+                continue;
+            }
+            match target.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => {
+                    let mut dirs = vec![target];
+                    while let Some(dir) = dirs.pop() {
+                        if dir.join(".git").symlink_metadata().is_ok() {
+                            return Err(conflict());
+                        }
+                        let mut any = false;
+                        for entry in fs::read_dir(dir)? {
+                            let entry = entry?;
+                            any = true;
+                            if entry.file_type()?.is_dir() {
+                                dirs.push(entry.path());
+                            } else if !covered(&entry.path()) {
+                                return Err(conflict());
+                            }
+                        }
+                        // Empty directories aren't captured by Git.
+                        if !any {
+                            return Err(conflict());
+                        }
+                    }
+                }
+                Ok(meta)
+                    if (!meta.is_file() && !meta.file_type().is_symlink()) || !covered(&target) =>
+                {
+                    return Err(conflict());
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     pub async fn restore(
         &self,
         directory: &Path,
         tree: &str,
         paths: &[String],
         since: Option<u64>,
+    ) -> io::Result<()> {
+        self.restore_inner(directory, tree, paths, since, true)
+            .await
+    }
+
+    /// The rollback tree was checked against every affected path before the
+    /// edit began. Unlike Undo, restoring it must remove any file that the
+    /// failed edit created, even if today's ignore rules would hide it.
+    pub(crate) async fn restore_edit_rollback(
+        &self,
+        directory: &Path,
+        tree: &str,
+        paths: &[String],
+    ) -> io::Result<()> {
+        self.restore_inner(directory, tree, paths, None, false)
+            .await
+    }
+
+    async fn restore_inner(
+        &self,
+        directory: &Path,
+        tree: &str,
+        paths: &[String],
+        since: Option<u64>,
+        protect_ignored: bool,
     ) -> io::Result<()> {
         tree_id(tree)?;
         let Some(repo) = self.repository(directory).await? else {
@@ -1044,7 +1213,7 @@ impl Snapshots {
                     && repo.path(path).is_some()
             })
             .collect();
-        if !gone.is_empty() {
+        if protect_ignored && !gone.is_empty() {
             let input: Vec<_> = gone.iter().map(|path| format!("./{path}")).collect();
             let input = nul(&input);
             let out = repo
@@ -1062,7 +1231,10 @@ impl Snapshots {
         }
         // The same tree may have been taken with different ignored files. The kept
         // union protects either case, and legacy trees use the creation time.
-        if tree.bytes().all(|b| b.is_ascii_hexdigit()) && matches!(tree.len(), 40 | 64) {
+        if protect_ignored
+            && tree.bytes().all(|b| b.is_ascii_hexdigit())
+            && matches!(tree.len(), 40 | 64)
+        {
             match tokio::fs::read(repo.store.join("kuvo-ignored").join(tree)).await {
                 Ok(bytes) => {
                     let left: BTreeSet<_> = fields(&bytes).collect();

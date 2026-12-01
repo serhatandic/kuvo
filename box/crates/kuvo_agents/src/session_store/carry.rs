@@ -454,6 +454,7 @@ impl Carrying {
         root: &str,
         sessions: &[String],
         rewritten: BTreeMap<String, Vec<Value>>,
+        queued: BTreeSet<String>,
         chat: bool,
     ) -> io::Result<Placement> {
         let placing = self.placement.clone().lock_owned().await;
@@ -519,7 +520,7 @@ impl Carrying {
         );
         let placed = placement_work(placing, move || {
             let result = place_now(
-                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, chat,
+                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, &queued, chat,
             );
             if result.is_err() {
                 let _ = undo_now(&store, &keep);
@@ -1150,6 +1151,7 @@ fn place_now(
     keep: &Path,
     directory: &Path,
     rewritten: &BTreeMap<String, Vec<Value>>,
+    queued: &BTreeSet<String>,
     chat: bool,
 ) -> io::Result<Placement> {
     let manifest = &verified.manifest;
@@ -1324,6 +1326,14 @@ fn place_now(
             final_model = selected_model(&header);
         }
         agent.insert("threads".into(), Value::Object(kept));
+        // The move puts these waiting messages in the destination's durable box
+        // queue. Keeping a second copy in the agent's line would make its next
+        // handoff look delivered already, with a stale in-turn flag.
+        if queued.contains(&session.id) {
+            agent.remove("inbox");
+            agent.remove("inboxHeld");
+            agent.remove("inboxInTurn");
+        }
         let destination = store.folder(&session.id).ok_or(ErrorKind::NotFound)?;
         // A directory is claimed before its contents are published. A concurrent
         // arrival cannot be mistaken for one we created and later undo it.
@@ -1639,6 +1649,7 @@ mod tests {
             &keep,
             &dest,
             &BTreeMap::new(),
+            &BTreeSet::new(),
             true,
         )
         .unwrap();

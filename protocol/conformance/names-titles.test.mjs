@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { request, until, write, openLine } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { sessionOf } from "./engine.mjs";
+import { seedAcpSession } from "./acp.mjs";
 import { offShape } from "./match.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -23,10 +23,10 @@ test("work names known accounts by the provider's short title and retains an unk
     { id: "new-provider", name: "New Provider", metadata: { source: "agent", accountLabel: " Work " } },
   ];
   here.engine.integrations.push(...models);
-  here.engine.sessions.push(sessionOf({ id: starter, title: "Names", directory: path.join(folder, "workspace") }));
+  here.agents.seed(starter, { title: "Names", directory: path.join(folder, "workspace") });
   for (const [index, provider] of models.entries()) {
-    here.engine.sessions.push({ ...sessionOf({ id: `ses_named${index}`, title: provider.name, directory: here.home, updated: 100+index }),
-      model: { providerID: provider.id, id: "test-model" }, metadata: { kuvo: { by: { bot, name: "Names" }, startedBy: starter } } });
+    seedAcpSession(here.home, `ses_named${index}`, provider.id, { title: provider.name, directory: here.home,
+      model: "test-model", updated: 100 + index, metadata: { kuvo: { by: { bot, name: "Names" }, startedBy: starter } } });
   }
   here.agents.seed("ses_groknamed", { metadata:{kuvo:{by:{bot,name:"Names"},startedBy:starter}}, title:"Grok work" });
   const listener = await here.start().ready();

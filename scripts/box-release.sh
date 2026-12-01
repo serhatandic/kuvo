@@ -2,8 +2,7 @@
 # Builds the box's release (protocol/PROTOCOL.md, "Updates") from the box's own sources, with no
 # app built or run: what every box runs (box/src/release/files.ts: the keeper's files from
 # box/src/keeper, the link, the agents' bridge and the browser as built, the catalogs from
-# box/src/shared/integrations, the bots' words, and box.json naming them and the engine from
-# box/src/shared/engine-pin.json), with each Mac bundle given (Kuvo Helper, signed already,
+# box/src/shared/integrations, the bots' words, and box.json naming them), with each Mac bundle given (Kuvo Helper, signed already,
 # scripts/build-helper.sh) as `bin/<name>.app`, packed as `box-<version>.tar.gz`, and
 # `boxes.json`, its manifest, signed (scripts/sign-box.mjs). The release workflow publishes both,
 # for boxes to update themselves with; an app that carries them offers them to the box on its
@@ -114,18 +113,14 @@ if [ -z "${BUN:-}" ]; then
         BUN=bun
     elif [ -x "$HOME/.bun/bin/bun" ]; then
         BUN="$HOME/.bun/bin/bun"
-    else
-        for engine in "$HOME/Library/Application Support/run.kuvo.code."*/engine/*/opencode; do
-            [ -x "$engine" ] && BUN=$engine
-        done
     fi
 fi
 [ -n "${BUN:-}" ] || { echo "scripts/box-release.sh needs Bun: install it, or name one with BUN=." >&2; exit 1; }
 real_app_guard "scripts/box-release.sh" "$BUN"
 
 # (Never with the key: writing the files needs none.)
-# (ENGINE_CHECK, where given: what scripts/engine-check.mjs found, for box.json's `engines` and
-# `downgradeSafe`; without it, box.json names the pinned engine alone.)
+# COMPAT: the frozen TypeScript pack builder retains historical engine metadata for older
+# readers. New Rust boxes neither download nor check it as part of their release.
 files() {
     if [ -n "$RUST_TARGET" ]; then
         BUN_BE_BUN=1 "$BUN" box/src/release/files.ts "${BOX_SOURCES:-$PWD}" "$VERSION" "$1" "$RUST_KIND" "$RUST_EXECUTABLE"

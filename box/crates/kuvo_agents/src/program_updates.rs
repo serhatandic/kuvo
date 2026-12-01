@@ -13,6 +13,7 @@
 pub mod notices;
 pub mod store;
 mod versions;
+mod releases;
 
 use std::{
     collections::HashMap,
@@ -48,6 +49,8 @@ pub struct Definition {
     pub npm_package: Option<String>,
     /// The agent's own updater (`codex update`), and how to tell its own installer put it there.
     pub native: Option<Native>,
+    /// Contained, independently downloaded native releases (rather than an external installer).
+    pub release_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -295,6 +298,13 @@ struct Updater {
 }
 
 async fn resolve_updater(definition: &Definition) -> Updater {
+    if definition.release_root.is_some() {
+        return Updater {
+            command: Some(vec!["managed-release".into()]),
+            shown: Some(format!("Update {}", definition.name)),
+            ..Updater::default()
+        };
+    }
     let executable = &definition.executable;
     let real = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.clone());
     let name = shown_name(executable);
@@ -526,6 +536,19 @@ pub async fn update(
             ))
         };
     };
+    if let Some(root) = &definition.release_root {
+        if !before.is_outdated() {
+            return if before.installed.is_some() && before.latest.is_some() {
+                UpdateResult { updated: false, version: before.installed, message: None }
+            } else { UpdateResult::failed("The newest release couldn't be checked.") };
+        }
+        let Some(package) = &definition.npm_package else { return UpdateResult::failed("No release source."); };
+        let Some(version) = before.latest.as_deref() else { return UpdateResult::failed("No release version."); };
+        return match releases::download(root, package, version).await {
+            Ok(_) => UpdateResult { updated: true, version: Some(version.to_owned()), message: None },
+            Err(error) => UpdateResult { updated: false, version: before.installed, message: Some(error.to_string()) },
+        };
+    }
     let args: Vec<OsString> = command[1..].iter().map(OsString::from).collect();
     // (Run where Kuvo keeps its scratch, as you'd run it: none of your projects.)
     let _ = files::private_folder(temporary);
@@ -925,3 +948,39 @@ impl Program for crate::roster::Entry {
 
 #[cfg(test)]
 mod tests;
+
+/// The same program install/update gate, with a native release managed inside Kuvo's folders.
+pub async fn install_opencode(home: &Path) -> InstallResult {
+    let one = one_at_a_time("OpenCode");
+    let _one = one.lock().await;
+    if let Some(path) = kuvo_store::home::opencode_executable(home) {
+        let version = installed_version(&path).await;
+        let message = version.is_none().then(|| "OpenCode’s installed program didn’t report a version.".into());
+        return InstallResult { installed: version.is_some(), version, message };
+    }
+    let result = async {
+        let package = releases::opencode_package().ok_or_else(|| io::Error::other("OpenCode has no release for this computer."))?;
+        let version = npm_latest(&package, true, None).await.ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
+        releases::download(&home.join("engine"), &package, &version).await?;
+        Ok::<_, io::Error>(version)
+    }.await;
+    match result {
+        Ok(version) => InstallResult { installed: true, version: Some(version), message: None },
+        Err(error) => InstallResult { installed: false, version: None, message: Some(error.to_string()) },
+    }
+}
+
+pub fn opencode_definition(home: &Path) -> Option<Definition> {
+    Some(Definition {
+        name: "OpenCode".into(),
+        executable: kuvo_store::home::opencode_executable(home)?,
+        npm_package: releases::opencode_package(),
+        native: None,
+        release_root: Some(home.join("engine")),
+    })
+}
+
+/// Called only after OpenCode's one server is known to be idle or stopped.
+pub(crate) fn retire_opencode_releases(home: &Path) {
+    releases::retire(&home.join("engine"));
+}

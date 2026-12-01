@@ -182,6 +182,7 @@ impl Writer {
         );
         let operation = act.id.starts_with("wqa_tool_").then_some(act.id);
         let caller = ActiveTool {
+            call: None,
             root: agent.session,
             name: Some(agent.name),
             seat: agent.owner.starts_with("grp_"),

@@ -1,7 +1,7 @@
 //! What this box told you lately (PROTOCOL.md, "kuvo/notices"): each notice it made (a run's news,
 //! a question, a permission, an agent's notify_user), kept a little while in
 //! `run/notices/told.json` for its clients to show as their own notifications, so the box alone
-//! decides what's news and how it's said.
+//! decides what's news, how it's said and whether it belongs in the bell.
 
 pub mod mask;
 pub mod news;
@@ -34,6 +34,14 @@ pub struct Notice {
     pub thread: Option<String>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub data: Map<String, Value>,
+}
+
+impl Notice {
+    fn mark_destination(&mut self) {
+        if kuvo_protocol::notices::system_only(&self.category) {
+            self.data.insert("bell".into(), Value::String("0".into()));
+        }
+    }
 }
 
 /// A notice told: its id, when (ms since 1970), the notice, and `by: "agent"` for one an agent
@@ -101,7 +109,13 @@ impl Notices {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         kept.into_iter()
-            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .filter_map(|entry| {
+                let mut entry: Told = serde_json::from_value(entry).ok()?;
+                // Older histories didn't distinguish the destinations. Keep system delivery
+                // and the agent's rate limits; mark these entries on the next atomic save.
+                entry.notice.mark_destination();
+                Some(entry)
+            })
             .collect()
     }
 
@@ -121,12 +135,13 @@ impl Notices {
     /// resident received the notice. Never extend its visibility on replay.
     pub fn keep_at(
         &self,
-        notice: Notice,
+        mut notice: Notice,
         by_agent: bool,
         at: i64,
         unless: impl FnOnce(&[Told]) -> Option<String>,
     ) -> Option<Result<Told, String>> {
         let now = now();
+        notice.mark_destination();
         let entry = Told {
             id: new_id(),
             at: at.min(now),
