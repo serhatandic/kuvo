@@ -81,6 +81,15 @@ impl Location {
     }
 }
 
+/// Words sent again in place of one of yours (`BoxClient::edit_resend`): the new message's `id`
+/// (the same one asked again after an answer that was lost, with the same words) and its `text`.
+/// Everything else the message went with (its files, comments, the agents it named) its box keeps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditResend {
+    pub id: String,
+    pub text: String,
+}
+
 /// When something happened, in ms since 1970.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 pub struct Time {
@@ -123,6 +132,10 @@ pub struct UserMessage {
     /// The parts its box read of it, for one from before that keeps none (`kuvo/messages/parts`).
     #[serde(skip)]
     pub read_parts: Option<Parts>,
+    /// Its box offers to edit it and send it again in its place (`canEdit`, worked out by the box
+    /// on each read: `agents.edit-resend`). False where the box doesn't say.
+    #[serde(default, rename = "canEdit")]
+    pub can_edit: bool,
 }
 
 impl UserMessage {
