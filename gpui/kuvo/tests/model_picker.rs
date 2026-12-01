@@ -484,3 +484,45 @@ fn a_picker_whose_conversation_cant_be_found_says_why_in_its_boxs_words(cx: &mut
     assert_eq!(empty_words(cx, &view).as_deref(), Some(words), "its box's words, not that it's still being found");
     assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5") && !shown(cx, "model-effort-high"));
 }
+
+#[gpui::test]
+fn a_picker_open_as_its_conversations_computer_goes_away_says_so_and_lists_again_when_its_back(cx: &mut TestAppContext) {
+    let (view, cx) = opened_before_its_found(cx);
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let found = kuvo::conversation::read_now(&client, "ses_signup").unwrap();
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found.clone()), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-row-anthropic/claude-opus-5-5"));
+    // Its computer stops answering (its last copy shown): the picker, open all along, says so.
+    let mut away = found.clone();
+    away.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_minilocal".into(), name: "mini-local".into() },
+        last_seen: None,
+        updating: false,
+        back_at: None,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
+    cx.run_until_parked();
+    assert_eq!(empty_words(cx, &view).as_deref(), Some("mini-local isn’t answering"));
+    assert!(!shown(cx, "model-row-anthropic/claude-opus-5-5") && !shown(cx, "model-effort-high"));
+    // It's back: the models again.
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found), cx));
+    cx.run_until_parked();
+    assert_eq!(empty_words(cx, &view), None);
+    assert!(shown(cx, "model-row-anthropic/claude-opus-5-5"));
+}
+
+/// A box before conversation-scoped offerings lists both sides' models: a picker opened before its
+/// conversation is found on the coding agents' side lists theirs once it is, not the engine's.
+#[gpui::test]
+fn a_picker_opened_before_its_conversation_is_found_on_the_agents_side_lists_that_sides_models(cx: &mut TestAppContext) {
+    let (view, cx) = opened_before_its_found(cx);
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let mut found = kuvo::conversation::read_now(&client, "ses_signup").unwrap();
+    found.place = kuvo_box::Where::Agents;
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found), cx));
+    cx.run_until_parked();
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let listed = composer.read_with(cx, |composer, cx| composer.open_picker_models(cx));
+    assert_eq!(listed, vec!["opus".to_owned()], "the coding agents' models only");
+}

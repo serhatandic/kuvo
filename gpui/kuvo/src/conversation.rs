@@ -1280,6 +1280,7 @@ impl ConversationView {
                     Some(refusal) if refusal.agents_restarting() => {
                         if matches!(self.problem, Some(Problem::Failed(..))) {
                             self.problem = None;
+                            self.composer.update(cx, |composer, cx| composer.set_place_failed(None, cx));
                         }
                     }
                     // Else the box's words as they are, with what it offers to do about it.

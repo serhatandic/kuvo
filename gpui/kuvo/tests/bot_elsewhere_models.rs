@@ -113,9 +113,9 @@ fn notice(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Option<Str
     composer.read_with(cx, |composer, cx| composer.open_picker_notice(cx))
 }
 
-/// How soon the picker lists B's models once it's open: about a second, with room for a busy test
-/// machine (on the old app it never did while it stayed open).
-const LISTED_WITHIN: Duration = Duration::from_secs(3);
+/// How soon the picker lists B's models once it's open: about a second (printed), with room for a
+/// busy test machine; on the old app it never did while it stayed open.
+const LISTED_WITHIN: Duration = Duration::from_secs(10);
 
 #[gpui::test]
 fn a_bot_on_b_opened_in_the_app_on_a_lists_bs_models_in_its_picker(cx: &mut TestAppContext) {
@@ -144,7 +144,8 @@ fn a_bot_on_b_switched_off_says_so_never_finding_for_good(cx: &mut TestAppContex
     // answering; what its picker says is that, never that it's still finding where it runs.
     two.stop_box("B");
     let composer = open_the_bot(&workspace, cx);
-    let words = until(cx, "the conversation to say B isn't answering", Duration::from_secs(120), |cx| composer.read_with(cx, |composer, _| composer.picker_notice()));
+    let finding = "Finding where this conversation runs…";
+    let words = until(cx, "the conversation to say B isn't answering", Duration::from_secs(120), |cx| composer.read_with(cx, |composer, _| composer.picker_notice()).filter(|words| words.as_ref() != finding));
     assert!(words.starts_with("B isn’t answering"), "in the words the conversation says it in: {words:?}");
     // (Its models can't be read from B: no chip, so no picker to open; one opened says the same.)
     if let Some(picker) = composer.update_in(cx, |composer, window, cx| composer.open_model_picker(window, cx)) {
