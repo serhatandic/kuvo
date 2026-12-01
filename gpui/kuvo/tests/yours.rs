@@ -1014,3 +1014,33 @@ fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
     assert_eq!(yours::queue_count_badge(1, opened), 0);
     assert_eq!(yours::queue_count_badge(2, restarted.now().queue_opened_count.get("other").copied()), 2);
 }
+
+/// An area you don't use leaves the rail, from a right-click on it or Settings › Appearance, and
+/// stays gone as the app opens again; its keys still open it, and it shows again from either place.
+#[gpui::test]
+fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (workspace, cx) = open(cx, &path);
+    assert!(shown(cx, "rail-queue") && shown(cx, "rail-insights"));
+    // A right-click on the Work Queue: Hide Work Queue.
+    let at = bounds(cx, "rail-queue").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "menu-item-Hide Work Queue");
+    assert!(!shown(cx, "rail-queue") && shown(cx, "rail-sessions"));
+    assert_eq!(next_run(&path).appearance.hidden_areas, vec!["queue".to_owned()]);
+    // Its keys still open it, and it shows while it's open.
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Queue, window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "rail-queue"));
+    // Settings › Appearance: Insights hidden there goes at once; the Work Queue shown again.
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-insights-switch");
+    assert!(!shown(cx, "rail-insights") && !shown(cx, "rail-queue"));
+    click(cx, "row-show-queue-switch");
+    assert!(shown(cx, "rail-queue") && !shown(cx, "rail-insights"));
+    assert_eq!(next_run(&path).appearance.hidden_areas, vec!["insights".to_owned()]);
+}

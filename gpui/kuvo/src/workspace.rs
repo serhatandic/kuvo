@@ -3375,6 +3375,22 @@ impl Workspace {
 
     /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
     /// another opens.
+    /// Shows an area in the rail, or hides it (kept in your settings on this device). Hiding the
+    /// one open moves to the first that shows.
+    pub fn show_in_sidebar(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        crate::yours::change(crate::yours::Change::ShowInSidebar(area.slug().to_owned(), on), cx);
+        if !on && self.area == area {
+            let appearance = crate::yours::now(cx).appearance;
+            let next = Area::HIDEABLE.into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
+            if next == Area::Settings {
+                self.open_settings(window, cx);
+            } else {
+                self.show_area(next, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn rail_pressed(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
         if self.area == Area::Insights && area == Area::Insights { return; }
         if area == Area::Settings && self.area != Area::Settings {
