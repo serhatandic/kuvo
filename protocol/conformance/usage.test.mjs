@@ -2540,7 +2540,7 @@ test('Insights lists only completed skill use from compact portable and engine r
   const overview=await call('GET',base+'?period=7&zone=UTC');const skills=overview.json.data.breakdowns.skill;assert.deepEqual(skills.map(row=>row.name).sort(),['fixture','research']);assert.ok(skills.every(row=>row.processed===3*652));
 });
 
-test('engine credentials omit inactive keys, read the Z.ai alias, and distinguish no-plan from lapsed sign-ins',async t=>{
+test('engine credentials omit inactive keys, read the Z.ai alias, and distinguish ended subscriptions from lapsed sign-ins',async t=>{
   if(boxBinary().typescript)return t.skip('Rust reads the isolated engine database rather than starting a maker.');
   const fs=await import('node:fs');
   const http=await import('node:http');
@@ -2579,7 +2579,9 @@ test('engine credentials omit inactive keys, read the Z.ai alias, and distinguis
     return !reply.json.data.refreshPending&&reply.json.data;
   },'Engine credential read did not settle');
   const accounts=Object.fromEntries(data.accounts.map(a=>[a.provider,a]));
-  assert.deepEqual(Object.keys(accounts).sort(),['xai','zai']);
+  assert.deepEqual(Object.keys(accounts).sort(),['opencode-go','xai','zai']);
+  assert.equal(accounts['opencode-go'].problem.kind,'ended');
+  assert.ok(!data.rail.some(item=>item.key==='opencode'));
   assert.equal(accounts.zai.service,'zai');
   assert.equal(accounts.zai.windows[0].used,0.12);
   assert.notEqual(data.rows.find(r=>r.provider==='zai').extras,null,'An account without extras still has a tool-readable row');
@@ -5142,3 +5144,4 @@ for(const viewFrom of ['current','old','manual-old','remote'])test(viewFrom==='c
 
 // Usage-card presentation regressions use the same area and real limits route.
 import "./usage-cards.test.mjs";
+import "./usage-go-regression.test.mjs";

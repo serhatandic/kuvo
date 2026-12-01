@@ -482,7 +482,9 @@ impl Reader {
                     .unwrap_or_default()
                     .contains("EntitlementError")
             {
-                Problem::new(ProblemKind::None, "No OpenCode Go plan on this key.")
+                // The maker explicitly refused the subscription entitlement, not the key.
+                // Keep that fact for Accounts, even when we have never read an active window.
+                Problem::new(ProblemKind::Ended, "Subscription ended")
             } else {
                 Problem::new(
                     ProblemKind::Expired,

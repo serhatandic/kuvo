@@ -45,6 +45,7 @@ pub async fn register(
     engine: Engine,
     setup: SetupHandle,
     network: Network,
+    limits: kuvo_services::usage::limits::Service,
 ) -> Result<Runtime, Box<dyn std::error::Error>> {
     let Network {
         peers,
@@ -81,6 +82,7 @@ pub async fn register(
         &home.join("run"),
     )
     .with_engine(engine.clone())
+    .with_limits(limits)
     .with_name({
         let peers = peers.clone();
         move || kuvo_peers::calls::plain(&peers.view().roster.name, 100)

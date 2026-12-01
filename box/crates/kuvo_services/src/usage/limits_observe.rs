@@ -280,6 +280,11 @@ impl Service {
                     entry.refusals = 0;
                 }
             }
+            if entry.account.service == Provider::Opencode && !only_resets {
+                // A transient failure does not revoke the last explicit subscription answer.
+                entry.facts.go_entitlement = entry.facts.go_entitlement();
+                facts.go_entitlement = facts.go_entitlement().or(entry.facts.go_entitlement);
+            }
             if only_resets {
                 entry.facts.extras.retain(|extra| match extra {
                     super::super::plan_facts::Extra::Resets { .. } => false,

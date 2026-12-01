@@ -22,6 +22,7 @@ const LIFETIME: Duration = Duration::from_secs(900);
 pub(in crate::queue) struct SignIn {
     /// Where OpenCode's providers' sign-ins go (its server).
     engine: Option<kuvo_engine::Engine>,
+    limits: Option<kuvo_services::usage::limits::Service>,
     /// This computer's name, as the other computers know it (none: not named yet).
     name: Arc<dyn Fn() -> String + Send + Sync>,
     returns: Arc<super::returns::Returns>,
@@ -153,7 +154,8 @@ impl SignIn {
                     service.engine_accounts().await
                 };
                 let accounts = side.map_err(|why| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why))?;
-                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &computer)
+                let ended = if agents { Default::default() } else { service.ended_subscriptions().await };
+                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &computer, &ended)
                     .into_iter()
                     .map(|(_, facts)| facts)
                     .collect();
@@ -320,6 +322,7 @@ impl SignIn {
     pub fn new(temporary: PathBuf, directory: PathBuf, run: &std::path::Path) -> Self {
         Self {
             engine: None,
+            limits: None,
             name: Arc::new(String::new),
             returns: Arc::new(super::returns::Returns::new(run)),
             temporary,
@@ -339,6 +342,18 @@ impl SignIn {
     pub fn with_engine(mut self, engine: kuvo_engine::Engine) -> Self {
         self.engine = Some(engine);
         self
+    }
+
+    pub fn with_limits(mut self, limits: kuvo_services::usage::limits::Service) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+
+    async fn ended_subscriptions(&self) -> std::collections::BTreeSet<String> {
+        match (&self.limits, self.run.parent()) {
+            (Some(limits), Some(home)) => limits.ended_engine_subscriptions(home.to_owned()).await,
+            _ => Default::default(),
+        }
     }
 
     /// This computer named by `name`, as its sentences name it.
@@ -364,9 +379,10 @@ impl SignIn {
     /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
         let (engine, agents, computer) = self.sides(asked, dispatcher).await;
+        let ended = self.ended_subscriptions().await;
         let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
             let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
-            super::account_facts::describe(listed, agents, &computer)
+            super::account_facts::describe(listed, agents, &computer, &ended)
                 .into_iter()
                 .filter(|(account, facts)| facts["listed"] == true && account["name"].is_string())
                 .map(|(account, mut facts)| {
