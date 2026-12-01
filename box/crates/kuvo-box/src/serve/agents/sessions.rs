@@ -214,6 +214,32 @@ impl AgentSessionSource for Inventory {
         self.running.as_ref().map(SessionRuns::changes)
     }
 
+    fn message_changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.store.message_changes())
+    }
+
+    fn is_engine_tool_session(&self, record: &Value) -> bool {
+        record
+            .get("contextModel")
+            .or_else(|| record.get("model"))
+            .and_then(|model| model["providerID"].as_str())
+            .and_then(Provider::of_model)
+            .is_some_and(|provider| provider.kind == kuvo_agents::accounts::AgentKind::OpenCode)
+    }
+
+    fn approve_queue_tool<'a>(
+        &'a self,
+        session: &'a str,
+        name: &'a str,
+        writing: bool,
+        ask: Option<&'a str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.runs()?.approve_queue_tool(session, name, writing, ask, cancel).await
+        })
+    }
+
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         let mut pending = self.running.as_ref()?.asks().pending();
         let (tell, waiting) = watch::channel(Arc::new(waiting_now(&pending.borrow_and_update())));
