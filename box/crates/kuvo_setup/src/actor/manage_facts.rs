@@ -100,22 +100,3 @@ fn over_ssh(files: &Files, link: &Link, own: &Identity, lease: &lease::Client) -
     link.relay.as_ref()?;
     crate::ssh::can_give_release(files).then(SshFacts::default)
 }
-
-/// The computers this one set up over SSH, by key, at the addresses it set them up at. None while
-/// its list of machines can't be read (TS `canAdd` refuses then).
-pub(crate) fn set_up_over_ssh(
-    files: &Files,
-) -> Option<std::collections::BTreeMap<String, String>> {
-    let link = files.read::<Link>(LINK).ok().flatten()?;
-    let saved = crate::ssh::saved_machines(files).ok()?;
-    let roster = link.member_list().ok()?;
-    Some(
-        roster
-            .boxes
-            .iter()
-            .filter_map(|peer| {
-                Some((peer.key.clone(), crate::ssh::set_up_at(files, &saved, &link, peer)?))
-            })
-            .collect(),
-    )
-}

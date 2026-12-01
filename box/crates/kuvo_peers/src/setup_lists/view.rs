@@ -11,6 +11,7 @@ const SETUP_VALUES: [&str; 2] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS];
 pub struct View {
     pub roster: Arc<Roster>,
     pub local: Arc<Local>,
+    pub(crate) queue_waiting: Arc<lists::QueueWaiting>,
     pub(crate) local_lists: Option<Arc<Lists>>,
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,

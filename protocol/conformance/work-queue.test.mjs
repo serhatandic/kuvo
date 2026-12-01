@@ -720,6 +720,78 @@ test("the main grants unique Work Queue numbers across two computers", { timeout
   assert.ok(grant);
   assert.ok(grant.to <= leases.leaseFor(setup.json.setup).high);
 });
+test("setup waiting counts follow Needs you and linked questions on both computers", { timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const session = "ses_queuequestion";
+  const record = await studio.start().ready();
+  const main = studio.connect(record);
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not obtain its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  lab.agents.seed(session, { title: "A decision", directory: lab.home });
+  lab.agents.script("Ask about the queue", [
+    { ask: ["_x.ai/ask_user_question", { toolCallId: "q1", questions: [{ id: "step", question: "Which step?", options: [{ label: "Ship" }] }] }] },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Shipping." } } },
+  ]);
+  const stamp = { at: Date.now(), by: { user: true } };
+  const row = (letter, status, extra = {}) => ({
+    id: "wqi_" + letter.repeat(20), owner: "usr_you", title: letter, status,
+    priority: "normal", order: 1, created: stamp, updated: stamp, ...extra,
+  });
+  const linked = { sessions: [{ session, since: stamp.at }] };
+  const rows = [row("a", "needs-you", linked), row("b", "todo", linked),
+    row("c", "done", linked), row("d", "needs-you", { ...linked, removed: stamp })];
+  write(path.join(lab.home, "run", "work-queue", "queues", "usr_you.json"),
+    JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
+  const member = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const added = await main("POST", "kuvo/work-queue/items", {
+    operation: "studio-waiting", title: "Studio decision", status: "needs-you",
+  }, app);
+  assert.equal(added.status, 200, added.text);
+  const counts = "kuvo/setup/waiting/counts";
+  const check = async (call, expected, message) => {
+    let last;
+    await until(async () => {
+      last = await call("GET", counts);
+      return last.status === 200 && last.json.queue === expected && last.json.pendingComputers?.length === 0;
+    }, () => message + ": " + last?.text, 20000, 100);
+  };
+  await check(main, 2, "Studio must count its own and Lab’s Needs you items");
+  await check(member, 2, "Lab must count its own and Studio’s Needs you items");
+  const line = await openLine(record, "", counts + "/events", {}, 45000);
+  t.after(() => line.close());
+  const frames = line.frames();
+  const queueFrame = async expected => {
+    for (;;) {
+      const next = await frames.next();
+      assert.equal(next.done, false, "Waiting counts stopped before the queue reached " + expected);
+      if (next.value.queue === expected) return;
+    }
+  };
+  await queueFrame(2);
+  const sent = await member("POST", `kuvo/sessions/${session}/send`, {
+    id: "msg_queuequestion", words: "Ask about the queue", delivery: "steer",
+  }, app);
+  assert.equal(sent.status, 200, sent.text);
+  await queueFrame(3);
+  await check(member, 3, "The asking session's open linked item counts once, not the closed or removed items");
+  const asks = await member("GET", `kuvo/sessions/${session}/asks`, undefined, app);
+  assert.equal(asks.status, 200, asks.text);
+  const dismissed = await member("POST", `kuvo/sessions/${session}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app);
+  assert.equal(dismissed.status, 200, dismissed.text);
+  await queueFrame(2);
+  const edited = await member("PATCH", "kuvo/work-queue/items/" + rows[0].id, { status: "todo" }, app);
+  assert.equal(edited.status, 200, edited.text);
+  await queueFrame(1);
+  await check(member, 1, "Changing an item's status removes it from the waiting count");
+});
+
 test("work queue views merge live and deleted rows by their owning computer", { timeout: 120000 }, async t => {
   const { computer, leases } = await bench(t);
   const studio = await computer("Studio");
