@@ -2062,9 +2062,11 @@ impl Service {
 /// What an agent is told as its turn starts: your instructions for every session (kept for all
 /// your computers), then Kuvo Code's own for its conversation, a paragraph apart.
 fn with_yours(home: &std::path::Path, conversation: String) -> String {
-    match kuvo_store::your_instructions::told(&kuvo_store::your_instructions::read(home)) {
-        Some(yours) if conversation.is_empty() => yours,
-        Some(yours) => format!("{yours}\n\n{conversation}"),
-        None => conversation,
-    }
+    let queue = kuvo_store::queue_preferences::instructions(home);
+    let yours = kuvo_store::your_instructions::told(&kuvo_store::your_instructions::read(home));
+    [yours.as_deref().unwrap_or_default(), &conversation, queue]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }

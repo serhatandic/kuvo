@@ -537,12 +537,14 @@ pub async fn run(
     kuvo_work::session_mentions::register(
         &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
+    let project_computer = peers.reader();
     kuvo_services::git::register(
         &mut routes,
         home.to_owned(),
         kind == ComputerKind::Mac,
         engine.clone(),
         account.clone(),
+        move || project_computer.view().roster.local().name,
     );
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());

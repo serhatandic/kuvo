@@ -25,6 +25,7 @@ mod handover;
 mod line;
 mod listed;
 mod metadata;
+pub use metadata::can_move_project;
 mod pictures;
 mod projection;
 mod repair;
@@ -668,8 +669,6 @@ impl SessionStore {
         .await
     }
 
-    /// Update a transcript by message ID. Updating an existing step keeps its
-    /// position, including when a tool result arrives after the step ended.
     /// Kuvo Code's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
     /// them: each entry in order, a paragraph apart.
@@ -677,13 +676,10 @@ impl SessionStore {
         let Some(folder) = self.folder(id) else {
             return Ok(String::new());
         };
+        let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            let agent = read_agent(&folder)?;
-            Ok(agent
-                .get("kuvoInstructions")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flat_map(|entries| entries.values())
+            Ok(instruction_entries(&folder, &id)?
+                .values()
                 .filter_map(Value::as_str)
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
@@ -694,15 +690,8 @@ impl SessionStore {
 
     /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
     pub async fn kuvo_instructions(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
-        self.mutate_existing_with(id, |folder| {
-            let agent = read_agent(folder)?;
-            Ok(agent
-                .get("kuvoInstructions")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default())
-        })
-        .await
+        let session = id.to_owned();
+        self.mutate_existing_with(id, move |folder| instruction_entries(folder, &session)).await
     }
 
     /// One of Kuvo Code's instructions for the conversation (`kuvoInstructions`), set or taken
@@ -837,6 +826,28 @@ impl SessionStore {
     fn folder(&self, id: &str) -> Option<PathBuf> {
         valid_id(id).then(|| self.root.join(id))
     }
+}
+
+/// A moved chat's project-folder instructions are derived from its committed
+/// header so no turn sees instructions for a destination that wasn't saved.
+fn instruction_entries(folder: &Path, id: &str) -> io::Result<Map<String, Value>> {
+    let agent = read_agent(folder)?;
+    let mut entries = agent.get("kuvoInstructions").and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(header) = read_header(folder, id)?
+        && let Some(directory) = header.directory()
+        && let Some(note) = header.fields.get("metadata").and_then(|notes| notes.pointer("/kuvo/projectFoldersInstruction"))
+        && note["directory"].as_str() == Some(directory)
+        && let Some(folders) = note["folders"].as_array()
+        && !folders.is_empty()
+    {
+        let name = |path: &str| Path::new(path).file_name()
+            .map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned());
+        let listed = folders.iter().filter_map(Value::as_str)
+            .map(|path| format!("- {}: {path}", name(path))).collect::<Vec<_>>().join("\n");
+        entries.insert("kuvo.project-folders".into(), format!(
+            "This project spans several folders. You work in its main folder, {} ({directory}). These folders belong to the project too, and you can read, search and change files in them the same way:\n{listed}\nWhen the user mentions one of these folders by name, they mean that folder.", name(directory)).into());
+    }
+    Ok(entries)
 }
 
 fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
