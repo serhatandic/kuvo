@@ -32,7 +32,6 @@ struct Owners {
     ancestors: Vec<String>,
 }
 
-
 pub(crate) async fn sweep(
     engine: &Engine,
     source: &dyn AttachmentSource,
@@ -40,25 +39,32 @@ pub(crate) async fn sweep(
 ) -> io::Result<()> {
     let attachments = engine.home.join("attachments");
     let mut candidates = BTreeSet::new();
-    if let Some(session) = deleted {
-        if session_folder(session) && !source.protected(session) {
-            candidates.insert(session.to_owned());
-        }
-    } else if let Ok(mut entries) = tokio::fs::read_dir(&attachments).await {
-        while let Some(entry) = entries.next_entry().await? {
-            if let Ok(session) = entry.file_name().into_string()
-                && session_folder(&session)
-                && !source.protected(&session)
-            {
-                candidates.insert(session);
+    // Deleting a branch can release its ancestors' files as well as its own, and
+    // deleting a parent can remove more than one conversation. Reconsider local
+    // retained folders; the old Mac app's folder is only swept for the named ID.
+    if let Some(session) = deleted
+        && session_folder(session)
+    {
+        candidates.insert(session.to_owned());
+    }
+    match tokio::fs::read_dir(&attachments).await {
+        Ok(mut entries) => {
+            while let Some(entry) = entries.next_entry().await? {
+                if let Ok(session) = entry.file_name().into_string()
+                    && session_folder(&session)
+                {
+                    candidates.insert(session);
+                }
             }
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     if candidates.is_empty() {
         return Ok(());
     }
     let inventory = inventory(source).await?;
-    candidates.retain(|session| !inventory.contains_key(session));
+    candidates.retain(|session| !inventory.contains_key(session) && !source.protected(session));
     if candidates.is_empty() {
         return Ok(());
     }
@@ -66,7 +72,7 @@ pub(crate) async fn sweep(
     for session in candidates.difference(&referenced) {
         if !source.protected(session) {
             remove(&attachments, session).await?;
-            if deleted.is_some()
+            if deleted == Some(session.as_str())
                 && let Some(root) = &engine.legacy_attachments
             {
                 remove(root, session).await?;
@@ -112,15 +118,39 @@ async fn shown(
     let mut retain = BTreeSet::new();
     for id in inventory.keys().filter(|id| leads_back(id, inventory)) {
         let messages = source.transcript(id).await?;
-        let mut kept = serde_json::to_string(&messages)?.replace(r"\\", "/");
-        kept.make_ascii_lowercase();
-        for file in candidates {
-            if kept.contains(&format!("attachments/{}/", file.to_ascii_lowercase())) {
-                retain.insert(file.clone());
-            }
+        for row in &messages {
+            find_references(row, candidates, &mut retain);
         }
     }
     Ok(retain)
+}
+
+fn find_references(value: &Value, candidates: &BTreeSet<String>, retain: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => find_text(text, candidates, retain),
+        Value::Array(items) => {
+            for item in items {
+                find_references(item, candidates, retain);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                find_text(key, candidates, retain);
+                find_references(item, candidates, retain);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn find_text(text: &str, candidates: &BTreeSet<String>, retain: &mut BTreeSet<String>) {
+    let mut text = text.replace('\\', "/");
+    text.make_ascii_lowercase();
+    for file in candidates {
+        if text.contains(&format!("attachments/{}/", file.to_ascii_lowercase())) {
+            retain.insert(file.clone());
+        }
+    }
 }
 
 async fn remove(root: &Path, session: &str) -> io::Result<()> {
@@ -140,6 +170,17 @@ impl Engine {
         self.attachment_source = Some(source);
         self.legacy_attachments = legacy_attachments;
         self
+    }
+
+    /// A deletion has already committed; failures keep the attachments for the
+    /// next successful reconciliation rather than failing the conversation deletion.
+    pub(crate) async fn deleted_attachments(&self, session: &str) {
+        if let Some(source) = &self.attachment_source {
+            let _turn = self.turn("attachment-retention").await;
+            if let Err(error) = sweep(self, source.as_ref(), Some(session)).await {
+                eprintln!("Kuvo could not release conversation attachments: {error}");
+            }
+        }
     }
 
     /// Reconcile retained files when a runtime's inventory becomes available.

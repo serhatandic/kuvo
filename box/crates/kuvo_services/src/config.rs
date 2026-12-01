@@ -69,18 +69,19 @@ pub struct ConfigPaths {
 
 impl ConfigPaths {
     pub fn for_home(home: &Path, is_mac: bool) -> Self {
-        let config_file = if is_mac {
-            box_env(home, "KUVO_ENGINE_CONFIG").map(PathBuf::from).unwrap_or_else(|| home.join("config")).join("opencode").join("opencode.json")
-        } else {
-            home.join("box").join("opencode.json")
-        };
+        let config_file = home.join(kuvo_store::settings::FILE);
         let default_keys = shown_root(&home.join("box").join("keys"));
         let keys_named = if is_mac { app_key_files(home).unwrap_or(default_keys) } else { default_keys };
         Self { home: home.to_owned(), is_mac, config_file, lock_file: home.join("run").join(".config.lock"), keys_named }
     }
 
-    pub fn owns_settings(&self) -> bool { self.is_mac || self.config_file.exists() }
-    pub fn read_settings(&self) -> SettingsRead { read_settings_file(&self.config_file) }
+    pub fn owns_settings(&self) -> bool { self.is_mac || self.config_file.symlink_metadata().is_ok() || (!self.home.join(kuvo_store::settings::MIGRATED).is_file() && kuvo_store::settings::legacy_exists(&self.home)) }
+    pub fn read_settings(&self) -> SettingsRead {
+        match kuvo_store::settings::load(&self.home, self.is_mac) {
+            Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
+            Err(error) => SettingsRead::Problem(error.to_string()),
+        }
+    }
     pub fn change_settings(&self, changes: &Value) -> SettingsChanged {
         change_settings_file(changes, &self.config_file, &self.lock_file, &self.keys_named)
     }
@@ -119,6 +120,13 @@ pub fn problem_refusal(problem: &str) -> Refusal {
 }
 
 pub fn read_settings_file(file: &Path) -> SettingsRead {
+    if file.ends_with(kuvo_store::settings::FILE) {
+        let home = file.parent().and_then(Path::parent).expect("settings path has a home");
+        return match kuvo_store::settings::load(home, kuvo_store::settings::is_mac(home)) {
+            Ok(settings) => SettingsRead::Ok(settings.unwrap_or_default()),
+            Err(error) => SettingsRead::Problem(error.to_string()),
+        };
+    }
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(err) => {
@@ -214,10 +222,13 @@ fn link_target(file: &Path) -> PathBuf {
 
 pub fn write_settings_file(settings: &Map<String, Value>, changes: &[SettingChange], file: &Path, keys_named: &str) -> SettingsChanged {
     let next = changes.iter().fold(settings.clone(), |acc, ch| setting_at(&acc, &ch.path, rewrite_key_refs(&ch.value, keys_named, false)));
+    if file.ends_with(kuvo_store::settings::FILE) && let Err(error) = kuvo_store::settings::validate(&next) {
+        return SettingsChanged::Err { status: 400, message: format!("Invalid settings: {error}"), problem: None };
+    }
     let target = link_target(file);
     let res = serde_json::to_string_pretty(&sorted_keys(&Value::Object(next.clone())))
         .map_err(|e| io::Error::other(e.to_string()))
-        .and_then(|mut s| { s.push('\n'); kuvo_store::files::write_atomic(&target, s.as_bytes()) });
+        .and_then(|mut s| { s.push('\n'); if file.ends_with(kuvo_store::settings::FILE) { kuvo_store::files::write_secret(file, s.as_bytes()) } else { kuvo_store::files::write_atomic(&target, s.as_bytes()) } });
     match res {
         Ok(()) => SettingsChanged::Ok(next),
         Err(e) => SettingsChanged::Err { status: 500, message: format!("It couldn't be saved: {e}"), problem: None },

@@ -199,7 +199,7 @@ fn the_tabs_and_the_sidebar_pick_the_same_scope(cx: &mut TestAppContext) {
     assert!(top(cx, "group-in-review") < top(cx, "group-todo"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("Design"));
     // Its list is the box's (`labels=`), with the box's counts of it.
-    assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&labels=lbl_design"));
+    assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design"));
     assert!(shown(cx, "group-todo-count-4") && shown(cx, "group-in-review-count-1") && shown(cx, "tab-todo-count-4") && shown(cx, "tab-all-open-5"));
 
     // Back goes to the scope before, and All Items to the whole queue.
@@ -218,7 +218,7 @@ fn the_search_is_the_boxs_and_shows_its_counts_of_what_it_found(cx: &mut TestApp
     // found by its description alone shows, and one in Done, unfolded.
     click(cx, "queue-search");
     cx.simulate_input("DOCS");
-    assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&q=DOCS"));
+    assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&rows=100&q=DOCS"));
     for found in ["item-wqi_235", "item-wqi_239", "item-wqi_240", "item-wqi_250", "item-wqi_252"] {
         assert!(shown(cx, found), "{found}");
     }
@@ -269,7 +269,7 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     // and every count over it are the box's answer. The sidebar keeps the whole queue's.
     click(cx, "queue-filter");
     click(cx, "menu-item-Wren");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&owners=ses_wren");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren");
     assert!(shown(cx, "filter-0") && shown(cx, "item-wqi_236") && !shown(cx, "item-wqi_231") && !shown(cx, "group-backlog"));
     for count in ["group-todo-count-1", "tab-todo-count-1", "tab-backlog-count-0", "tab-all-open-1", "status-todo-count-6", "queue-open-19"] {
         assert!(shown(cx, count), "{count}");
@@ -277,11 +277,11 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     // Another of the same kind widens it; one of another kind narrows it.
     click(cx, "queue-filter");
     click(cx, "menu-item-Launch crew");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&owners=ses_wren,grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren,grp_launch");
     assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && shown(cx, "tab-all-open-2"));
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub issues");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&sources=github&owners=ses_wren,grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&sources=github&owners=ses_wren,grp_launch");
     assert!(shown(cx, "queue-empty") && shown(cx, "tab-all-open-0"));
     assert_eq!(page.read_with(cx, |page, _| page.filters().len()), 3);
     click(cx, "filters-clear");
@@ -289,7 +289,7 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     // A source is its kind, as the box counts them: issues and pull requests are two filters.
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub pull requests");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&sources=github-pr");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&sources=github-pr");
     assert!(shown(cx, "item-wqi_247") && !shown(cx, "item-wqi_233") && !shown(cx, "item-wqi_250"));
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub issues");
@@ -300,12 +300,12 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     click(cx, "queue-filter");
     assert!(!shown(cx, "menu-item-This Mac") && !shown(cx, "menu-item-devbox"));
     click(cx, "menu-item-Launch crew");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&owners=grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=grp_launch");
     assert!(shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "group-in-review-count-1"));
     // With a search, both go to the box together.
     click(cx, "queue-search");
     cx.simulate_input("post");
-    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&q=post&owners=grp_launch");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&q=post&owners=grp_launch");
     assert!(shown(cx, "item-wqi_235"));
 }
 
@@ -1297,7 +1297,7 @@ mod live {
     fn words_typed_quickly_and_filters_ask_the_box_one_at_a_time(cx: &mut TestAppContext) {
         let stand_in = StandIn::at(Replies::Never, NOW);
         let (page, cx) = host(cx, &stand_in);
-        let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path.trim_start_matches("kuvo/work-queue?owner=all&counts=1").to_owned()).filter(|path| !path.is_empty()).collect::<Vec<_>>();
+        let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path.trim_start_matches("kuvo/work-queue?owner=all&counts=1&rows=100").to_owned()).filter(|path| !path.is_empty()).collect::<Vec<_>>();
         // Four letters before the box answers the first: a request for the first, and one for what's
         // typed when it answers, never one a letter; what's drawn is the last's.
         let field = page.read_with(cx, |page, _| page.search_field().clone());
@@ -2060,6 +2060,43 @@ fn an_item_opened_from_the_whole_list_counts_its_place_in_it(cx: &mut TestAppCon
     assert_eq!(bounds(cx, "item-bar").unwrap(), bar);
 }
 
+/// Done holds more than a page (#5334): the box lists its first 100 and says how many more there
+/// are, the lane counts all of them, and scrolling to the end of what's listed asks for the next
+/// page (`more=done:200`, then `300`), till every one is listed.
+#[gpui::test]
+fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_time(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.many_done(250);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    page.update(cx, |page, cx| page.show(Some("status:done"), cx));
+    cx.run_until_parked();
+    let listed = |cx: &mut VisualTestContext| (0..250).filter(|ix| page.read_with(cx, |page, _| page.lists(&format!("wqi_d{ix}")))).count();
+    let first = listed(cx);
+    assert!(first < 250, "the first page lists part of Done: {first}");
+    // The header's count is the box's of all of it, not of the page listed (#5173).
+    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
+    let done = {
+        use kuvo_box::transport::{Request, Transport as _};
+        let answer = stand_in.send(&Request::get("kuvo/work-queue?owner=all&counts=1&rows=100")).unwrap();
+        serde_json::from_slice::<Value>(&answer.body).unwrap()["counts"]["statuses"]["done"].as_u64().unwrap() as usize
+    };
+    assert!(done >= 250 && done > first, "Done counted whole: {done}");
+    assert!(shown(cx, &format!("queue-total-{done} of {all}")), "the header counts {done} of {all}");
+    let position = bounds(cx, "queue-list").expect("the list").center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    for _ in 0..200 {
+        if listed(cx) == 250 {
+            break;
+        }
+        cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+        cx.run_until_parked();
+    }
+    assert_eq!(listed(cx), 250, "every Done item, listed as it's scrolled to");
+    let asked: Vec<String> = stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).filter(|path| path.contains("more=")).collect();
+    assert!(asked.iter().any(|path| path.ends_with("&more=done:200")) && asked.iter().any(|path| path.ends_with("&more=done:300")), "{asked:?}");
+    assert!(!shown(cx, "queue-more-done"), "nothing more to ask for");
+}
+
 /// A row's marks say what they mean on hover, in the box's words: its priority, where it stands,
 /// and who it's for (the bars, rings and faces alone say it only by shape).
 #[gpui::test]
@@ -2178,4 +2215,35 @@ fn a_long_related_title_stays_inside_its_column(cx: &mut TestAppContext) {
         let at = bounds(cx, part).unwrap_or_else(|| panic!("{part}"));
         assert!(at.right() <= side.right() + px(0.5), "{part} ends at {:?}, past its column's {:?}", at.right(), side.right());
     }
+}
+
+/// With the queue read a page at a time (#5334), a sub-item whose parent is further down its own
+/// lane than is loaded yet stays in its own lane, as any other item; once the parent's page comes,
+/// it sits under the parent.
+#[gpui::test]
+fn a_sub_item_waits_in_its_own_lane_till_its_parents_page_is_read(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.many_done(150);
+    // #243 (Todo) is a sub-item of the 141st Done item, past Done's first page.
+    stand_in.work_item_fixture("wqi_d140", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }] }), None);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    click(cx, "group-done");
+    let lists = |cx: &mut VisualTestContext, id: &str| page.read_with(cx, |page, _| page.lists(id));
+    assert!(!lists(cx, "wqi_d140"), "its parent isn't read yet");
+    assert!(top(cx, "item-wqi_243") < top(cx, "group-backlog"), "in Todo, as any other");
+    // Scrolled to the end of what Done lists: its next page, with the parent, and the sub-item under it.
+    let position = bounds(cx, "queue-list").expect("the list").center();
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    for _ in 0..100 {
+        if lists(cx, "wqi_d140") {
+            break;
+        }
+        cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+        cx.run_until_parked();
+    }
+    assert!(lists(cx, "wqi_d140"), "Done's next page read");
+    let rows = page.read_with(cx, |page, _| page.listed());
+    let parent = rows.iter().position(|id| id == "wqi_d140").expect("the parent listed");
+    assert_eq!(rows.get(parent + 1).map(String::as_str), Some("wqi_243"), "the sub-item right under its parent");
+    assert_eq!(rows.iter().filter(|id| *id == "wqi_243").count(), 1, "once");
 }

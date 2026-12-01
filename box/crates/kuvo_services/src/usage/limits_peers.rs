@@ -233,8 +233,17 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
                 .map(|t| (i128::from(t) + offset).clamp(0, i128::from(u64::MAX)) as u64);
             p
         });
+    let go_entitlement = (service == Provider::Opencode)
+        .then(|| serde_json::from_value::<super::plan_facts::GoEntitlement>(value["goEntitlement"].clone()).ok())
+        .flatten()
+        .filter(|entitlement| entitlement.at > 0)
+        .map(|mut entitlement| {
+            entitlement.at = clock(entitlement.at, offset, now);
+            entitlement
+        });
     let facts = Facts {
         partial: false,
+        go_entitlement,
         no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
         balance,

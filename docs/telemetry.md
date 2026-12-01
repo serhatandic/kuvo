@@ -149,7 +149,7 @@ Once a day: how many computers, bots, wake-ups and agent accounts, and which of 
 | `bots` | a count, 0 to 10000000 |
 | `wake_ups` | a count, 0 to 10000000 |
 | `agent_accounts` | a count, 0 to 10000000 |
-| `changed_settings` | some of `agents_update_themselves`, `compaction`, `browser`, `sandbox`, `git`, `time_zone`, `usage_display`, joined with commas |
+| `changed_settings` | some of `agents_update_themselves`, `compaction`, `browser`, `git`, `time_zone`, `usage_display`, joined with commas |
 
 ### `turn_finished`
 

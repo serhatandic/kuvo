@@ -98,12 +98,12 @@ fn a_site_goes_as_its_registrable_domain_only() {
 
 #[test]
 fn word_lists_are_sorted_and_listed() {
-    let words = List(vec![Setting::Sandbox, Setting::Git, Setting::Sandbox]);
+    let words = List(vec![Setting::UsageDisplay, Setting::Git, Setting::UsageDisplay]);
     let value = kuvo_telemetry::values::Prop::json(&words);
-    assert_eq!(value, json!("git,sandbox"));
+    assert_eq!(value, json!("git,usage_display"));
     let kind = <List<Setting> as kuvo_telemetry::values::Prop>::KIND;
     assert!(kind.check(&value) && kind.check(&json!("")));
-    assert!(!kind.check(&json!("sandbox,git")) && !kind.check(&json!("sandbox,my_secret")));
+    assert!(!kind.check(&json!("usage_display,git")) && !kind.check(&json!("usage_display,my_secret")));
 }
 
 #[test]

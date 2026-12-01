@@ -931,7 +931,12 @@ What a client must know that the routes don't say.
   Accounts discovers OpenCode's providers from its server on demand, never from the model
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
-  leaves them out with its own message. The coding agents' accounts remain independent.
+  leaves them out with its own message. The coding agents' accounts remain independent. A
+  current provider key whose maker refused its subscription entitlement has state `ended` and
+  line "Subscription ended"; the account stays listed and its actions stay available. An ended
+  subscription has no rail circle. A missing or different key never inherits that refusal.
+  For OpenCode Go, the newest explicit entitlement answer for the same key wins over older
+  reads on other computers; a later read failure is not a change of entitlement.
 - **Plan limits.** Rows with the same `service` and `identity` (a hash, never the account's id) are
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another
@@ -942,6 +947,8 @@ What a client must know that the routes don't say.
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
+  Cursor's `grok_bot` window is a Cursor dashboard pool, independent of Grok's own `weekly`
+  subscription window; neither is a reading for the other agent.
 - **Usage.** A client takes a service's totals from one box, never adding boxes together. The box
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
