@@ -90,7 +90,9 @@ fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     // (Set to the right: each sits right by its status, the column's room before the shorter ones.)
     let column = div().flex_none().w(px(width)).flex().items_center().justify_end().overflow_hidden();
-    let Some(words) = item.label() else { return column.into_any_element() };
+    // (One the main hasn't taken yet says so where its number will be.)
+    let waiting = item.waiting_for.as_ref().map(|main| format!("Waiting for {main}"));
+    let Some(words) = item.label().or(waiting) else { return column.into_any_element() };
     let gone = item.seen.as_ref().is_some_and(|seen| seen.gone);
     let (full, selector) = (words.clone(), format!("item-{}-number", item.id));
     let words_selector = format!("{selector}-words");

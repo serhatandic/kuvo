@@ -424,6 +424,8 @@ pub struct Workspace {
     queue_waiting: Option<usize>,
     queue_badge_loaded: bool,
     queue_badge_items: Vec<kuvo_box::work_queue::Item>,
+    /// Every Needs you item's last change, as the box counted them (not only the listed ones).
+    queue_badge_needs_you: Option<Vec<i64>>,
     queue_badge_task: Option<Task<()>>,
     waiting_task: Option<Task<()>>,
     /// The list changed while a read of what waits was on its way: read once more after it.
@@ -700,6 +702,7 @@ impl Workspace {
             queue_waiting: None,
             queue_badge_loaded: false,
             queue_badge_items: Vec::new(),
+            queue_badge_needs_you: None,
             queue_badge_task: None,
             waiting_task: None,
             waiting_again: false,
@@ -3173,12 +3176,12 @@ impl Workspace {
     }
 
     fn queue_needs_you_count(&self) -> usize {
-        if self.queue_badge_loaded { crate::yours::queue_badge(&self.queue_badge_items, None) }
+        if self.queue_badge_loaded { crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), None) }
         else { self.queue_waiting.unwrap_or(0) }
     }
 
     fn queue_opened(&mut self, cx: &mut Context<Self>) {
-        let at = crate::yours::queue_watermark(&self.queue_badge_items);
+        let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
         crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
         self.queue_badge_open_pending = true;
     }
@@ -3186,9 +3189,10 @@ impl Workspace {
     fn take_queue_badge(&mut self, said: kuvo_box::work_queue::QueueSaid, cx: &mut Context<Self>) {
         self.queue_badge_loaded = true;
         self.queue_badge_items = said.items;
+        self.queue_badge_needs_you = said.counts.needs_you_at;
         if self.queue_badge_open_pending {
             self.queue_badge_open_pending = false;
-            let at = crate::yours::queue_watermark(&self.queue_badge_items);
+            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
             crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
         }
         cx.notify();
@@ -3201,7 +3205,7 @@ impl Workspace {
             return crate::yours::queue_count_badge(self.queue_waiting.unwrap_or(0), yours.queue_opened_count.get(&self.queue_computer()).copied());
         }
         let opened = yours.queue_last_opened.get(&self.queue_computer()).copied();
-        crate::yours::queue_badge(&self.queue_badge_items, opened)
+        crate::yours::queue_badge(&self.queue_badge_items, self.queue_badge_needs_you.as_deref(), opened)
     }
 
     pub(crate) fn open_queue_reference(&mut self, item: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3378,7 +3382,7 @@ impl Workspace {
             return;
         }
         if area == Area::Queue {
-            let at = crate::yours::queue_watermark(&self.queue_badge_items);
+            let at = crate::yours::queue_watermark(&self.queue_badge_items, self.queue_badge_needs_you.as_deref());
             crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
         }
         self.toggle_sidebar(window, cx);

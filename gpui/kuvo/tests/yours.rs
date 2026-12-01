@@ -1005,7 +1005,7 @@ fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
         {"id":"c", "status":"todo", "updated":{"at":30}}
     ])).unwrap();
     let mut store = Store::read(Some(path.clone()));
-    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items), yours::queue_badge(&items, None)));
+    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items, None), yours::queue_badge(&items, None, None)));
     let restarted = Store::read(Some(path));
     let opened = restarted.now().queue_opened_count.get("nearest").copied();
     assert_eq!(restarted.now().queue_last_opened.get("nearest"), Some(&30.));
