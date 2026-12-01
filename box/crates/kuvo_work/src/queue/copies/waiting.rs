@@ -1,0 +1,188 @@
+//! Writes waiting for the main while it's away (`run/work-queue/to-main/<id>.json`): each is sent
+//! once the main is back, in the order they were made, and shows at once, marked as waiting for it.
+
+use crate::queue::store::{self, Error, Item, Store};
+use kuvo_store::format::{Fields, ObjectFormat};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fs, io, path::PathBuf};
+
+const ENTRY: ObjectFormat = ObjectFormat::additive("Work Queue change waiting for the main");
+/// The fields a waiting change shows before the main takes it.
+const SHOWN: [&str; 5] = ["title", "body", "status", "priority", "labels"];
+
+/// A change made here for the main.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Waiting {
+    /// `wqm_…`, in the order made.
+    pub id: String,
+    pub at: i64,
+    /// The app's request (`{"method","path","headers","body"}`) or an agent's tool call
+    /// (`{"name","args","agent"}`).
+    pub act: Value,
+    /// The conversation that made it, told if the main refuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The main it waits for, by name.
+    pub main: String,
+    /// What it shows until then.
+    pub shown: Shown,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Shown {
+    /// The item it changes (or makes, with `create`).
+    pub item: String,
+    #[serde(default)]
+    pub create: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub fields: Fields,
+    /// A note it adds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Deleted (true) or brought back (false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed: Option<bool>,
+    /// Who made it, as the item's history names them.
+    #[serde(default)]
+    pub by: Value,
+}
+
+fn folder(store: &Store) -> PathBuf {
+    store.root.join("to-main")
+}
+
+pub fn new_id(at: i64) -> io::Result<String> {
+    let mut random = [0u8; 9];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    Ok(format!("wqm_{at:015}_{}", kuvo_wire::keys::encode(&random)))
+}
+
+fn valid(id: &str) -> bool {
+    id.strip_prefix("wqm_").is_some_and(|tail| {
+        (16..=60).contains(&tail.len())
+            && tail.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    })
+}
+
+pub fn stage(store: &Store, entry: &Waiting) -> Result<(), Error> {
+    let fields: Fields = serde_json::from_value(json!(entry)).map_err(io::Error::other)?;
+    fs::create_dir_all(folder(store))?;
+    store::write(&folder(store).join(format!("{}.json", entry.id)), ENTRY, fields)?;
+    Ok(())
+}
+
+/// Every waiting change, oldest first.
+pub fn entries(store: &Store) -> Vec<Waiting> {
+    let mut all: Vec<Waiting> = store::queue_files(&folder(store))
+        .into_iter()
+        .filter_map(|path| {
+            let fields = store::read(&path, ENTRY).ok()??;
+            serde_json::from_value::<Waiting>(Value::Object(fields)).ok()
+        })
+        .filter(|entry| valid(&entry.id))
+        .collect();
+    all.sort_by(|left, right| (left.at, &left.id).cmp(&(right.at, &right.id)));
+    all
+}
+
+pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
+    if !valid(id) {
+        return Ok(());
+    }
+    match fs::remove_file(folder(store).join(format!("{id}.json"))) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => {
+            store::wrote();
+            Ok(())
+        }
+    }
+}
+
+/// The waiting changes shown on the items they change, and the items they make, each marked as
+/// waiting for the main (`waitingFor`).
+pub fn overlay(store: &Store, items: &mut Vec<Item>) {
+    if !folder(store).exists() {
+        return;
+    }
+    for entry in entries(store) {
+        let shown = &entry.shown;
+        let stamp = json!({"at":entry.at,"by":shown.by.clone()});
+        let index = items.iter().position(|item| item.id == shown.item);
+        let (mut row, owner, on_main) = match index {
+            Some(index) => (
+                Value::Object(items[index].saved.clone()),
+                items[index].owner.clone(),
+                items[index].on_main,
+            ),
+            None if shown.create => {
+                let owner = shown.owner.clone().filter(|owner| store::owner_id(owner)).unwrap_or_else(|| "usr_you".into());
+                let row = json!({"id":shown.item,"owner":owner,"title":"","body":"","status":"todo",
+                    "order":0,"labels":[],"notes":[],"files":[],"links":[],"sessions":[],
+                    "created":stamp,"updated":stamp});
+                (row, owner, true)
+            }
+            None => continue,
+        };
+        for name in SHOWN {
+            if let Some(value) = shown.fields.get(name).filter(|value| !value.is_null()) {
+                row[name] = value.clone();
+            }
+        }
+        if let Some(note) = &shown.note {
+            let mut notes = store::array(row.get("notes")).to_vec();
+            notes.push(json!({"at":entry.at,"by":shown.by.clone(),"text":note}));
+            row["notes"] = notes.into();
+        }
+        match shown.removed {
+            Some(true) => row["removed"] = stamp.clone(),
+            Some(false) => {
+                row.as_object_mut().expect("an item").remove("removed");
+            }
+            None => {}
+        }
+        row["updated"] = stamp;
+        row["waitingFor"] = entry.main.clone().into();
+        let Some(mut item) = Item::read(&owner, &row) else {
+            continue;
+        };
+        item.on_main = on_main;
+        item.waiting = true;
+        match index {
+            Some(index) => items[index] = item,
+            None => items.push(item),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_change_shows_on_its_item_and_a_waiting_item_shows_without_a_number() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let stamp = json!({"at":1,"by":{"user":true}});
+        let id = format!("wqi_{}", "a".repeat(20));
+        let kept = json!({"id":id,"title":"Kept","status":"todo","number":7,"created":stamp,"updated":stamp});
+        let mut items = vec![Item::read("usr_you", &kept).unwrap()];
+        let by = json!({"session":"ses_agent","name":"Agent"});
+        let fields: Fields = serde_json::from_value(json!({"status":"done"})).unwrap();
+        stage(&store, &Waiting { id: new_id(5).unwrap(), at: 5, act: json!({}), session: Some("ses_agent".into()),
+            main: "Studio".into(), shown: Shown { item: id.clone(), fields, note: Some("Shipped".into()), by: by.clone(), ..Shown::default() } }).unwrap();
+        let fields: Fields = serde_json::from_value(json!({"title":"New one"})).unwrap();
+        let made = format!("wqi_{}", "b".repeat(20));
+        stage(&store, &Waiting { id: new_id(6).unwrap(), at: 6, act: json!({}), session: None, main: "Studio".into(),
+            shown: Shown { item: made.clone(), create: true, fields, by, ..Shown::default() } }).unwrap();
+        overlay(&store, &mut items);
+        assert_eq!((items[0].status.as_str(), items[0].number, items[0].waiting), ("done", Some(7.0), true));
+        assert_eq!(items[0].notes.last().unwrap()["text"], "Shipped");
+        assert_eq!(items[0].saved["waitingFor"], "Studio");
+        assert_eq!((items[1].id.as_str(), items[1].title.as_str(), items[1].number), (made.as_str(), "New one", None));
+        remove(&store, &entries(&store)[0].id).unwrap();
+        assert_eq!(entries(&store).len(), 1);
+    }
+}

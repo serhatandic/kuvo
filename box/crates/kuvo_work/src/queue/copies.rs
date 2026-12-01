@@ -1,0 +1,687 @@
+//! The Work Queue on the main computer (#5340): the main keeps every item, and every other computer
+//! keeps a read copy of them.
+//!
+//! - The main counts its changes per term (the setup's epoch while it is the main) and sends each
+//!   change straight on (`copy`), saying where it stands now and then (`copyAt`). A member that
+//!   isn't where the main is asks (`copyAsk`) and gets the changes it lacks, or the whole queue in
+//!   pages, and says what it holds (`copyHeld`).
+//! - A write answers once one other computer holds it, waiting up to two seconds (`confirm`); at
+//!   once with no other computer online.
+//! - A computer that takes over as main first asks the others what they hold (`copyState`,
+//!   `copyHas`), catches up from the furthest (`copyGive`, `copyGiven`), and only then takes
+//!   writes. A main that's no longer the main makes its queue its read copy.
+//!
+//! Writes from other computers reach the main through `items::main_writes`; what waits while the
+//! main is away is in `waiting`.
+
+pub(super) mod files;
+pub(super) mod waiting;
+
+use super::store::{Error, Store};
+use files::{MainMark, Mark, Row};
+use kuvo_peers::{directory::ComputerKey, relay::RelayHandle, setup_lists::Reader};
+use kuvo_setup::SetupHandle;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    hash::{Hash, Hasher},
+    io,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{sync::watch, time::Instant};
+
+pub(super) const FEATURE: &str = kuvo_peers::WORK_QUEUE_MAIN;
+/// How long a write waits for another computer to hold it.
+const CONFIRM: Duration = Duration::from_secs(2);
+/// How long a new main waits for the others to say what they hold.
+const ASKING: Duration = Duration::from_secs(5);
+/// How long a new main waits for the furthest copy to arrive.
+const GIVING: Duration = Duration::from_secs(30);
+/// How often the main says where it stands, for members that missed a change.
+const SAYING: i64 = 60_000;
+/// How long a member waits for an answer before asking the main again.
+const ASKING_AGAIN: Duration = Duration::from_secs(10);
+/// A page of the whole queue, in mail.
+const PAGE_BYTES: usize = 2_500_000;
+/// Changes the main keeps to send a member that missed a few.
+const HISTORY: usize = 200;
+
+/// Who keeps the queue, as this computer sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Role {
+    /// No setup (or one being merged): the queue is this computer's own, as before.
+    Alone,
+    /// This computer is the main, in this term.
+    Main { setup: String, term: u64 },
+    /// Another computer is the main.
+    Member { setup: String, main: ComputerKey },
+}
+
+#[derive(Clone)]
+struct Delta {
+    seq: u64,
+    base: u64,
+    rows: Vec<Row>,
+    gone: Vec<String>,
+}
+
+#[derive(Default)]
+struct MainSide {
+    /// The term this side counts in, once primed.
+    term: u64,
+    seq: u64,
+    /// Each item as last sent: its hash.
+    sent: HashMap<String, u64>,
+    history: VecDeque<Delta>,
+    said: i64,
+    catching: Option<CatchUp>,
+}
+
+struct CatchUp {
+    term: u64,
+    started: Instant,
+    asked: HashSet<ComputerKey>,
+    answers: HashMap<ComputerKey, (u64, u64)>,
+    giver: Option<(ComputerKey, Instant)>,
+    pages: Pages,
+}
+
+#[derive(Default)]
+struct Pages {
+    of: usize,
+    at: (u64, u64),
+    got: BTreeMap<usize, Vec<Row>>,
+}
+
+impl Pages {
+    /// Adds a page of `at`; all of them, once each is in.
+    fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<Row>) -> Option<Vec<Row>> {
+        if self.at != at || self.of != of {
+            *self = Pages { of, at, got: BTreeMap::new() };
+        }
+        if page < of {
+            self.got.insert(page, rows);
+        }
+        (self.got.len() == of).then(|| std::mem::take(&mut self.got).into_values().flatten().collect())
+    }
+}
+
+#[derive(Default)]
+struct MemberSide {
+    asked: Option<Instant>,
+    pages: Pages,
+}
+
+#[derive(Clone)]
+pub(super) struct Copies(Arc<Inner>);
+
+struct Inner {
+    store: Store,
+    setup: SetupHandle,
+    peers: Reader,
+    relay: Option<RelayHandle>,
+    /// The queue's writer lock: held while the copy and the queue trade places.
+    lock: Box<dyn Fn() -> Result<kuvo_store::locks::OwnedLock, Error> + Send + Sync>,
+    main: tokio::sync::Mutex<MainSide>,
+    member: tokio::sync::Mutex<MemberSide>,
+    /// What each member said it holds: (term, seq).
+    held: watch::Sender<HashMap<ComputerKey, (u64, u64)>>,
+}
+
+fn hash(row: &Row) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    row.owner.hash(&mut hasher);
+    row.item.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn rows_of(value: &Value) -> Vec<Row> {
+    serde_json::from_value(value.clone()).unwrap_or_default()
+}
+
+fn position(value: &Value) -> Option<(u64, u64)> {
+    Some((value["term"].as_u64()?, value["seq"].as_u64()?))
+}
+
+impl Copies {
+    pub fn new(
+        store: Store,
+        setup: SetupHandle,
+        peers: Reader,
+        relay: Option<RelayHandle>,
+        lock: impl Fn() -> Result<kuvo_store::locks::OwnedLock, Error> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(Inner {
+            store,
+            setup,
+            peers,
+            relay,
+            lock: Box::new(lock),
+            main: Default::default(),
+            member: Default::default(),
+            held: watch::channel(HashMap::new()).0,
+        }))
+    }
+
+    pub fn role(&self) -> Role {
+        let Some(setup) = self.0.setup.queue_setup().filter(|setup| !setup.merging) else {
+            return Role::Alone;
+        };
+        if setup.main_here {
+            return Role::Main { setup: setup.id, term: setup.epoch };
+        }
+        match kuvo_wire::keys::decode_exact(&setup.primary) {
+            Some(main) => Role::Member { setup: setup.id, main },
+            None => Role::Alone,
+        }
+    }
+
+    /// The main, where writes go from here: a member whose main keeps the queue (it says so, or
+    /// this computer holds a copy of it). None: write here, as before.
+    pub fn main_for_writes(&self) -> Option<(ComputerKey, Value)> {
+        let Role::Member { main, .. } = self.role() else {
+            return None;
+        };
+        let view = self.0.peers.view();
+        let keeps = view.advertises(&main, FEATURE)
+            || files::read_mark(&self.0.store)
+                .is_some_and(|mark| mark.main == kuvo_wire::keys::encode(&main));
+        if !keeps {
+            return None;
+        }
+        let member = view.roster.member(&main)?;
+        Some((
+            main,
+            json!({"key":kuvo_wire::keys::encode(&main),"name":member.name,"kind":member.kind}),
+        ))
+    }
+
+    /// Whether this computer is the main and caught up: it takes writes. Where it's the main and
+    /// still catching up: the refusal to give.
+    pub fn refusal(&self) -> Option<String> {
+        let Role::Main { setup, term } = self.role() else {
+            return None;
+        };
+        if self.ready(&setup, term) {
+            return None;
+        }
+        let here = self.0.peers.view().roster.name.clone();
+        Some(format!(
+            "{here} has just become the main computer and is catching up on the Work Queue. Try again in a moment."
+        ))
+    }
+
+    fn ready(&self, setup: &str, term: u64) -> bool {
+        files::read_main(&self.0.store)
+            .is_some_and(|mark| mark.setup == setup && mark.term == term && mark.ready)
+    }
+
+    /// The other computers to send to: in the setup, online, and keeping copies.
+    fn online(&self) -> Vec<(ComputerKey, kuvo_wire::keys::Host)> {
+        let view = self.0.peers.view();
+        if !view.relay_connected {
+            return Vec::new();
+        }
+        let here = view.roster.here;
+        view.roster
+            .members
+            .iter()
+            .filter(|member| Some(member.key) != here)
+            .filter(|member| !view.away(&member.key) && view.advertises(&member.key, FEATURE))
+            .filter_map(|member| Some((member.key, member.host()?)))
+            .collect()
+    }
+
+    async fn send(&self, to: kuvo_wire::keys::Host, value: Value) {
+        let Some(relay) = &self.0.relay else {
+            return;
+        };
+        let now = jiff::Timestamp::now().as_millisecond();
+        let Some(mails) = kuvo_peers::work_queue_mails(value, now) else {
+            eprintln!("Work Queue copy: a change too big to send");
+            return;
+        };
+        for mail in mails {
+            let _ = relay.sender.mail(to.clone(), mail).await;
+        }
+    }
+
+    async fn send_to(&self, key: &ComputerKey, value: Value) {
+        let host = self.0.peers.view().roster.member(key).and_then(|member| member.host());
+        if let Some(host) = host {
+            self.send(host, value).await;
+        }
+    }
+
+    async fn lock(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
+        let copies = self.clone();
+        tokio::task::spawn_blocking(move || (copies.0.lock)())
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Store) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        let store = self.0.store.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// One round: the main sends what changed, catches up first if it's new; a member asks for what
+    /// it lacks and gives up being main once another is. When to come back.
+    pub async fn round(&self) -> Result<Option<i64>, Error> {
+        let now = jiff::Timestamp::now().as_millisecond();
+        match self.role() {
+            Role::Alone => Ok(None),
+            Role::Main { setup, term } => {
+                if !self.ready(&setup, term) {
+                    return self.catch_up(&setup, term).await;
+                }
+                self.publish(&setup, term).await?;
+                let mut main = self.0.main.lock().await;
+                if now.saturating_sub(main.said) >= SAYING {
+                    main.said = now;
+                    let at = json!({"copyAt":{"setup":setup,"term":main.term,"seq":main.seq}});
+                    drop(main);
+                    for (_, host) in self.online() {
+                        self.send(host, at.clone()).await;
+                    }
+                    return Ok(Some(now + SAYING));
+                }
+                Ok(Some(main.said + SAYING))
+            }
+            Role::Member { setup, main } => {
+                let was_main = self.blocking(|store| Ok(files::read_main(store))).await?;
+                if let Some(was) = was_main.filter(|was| was.setup == setup)
+                    && self.0.peers.view().advertises(&main, FEATURE)
+                {
+                    let _guard = self.lock().await?;
+                    let mark = Mark {
+                        setup: setup.clone(),
+                        main: kuvo_wire::keys::encode(&main),
+                        term: was.term,
+                        seq: was.seq,
+                    };
+                    self.blocking(move |store| files::step_down(store, mark)).await?;
+                    *self.0.main.lock().await = MainSide::default();
+                }
+                // (One with no copy of this main's yet asks for it, rather than wait to be told.)
+                let view = self.0.peers.view();
+                let sender = kuvo_wire::keys::encode(&main);
+                if view.relay_connected && !view.away(&main) && view.advertises(&main, FEATURE)
+                    && self.blocking(|store| Ok(files::read_mark(store))).await?.is_none_or(|mark| mark.main != sender)
+                {
+                    self.ask(&setup, &main).await?;
+                    return Ok(Some(jiff::Timestamp::now().as_millisecond() + ASKING_AGAIN.as_millis() as i64));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// The main's changes since it last sent: sent on, counted. The count it's at.
+    async fn publish(&self, setup: &str, term: u64) -> Result<u64, Error> {
+        let mut main = self.0.main.lock().await;
+        if main.term != term {
+            // (Primed from what's kept: its count goes on past any change it may not have sent, so
+            // each member asks for the whole of it once.)
+            let mark = self.blocking(|store| Ok(files::read_main(store))).await?;
+            let seq = mark.map_or(0, |mark| mark.seq) + 1;
+            let rows = self.blocking(files::kept_rows).await?;
+            *main = MainSide {
+                term,
+                seq,
+                sent: rows.iter().filter_map(|row| Some((row.id()?.to_owned(), hash(row)))).collect(),
+                ..MainSide::default()
+            };
+            let mark = MainMark { setup: setup.into(), term, seq, ready: true };
+            self.blocking(move |store| files::write_main(store, &mark)).await?;
+            let at = json!({"copyAt":{"setup":setup,"term":term,"seq":seq}});
+            for (_, host) in self.online() {
+                self.send(host, at.clone()).await;
+            }
+            return Ok(seq);
+        }
+        let rows = self.blocking(files::kept_rows).await?;
+        let mut current = HashMap::new();
+        let mut changed = Vec::new();
+        for row in rows {
+            let Some(id) = row.id().map(str::to_owned) else { continue };
+            let hashed = hash(&row);
+            if main.sent.get(&id) != Some(&hashed) {
+                changed.push(row);
+            }
+            current.insert(id, hashed);
+        }
+        let gone: Vec<String> = main.sent.keys().filter(|id| !current.contains_key(*id)).cloned().collect();
+        if changed.is_empty() && gone.is_empty() {
+            return Ok(main.seq);
+        }
+        main.sent = current;
+        let delta = Delta { seq: main.seq + 1, base: main.seq, rows: changed, gone };
+        main.seq = delta.seq;
+        main.history.push_back(delta.clone());
+        while main.history.len() > HISTORY {
+            main.history.pop_front();
+        }
+        let mark = MainMark { setup: setup.into(), term, seq: main.seq, ready: true };
+        self.blocking(move |store| files::write_main(store, &mark)).await?;
+        let value = json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,"base":delta.base,
+            "rows":delta.rows,"gone":delta.gone}});
+        // (Sent while counted, so each member gets them in order.)
+        for (_, host) in self.online() {
+            self.send(host, value.clone()).await;
+        }
+        drop(main);
+        Ok(delta.seq)
+    }
+
+    /// After a write on the main: sent on, and held by one other computer (up to two seconds),
+    /// unless none is online.
+    pub async fn confirm(&self) {
+        let Role::Main { setup, term } = self.role() else {
+            return;
+        };
+        if !self.ready(&setup, term) {
+            return;
+        }
+        let seq = match self.publish(&setup, term).await {
+            Ok(seq) => seq,
+            Err(error) => {
+                eprintln!("Work Queue copy: {error}");
+                return;
+            }
+        };
+        let online: HashSet<_> = self.online().into_iter().map(|(key, _)| key).collect();
+        if online.is_empty() {
+            return;
+        }
+        let mut held = self.0.held.subscribe();
+        let _ = tokio::time::timeout(
+            CONFIRM,
+            held.wait_for(|held| held.iter().any(|(key, at)| online.contains(key) && *at >= (term, seq))),
+        )
+        .await;
+    }
+
+    /// A new main: asks the others what they hold, takes in the furthest copy, then takes writes.
+    async fn catch_up(
+        &self,
+        setup: &str,
+        term: u64,
+    ) -> Result<Option<i64>, Error> {
+        let now = jiff::Timestamp::now().as_millisecond();
+        let mut main = self.0.main.lock().await;
+        if main.catching.as_ref().is_none_or(|catching| catching.term != term) {
+            let online = self.online();
+            main.catching = Some(CatchUp {
+                term,
+                started: Instant::now(),
+                asked: online.iter().map(|(key, _)| *key).collect(),
+                answers: HashMap::new(),
+                giver: None,
+                pages: Pages::default(),
+            });
+            drop(main);
+            let ask = json!({"copyState":{"setup":setup,"term":term}});
+            for (_, host) in online {
+                self.send(host, ask.clone()).await;
+            }
+            main = self.0.main.lock().await;
+        }
+        let catching = main.catching.as_mut().expect("catching up");
+        if let Some((giver, since)) = catching.giver {
+            if since.elapsed() < GIVING && !self.0.peers.view().away(&giver) {
+                return Ok(Some(now + 1_000));
+            }
+            eprintln!("Work Queue: the furthest copy didn't arrive; taking writes with what's here.");
+            drop(main);
+            return self.finish(setup, term, Vec::new()).await;
+        }
+        let answered = catching.asked.iter().all(|key| catching.answers.contains_key(key));
+        if !answered && catching.started.elapsed() < ASKING {
+            return Ok(Some(now + 500));
+        }
+        let own = self.blocking(|store| {
+            Ok(files::read_main(store).map(|mark| (mark.term, mark.seq))
+                .max(files::read_mark(store).map(|mark| mark.position())).unwrap_or_default())
+        }).await?;
+        let best = catching
+            .answers
+            .iter()
+            .max_by_key(|(_, at)| **at)
+            .filter(|(_, at)| **at > own)
+            .map(|(key, _)| *key);
+        match best {
+            Some(giver) => {
+                catching.giver = Some((giver, Instant::now()));
+                drop(main);
+                self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term}})).await;
+                Ok(Some(now + 1_000))
+            }
+            None => {
+                drop(main);
+                self.finish(setup, term, Vec::new()).await
+            }
+        }
+    }
+
+    async fn finish(
+        &self,
+        setup: &str,
+        term: u64,
+        caught_up: Vec<Row>,
+    ) -> Result<Option<i64>, Error> {
+        let guard = self.lock().await?;
+        let mark = MainMark { setup: setup.into(), term, seq: 0, ready: true };
+        self.blocking(move |store| {
+            files::take_over(store, caught_up)?;
+            files::write_main(store, &mark)
+        })
+        .await?;
+        drop(guard);
+        let mut main = self.0.main.lock().await;
+        main.catching = None;
+        // (Primed afresh: every member is told the new term, and asks for the whole queue.)
+        main.term = 0;
+        drop(main);
+        self.publish(setup, term).await?;
+        Ok(Some(jiff::Timestamp::now().as_millisecond() + 1_000))
+    }
+
+    /// Mail for the copies; true where it was one.
+    pub async fn received(
+        &self,
+        from: ComputerKey,
+        queue: &Value,
+    ) -> Result<bool, Error> {
+        let role = self.role();
+        let setup = match &role {
+            Role::Alone => return Ok(false),
+            Role::Main { setup, .. } | Role::Member { setup, .. } => setup.clone(),
+        };
+        let field = |name: &str| queue.get(name).filter(|value| value["setup"] == setup.as_str());
+        let sender = kuvo_wire::keys::encode(&from);
+        let from_main = matches!(&role, Role::Member { main, .. } if *main == from);
+        if let Some(copy) = field("copy").filter(|_| from_main) {
+            self.take_copy(&setup, &sender, copy).await?;
+        } else if let Some(at) = field("copyAt").filter(|_| from_main) {
+            let mark = self.blocking(|store| Ok(files::read_mark(store))).await?;
+            if mark.is_none_or(|mark| mark.main != sender || Some(mark.position()) != position(at)) {
+                self.ask(&setup, &from).await?;
+            }
+        } else if let Some(ask) = field("copyAsk") {
+            if let Role::Main { term, .. } = role
+                && self.ready(&setup, term)
+            {
+                self.answer_ask(&setup, term, from, ask).await?;
+            }
+        } else if let Some(held) = field("copyHeld") {
+            if let Some(at) = position(held) {
+                self.0.held.send_modify(|held| {
+                    let before = held.entry(from).or_default();
+                    *before = (*before).max(at);
+                });
+            }
+        } else if let Some(asked) = field("copyState") {
+            // (Any computer of the setup may ask: one taking over may be known as the main here a
+            // little after it asks.)
+            let at = self.blocking(|store| {
+                Ok(files::read_main(store).map(|mark| (mark.term, mark.seq))
+                    .max(files::read_mark(store).map(|mark| mark.position())).unwrap_or_default())
+            }).await?;
+            self.send_to(&from, json!({"copyHas":{"setup":setup,"term":asked["term"],"has":{"term":at.0,"seq":at.1}}})).await;
+        } else if let Some(has) = field("copyHas") {
+            let mut main = self.0.main.lock().await;
+            if let Some(catching) = main.catching.as_mut().filter(|catching| has["term"] == catching.term)
+                && let Some(at) = position(&has["has"])
+            {
+                catching.answers.insert(from, at);
+            }
+        } else if let Some(asked) = field("copyGive") {
+            self.give(&setup, &from, &asked["term"]).await?;
+        } else if let Some(given) = field("copyGiven") {
+            let mut main = self.0.main.lock().await;
+            let Some(catching) = main.catching.as_mut().filter(|catching| {
+                given["term"] == catching.term && catching.giver.is_some_and(|(giver, _)| giver == from)
+            }) else {
+                return Ok(true);
+            };
+            let at = position(&given["has"]).unwrap_or_default();
+            let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
+            if let Some(rows) = catching.pages.add(at, page, of, rows_of(&given["rows"])) {
+                let term = catching.term;
+                drop(main);
+                self.finish(&setup, term, rows).await?;
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    async fn ask(&self, setup: &str, main: &ComputerKey) -> Result<(), Error> {
+        let mut member = self.0.member.lock().await;
+        if member.asked.is_some_and(|asked| asked.elapsed() < ASKING_AGAIN) {
+            return Ok(());
+        }
+        member.asked = Some(Instant::now());
+        drop(member);
+        let sender = kuvo_wire::keys::encode(main);
+        let at = self.blocking(|store| Ok(files::read_mark(store))).await?
+            .filter(|mark| mark.main == sender)
+            .map_or((0, 0), |mark| mark.position());
+        self.send_to(main, json!({"copyAsk":{"setup":setup,"term":at.0,"seq":at.1}})).await;
+        Ok(())
+    }
+
+    async fn held(&self, setup: &str, main: &ComputerKey, at: (u64, u64)) {
+        self.send_to(main, json!({"copyHeld":{"setup":setup,"term":at.0,"seq":at.1}})).await;
+    }
+
+    /// A member takes the main's change, or a page of its whole queue.
+    async fn take_copy(&self, setup: &str, sender: &str, copy: &Value) -> Result<(), Error> {
+        let Some(at) = position(copy) else {
+            return Ok(());
+        };
+        let main = kuvo_wire::keys::decode_exact::<32>(sender).expect("the main's key");
+        let mark = Mark { setup: setup.into(), main: sender.into(), term: at.0, seq: at.1 };
+        if let (Some(page), Some(of)) = (copy["page"].as_u64(), copy["of"].as_u64()) {
+            let mut member = self.0.member.lock().await;
+            let Some(rows) = member.pages.add(at, page as usize, of as usize, rows_of(&copy["rows"])) else {
+                return Ok(());
+            };
+            member.asked = None;
+            drop(member);
+            self.blocking(move |store| {
+                files::replace(store, rows)?;
+                files::write_mark(store, &mark)
+            })
+            .await?;
+            self.held(setup, &main, at).await;
+            return Ok(());
+        }
+        let kept = self.blocking(|store| Ok(files::read_mark(store))).await?;
+        let base = copy["base"].as_u64();
+        match kept.filter(|kept| kept.main == sender && kept.term == at.0) {
+            Some(kept) if Some(kept.seq) == base => {
+                let rows = rows_of(&copy["rows"]);
+                let gone: Vec<String> = serde_json::from_value(copy["gone"].clone()).unwrap_or_default();
+                self.blocking(move |store| {
+                    files::apply(store, rows, &gone)?;
+                    files::write_mark(store, &mark)
+                })
+                .await?;
+                self.held(setup, &main, at).await;
+            }
+            Some(kept) if kept.seq >= at.1 => self.held(setup, &main, kept.position()).await,
+            _ => self.ask(setup, &main).await?,
+        }
+        Ok(())
+    }
+
+    /// The main answers a member that isn't where it is: the changes it lacks, or the whole queue.
+    async fn answer_ask(&self, setup: &str, term: u64, from: ComputerKey, ask: &Value) -> Result<(), Error> {
+        self.publish(setup, term).await?;
+        let main = self.0.main.lock().await;
+        let at = position(ask).unwrap_or_default();
+        if at == (term, main.seq) {
+            drop(main);
+            self.held_now(from, at);
+            self.send_to(&from, json!({"copyAt":{"setup":setup,"term":term,"seq":at.1}})).await;
+            return Ok(());
+        }
+        let since: Option<Vec<Delta>> = (at.0 == term)
+            .then(|| {
+                let first = main.history.front()?;
+                (first.base <= at.1 && at.1 <= main.seq)
+                    .then(|| main.history.iter().filter(|delta| delta.base >= at.1).cloned().collect())
+            })
+            .flatten();
+        let seq = main.seq;
+        drop(main);
+        if let Some(deltas) = since {
+            for delta in deltas {
+                self.send_to(&from, json!({"copy":{"setup":setup,"term":term,"seq":delta.seq,
+                    "base":delta.base,"rows":delta.rows,"gone":delta.gone}})).await;
+            }
+            return Ok(());
+        }
+        let rows = self.blocking(files::own_rows).await?;
+        let pages = files::pages(rows, PAGE_BYTES);
+        let of = pages.len();
+        for (page, rows) in pages.into_iter().enumerate() {
+            self.send_to(&from, json!({"copy":{"setup":setup,"term":term,"seq":seq,"page":page,"of":of,"rows":rows}})).await;
+        }
+        Ok(())
+    }
+
+    fn held_now(&self, from: ComputerKey, at: (u64, u64)) {
+        self.0.held.send_modify(|held| {
+            let before = held.entry(from).or_default();
+            *before = (*before).max(at);
+        });
+    }
+
+    /// A member gives a new main all it holds: its queue if it was the main, else its copy.
+    async fn give(&self, setup: &str, to: &ComputerKey, term: &Value) -> Result<(), Error> {
+        let (at, rows) = self.blocking(|store| {
+            if let Some(mark) = files::read_main(store) {
+                return Ok(((mark.term, mark.seq), files::own_rows(store)?));
+            }
+            let at = files::read_mark(store).map_or((0, 0), |mark| mark.position());
+            Ok((at, files::copy_rows(store)?))
+        }).await?;
+        let pages = files::pages(rows, PAGE_BYTES);
+        let of = pages.len();
+        for (page, rows) in pages.into_iter().enumerate() {
+            self.send_to(to, json!({"copyGiven":{"setup":setup,"term":term,"has":{"term":at.0,"seq":at.1},
+                "page":page,"of":of,"rows":rows}})).await;
+        }
+        Ok(())
+    }
+}

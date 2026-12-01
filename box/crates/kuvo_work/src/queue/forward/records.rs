@@ -64,6 +64,8 @@ pub(in crate::queue) enum RequestKind<'a> {
         action: &'a str,
     },
     Agent,
+    /// A write made on the main (#5340).
+    Main,
     File(&'a str),
     Edit,
     Delete,
@@ -94,6 +96,12 @@ impl Act {
                 .then_some(RequestKind::Agent);
         }
         if let Some(area) = self.area.as_deref() {
+            if area == crate::queue::items::MAIN_AREA {
+                return (matches!(self.method, Method::Post)
+                    && self.action.is_none()
+                    && matches!(self.item.as_str(), "route" | "tool" | "link"))
+                .then_some(RequestKind::Main);
+            }
             if area == "marketplace" && self.action.is_none() {
                 // The Marketplace service checks the item and method, and whether a shared
                 // change is addressed to the main computer.

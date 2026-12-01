@@ -53,6 +53,8 @@ pub(super) struct Store {
     /// stopgap: the items are to have one owner in memory, and rounds to run for their own
     /// inputs, #5264.)
     parsed: Arc<Mutex<Option<Parsed>>>,
+    /// The read copy of the main computer's items, read as `parsed` is (`copies`).
+    copied: Arc<Mutex<Option<Parsed>>>,
 }
 
 /// All the items as `items` gives them, with the Work Queue writes made here and the stamps of the
@@ -69,7 +71,7 @@ impl Store {
     }
 
     pub fn at(root: PathBuf) -> Self {
-        Self { root, parsed: Arc::default() }
+        Self { root, parsed: Arc::default(), copied: Arc::default() }
     }
 
     pub fn move_fences(&self) -> Result<kuvo_peers::moves::BackupFences, Error> {
@@ -92,17 +94,57 @@ impl Store {
             ),
             Ok(()) => {}
         }
-        let queues = self.root.join("queues");
+        Self::parse_folder(&self.root.join("queues"), &self.parsed, false)
+    }
+
+    /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
+    /// main itself, or where there's no main that keeps the queue.
+    pub fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+        Self::parse_folder(&super::copies::files::copy_queues(self), &self.copied, true)
+    }
+
+    /// Everything this computer shows: its own items and its read copy of the main's, with the
+    /// changes still waiting for the main shown on them. Lists, `queue_list`, `queue_show` and every
+    /// lookup read this; only what this computer writes itself reads `items`.
+    pub fn seen_items(&self) -> Result<Vec<Item>, Error> {
+        let own = self.shared_items()?;
+        let copy = self.copy_items()?;
+        let mut all = if copy.is_empty() {
+            own.as_ref().clone()
+        } else {
+            let mut positions: HashMap<&str, usize> = HashMap::new();
+            let mut all: Vec<Item> = Vec::with_capacity(own.len() + copy.len());
+            for item in copy.iter().chain(own.iter()) {
+                match positions.get(item.id.as_str()) {
+                    Some(&index) if changed_at(&all[index]) >= changed_at(item) => {}
+                    Some(&index) => all[index] = item.clone(),
+                    None => {
+                        positions.insert(&item.id, all.len());
+                        all.push(item.clone());
+                    }
+                }
+            }
+            all
+        };
+        super::copies::waiting::overlay(self, &mut all);
+        Ok(all)
+    }
+
+    fn parse_folder(
+        queues: &Path,
+        cache: &Mutex<Option<Parsed>>,
+        on_main: bool,
+    ) -> Result<Arc<Vec<Item>>, Error> {
         let mut items: Vec<Option<Item>> = Vec::new();
         let mut positions: HashMap<String, usize> = HashMap::new();
-        let files = queue_files(&queues);
+        let files = queue_files(queues);
         // (Stamped before they're read: a change while reading shows as a new stamp next time.)
         let writes = WRITES.load(std::sync::atomic::Ordering::Acquire);
         let stamps = files.iter()
             .map(|file| Some((file.clone(), files::file_stamp(file).ok().flatten()?)))
             .collect::<Option<Vec<_>>>()
             .map(|stamps| (writes, stamps));
-        if let (Some(stamps), Some((kept, all))) = (&stamps, &*self.parsed.lock().expect("Work Queue items"))
+        if let (Some(stamps), Some((kept, all))) = (&stamps, &*cache.lock().expect("Work Queue items"))
             && stamps == kept
         {
             return Ok(all.clone());
@@ -119,13 +161,14 @@ impl Store {
                 continue;
             };
             let mut seen = HashSet::new();
-            for item in array(fields.get("items"))
+            for mut item in array(fields.get("items"))
                 .iter()
                 .filter_map(|value| Item::read(owner, value))
             {
                 if !seen.insert(item.id.clone()) {
                     continue;
                 }
+                item.on_main = on_main;
                 if let Some(&index) = positions.get(&item.id) {
                     if items[index]
                         .as_ref()
@@ -140,9 +183,14 @@ impl Store {
             }
         }
         let all = Arc::new(items.into_iter().flatten().collect::<Vec<_>>());
-        *self.parsed.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
+        *cache.lock().expect("Work Queue items") = stamps.map(|stamps| (stamps, all.clone()));
         Ok(all)
     }
+}
+
+/// When an item last changed: its last edit, or its deletion.
+pub(super) fn changed_at(item: &Item) -> f64 {
+    item.updated.at.max(item.removed.as_ref().map_or(0.0, |removed| removed.at))
 }
 
 #[derive(Clone, Serialize)]
@@ -214,6 +262,10 @@ pub(super) struct Item {
     pub sessions: Vec<Value>,
     pub handed: Vec<Value>,
     pub saved: Fields,
+    /// A read copy of the main computer's item: changed through the main (`copies`).
+    pub on_main: bool,
+    /// A change made here waits for the main to take it (`copies::waiting`).
+    pub waiting: bool,
 }
 
 impl Item {
@@ -300,6 +352,8 @@ impl Item {
                 entry["from"].is_string() && entry["to"].is_string()
             }),
             saved: saved.clone(),
+            on_main: false,
+            waiting: false,
         })
     }
 

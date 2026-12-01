@@ -205,6 +205,36 @@ impl Forward {
         .await
     }
 
+    /// A write made on the main (#5340): the app's request or an agent's tool call (`item`), with
+    /// its id kept for each resend. The main's answer, whatever it says.
+    pub async fn main_call(
+        &self,
+        main: ComputerKey,
+        computer: Value,
+        item: &str,
+        body: Value,
+        id: String,
+    ) -> Result<Reply, Refusal> {
+        self.request_answer(
+            main,
+            computer,
+            Outgoing {
+                item: item.into(),
+                named: Some("This change".into()),
+                method: Method::Post,
+                action: None,
+                area: Some(super::items::MAIN_AREA.into()),
+                body: Some(body),
+                id: Some(id),
+                operation: None,
+                agent: None,
+                released: false,
+                device: None,
+            },
+        )
+        .await
+    }
+
     /// Renames one of the machines a released Mac keeps, there.
     pub async fn released_rename(
         &self,
@@ -317,6 +347,7 @@ impl Forward {
             Some("marketplace") => "marketplace",
             Some("library") => "library",
             Some("ownership") if records::session_write(&item).is_some() => "data.ownership",
+            Some(area) if area == super::items::MAIN_AREA => super::copies::FEATURE,
             _ => "work-queue.forward",
         };
         if !view.advertises(&peer, feature) {
@@ -457,7 +488,7 @@ impl Forward {
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
                             let store = self.store.clone(); let sender = kuvo_wire::keys::encode(&peer); let value = value.clone();
                             tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value)).await.map_err(internal)?.map_err(storage_refusal)?;
-                            if matches!(feature, "marketplace" | "library") || session_write {
+                            if matches!(feature, "marketplace" | "library") || feature == super::copies::FEATURE || session_write {
                                 return Ok(reply);
                             }
                             if reply.status != 200 {

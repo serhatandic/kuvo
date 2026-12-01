@@ -563,7 +563,12 @@ pub(super) fn shown_elsewhere(
     let mut items: Vec<(i64, Value)> = Vec::new();
     let mut answering = HashSet::new();
     let mut answered_owners = HashSet::new();
+    // (The main's items are in this computer's copy, whole: its summary isn't shown beside them.)
+    let copied = super::copies::files::read_mark(store).map(|mark| mark.main);
     for other in &view.roster.members {
+        if copied.as_deref() == Some(encode(&other.key).as_str()) {
+            continue;
+        }
         let page = answered.get(&other.key);
         let kept = read(store, &other.key)?;
         if kept.is_none() && page.is_none() {
