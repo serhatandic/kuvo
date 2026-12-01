@@ -160,19 +160,23 @@ pub fn render(workspace: &Workspace, edge: Option<Pixels>, compact: bool, cx: &m
         .into_any_element()
 }
 
-/// One of your computers' notices in the bell: the coding agent it's about by its mark, in its
-/// tile (as Accounts draws it), its words, and its one action at a size you can hit: Update for an
+/// One of your computers' notices in the bell: the coding agent it's about by its mark, its words, and its one action at a size you can hit: Update for an
 /// agent's update, which runs there and says how it went; Open for the rest.
 fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate::notifications::Notifier>, cx: &Context<Workspace>) -> AnyElement {
     use crate::notifications::{Act, Updating};
     let c = cx.theme().colors.clone();
     let id = notice.id.clone();
     let selector = format!("notifications-notice-{id}");
-    let tile = px(28.);
-    let mark = notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service).map(|mark| {
-        let selector = format!("notice-mark-{id}");
-        div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(tile).rounded(radius::PILL).bg(c.sunken).child(mark.in_tile(tile))
-    });
+    // The agent's mark itself, on the row (no tile under it), in a slot as wide as before; a
+    // notice about no agent has the info icon in the same slot, so their words line up.
+    let slot = px(28.);
+    let leading = match notice.service.as_deref().and_then(kuvo_ui::icon::Mark::of_service) {
+        Some(mark) => {
+            let selector = format!("notice-mark-{id}");
+            div().debug_selector(move || selector).flex().flex_none().items_center().justify_center().size(slot).child(mark.in_tile(slot))
+        }
+        None => div().flex().flex_none().items_center().justify_center().size(slot).child(Icon::new(IconName::Info).size(IconSize::Nav).color(kuvo_ui::Tone::Info.color(cx))),
+    };
     let (detail, trailing): (String, Option<AnyElement>) = match &notice.act {
         Act::Open => {
             let (id, notifier) = (id.clone(), notifier.clone());
@@ -219,9 +223,7 @@ fn bell_row(notice: &crate::notifications::InKuvo, notifier: &gpui::Entity<crate
         Act::Nothing => (notice.body.clone(), None),
     };
     let mut row = kuvo_ui::Notice::listed(SharedString::from(format!("notice-{id}")), kuvo_ui::Tone::Info, notice.title.clone()).detail(detail);
-    if let Some(mark) = mark {
-        row = row.leading(mark);
-    }
+    row = row.leading(leading);
     if let Some(trailing) = trailing {
         row = row.trailing(trailing);
     }
