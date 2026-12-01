@@ -22,6 +22,7 @@ mod told;
 mod view;
 
 pub use moves::transfer as move_transfer;
+pub use forward::MarketplaceForward;
 pub use items::StartLink;
 
 /// What the sign-in routes answer: Settings › Accounts in one read.

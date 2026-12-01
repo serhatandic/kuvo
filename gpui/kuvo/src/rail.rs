@@ -732,8 +732,10 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
     let hover = c.hover;
     // The box's rings (`rows[].rings`): its short window outside and its long one inside, one
     // where it says one; each filled with what's left of it (a full ring, all of it), coloured by
-    // the box's level. A plan with no window has an empty track.
+    // the box's level. A plan with no window has an empty track. Readings the box says are all
+    // old (its card's `stale`) are drawn muted, never in a level's colour.
     let rings = account.rings();
+    let stale = account.card.as_ref().is_some_and(|card| card.stale);
     let arcs_drawn: Vec<AnyElement> = if rings.is_empty() {
         vec![arcs(RING, STROKE, 0., c.text_muted, c.border).into_any_element()]
     } else {
@@ -744,7 +746,17 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
                 let size = RING - (STROKE + INNER_GAP) * 2. * ix as f32;
                 let inset = (STROKE + INNER_GAP) * ix as f32;
                 let selector = format!("ring-{}-arc-{ix}", account_key(account));
-                div().debug_selector(move || selector).absolute().top(inset).left(inset).size(size).child(arcs(size, STROKE, 1. - *used, level_color(*level, cx), c.border)).into_any_element()
+                // (How it's drawn, named for tests: "…-muted" where it's old.)
+                let (color, how) = if stale { (c.text_muted, "muted") } else { (level_color(*level, cx), "level") };
+                let drawn = format!("ring-{}-arc-{ix}-{how}", account_key(account));
+                div()
+                    .debug_selector(move || selector)
+                    .absolute()
+                    .top(inset)
+                    .left(inset)
+                    .size(size)
+                    .child(div().debug_selector(move || drawn).absolute().top_0().left_0().size(size).child(arcs(size, STROKE, 1. - *used, color, c.border)))
+                    .into_any_element()
             })
             .collect()
     };
@@ -980,25 +992,34 @@ fn written(word: &CardWord, now: f64) -> String {
 
 /// The box's words, in a row, each in its tone.
 fn words_row(words: &[CardWord], now: f64, cx: &App) -> gpui::Div {
+    toned_words(words, now, false, cx)
+}
+
+/// The box's words, each in its tone; `muted` (an old reading), each as quiet as a muted word.
+fn toned_words(words: &[CardWord], now: f64, muted: bool, cx: &App) -> gpui::Div {
     let c = &cx.theme().colors;
     div().flex().items_baseline().whitespace_nowrap().children(words.iter().map(|word| {
         let color = match word.tone.as_deref() {
+            Some("faint") => c.text_faint,
+            _ if muted => c.text_muted,
             Some("warning") => c.warning,
             Some("danger") => c.danger,
             Some("muted") => c.text_muted,
-            Some("faint") => c.text_faint,
             _ => c.text,
         };
         div().text_color(color).when(word.strong, |d| d.medium()).child(written(word, now))
     }))
 }
 
-/// One window: its name and the box's line, and a slim bar of what's left, coloured by how it stands.
+/// One window: its name and the box's line, and a slim bar of what's left, coloured by how it
+/// stands; a reading the box says is old, its bar and words muted.
 fn card_line(key: &str, line: &CardLine, now: f64, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
     let selector = format!("card-{key}-line-{}", line.window);
-    let used_up = line.tone == CardTone::Danger;
-    let fill = tone_color(line.tone, cx).unwrap_or(c.text_faint);
+    // (How it's drawn, named for tests: "…-muted" where it's old.)
+    let (fill, how) = if line.stale { (c.text_muted, "muted") } else { (tone_color(line.tone, cx).unwrap_or(c.text_faint), "toned") };
+    let drawn = format!("card-{key}-line-{}-{how}", line.window);
+    let used_up = line.tone == CardTone::Danger && !line.stale;
     let left = line.left.clamp(0., 1.);
     div()
         .debug_selector(move || selector)
@@ -1013,10 +1034,11 @@ fn card_line(key: &str, line: &CardLine, now: f64, cx: &App) -> AnyElement {
                 .text_ui(TypeSize::Small)
                 .child(div().medium().text_color(c.text).child(line.title.clone()))
                 .child(div().text_color(c.text_faint).child(" · "))
-                .child(words_row(&line.words, now, cx)),
+                .child(toned_words(&line.words, now, line.stale, cx)),
         )
         .child(
             div()
+                .debug_selector(move || drawn)
                 .h(px(3.))
                 .w_full()
                 .rounded(radius::PILL)
@@ -1181,8 +1203,11 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
     let named = item.strip.len() <= NAMED_MARKS;
     let marks = item.strip.iter().enumerate().map(|(ix, mark)| {
         let on = mark.row == selected;
-        let color = tone_color(mark.tone, cx);
-        let used_up = mark.tone == CardTone::Danger;
+        // (An account whose readings the box says are all old: its mark muted.)
+        let stale = members.iter().find(|member| member.id.as_deref() == Some(mark.row.as_str())).and_then(|member| member.card.as_ref()).is_some_and(|card| card.stale);
+        let (color, how) = if stale { (Some(c.text_muted), "muted") } else { (tone_color(mark.tone, cx), "toned") };
+        let drawn = format!("ring-strip-{ix}-{how}");
+        let used_up = mark.tone == CardTone::Danger && !stale;
         let left = mark.left.unwrap_or(0.).clamp(0., 1.);
         let row = mark.row.clone();
         let selector = format!("ring-strip-{ix}");
@@ -1207,7 +1232,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                 .flex_col()
                 .gap(px(5.))
                 .child(div().truncate().text_ui(TypeSize::Small).when(on, |d| d.medium()).text_color(if on { c.text } else { c.text_muted }).child(mark.name.clone()))
-                .child(div().h(px(3.)).w_full().rounded(radius::PILL).bg(track).children(color.filter(|_| !used_up && left > 0.005).map(|color| div().h_full().w(gpui::relative(left)).rounded(radius::PILL).bg(color))))
+                .child(div().debug_selector(move || drawn).h(px(3.)).w_full().rounded(radius::PILL).bg(track).children(color.filter(|_| !used_up && left > 0.005).map(|color| div().h_full().w(gpui::relative(left)).rounded(radius::PILL).bg(color))))
                 .into_any_element()
         } else {
             base.flex_1()
@@ -1218,6 +1243,7 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
                 .justify_center()
                 .child(
                     div()
+                        .debug_selector(move || drawn)
                         .w(px(8.))
                         .h_full()
                         .rounded(radius::PILL)

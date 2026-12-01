@@ -3,15 +3,13 @@
 //! commits or refs. A repository is discovered only when a message needs it.
 //!
 //! A repository's worktrees share one store (named by its common Git folder), each with an
-//! index of its own. Nothing names a snapshot's tree but conversation records, so every object
-//! is unreachable to Git: the stores are never collected (`git gc` would prune nothing and stop
-//! for good on its `gc.log`), only their loose objects packed now and then. A store goes when its
-//! repository does. Stores from before were one per worktree (named by its top folder), which
-//! they don't record: the folders conversations name tell which is whose. Each joins its
-//! repository's store, and goes with its folder or when no conversation names it.
+//! index of its own. Trees are unreachable from Git refs; a separate timestamped root
+//! manifest defines the seven-day history. The resident compacts reachable objects in the
+//! background. Old stores join the common store and their roots are recovered from conversation
+//! notes before the first destructive pass.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::{OsStr, OsString},
     fs,
     io::{self, ErrorKind},
@@ -37,6 +35,53 @@ const MOST_PACKS: usize = 12;
 const MARK: &str = "kuvo-repository";
 /// A store on its way out, renamed first so a removal cut short is finished later.
 const GONE: &str = ".gone-";
+const ROOTS: &str = "kuvo-snapshot-roots.json";
+pub(crate) const RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) fn cutoff(now: u64) -> u64 {
+    now.saturating_sub(RETENTION_MS)
+}
+
+/// The newest capture of each distinct tree. A revision also changes on a join
+/// or a repeat capture, so an in-flight compaction cannot discard new objects.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct Roots {
+    version: u8,
+    revision: u64,
+    #[serde(default)]
+    compacted: bool,
+    #[serde(default)]
+    compacted_at: u64,
+    #[serde(default)]
+    joined: u64,
+    trees: BTreeMap<String, u64>,
+    /// Last captured tree for each worktree index, used to rebuild its cache
+    /// after compaction without forgetting files that have become ignored.
+    #[serde(default)]
+    indexes: BTreeMap<String, String>,
+}
+
+impl Default for Roots {
+    fn default() -> Self {
+        Self { version: 1, revision: 0, compacted: false, compacted_at: 0, joined: 0,
+            trees: BTreeMap::new(), indexes: BTreeMap::new() }
+    }
+}
+
+fn read_roots(store: &Path) -> io::Result<Roots> {
+    let roots: Roots = match kuvo_store::files::read(&store.join(ROOTS))? {
+        Some(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        None => Roots::default(),
+    };
+    if roots.version != 1 {
+        return Err(io::Error::new(ErrorKind::InvalidData, "Unknown snapshot history format."));
+    }
+    Ok(roots)
+}
+
+fn write_roots(store: &Path, roots: &Roots) -> io::Result<()> {
+    kuvo_store::files::write_atomic(&store.join(ROOTS), &serde_json::to_vec(roots)?)
+}
+
 /// After the resident starts, and between looks at every store.
 pub(crate) const FIRST_LOOK: Duration = Duration::from_secs(120);
 pub(crate) const NEXT_LOOK: Duration = Duration::from_secs(6 * 3600);
@@ -49,6 +94,24 @@ pub(crate) struct Snapshots {
     taken: Arc<Mutex<HashMap<PathBuf, u64>>>,
     /// Stores being packed now.
     collecting: Arc<Mutex<BTreeSet<PathBuf>>>,
+    maintenance: Arc<AsyncMutex<()>>,
+    pins: Arc<Mutex<HashMap<PathBuf, usize>>>,
+}
+
+pub(crate) struct SnapshotPin {
+    store: PathBuf,
+    pins: Arc<Mutex<HashMap<PathBuf, usize>>>,
+}
+impl Drop for SnapshotPin {
+    fn drop(&mut self) {
+        let mut pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = pins.get_mut(&self.store) {
+            *count -= 1;
+            if *count == 0 {
+                pins.remove(&self.store);
+            }
+        }
+    }
 }
 
 struct Repository {
@@ -79,6 +142,8 @@ impl Snapshots {
             stores: Default::default(),
             taken: Default::default(),
             collecting: Default::default(),
+            maintenance: Default::default(),
+            pins: Default::default(),
         }
     }
 
@@ -165,6 +230,20 @@ impl Snapshots {
             self.create(repo).await?;
             let (earlier, store, index) =
                 (repo.earlier.clone(), repo.store.clone(), repo.index.clone());
+            // Invalidate an optimistic compaction before moving any objects.
+            let mut roots = read_roots(&store)?;
+            let earlier_roots = read_roots(&earlier)?;
+            for (tree, at) in earlier_roots.trees {
+                roots
+                    .trees
+                    .entry(tree)
+                    .and_modify(|old| *old = (*old).max(at))
+                    .or_insert(at);
+            }
+            roots.revision += 1;
+            roots.compacted = false;
+            roots.joined += 1;
+            write_roots(&store, &roots)?;
             tokio::task::spawn_blocking(move || join(&earlier, &store, &index))
                 .await
                 .map_err(io::Error::other)??;
@@ -200,6 +279,13 @@ impl Snapshots {
                 .await?,
                 "make a place to keep this project's files",
             )?;
+            write_roots(
+                &repo.store,
+                &Roots {
+                    compacted: true,
+                    ..Roots::default()
+                },
+            )?;
         }
         if !repo.store.join(MARK).is_file() && repo.common.to_str().is_some() {
             let mark = Mark {
@@ -216,6 +302,9 @@ impl Snapshots {
             return Ok(None);
         };
         let _guard = self.open(&repo, true).await?;
+        let mut roots = read_roots(&repo.store)?;
+        let index_key = repo.index.file_name().expect("index key").to_string_lossy().into_owned();
+        repo.seed_index(&roots).await?;
         checked(
             repo.run(
                 [
@@ -256,6 +345,10 @@ impl Snapshots {
             let before = tokio::fs::read(&file).await.unwrap_or_default();
             kuvo_store::files::write_atomic(&file, &union(&before, &ignored.stdout))?;
         }
+        roots.revision += 1;
+        roots.indexes.insert(index_key, tree.clone());
+        roots.trees.insert(tree.clone(), crate::turn_projection::now());
+        write_roots(&repo.store, &roots)?;
         // Pack its loose objects now and then, without holding the snapshot queue.
         let due = {
             let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
@@ -277,6 +370,9 @@ impl Snapshots {
     /// Pack a store's loose objects, unless that's under way already. Safe beside a snapshot:
     /// nothing is pruned but loose copies of what a pack holds.
     async fn pack(&self, store: &Path) -> io::Result<()> {
+        let Ok(_maintenance) = self.maintenance.try_lock() else {
+            return Ok(());
+        };
         if !self
             .collecting
             .lock()
@@ -296,7 +392,11 @@ impl Snapshots {
     /// Look after every store: packed, and gone with their repository. `named`: the folders
     /// conversations name, every one a snapshot is taken in (none if they couldn't be read,
     /// and then no store from before goes).
-    pub(crate) async fn look_after(&self, named: Option<&[PathBuf]>) -> io::Result<()> {
+    pub(crate) async fn look_after(
+        &self,
+        named: Option<&[PathBuf]>,
+        pack_marked: bool,
+    ) -> io::Result<()> {
         let entries = match fs::read_dir(&self.root) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             entries => entries?,
@@ -311,12 +411,15 @@ impl Snapshots {
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(GONE));
             let result = if leftover {
-                fs::remove_dir_all(&path)
+                let path = path.clone();
+                tokio::task::spawn_blocking(move || fs::remove_dir_all(path))
+                    .await
+                    .map_err(io::Error::other)?
             } else if is_earlier(&path) {
                 self.look_after_earlier(&path, folders.as_ref().map(|folders| folders.get(&path)))
                     .await
             } else {
-                self.look_after_store(&path).await
+                self.look_after_store(&path, pack_marked).await
             };
             if let Err(error) = result {
                 eprintln!("Looking after {}: {error}", path.display());
@@ -356,27 +459,30 @@ impl Snapshots {
     ) -> io::Result<()> {
         let guard = self.lock(store).await;
         if !store.join("HEAD").is_file() {
-            return retire(store);
+            return retire_async(store, guard).await;
         }
         match folder {
-            None => self.pack(store).await,
-            Some(None) => retire(store),
-            Some(Some(folder)) if self.gone_here(folder) => retire(store),
+            None => {
+                drop(guard);
+                self.pack(store).await
+            }
+            Some(None) => retire_async(store, guard).await,
+            Some(Some(folder)) if self.gone_here(folder) => retire_async(store, guard).await,
             Some(Some(folder)) if folder.join(".git").symlink_metadata().is_err() => {
                 // Still there, but no longer a repository: nothing undoes into it.
-                if folder.is_dir() { retire(store) } else { self.pack(store).await }
+                if folder.is_dir() {
+                    retire_async(store, guard).await
+                } else {
+                    drop(guard);
+                    self.pack(store).await
+                }
             }
             Some(Some(folder)) => {
                 drop(guard);
                 match self.repository(folder).await? {
-                    Some(repo) if repo.earlier == store => {
-                        self.open(&repo, false).await.map(drop)
-                    }
+                    Some(repo) if repo.earlier == store => self.open(&repo, false).await.map(drop),
                     // (Git couldn't tell now: it's looked at again next time.)
-                    _ => {
-                        let _guard = self.lock(store).await;
-                        self.pack(store).await
-                    }
+                    _ => self.pack(store).await,
                 }
             }
         }
@@ -393,7 +499,7 @@ impl Snapshots {
                 .is_some_and(|above| device(above) == device(&self.root) && !holds_disks(above))
     }
 
-    async fn look_after_store(&self, store: &Path) -> io::Result<()> {
+    async fn look_after_store(&self, store: &Path, pack_marked: bool) -> io::Result<()> {
         let guard = self.lock(store).await;
         let Some(mark) = kuvo_store::files::read(&store.join(MARK))?
             .and_then(|bytes| serde_json::from_slice::<Mark>(&bytes).ok())
@@ -409,11 +515,361 @@ impl Snapshots {
             {
                 return Ok(());
             }
-            return retire(store);
+            if self.pinned(store) {
+                return Ok(());
+            }
+            return retire_async(store, guard).await;
         }
         forget_gone_worktrees(&store.join("indexes"))?;
         drop(guard);
-        self.pack(store).await
+        if pack_marked {
+            self.pack(store).await
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn pin(&self, directory: &Path) -> io::Result<Option<SnapshotPin>> {
+        let Some(repo) = self.repository(directory).await? else {
+            return Ok(None);
+        };
+        let _guard = self.lock(&repo.store).await;
+        *self
+            .pins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(repo.store.clone())
+            .or_default() += 1;
+        Ok(Some(SnapshotPin {
+            store: repo.store,
+            pins: self.pins.clone(),
+        }))
+    }
+
+    fn pinned(&self, store: &Path) -> bool {
+        self.pins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(store)
+    }
+
+    /// Check a tree without making a replacement store. The old store is still
+    /// readable until its normal migration runs.
+    pub(crate) async fn available(&self, directory: &Path, tree: &str) -> io::Result<bool> {
+        tree_id(tree)?;
+        let Some(repo) = self.repository(directory).await? else {
+            return Ok(false);
+        };
+        let _guard = self.open(&repo, false).await?;
+        if !repo.store.join("HEAD").is_file() {
+            return Ok(false);
+        }
+        Ok(repo
+            .run(["cat-file", "-e", &format!("{tree}^{{tree}}")], None)
+            .await?
+            .status
+            .success())
+    }
+
+    /// The private index is itself a capture of tracked paths. Legacy stores
+    /// didn't record their after-trees, and a checkout during Undo changes the
+    /// index without another working-tree capture. Keep its actual tree at the
+    /// last known capture/restore time to rebuild the cache after compaction.
+    async fn remember_index(&self, repo: &Repository, at: u64, legacy_only: bool) -> io::Result<()> {
+        if !repo.index.is_file() { return Ok(()) }
+        let key = repo.index.file_name().expect("index key").to_string_lossy().into_owned();
+        let mut roots = read_roots(&repo.store)?;
+        if legacy_only && (roots.compacted || roots.indexes.contains_key(&key)) { return Ok(()) }
+        let tree = text(&checked(repo.run(["write-tree"], None).await?, "keep the project's private index")?.stdout);
+        tree_id(&tree)?;
+        roots.revision += 1;
+        roots.trees.entry(tree.clone()).and_modify(|old| *old = (*old).max(at)).or_insert(at);
+        roots.indexes.insert(key, tree);
+        write_roots(&repo.store, &roots)
+    }
+
+    /// Collect legacy conversation roots before the first destructive pass. A
+    /// store may already have new captures as well as old, unrecorded objects.
+    pub(crate) async fn prune(
+        &self,
+        legacy: Option<&[(PathBuf, String, u64)]>,
+        now: u64,
+    ) -> io::Result<()> {
+        let mut by_store: HashMap<PathBuf, BTreeMap<String, u64>> = HashMap::new();
+        let mut repositories = HashMap::new();
+        let mut latest = HashMap::new();
+        let mut unresolved = BTreeMap::new();
+        for (directory, tree, at) in legacy.unwrap_or_default() {
+            if *at < cutoff(now) || tree_id(tree).is_err() {
+                continue;
+            }
+            if !repositories.contains_key(directory) {
+                repositories.insert(
+                    directory.clone(),
+                    self.repository(directory).await.unwrap_or(None),
+                );
+            }
+            let candidates =
+                if let Some(repo) = repositories.get(directory).and_then(Option::as_ref) {
+                    latest.entry(repo.index.clone())
+                        .and_modify(|old: &mut (PathBuf, u64)| {
+                            if *at > old.1 { *old = (directory.clone(), *at); }
+                        })
+                        .or_insert_with(|| (directory.clone(), *at));
+                    vec![repo.store.clone()]
+                } else {
+                    // A linked worktree's common Git directory may be on another
+                    // disk. Match otherwise unresolved legacy IDs by object identity
+                    // in each not-yet-migrated store; a shared tree is safe either way.
+                    unresolved
+                        .entry(tree.clone())
+                        .and_modify(|old: &mut u64| *old = (*old).max(*at))
+                        .or_insert(*at);
+                    vec![]
+                };
+            for store in candidates {
+                if store.is_dir() {
+                    let roots = by_store.entry(store).or_default();
+                    roots
+                        .entry(tree.clone())
+                        .and_modify(|old| *old = (*old).max(*at))
+                        .or_insert(*at);
+                }
+            }
+        }
+        // Seed a legacy worktree's actual index only from a recent
+        // conversation's known time, never from a loose object's age.
+        for (directory, at) in latest.into_values() {
+            if let Some(repo) = repositories.get(&directory).and_then(Option::as_ref) {
+                let _guard = self.lock(&repo.store).await;
+                if let Err(error) = self.remember_index(repo, at, true).await {
+                    eprintln!("Reading a project's earlier index: {error}");
+                }
+            }
+        }
+        let entries = match tokio::fs::read_dir(&self.root).await {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        let mut entries = entries;
+        while let Some(entry) = entries.next_entry().await? {
+            let store = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(GONE)
+                || !store.join("HEAD").is_file()
+            {
+                continue;
+            }
+            let known = by_store.remove(&store).unwrap_or_default();
+            let roots = legacy.map(|_| {
+                let mut candidates = unresolved.clone();
+                for (tree, at) in known {
+                    candidates
+                        .entry(tree)
+                        .and_modify(|old| *old = (*old).max(at))
+                        .or_insert(at);
+                }
+                candidates
+            });
+            if let Err(error) = self.prune_store(&store, roots, now).await {
+                eprintln!("Pruning kept files in {}: {error}", store.display());
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+
+    async fn prune_store(
+        &self,
+        store: &Path,
+        legacy: Option<BTreeMap<String, u64>>,
+        now: u64,
+    ) -> io::Result<()> {
+        // Only one pack or compaction on the computer, including the pack
+        // triggered by taking snapshots. Never hold a repository lock while
+        // the expensive pack-objects process runs.
+        let _maintenance = self.maintenance.lock().await;
+        let abandoned = store.to_owned();
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            for entry in fs::read_dir(abandoned)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().starts_with(".compact-")
+                    && entry.file_type()?.is_dir()
+                {
+                    fs::remove_dir_all(entry.path())?;
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let guard = self.lock(store).await;
+        if !store.join("HEAD").is_file() || self.pinned(store) {
+            return Ok(());
+        }
+        let original = read_roots(store)?;
+        if !original.compacted && legacy.is_none() {
+            return Ok(());
+        }
+        let legacy = if original.compacted {
+            BTreeMap::new()
+        } else {
+            legacy.unwrap_or_default()
+        };
+        let mut roots = BTreeMap::new();
+        for (tree, at) in original.trees.iter().chain(&legacy) {
+            if *at >= cutoff(now) && tree_id(tree).is_ok() {
+                roots
+                    .entry(tree.clone())
+                    .and_modify(|old: &mut u64| *old = (*old).max(*at))
+                    .or_insert(*at);
+            }
+        }
+        if roots.is_empty() {
+            return retire_async(store, guard).await;
+        }
+        if original.compacted && roots == original.trees
+            && now.saturating_sub(original.compacted_at) < 24 * 60 * 60 * 1000
+        {
+            drop(guard);
+            return pack(store).await;
+        }
+        drop(guard);
+
+        // The old object directory stays readable until the new pack is
+        // complete. Check roots in one git process: missing legacy trees must
+        // not prevent every other tree from being collected.
+        let input = roots
+            .keys()
+            .map(|tree| format!("{tree}^{{tree}}\n"))
+            .collect::<String>();
+        let checked_roots = maintain(
+            store,
+            ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            Some(input.into_bytes()),
+        )
+        .await?;
+        let present: BTreeSet<_> = String::from_utf8_lossy(&checked_roots.stdout)
+            .lines()
+            .filter_map(|line| line.strip_suffix(" tree").map(str::to_owned))
+            .collect();
+        roots.retain(|tree, _| present.contains(tree));
+
+        let staging = tempfile::Builder::new()
+            .prefix(".compact-")
+            .tempdir_in(store)?;
+        if !roots.is_empty() {
+            let input = roots
+                .keys()
+                .map(|tree| format!("{tree}\n"))
+                .collect::<String>();
+            maintain(
+                store,
+                [
+                    OsStr::new("-c"),
+                    OsStr::new("pack.threads=1"),
+                    OsStr::new("-c"),
+                    OsStr::new("pack.windowMemory=32m"),
+                    OsStr::new("pack-objects"),
+                    OsStr::new("--revs"),
+                    OsStr::new("--no-reuse-delta"),
+                    OsStr::new("-q"),
+                    staging.path().join("pack").as_os_str(),
+                ],
+                Some(input.into_bytes()),
+            )
+            .await?;
+        }
+        let _guard = self.lock(store).await;
+        if !store.join("HEAD").is_file() || self.pinned(store) {
+            return Ok(());
+        }
+        let current = read_roots(store)?;
+        if current.joined != original.joined {
+            return Ok(());
+        }
+        if current.revision != original.revision {
+            // Capture can proceed throughout the main rebuild. Only newly
+            // captured trees are walked here, excluding everything already
+            // in the replacement pack, while the publish lock is held.
+            let extra: Vec<_> = current
+                .trees
+                .iter()
+                .filter(|(tree, at)| **at >= cutoff(now) && !roots.contains_key(*tree))
+                .map(|(tree, _)| tree.clone())
+                .collect();
+            if !extra.is_empty() {
+                let mut input = extra.join("\n");
+                input.push('\n');
+                for tree in roots.keys() {
+                    input.push_str(&format!("^{tree}\n"));
+                }
+                let prefix = staging.path().join("pack");
+                let args = [
+                    OsStr::new("--git-dir"),
+                    store.as_os_str(),
+                    OsStr::new("-c"),
+                    OsStr::new("pack.threads=1"),
+                    OsStr::new("-c"),
+                    OsStr::new("pack.windowMemory=32m"),
+                    OsStr::new("pack-objects"),
+                    OsStr::new("--revs"),
+                    OsStr::new("-q"),
+                    prefix.as_os_str(),
+                ];
+                // The extra work is bounded even for a suddenly huge capture.
+                // On timeout nothing is published or removed.
+                checked(
+                    git_within(
+                        Duration::from_secs(30),
+                        true,
+                        store,
+                        args,
+                        None,
+                        Some(input.into_bytes()),
+                    )
+                    .await?,
+                    "keep files captured while collecting",
+                )
+                .map(|_| ())?;
+            }
+            for (tree, at) in current.trees {
+                if at >= cutoff(now) {
+                    roots
+                        .entry(tree)
+                        .and_modify(|old| *old = (*old).max(at))
+                        .or_insert(at);
+                }
+            }
+        }
+        if roots.is_empty() {
+            return retire_async(store, _guard).await;
+        }
+        // Publish the new pack before removing any old copies. Rename loose
+        // buckets out of the way and invalidate index caches (which might name
+        // pruned blobs). Deletion of the displaced data is off the async worker.
+        let store = store.to_owned();
+        let old = staging.path().join("old");
+        let mut indexes = current.indexes;
+        indexes.retain(|_, tree| roots.contains_key(tree));
+        let next = Roots {
+            version: current.version,
+            revision: current.revision + 1,
+            compacted: true,
+            compacted_at: now,
+            joined: current.joined,
+            trees: roots,
+            indexes,
+        };
+        let staging = tokio::task::spawn_blocking(move || -> io::Result<tempfile::TempDir> {
+            publish_pack(&store, staging.path(), &old, &next)?;
+            Ok(staging)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        drop(_guard);
+        tokio::task::spawn_blocking(move || staging.close())
+            .await
+            .map_err(io::Error::other)?
     }
 
     pub async fn changed(&self, directory: &Path, from: &str, to: &str) -> io::Result<Vec<String>> {
@@ -532,9 +988,13 @@ impl Snapshots {
     ) -> io::Result<()> {
         tree_id(tree)?;
         let Some(repo) = self.repository(directory).await? else {
-            return Ok(());
+            return Err(io::Error::new(
+                ErrorKind::NotFound,
+                "The repository is no longer here.",
+            ));
         };
         let _guard = self.open(&repo, false).await?;
+        repo.seed_index(&read_roots(&repo.store)?).await?;
         let wanted: BTreeSet<_> = paths
             .iter()
             .filter(|path| repo.scoped_path(path).is_some())
@@ -636,11 +1096,29 @@ impl Snapshots {
                 .into_iter()
                 .chain(there.iter().copied().filter(|path| !rules(path))),
         )
-        .await
+        .await?;
+        // File restoration succeeded. The cache mark is auxiliary and should
+        // not turn a successful Undo into an error if the disk fills here.
+        if let Err(error) = self.remember_index(&repo, crate::turn_projection::now(), false).await {
+            eprintln!("Keeping the private index after Undo: {error}");
+        }
+        Ok(())
     }
 }
 
 impl Repository {
+    async fn seed_index(&self, roots: &Roots) -> io::Result<()> {
+        let key = self.index.file_name().expect("index key").to_string_lossy();
+        if !self.index.is_file()
+            && let Some(tree) = roots.indexes.get(key.as_ref())
+            && tree_id(tree).is_ok()
+            && self.run(["cat-file", "-e", &format!("{tree}^{{tree}}")], None).await?.status.success()
+        {
+            checked(self.run(["read-tree", tree], None).await?, "reopen the project's kept files")?;
+        }
+        Ok(())
+    }
+
     fn scope(&self) -> &OsStr {
         if self.prefix.as_os_str().is_empty() {
             OsStr::new(".")
@@ -767,7 +1245,7 @@ async fn git(
     snapshot: Option<(&Repository, bool)>,
     input: Option<Vec<u8>>,
 ) -> io::Result<Output> {
-    git_within(LIMIT, directory, args, snapshot, input).await
+    git_within(LIMIT, false, directory, args, snapshot, input).await
 }
 
 /// Git on a store alone, for packing it.
@@ -776,22 +1254,37 @@ async fn maintain(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     input: Option<Vec<u8>>,
 ) -> io::Result<Output> {
-    let mut all: Vec<OsString> = vec!["--git-dir".into(), store.into(), "-c".into(), "gc.auto=0".into()];
+    let mut all: Vec<OsString> = vec![
+        "--git-dir".into(),
+        store.into(),
+        "-c".into(),
+        "gc.auto=0".into(),
+        "-c".into(),
+        "pack.threads=1".into(),
+        "-c".into(),
+        "pack.windowMemory=32m".into(),
+    ];
     all.extend(args.into_iter().map(|arg| arg.as_ref().to_owned()));
+    kuvo_os::process::wait_for_background_memory().await;
     checked(
-        git_within(PACK_LIMIT, store, all, None, input).await?,
+        git_within(PACK_LIMIT, true, store, all, None, input).await?,
         "keep this project's files small",
     )
 }
 
 async fn git_within(
     limit: Duration,
+    background: bool,
     directory: &Path,
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     snapshot: Option<(&Repository, bool)>,
     input: Option<Vec<u8>>,
 ) -> io::Result<Output> {
-    let mut command = tokio::process::Command::new(kuvo_os::git::program());
+    let mut command = if background {
+        kuvo_os::process::background_command(kuvo_os::git::program())
+    } else {
+        tokio::process::Command::new(kuvo_os::git::program())
+    };
     // Inherited Git paths (a hook or another git command's environment) don't
     // identify the snapshot repository.
     for (key, _) in std::env::vars_os().filter(|(key, _)| key.to_string_lossy().starts_with("GIT_"))
@@ -949,13 +1442,98 @@ fn move_all(from: &Path, to: &Path, wanted: impl Fn(&OsStr) -> bool) -> io::Resu
 
 /// A store removed: renamed out of the way first, so a removal cut short is finished later.
 fn retire(store: &Path) -> io::Result<()> {
+    fs::remove_dir_all(rename_retired(store)?)
+}
+
+fn rename_retired(store: &Path) -> io::Result<PathBuf> {
     let name = store.file_name().unwrap_or_default().to_string_lossy();
-    let away = store.with_file_name(format!("{GONE}{name}"));
+    let mut away = store.with_file_name(format!("{GONE}{name}"));
     if away.exists() {
-        fs::remove_dir_all(&away)?;
+        away = store.with_file_name(format!("{GONE}{name}-{}", uuid::Uuid::new_v4()));
     }
     fs::rename(store, &away)?;
-    fs::remove_dir_all(away)
+    Ok(away)
+}
+
+/// The new pack is complete and indexed before any previous object is moved.
+fn publish_pack(store: &Path, staging: &Path, old: &Path, roots: &Roots) -> io::Result<()> {
+    fs::create_dir_all(old)?;
+    let packs = store.join("objects/pack");
+    fs::create_dir_all(&packs)?;
+    let mut kept = BTreeSet::new();
+    for entry in fs::read_dir(staging)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            kept.insert(entry.file_name());
+        }
+    }
+    if !kept
+        .iter()
+        .any(|name| Path::new(name).extension() == Some(OsStr::new("pack")))
+        || kept.iter().any(|name| {
+            let path = Path::new(name);
+            match path.extension().and_then(OsStr::to_str) {
+                Some("pack") => !kept.contains(path.with_extension("idx").as_os_str()),
+                Some("idx") => !kept.contains(path.with_extension("pack").as_os_str()),
+                _ => false,
+            }
+        })
+    {
+        return Err(io::Error::other("The new snapshot pack is incomplete."));
+    }
+    // Publish the index last, as in legacy migration.
+    for extension in ["pack", "rev", "idx"] {
+        for name in &kept {
+            if Path::new(name).extension() == Some(OsStr::new(extension)) {
+                let target = packs.join(name);
+                if !target.exists() {
+                    fs::rename(staging.join(name), target)?;
+                }
+            }
+        }
+    }
+    // A crash here leaves duplicate objects, never a missing kept tree.
+    let indexes = store.join("indexes");
+    if indexes.exists() {
+        fs::rename(indexes, old.join("indexes"))?;
+    }
+    remove_if_there(&store.join("index"))?;
+    for entry in fs::read_dir(&packs)? {
+        let entry = entry?;
+        if !kept.contains(&entry.file_name()) {
+            fs::rename(entry.path(), old.join(entry.file_name()))?;
+        }
+    }
+    for entry in fs::read_dir(store.join("objects"))? {
+        let entry = entry?;
+        if entry.file_name().len() == 2 && entry.file_type()?.is_dir() {
+            fs::rename(entry.path(), old.join(entry.file_name()))?;
+        }
+    }
+    let ignored = store.join("kuvo-ignored");
+    if ignored.exists() {
+        let gone = old.join("ignored");
+        fs::create_dir_all(&gone)?;
+        for entry in fs::read_dir(ignored)? {
+            let entry = entry?;
+            if !roots
+                .trees
+                .contains_key(&entry.file_name().to_string_lossy().into_owned())
+            {
+                fs::rename(entry.path(), gone.join(entry.file_name()))?;
+            }
+        }
+    }
+    write_roots(store, roots)?;
+    Ok(())
+}
+
+async fn retire_async(store: &Path, guard: tokio::sync::OwnedMutexGuard<()>) -> io::Result<()> {
+    let away = rename_retired(store)?;
+    drop(guard);
+    tokio::task::spawn_blocking(move || fs::remove_dir_all(away))
+        .await
+        .map_err(io::Error::other)?
 }
 
 /// Pack a store's loose objects (none of which anything Git knows of reaches), and its packs
@@ -1223,6 +1801,160 @@ mod tests {
         (store, id)
     }
 
+    #[tokio::test]
+    async fn expired_snapshots_shrink_the_store_and_recent_files_still_undo() {
+        fn size(folder: &Path) -> u64 {
+            fs::read_dir(folder)
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        size(&entry.path())
+                    } else {
+                        entry.metadata().unwrap().len()
+                    }
+                })
+                .sum()
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let top = repository(&scratch.path().join("project"));
+        let root = scratch.path().join("snapshots");
+        let snapshots = Snapshots::new(root.clone());
+        // Distinct incompressible-ish data makes reclaimed object size visible.
+        let old_bytes: Vec<u8> = (0u32..32768)
+            .flat_map(|n| Sha1::digest(n.to_le_bytes()).to_vec())
+            .collect();
+        fs::write(top.join("large"), old_bytes).unwrap();
+        let old = snapshots.take(&top).await.unwrap().unwrap();
+        fs::remove_file(top.join("large")).unwrap();
+        fs::write(
+            top.join("a.txt"),
+            "recent
+",
+        )
+        .unwrap();
+        let recent = snapshots.take(&top).await.unwrap().unwrap();
+        let store = stores(&root).pop().unwrap();
+        let now = crate::turn_projection::now();
+        let mut roots = read_roots(&store).unwrap();
+        roots.trees.insert(old.clone(), now - RETENTION_MS - 1);
+        write_roots(&store, &roots).unwrap();
+        let before = size(&store);
+        snapshots.prune(Some(&[]), now).await.unwrap();
+        assert!(size(&store) < before / 2);
+        assert!(!snapshots.available(&top, &old).await.unwrap());
+        assert!(snapshots.available(&top, &recent).await.unwrap());
+        fs::write(
+            top.join("a.txt"),
+            "changed
+",
+        )
+        .unwrap();
+        snapshots
+            .restore(&top, &recent, &["a.txt".into()], None)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(top.join("a.txt")).unwrap(),
+            "recent
+"
+        );
+        // A later pass removes the now entirely expired store.
+        snapshots
+            .prune(Some(&[]), now + RETENTION_MS + 1000)
+            .await
+            .unwrap();
+        assert!(!store.exists());
+        assert!(!snapshots.available(&top, &recent).await.unwrap());
+        assert!(snapshots.take(&top).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn old_untracked_trees_are_collected_after_importing_recent_conversation_roots() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let root = home.join("agents/snapshots");
+        fs::write(top.join("a.txt"), "old\n").unwrap();
+        let (_, old) = take_as_before(&root, &top);
+        fs::write(top.join("a.txt"), "recent\n").unwrap();
+        let (_, recent) = take_as_before(&root, &top);
+        record(&home, "ses_legacy", &top);
+        let now = crate::turn_projection::now();
+        fs::write(home.join("agents/sessions/ses_legacy/agent.json"), serde_json::json!({
+            "snapshots": {
+                "msg_old": {"before": old, "at": now - RETENTION_MS - 1000, "files": ["a.txt"]},
+                "msg_recent": {"before": recent, "at": now, "files": ["a.txt"]}
+            }
+        }).to_string()).unwrap();
+        conversations(&home).look_after_snapshots().await.unwrap();
+        let snapshots = Snapshots::new(root);
+        fs::write(top.join("a.txt"), "changed\n").unwrap();
+        assert!(snapshots.restore(&top, &old, &["a.txt".into()], None).await.is_err());
+        snapshots.restore(&top, &recent, &["a.txt".into()], None).await.unwrap();
+        assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "recent\n");
+    }
+
+    #[tokio::test]
+    async fn already_migrated_stores_expire_even_if_an_unrelated_record_is_unreadable() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let root = home.join("agents/snapshots");
+        let snapshots = Snapshots::new(root.clone());
+        let tree = snapshots.take(&top).await.unwrap().unwrap();
+        let store = stores(&root).pop().unwrap();
+        let mut ledger = read_roots(&store).unwrap();
+        ledger.trees.insert(tree, crate::turn_projection::now() - RETENTION_MS - 1000);
+        write_roots(&store, &ledger).unwrap();
+        let broken = home.join("agents/sessions/ses_unreadable");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("session.json"), "not json").unwrap();
+        conversations(&home).look_after_snapshots().await.unwrap();
+        assert!(!store.exists());
+    }
+
+    #[tokio::test]
+    async fn compaction_between_captures_keeps_tracking_files_that_have_become_ignored() {
+        let scratch = tempfile::tempdir().unwrap();
+        let top = repository(&scratch.path().join("project"));
+        let root = scratch.path().join("snapshots");
+        let snapshots = Snapshots::new(root.clone());
+        fs::write(top.join("tracked.txt"), "old\n").unwrap();
+        let old = snapshots.take(&top).await.unwrap().unwrap();
+        fs::write(top.join("tracked.txt"), "recent\n").unwrap();
+        let before = snapshots.take(&top).await.unwrap().unwrap();
+        let store = stores(&root).pop().unwrap();
+        let now = crate::turn_projection::now();
+        let mut roots = read_roots(&store).unwrap();
+        roots.trees.insert(old, now - RETENTION_MS - 1000);
+        write_roots(&store, &roots).unwrap();
+        fs::write(top.join(".gitignore"), "tracked.txt\n").unwrap();
+        snapshots.prune(Some(&[]), now).await.unwrap();
+        let after = snapshots.take(&top).await.unwrap().unwrap();
+        assert_eq!(snapshots.changed(&top, &before, &after).await.unwrap(), [".gitignore"]);
+    }
+
+    #[tokio::test]
+    async fn first_compaction_keeps_the_legacy_after_index_that_isnt_a_conversation_root() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().join("home");
+        let top = repository(&scratch.path().join("project"));
+        let root = home.join("agents/snapshots");
+        let (_, before) = take_as_before(&root, &top);
+        fs::write(top.join("tracked.txt"), "made\n").unwrap();
+        let (_, after) = take_as_before(&root, &top);
+        record(&home, "ses_legacy", &top);
+        fs::write(home.join("agents/sessions/ses_legacy/agent.json"), serde_json::json!({
+            "snapshots": {"msg_recent": {"before": before, "at": crate::turn_projection::now(), "files": ["tracked.txt"]}}
+        }).to_string()).unwrap();
+        fs::write(top.join(".gitignore"), "tracked.txt\n").unwrap();
+        conversations(&home).look_after_snapshots().await.unwrap();
+        let snapshots = Snapshots::new(root);
+        let next = snapshots.take(&top).await.unwrap().unwrap();
+        assert_eq!(snapshots.changed(&top, &after, &next).await.unwrap(), [".gitignore"]);
+    }
+
     // #5136: every worktree had a whole store of its own.
     #[tokio::test]
     async fn worktrees_of_one_repository_share_one_store_and_both_undo() {
@@ -1310,14 +2042,19 @@ mod tests {
         let packs = earlier.join("objects/pack");
         fs::write(packs.join("tmp_pack_cutshort"), "").unwrap();
         let snapshots = Snapshots::new(root.clone());
-        snapshots.look_after(None).await.unwrap();
-        assert_eq!(loose_objects(&earlier.join("objects")).unwrap(), Vec::<String>::new());
+        snapshots.look_after(None, true).await.unwrap();
+        assert_eq!(
+            loose_objects(&earlier.join("objects")).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(!earlier.join("gc.log").exists());
         assert!(!packs.join("tmp_pack_cutshort").exists());
         let count = |packs: &Path| {
             fs::read_dir(packs)
                 .unwrap()
-                .filter(|entry| entry.as_ref().unwrap().path().extension() == Some(OsStr::new("pack")))
+                .filter(|entry| {
+                    entry.as_ref().unwrap().path().extension() == Some(OsStr::new("pack"))
+                })
                 .count()
         };
         assert_eq!(count(&packs), 1);
@@ -1329,7 +2066,7 @@ mod tests {
             let work = format!("--work-tree={}", top.display());
             run(&top, &[&dir, &work, "add", "-A", "--", "."]);
             trees.push(run(&top, &[&dir, &work, "write-tree"]));
-            snapshots.look_after(None).await.unwrap();
+            snapshots.look_after(None, true).await.unwrap();
         }
         assert_eq!(count(&packs), 1);
         for tree in &trees {
@@ -1355,12 +2092,12 @@ mod tests {
         snapshots.take(&second).await.unwrap().unwrap();
         let store = root.join(key(&main.join(".git")));
         fs::remove_dir_all(&second).unwrap();
-        snapshots.look_after(None).await.unwrap();
+        snapshots.look_after(None, true).await.unwrap();
         assert!(store.join("indexes").join(key(&main)).is_file());
         assert!(!store.join("indexes").join(key(&second)).exists());
         assert!(!store.join("indexes").join(key(&second)).with_extension("top").exists());
         fs::remove_dir_all(&main).unwrap();
-        snapshots.look_after(None).await.unwrap();
+        snapshots.look_after(None, true).await.unwrap();
         assert_eq!(stores(&root), Vec::<PathBuf>::new());
     }
 
@@ -1377,7 +2114,10 @@ mod tests {
         let store = root.join(key(&top.join(".git")));
         fs::create_dir_all(&store).unwrap();
         run(&top, &["init", "--bare", "-q", store.to_str().unwrap()]);
-        let mark = Mark { repository: top.join(".git"), device: device(&top) };
+        let mark = Mark {
+            repository: top.join(".git"),
+            device: device(&top),
+        };
         fs::write(store.join(MARK), serde_json::to_vec(&mark).unwrap()).unwrap();
         for entry in fs::read_dir(earlier.join("objects/pack")).unwrap() {
             let path = entry.unwrap().path();
@@ -1395,7 +2135,7 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read_to_string(top.join("a.txt")).unwrap(), "kept before\n");
         assert!(!earlier.exists());
-        snapshots.look_after(None).await.unwrap();
+        snapshots.look_after(None, true).await.unwrap();
         assert_eq!(stores(&root), [store]);
     }
 
@@ -1443,6 +2183,9 @@ mod tests {
         fs::write(top.join("a.txt"), "kept before\n").unwrap();
         let (earlier, tree) = take_as_before(&root, &top);
         record(&home, "ses_live", &top);
+        fs::write(home.join("agents/sessions/ses_live/agent.json"), serde_json::json!({
+            "snapshots": {"msg_recent": {"before": tree, "at": crate::turn_projection::now(), "files": ["a.txt"]}}
+        }).to_string()).unwrap();
         conversations(&home).look_after_snapshots().await.unwrap();
         assert!(!earlier.exists(), "joined on the look");
         assert_eq!(stores(&root), [root.join(key(&top.join(".git")))]);

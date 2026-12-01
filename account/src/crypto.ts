@@ -7,7 +7,7 @@ export function randomId(prefix: string): string {
   return `${prefix}_${randomBytes(16).toString("hex")}`;
 }
 
-/** A token handed out once (a session, a waitlist confirmation): 256 random bits. Only its hash is stored. */
+/** A token handed out once (a session): 256 random bits. Only its hash is stored. */
 export function randomToken(prefix: string): string {
   return `${prefix}_${randomBytes(32).toString("base64url")}`;
 }
@@ -40,7 +40,7 @@ export function hmacHex(key: string, message: string): string {
 }
 
 /** What a keyed hash is for; part of the hashed text, so one value hashes differently per use. */
-export type HashPurpose = "code" | "rate" | "ip";
+export type HashPurpose = "code" | "rate" | "ip" | "unsubscribe";
 
 /** HMAC-SHA-256 with the server secret. */
 export class Hasher {

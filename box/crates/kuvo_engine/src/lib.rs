@@ -97,7 +97,7 @@ pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
-pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions};
+pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
 pub use session_move::{
     AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };

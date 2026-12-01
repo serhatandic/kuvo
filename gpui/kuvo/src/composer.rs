@@ -42,6 +42,7 @@ actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, C
 mod editing;
 
 const CONTEXT: &str = "Composer";
+const FULL_ACCESS_CONFIRMATION: &str = "A conversation in Full Access runs every command and never asks you, so a mistake can reach anything you can: your keys, other projects, your accounts.";
 const LIST: &str = "MentionList";
 /// How long before what the box couldn't say of its models is asked again, at first and at most.
 const RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -2714,7 +2715,7 @@ impl Composer {
                 .border_1()
                 .border_color(c.border)
                 .child(div().flex().items_center().gap(space::S2).text_ui(TypeSize::Body).medium().text_color(c.text).child(Icon::new(IconName::Bolt).size(IconSize::Nav).color(c.warning)).child(format!("Allow Full Access on {}?", self.computer)))
-                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("A conversation in Full Access runs every command without the sandbox and never asks you, so a mistake can reach anything you can: your keys, other projects, your accounts."))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(FULL_ACCESS_CONFIRMATION))
                 .child(
                     div()
                         .flex()
@@ -3185,6 +3186,12 @@ impl Render for Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_access_confirmation_describes_what_runs_and_when_it_asks() {
+        assert!(!FULL_ACCESS_CONFIRMATION.to_lowercase().contains("sandbox"));
+        assert!(FULL_ACCESS_CONFIRMATION.contains("runs every command and never asks you"));
+    }
 
     #[test]
     fn the_mention_being_typed_is_read_from_the_end() {

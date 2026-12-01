@@ -1867,7 +1867,6 @@ mod work {
                         .collect();
                     return Ok(Admission::Permission(Permission {
                         title: "Billing".into(),
-                        sandboxed: false,
                         ask_first: self.ask_first.load(Ordering::Relaxed),
                         checks: vec![Resource {
                             action: "shell".into(),
@@ -2486,10 +2485,10 @@ mod work {
                 blocked_at_home.refused && blocked_at_home.text.starts_with("You can't allow that")
             );
 
-            let mut sandboxed = allow();
-            sandboxed.lead.free = false;
-            let blocked_sandbox = answer(&a_work, sandboxed).await;
-            assert!(blocked_sandbox.refused);
+            let mut not_full_access = allow();
+            not_full_access.lead.free = false;
+            let blocked_command = answer(&a_work, not_full_access).await;
+            assert!(blocked_command.refused);
             let mut oversized = allow();
             oversized.lead.rules = vec![rule("allow"); 301];
             assert!(answer(&a_work, oversized).await.refused);
@@ -2874,4 +2873,86 @@ mod work {
         .await
         .unwrap();
     }
+}
+
+/// A capable recipient gets an acknowledged single-row change; one with a
+/// missing base gets the complete list again. The legacy wire remains intact.
+#[tokio::test]
+async fn setup_list_mail_changes_only_one_row_and_repairs_a_missing_base() {
+    use kuvo_peers::parts::{Part, Parts};
+    async fn letter(peer: &mut Relay, fields: &[&str]) -> (String, Value, usize) {
+        let mut parts = Parts::default();
+        let mut bytes = 0;
+        loop {
+            let event = peer.events.recv().await.expect("peer event line closed");
+            let Event::Mail { envelope, .. } = event else { continue };
+            bytes += envelope.encode().len();
+            for field in fields {
+                let Some(value) = envelope.0.get(*field) else { continue };
+                if let Some(part) = value.get("part") {
+                    if let Some(body) = parts.add(serde_json::from_value::<Part>(part.clone()).unwrap()) {
+                        return ((*field).into(), serde_json::from_slice(&body).unwrap(), bytes);
+                    }
+                } else {
+                    return ((*field).into(), value.clone(), bytes);
+                }
+            }
+        }
+    }
+    time::timeout(Duration::from_secs(180), async {
+        let home = tempfile::tempdir().unwrap();
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(home.path(), &url, 1, Some(2));
+        busy_computer(home.path(), 2000, 0);
+        let _relay = run_relay(listener);
+        let (_resident, _) = start(home.path()).await;
+        let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |v: Value| Envelope(v.as_object().unwrap().clone());
+        let announce = |at, features| mail(json!({"at":at,"agents":{"at":at,"list":[],"features":features},"ask":"agents"}));
+        let at = system_clock();
+        peer.sender.mail(host(1), announce(at, vec!["line.setup-lists","bots.peer-activity",kuvo_peers::setup_lists::LIST_DELTA_FEATURE])).await.unwrap();
+        let first = loop {
+            let (_, full, _) = letter(&mut peer, &["setupLists"]).await;
+            if full["sessions"].as_array().is_some_and(|rows| rows.len() == 2000) { break full }
+        };
+        peer.sender.mail(host(1), mail(json!({"setupListsAck":first["at"]}))).await.unwrap();
+        let change = |title: &str| write(home.path(), "agents/sessions/ses_fixture0001/session.json", json!({
+            "id":"ses_fixture0001","title":title,
+            "time":{"created":1_700_000_000_001u64},"location":{"directory":"/scratch/elsewhere"},
+        }));
+        let mut changed_title = "One changed title".to_owned();
+        change(&changed_title);
+        let mut total_mail = 0usize;
+        let patch = loop {
+            let (field, patch, bytes) = letter(&mut peer, &["setupLists", "setupListsDelta"]).await;
+            total_mail += bytes;
+            let has_change = patch["sessions"].as_array().is_some_and(|rows| rows.iter().any(|r| r["facts"]["title"] == changed_title));
+            if field == "setupListsDelta" && has_change { break patch }
+            peer.sender.mail(host(1), mail(json!({"setupListsAck":patch["at"]}))).await.unwrap();
+            if field == "setupLists" && has_change {
+                // A forced startup copy can cover the first edit. Once it is
+                // acknowledged, the following edit must be a delta.
+                changed_title.push('!');
+                change(&changed_title);
+            }
+        };
+        eprintln!("one recipient: whole list {} bytes, delta {} bytes, all received mail since the change {total_mail} bytes", serde_json::to_vec(&first).unwrap().len(), serde_json::to_vec(&patch).unwrap().len());
+        assert_eq!(patch["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(patch["sessions"][0]["id"], "ses_fixture0001");
+        assert!(serde_json::to_vec(&patch).unwrap().len() < 1000);
+        // The receiver no longer has the named base, so asks for a full copy.
+        peer.sender.mail(host(1), mail(json!({"setupListsAck":0}))).await.unwrap();
+        let recovered = loop {
+            let (_, full, _) = letter(&mut peer, &["setupLists"]).await;
+            if full["at"].as_i64() > patch["at"].as_i64() { break full }
+        };
+        assert_eq!(recovered["sessions"].as_array().unwrap().len(), 2000);
+        assert_eq!(recovered["sessions"][1]["facts"]["title"], changed_title);
+        // A released computer announcing only the original capability still receives full lists.
+        peer.sender.mail(host(1), announce(at+1, vec!["line.setup-lists","bots.peer-activity"])).await.unwrap();
+        let (_, legacy, _) = letter(&mut peer, &["setupLists"]).await;
+        assert!(legacy["at"].as_i64() > recovered["at"].as_i64());
+        assert_eq!(legacy["sessions"].as_array().unwrap().len(), 2000);
+    }).await.expect("the list changed and the recipient resynced");
 }

@@ -25,7 +25,7 @@ def clean_environment():
     """The environment of the run without what a job of heavy.sh leaves in it (a test run from inside
     one would otherwise see that job's turn and slot)."""
     # (And this copy runs, not the canonical one: KUVO_HEAVY_CANONICAL empty.)
-    return dict({k: v for k, v in os.environ.items() if k not in ("KUVO_HEAVY_HELD", "KUVO_HEAVY_HOLDING", "KUVO_HEAVY_SLOT", "KUVO_HEAVY_BUILD_SUFFIX", "KUVO_HEAVY_WAIT", "KUVO_HEAVY_LIMIT", "KUVO_HEAVY_MEMORY", "KUVO_HEAVY_MEMORY_WAIT_FOR", "KUVO_HEAVY_PRIORITY", "KUVO_HEAVY_HANDED", "KUVO_HEAVY_STUCK_AFTER", "XCODE_XCCONFIG_FILE", "KUVO_XCODE_CACHE", "KUVO_XCODE_CACHE_SIZE", "KUVO_XCODE_CACHE_DIR", "KUVO_XCODE_CAS_PATH", "CI")}, KUVO_HEAVY_CANONICAL="")
+    return dict({k: v for k, v in os.environ.items() if k not in ("KUVO_HEAVY_HELD", "KUVO_HEAVY_HOLDING", "KUVO_HEAVY_SLOT", "KUVO_HEAVY_BUILD_SUFFIX", "KUVO_HEAVY_WAIT", "KUVO_HEAVY_LIMIT", "KUVO_HEAVY_MEMORY", "KUVO_HEAVY_MEMORY_WAIT_FOR", "KUVO_HEAVY_PRIORITY", "KUVO_HEAVY_LOW", "KUVO_HEAVY_HANDED", "KUVO_HEAVY_STUCK_AFTER", "XCODE_XCCONFIG_FILE", "KUVO_XCODE_CACHE", "KUVO_XCODE_CACHE_SIZE", "KUVO_XCODE_CACHE_DIR", "KUVO_XCODE_CAS_PATH", "CI")}, KUVO_HEAVY_CANONICAL="")
 
 
 # Prints what the priority of the process it runs in is: its nice value (macOS's jobs run at utility
@@ -456,6 +456,19 @@ class HeavyTests(unittest.TestCase):
         finally:
             old.let_go()
 
+    def previous_heavy(self):
+        """heavy.sh as it was before slots (the script an older checkout runs), to run beside this one."""
+        source = subprocess.run(["git", "show", "de71a5b7b:scripts/heavy.sh"], cwd=os.path.dirname(HEAVY), capture_output=True, text=True)
+        if source.returncode != 0:
+            self.skipTest("the previous heavy.sh isn't in this checkout's history")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "heavy.sh")
+        with open(path, "w") as f:
+            f.write(source.stdout)
+        os.chmod(path, 0o755)
+        return path
+
     def test_the_previous_heavy_sh_runs_mac_beside_mac_build_jobs(self):
         old = self.previous_heavy()
         before = Held([old, "mac"], self.env)
@@ -648,7 +661,7 @@ class HeavyTests(unittest.TestCase):
         self.assertEqual(self.run_heavy("box", "true", KUVO_HEAVY_LOAD="1000")[0], 0)
 
     def test_unless_asked_a_job_waits_for_neither_the_load_nor_a_share_of_memory(self):
-        """Background priority keeps the Mac usable: by default only thrashing holds a job back (a
+        """By default only thrashing holds a job back (a
         swap rate it can't reach here, and pressure that isn't critical)."""
         level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
         if level == "4":
@@ -671,21 +684,22 @@ class HeavyTests(unittest.TestCase):
             waiting.wait(timeout=30)
             waiting.stderr.close()
 
-    def test_a_job_is_started_under_low_priority_in_every_way_it_starts(self):
-        """Whatever way a job starts, its command is run by `taskpolicy -c utility` and `nice -n 20`
+    def test_opt_in_low_priority_in_every_way_a_job_starts(self):
+        """When requested, whatever way a job starts, its command is run by `taskpolicy -c utility` and `nice -n 20`
         (macOS): stand-ins log what they're asked. (Elsewhere, nice and ionice, the test of the real
         policy sees.)"""
         if sys.platform != "darwin":
             self.skipTest("taskpolicy is macOS's")
         log = os.path.join(self.locks, "policy")
-        env = dict(self.env, FAKE_POLICY_LOG=log, KUVO_HEAVY_WAIT="0")
+        env = dict(self.env, FAKE_POLICY_LOG=log, KUVO_HEAVY_WAIT="0", KUVO_HEAVY_LOW="1")
         def policies(*command, **more):
             if os.path.exists(log):
                 os.remove(log)
             result = subprocess.run(command, env=dict(env, **more), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            with open(log) as f:
-                return f.read().split()
+            return Path(log).read_text().split() if os.path.exists(log) else []
+        with self.subTest("normal by default"):
+            self.assertEqual(policies(HEAVY, "box", "true", KUVO_HEAVY_LOW="0"), [])
         with self.subTest("a job"):
             self.assertEqual(policies(HEAVY, "box", "true"), UTILITY)
         with self.subTest("each kind"):
@@ -730,6 +744,10 @@ class HeavyTests(unittest.TestCase):
         if is_low(baseline):  # run under heavy.sh itself, say
             self.skipTest("this test run is at low priority already")
         env = dict(self.env, PATH=os.environ["PATH"], KUVO_HEAVY_WAIT="0")
+        normal = subprocess.run([HEAVY, "box", *PROBE], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, start_new_session=True)
+        self.assertEqual(normal.returncode, 0, normal.stderr)
+        self.assertEqual(normal.stdout.strip(), baseline.strip())
+        env["KUVO_HEAVY_LOW"] = "1"
         try:
             result = subprocess.run([HEAVY, "box", *PROBE], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, start_new_session=True)
         except subprocess.TimeoutExpired:
@@ -739,7 +757,7 @@ class HeavyTests(unittest.TestCase):
         self.assertFalse(is_background(result.stdout), result.stdout)
 
     def test_a_job_that_fails_keeps_its_answer_under_the_lower_priority(self):
-        result = subprocess.run([HEAVY, "box", "/bin/sh", "-c", 'echo "$1"; exit 3', "sh", "a b"], env=self.env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
+        result = subprocess.run([HEAVY, "box", "/bin/sh", "-c", 'echo "$1"; exit 3', "sh", "a b"], env=dict(self.env, KUVO_HEAVY_LOW="1"), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
         self.assertEqual((result.returncode, result.stdout), (3, "a b\n"))
 
 
@@ -848,7 +866,7 @@ class HeavyTests(unittest.TestCase):
 
     def test_status_says_for_each_lane_who_holds_it_whether_it_runs_and_who_waits(self):
         lanes = self.status()
-        self.assertEqual(sorted(lanes), ["box", "mac", "mac-build", "rust", "rust-box"])
+        self.assertEqual(sorted(lanes), ["box", "lokum", "mac", "mac-build", "pc", "rust", "rust-box"])
         job = Held([HEAVY, "box"], self.env)
         try:
             self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; none waiting$")
@@ -1248,6 +1266,107 @@ class StoppingTests(unittest.TestCase):
         process.wait(timeout=30)
         self.over(process)
         self.gone(child, "its command's child is still running")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "shared Cargo cache is for Mac development")
+class SharedCargoTests(unittest.TestCase):
+    def test_worktrees_share_dependencies_but_keep_their_own_binaries(self):
+        # Real Cargo, with tiny projects and a dependency that has the same source
+        # location in each checkout (like a registry or git dependency).
+        toolchain = subprocess.run(["rustup", "which", "cargo"],
+                                   cwd=Path(HEAVY).parent.parent / "box",
+                                   capture_output=True, text=True) if shutil.which("rustup") else None
+        if toolchain is None or toolchain.returncode != 0:
+            self.skipTest("pinned Rust toolchain unavailable")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            home = root / "home"
+            home.mkdir()
+            env = {k: v for k, v in clean_environment().items()
+                   if not k.startswith(("CARGO_", "RUST", "KUVO_"))}
+            env.update(HOME=str(home), CARGO_HOME=str(home / ".cargo"),
+                       PATH=str(Path(toolchain.stdout.strip()).parent) + os.pathsep + env["PATH"],
+                       KUVO_HEAVY_CANONICAL="", KUVO_HEAVY_DIR=str(home),
+                       KUVO_HEAVY_MEMORY="0", KUVO_XCODE_CACHE="0")
+            common = root / "common"
+            common.mkdir()
+            (common / "src").mkdir()
+            (common / "Cargo.toml").write_text('[package]\nname="common"\nversion="0.1.0"\nedition="2024"\n')
+            (common / "src/lib.rs").write_text('pub fn value() -> u8 { 42 }\n')
+            for name in ("a", "b"):
+                checkout = root / name
+                scripts = checkout / "scripts"
+                scripts.mkdir(parents=True)
+                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "rustc-worktree.sh"):
+                    shutil.copy2(Path(HEAVY).with_name(script), scripts / script)
+                for workspace in ("box", "gpui"):
+                    project = checkout / workspace
+                    (project / "src").mkdir(parents=True)
+                    (project / "Cargo.toml").write_text(
+                        '[package]\nname="probe"\nversion="0.1.0"\nedition="2024"\n'
+                        '[dependencies]\ncommon={path="../../common"}\n')
+                    (project / "src/main.rs").write_text(
+                        'fn main() { println!("{} {} %s", env!("CARGO_MANIFEST_DIR"), common::value()); }\n' % name)
+                    (project / "tests").mkdir()
+                    (project / "tests/identity.rs").write_text(
+                        'use std::{path::Path, process::Command};\n'
+                        '#[test] fn this_checkout() {\n'
+                        ' let manifest = env!("CARGO_MANIFEST_DIR");\n'
+                        ' assert_eq!(Path::new(manifest), std::env::current_dir().unwrap());\n'
+                        ' let bin = env!("CARGO_BIN_EXE_probe");\n'
+                        ' assert_eq!(Path::new(bin), Path::new(manifest).join("target/debug/probe"));\n'
+                        ' let output = Command::new(bin).output().unwrap();\n'
+                        ' assert!(output.status.success());\n'
+                        ' assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), '
+                        ' format!("{} 42 %s", manifest));\n' % name +
+                        '}\n')
+
+            for workspace, lane, wrapper in (("box", "rust-box", "cargo-box.sh"),
+                                              ("gpui", "rust", "cargo-locked.sh")):
+                with self.subTest(lane=lane):
+                    a, b = (root / name / workspace for name in ("a", "b"))
+                    cache = home / ".kuvo-code/build" / lane
+
+                    def cargo(project, *args, **more):
+                        result = subprocess.run([project.parent / "scripts" / wrapper, *args],
+                                                cwd=project, env=dict(env, **more),
+                                                capture_output=True, text=True, timeout=120)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        return result.stderr
+
+                    def said(project):
+                        return subprocess.check_output([project / "target/debug/probe"], text=True).strip()
+
+                    cargo(a, "build", "--offline", "-v")
+                    self.assertTrue(cache.is_dir(), "the shared build cache was not created")
+                    self.assertEqual(said(a), f"{a} 42 a")
+                    second = cargo(b, "build", "--offline", "-v")
+                    self.assertIn("Fresh common", second)
+                    self.assertEqual(said(b), f"{b} 42 b")
+                    self.assertEqual(said(a), f"{a} 42 a")
+                    # Sessions delete their own target between builds. Cargo must
+                    # restore the right binary without rebuilding the other checkout.
+                    shutil.rmtree(a / "target")
+                    third = cargo(a, "build", "--offline", "-v")
+                    self.assertIn("Fresh common", third)
+                    self.assertIn("Fresh probe", third)
+                    self.assertEqual(said(a), f"{a} 42 a")
+                    self.assertEqual(said(b), f"{b} 42 b")
+                    cargo(a, "test", "--offline", "--test", "identity")
+                    cargo(b, "test", "--offline", "--test", "identity")
+                    # Direct Cargo and release/explicit destinations are still local.
+                    subprocess.run(["cargo", "build", "--offline"], cwd=a, env=env,
+                                   check=True, capture_output=True, timeout=120)
+                    self.assertEqual(said(a), f"{a} 42 a")
+                    cargo(b, "build", "--offline", "--release")
+                    self.assertTrue((b / "target/release/probe").is_file())
+                    self.assertFalse((cache / "release").exists())
+                    explicit = root / f"explicit-{lane}"
+                    cargo(b, "build", "--offline", "--target-dir", str(explicit))
+                    self.assertTrue((explicit / "debug/probe").is_file())
+                    self.assertEqual(said(b), f"{b} 42 b")
+                    cargo(b, "test", "--offline", "--test", "identity", KUVO_SHARED_CARGO="0")
+                    self.assertTrue((b / "target/debug/deps").is_dir())
 
 
 if __name__ == "__main__":

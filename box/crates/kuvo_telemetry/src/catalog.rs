@@ -108,6 +108,7 @@ words! {
     /// Kuvo's own settings, by name, once you've changed them.
     Setting {
         AgentsUpdate = "agents_update_themselves", Compaction = "compaction", Browser = "browser",
+        // COMPAT (2026-11-30): older telemetry events may still name the retired setting.
         Sandbox = "sandbox", Git = "git", TimeZone = "time_zone", UsageDisplay = "usage_display",
     }
 }

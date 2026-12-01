@@ -296,6 +296,8 @@ impl Fold {
 #[derive(Clone)]
 pub struct Around {
     pub open_session: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Opens a group chat, by its id.
+    pub open_group: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     pub waiting: bool,
     pub now: f64,
 }
@@ -303,7 +305,7 @@ pub struct Around {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { open_session: Rc::new(|_, _, _| {}), waiting: false, now: time::now_ms() }
+        Around { open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), waiting: false, now: time::now_ms() }
     }
 }
 
@@ -342,7 +344,11 @@ pub fn render(
         },
         Entry::Words { key, step, parts, error } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
-            words(step, parts, *error, &sel, looks, cx)
+            let said = words(step, parts, *error, &sel, looks, cx);
+            match posted_under(step, parts) {
+                Some(posted) => div().w_full().min_w_0().flex().flex_col().gap(space::S3).child(said).child(posted_mark(key, &posted, around, cx)).into_any_element(),
+                None => said,
+            }
         }
         Entry::Steps { key, items } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
@@ -919,6 +925,46 @@ fn words(step: &Step, parts: &[usize], error: bool, sel: &dyn Fn(&[u32]) -> Sele
         .gap(GAP)
         .children(blocks)
         .when_some(step.error.as_ref().filter(|_| error), |d, error| d.child(callout(&step.id, error_words(error), cx)))
+        .into_any_element()
+}
+
+/// The group chat a bot's answer went to, under the last of its words: where its box marked the
+/// step as posted and these `parts` end its words.
+fn posted_under(step: &Step, parts: &[usize]) -> Option<kuvo_box::messages::Posted> {
+    let last = step.content.iter().rposition(|content| matches!(content, Content::Text(text) if !text.trim().is_empty()))?;
+    parts.contains(&last).then(|| step.posted()).flatten()
+}
+
+/// The quiet line under a bot's answer to one of its group chats: "Posted to <chat>", opening it.
+fn posted_mark(key: &str, posted: &kuvo_box::messages::Posted, around: &Around, cx: &App) -> AnyElement {
+    let c = &cx.theme().colors;
+    let (open, group) = (around.open_group.clone(), posted.group.clone());
+    let selector = format!("posted-{key}");
+    div()
+        .flex()
+        .child(
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .min_w_0()
+                .px(space::S1)
+                .ml(-space::S1)
+                .rounded(radius::NAV)
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_faint)
+                .cursor_pointer()
+                .hover(|s| s.bg(c.hover).text_color(c.text_muted))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    open(&group, window, cx)
+                })
+                .child(Icon::new(IconName::Send).size(IconSize::XSmall).color(c.text_faint))
+                .child(div().min_w_0().truncate().child(format!("Posted to {}", posted.title)))
+                .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint)),
+        )
         .into_any_element()
 }
 

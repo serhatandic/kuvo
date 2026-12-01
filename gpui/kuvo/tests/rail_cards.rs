@@ -176,3 +176,55 @@ fn a_card_whose_numbers_arent_current_keeps_them_and_says_as_of_when(cx: &mut Te
     assert!(shown(cx, "card-antigravity-line-gemini-5h") && shown(cx, "card-antigravity-line-gemini-weekly"), "its last numbers, never an empty card");
     assert!(shown(cx, "ring-card-aside"), "as of when");
 }
+
+/// Codex "as of 11:11" looked bright green at 19:22 (#5298). Readings the box says are all old
+/// (`card.stale`) draw their ring and bars muted, with when they're from at the card's head; one old
+/// line on a current card is muted alone; where the box says nothing, each is drawn in its colour.
+#[gpui::test]
+fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsAsOf);
+    // Antigravity's readings are all old: its ring muted, never in a level's colour.
+    assert!(shown(cx, "ring-antigravity-arc-0-muted") && shown(cx, "ring-antigravity-arc-1-muted"));
+    assert!(!shown(cx, "ring-antigravity-arc-0-level"));
+    // Codex is current but for its week: its ring in its levels.
+    assert!(shown(cx, "ring-codex-arc-0-level") && shown(cx, "ring-codex-arc-1-level"));
+    assert!(!shown(cx, "ring-codex-arc-0-muted"));
+
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "card-antigravity-line-gemini-5h-muted") && shown(cx, "card-antigravity-line-gemini-weekly-muted"));
+    assert!(shown(cx, "ring-card-aside"), "when they're from, at its head");
+    cx.simulate_mouse_move(gpui::point(px(900.), px(800.)), None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.run_until_parked();
+
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "card-codex-line-secondary-muted"), "its old week, muted");
+    assert!(shown(cx, "card-codex-line-primary-toned") && !shown(cx, "card-codex-line-primary-muted"), "its current 5-hour in its colour");
+    assert!(!shown(cx, "ring-card-aside"), "no as-of at the head of a current card");
+}
+
+/// A box that says nothing of old readings (before #5286): everything in its colour.
+#[gpui::test]
+fn without_the_box_word_nothing_is_muted(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    assert!(shown(cx, "ring-codex-arc-0-level") && !shown(cx, "ring-codex-arc-0-muted"));
+    rest_on(cx, "ring-1");
+    assert!(shown(cx, "card-codex-line-primary-toned") && shown(cx, "card-codex-line-secondary-toned"));
+    assert!(!shown(cx, "card-codex-line-secondary-muted"));
+}
+
+/// An agent's many accounts: one whose readings are all old has its mark in the strip muted; the
+/// others keep their colour.
+#[gpui::test]
+fn an_old_account_in_a_strip_is_muted_and_the_rest_keep_their_colour(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsFew);
+    rest_on(cx, "ring-0");
+    let muted: Vec<usize> = (0..4).filter(|ix| shown(cx, &format!("ring-strip-{ix}-muted"))).collect();
+    let toned: Vec<usize> = (0..4).filter(|ix| shown(cx, &format!("ring-strip-{ix}-toned"))).collect();
+    assert_eq!((muted.len(), toned.len()), (1, 3), "Studio alone is old: {muted:?} / {toned:?}");
+    // Resting on it shows its lines muted, with when they're from.
+    let studio = bounds(cx, &format!("ring-strip-{}", muted[0])).unwrap().center();
+    cx.simulate_mouse_move(studio, None, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "ring-card-as-of"));
+}

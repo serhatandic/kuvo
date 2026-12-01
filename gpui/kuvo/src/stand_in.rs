@@ -1205,6 +1205,16 @@ impl StandIn {
         self.state().settings.agents_away = (!running).then(|| json!({ "message": "The coding agents haven't started.", "reason": "agentsDown", "action": { "label": "Try Again", "route": "kuvo/agents/start" } }));
     }
 
+    /// The anonymous usage note not shown yet: on, but nothing sent (`why: notShown`).
+    pub fn analytics_unnoted(&self) {
+        self.state().settings.analytics_unnoted = true;
+    }
+
+    /// The engine still reading its providers (`providersReading`), or done (`false`).
+    pub fn providers_reading(&self, reading: bool) {
+        self.state().settings.providers_reading = reading.then(|| json!({ "message": "Reading OpenCode’s providers. This may take a few seconds.", "reason": "providersReading" }));
+    }
+
     /// The coding agents' bridge restarting (a newer build taking over), as a box says it after
     /// waiting half a minute for it.
     pub fn agents_restarting(&self) {

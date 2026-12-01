@@ -25,7 +25,7 @@ pub const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
     tab("accounts", "Accounts", IconName::User, &["accounts", "usage"], "sign in plan provider api key coding agents limits notices"),
     tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "custom-auto", "agents"], "default model thinking subagents titles summarize mcp servers tools marketplace"),
-    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access sandbox ask allow"),
+    tab("permissions", "Permissions", IconName::Shield, &["permissions"], "mode new sessions full access ask allow"),
     tab("projects", "Projects", IconName::Folder, &["git", "worktrees"], "branch commit pull request worktree folder"),
     tab("browser", "Browser", IconName::Globe, &["browser"], "search engine tabs sign-ins"),
     tab("vault", "Vault", IconName::Hand, &["vault"], "keys passwords secrets"),

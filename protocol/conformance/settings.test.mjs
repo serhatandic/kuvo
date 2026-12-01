@@ -151,6 +151,137 @@ test("another computer's Permissions, Agents and Accounts are its own: what's ch
   assert.ok(existsSync(path.join(studio.home, "box")) && existsSync(path.join(lab.home, "box")));
 });
 
+// The stand-ins run the same OpenCode version and know the same integrations. One computer's
+// last model list came from a signed-in provider, the other's from only OpenCode's free models.
+// Neither has local provider configuration.
+test("Add a Provider lists the same providers on two computers with different kept model lists", {
+  timeout: 120000, skip: !rust && "The Rust box's kept lists."
+}, async t => {
+  const { computer } = await bench(t);
+  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const openai = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] };
+  const opencode = { id: "opencode", name: "OpenCode Zen", methods: [{ type: "key" }], connections: [] };
+  const live = [openai, opencode];
+  const boxes = [await computer("Studio"), await computer("Lab")];
+  for (const [i, box] of boxes.entries()) {
+    // Forward OpenCode's launched server to this computer's HTTP stand-in.
+    // OpenCode is launched with "serve" in its workspace: Node acting as its executable
+    // runs that script directly, including on Windows.
+    const program = path.join(box.home, "engine", pin.version, process.platform === "win32" ? "opencode.exe" : "opencode");
+    mkdirSync(path.dirname(program), { recursive: true });
+    if (process.platform === "win32") copyFileSync(process.execPath, program);
+    else symlinkSync(process.execPath, program);
+    write(path.join(box.home, "workspace", "serve"), `
+const http = require("node:http");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+http.createServer((req, res) => {
+  const upstream = http.request({ hostname: "127.0.0.1", port: ${box.engine.record.port},
+    method: req.method, path: req.url, headers: req.headers }, reply => {
+    res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
+  });
+  upstream.on("error", () => res.writeHead(502).end());
+  res.on("close", () => upstream.destroy());
+  req.pipe(upstream);
+}).listen(port, "127.0.0.1");
+`);
+    // The model cache is not an integration catalogue: it can have inferred rows, no methods.
+    const providers = (i === 0 ? live : [opencode]).map(({ id }) => ({ id }));
+    const models = providers.map(({ id }) => ({ providerID: id, id: "example", name: "Example" }));
+    const raw = { providers, models,
+      accounts: (i === 0 ? live : [opencode]).map(({ id, name }) => ({ id, name, methods: [], connections: [] })) };
+    write(path.join(box.home, "run/engine/catalog.json"), JSON.stringify({ source: "disk", agent: 0, raw }));
+    // Give the stand-in its real answer after starting: bench otherwise seeds its own cache.
+    box.resident = box.start();
+    box.engine.integrations = live;
+    box.engine.providers = [{ id: "opencode" }];
+    box.engine.models = [{ providerID: "opencode", id: "free", name: "Free" }];
+    box.ask = box.connect(await box.resident.ready());
+  }
+  try {
+    for (const box of boxes) {
+      const picker = await box.ask("GET", "kuvo/models/offered");
+      assert.equal(picker.status, 200, picker.text);
+      assert.ok(!opencodePid(box.home), "Opening the picker must not start OpenCode");
+      const agents = await box.ask("GET", "kuvo/sign-in/accounts?agents=1");
+      assert.equal(agents.status, 200, agents.text);
+      assert.ok(!opencodePid(box.home), "Reading only coding-agent accounts must not start OpenCode");
+    }
+    const catalogOf = box => until(async () => {
+      const reply = await box.ask("GET", "kuvo/accounts/catalog");
+      assert.equal(reply.status, 200, reply.text);
+      return reply.json.engineDown?.reason !== "providersReading" && reply;
+    }, "OpenCode's providers were not read.");
+    const rows = await Promise.all(boxes.map(async box => {
+      const catalog = await catalogOf(box);
+      assert.equal(catalog.json.engineDown, undefined, catalog.text);
+      return catalog.json.engine.filter(row => row.section === "addProvider" && row.id !== "github-work-queue");
+    }));
+    assert.deepEqual(rows[0], rows[1], "Both computers offer the same provider rows");
+    assert.deepEqual(rows[0].map(row => [row.id, row.actions.map(action => action.id)]),
+      [["openai", ["signIn"]], ["opencode", ["signIn"]]]);
+    for (const box of boxes) {
+      assert.ok(box.engine.asked.some(request => request.path === "/api/integration"), "Accounts reads the live integration list");
+    }
+
+    // Hold the next discovery. The response must say it's reading, never invent rows from
+    // the model cache. Once released, a failed answer must also leave the list out.
+    const box = boxes[1];
+    let entered, release;
+    const requested = new Promise(resolve => { entered = resolve; });
+    const finish = new Promise(resolve => { release = resolve; });
+    box.engine.holdIntegrationRead = { entered, finish };
+    box.engine.integrations = { invalid: true };
+    const reading = box.ask("GET", "kuvo/accounts/catalog");
+    try {
+      await Promise.race([requested, reading.then(answer => assert.fail("Discovery returned before contacting OpenCode: " + answer.text))]);
+      const pending = await reading;
+      assert.equal(pending.status, 200, pending.text);
+      assert.equal(pending.json.engineDown?.reason, "providersReading", pending.text);
+      assert.deepEqual(pending.json.engine, []);
+    } finally {
+      release();
+    }
+    const failed = await catalogOf(box);
+    assert.equal(failed.json.engineDown?.message, "The accounts couldn’t be read. Try again.", failed.text);
+    assert.deepEqual(failed.json.engine, []);
+    box.engine.integrations = live;
+    const recovered = await catalogOf(box);
+    assert.equal(recovered.status, 200, recovered.text);
+    assert.equal(recovered.json.engineDown, undefined, recovered.text);
+    assert.deepEqual(recovered.json.engine.filter(row => row.section === "addProvider" && row.id !== "github-work-queue"), rows[0]);
+
+    // A key added while an older read is pending must show the new local sign-in, not the
+    // previous snapshot. The other computer still offers OpenAI as a provider to add.
+    const beforeKey = new Promise(resolve => { entered = resolve; });
+    const releaseOld = new Promise(resolve => { release = resolve; });
+    box.engine.holdIntegrationRead = { entered, finish: releaseOld };
+    const oldRead = box.ask("GET", "kuvo/accounts/catalog");
+    try {
+      await Promise.race([beforeKey, oldRead.then(answer => assert.fail("Discovery returned before contacting OpenCode: " + answer.text))]);
+      assert.equal((await oldRead).json.engineDown?.reason, "providersReading");
+      box.engine.integrationAction = (route, body) => {
+        assert.equal(route, "/api/integration/openai/connect/key");
+        assert.equal(body.key, "fixture-key");
+        box.engine.integrations = [{ ...openai, connections: [{ type: "credential", id: "fixture", method: "key" }] }, opencode];
+        return { data: {} };
+      };
+      const added = await box.ask("POST", "kuvo/sign-in/action?integration=openai", { action: "addKey", key: "fixture-key" });
+      assert.equal(added.status, 200, added.text);
+    } finally {
+      release();
+    }
+    const signed = await catalogOf(box);
+    assert.equal(signed.status, 200, signed.text);
+    const signedIn = signed.json.engine.find(row => row.id === "openai");
+    assert.deepEqual([signedIn?.section, signedIn?.state], ["providers", "signedIn"], signed.text);
+    const other = await catalogOf(boxes[0]);
+    assert.equal(other.status, 200, other.text);
+    assert.equal(other.json.engine.find(row => row.id === "openai")?.section, "addProvider", other.text);
+  } finally {
+    for (const box of boxes) await box.resident.stop();
+  }
+});
+
 test("Your Servers are each computer's own: one added on another computer is there, not here", { timeout: 120000, skip: !rust && "The Rust box's page." }, async t => {
   const { studio, lab, main, member } = await joined(t);
   for (const each of [studio, lab]) write(path.join(each.home, "box/opencode.json"), "{}");
@@ -496,6 +627,13 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.deepEqual(here.json.options.agents.map(o=>o.approval),["askFirst","acceptEdits","fullAccess"]);
   const settings=await ask("GET","kuvo/settings/permissions");
   assert.equal(settings.status,200,settings.text);
+  if (!boxBinary().typescript) {
+    const index = await ask("GET","kuvo/settings");
+    assert.equal(index.status, 200, index.text);
+    assert.doesNotMatch(JSON.stringify(index.json.sections.find(s => s.id === "permissions")), /sandbox/i);
+    assert.doesNotMatch(JSON.stringify(here.json.options), /sandbox/i);
+    assert.doesNotMatch(JSON.stringify(settings.json), /sandbox/i);
+  }
   assert.equal(row(settings.json,"default-mode").value,"askFirst");
   assert.equal(settings.json.groups.some(g=>["sandbox","allowed"].includes(g.id)),false);
   assert.equal(settings.json.groups.flatMap(g=>g.rows).some(r=>r.id.startsWith("auto-held-")),false);
@@ -519,7 +657,7 @@ test("a saved Auto session reads as Ask First without changing its saved mode", 
   assert.equal(kept(box,"ses_oldAuto").metadata.kuvo.approval,"auto","what it was saved with stays");
   const sandbox=await ask("GET","kuvo/sandbox");
   assert.equal(sandbox.status,200,sandbox.text);
-  assert.deepEqual(sandbox.json,{on:false,able:false,agents:false,reason:"windows",why:"Coming soon on Windows.",needsYou:true});
+  assert.deepEqual(sandbox.json,{on:false,able:false,agents:false,reason:"windows",why:boxBinary().typescript?"Coming soon on Windows.":"No longer available.",needsYou:boxBinary().typescript});
   assert.deepEqual((await ask("POST","kuvo/sandbox/check")).json,sandbox.json);
   const allowed=await ask("GET","kuvo/sandbox/allowed");
   assert.deepEqual(allowed.json,{allowed:[],owners:[{kind:"chats",name:"Chats"}]});

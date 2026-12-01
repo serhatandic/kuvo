@@ -8,10 +8,7 @@ use std::{
     io,
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -54,8 +51,6 @@ use super::{
 };
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Each conversation's hold on the tools relay (its own range beside the other agents').
-static HOLDERS: AtomicU64 = AtomicU64::new(2 << 40);
 const MISSED_TIMEOUT: Duration = Duration::from_secs(5);
 /// A turn it began on its own that was turned away and then says nothing this long is over.
 const OWN_QUIET: Duration = Duration::from_secs(20);
@@ -446,8 +441,8 @@ impl Conversation {
                 program,
                 models,
                 provider,
+                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
                 relay,
-                holder: HOLDERS.fetch_add(1, Ordering::Relaxed),
                 directory: context.directory,
                 session: context.session_id,
                 state: context.state,
@@ -1897,6 +1892,7 @@ impl Actor {
                 mark_child_background(&mut self.children, &mut self.child_tasks, &id);
             }
             for mut event in events {
+                self.tasks.describe_tool(&mut event);
                 if let TurnEvent::Tool {
                     id, name, state, ..
                 } = &mut event
@@ -2156,6 +2152,7 @@ impl Actor {
             .unwrap_or(&turn.model.id)
             .to_owned();
         for event in &mut events {
+            self.tasks.describe_tool(event);
             match event {
                 TurnEvent::Context {
                     window: Some(size), ..

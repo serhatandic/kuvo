@@ -8,7 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { boxBinary, isolatedEnv, readJSON, relayAddress, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { sessionOf } from "./engine.mjs";
-import { loadWire } from "./paired.mjs";
+import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
+import { execFileSync } from "node:child_process";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 
@@ -318,6 +319,25 @@ test("a multi-megabyte conversation page arrives whole with the same output as i
   } finally { unwatch(); }
 });
 
+test("the other computer reads the owning computer's plain tool words", { timeout: 120000, skip: boxBinary().typescript }, async t => {
+  const calls = [
+    ["agent_closeAgent", "Closed a subagent", "Closing a subagent"],
+    ["functions.exec", "Ran code", "Running code"],
+    ["kuvo-browser_sandbox_ask", "Asked to run a command", "Asking to run a command"],
+  ];
+  const messages = [{ type: "assistant", id: "msg_words", time: { created: 1, completed: 2 }, agent: "build",
+    model: { providerID: codexProvider, id: "gpt-test" },
+    content: calls.map(([name], index) => ({ type: "tool", id: `part_${index}`, name,
+      state: { status: "completed", input: {}, content: [] } })) }];
+  const pair = await conversationPair(t, messages);
+  const { session, member, desktop, read } = pair;
+  const far = await livePage(read);
+  const own = await member("GET", `kuvo/peer-session/here/${session}/messages?limit=10`, undefined, desktop);
+  assert.equal(own.status, 200, own.text);
+  assert.deepEqual(far.json.data, own.json.data);
+  assert.deepEqual(far.json.data[0].content.map(part => [part.name, part.title, part.doing]), calls);
+});
+
 test("a saved Codex conversation with large tool outputs opens on another computer", { timeout: 120000 }, async t => {
   // Mostly repetitive logs, plus distinct lines which don't fit in one compressed block.
   const output = "Saved command output: ü字\n".repeat(100000) + Array.from({ length: 1500 }, (_, index) =>
@@ -512,4 +532,92 @@ test("a Claude Code turn on another computer reads its words as its reply and it
   assert.deepEqual(parts("text").map(part => part.text), ["Only the price feed needs attention.", "The weekly check moved to Monday."]);
   assert.deepEqual(parts("reasoning").map(part => part.text), ["Weighing the price feed.", "Now the wake-up."]);
   for (const part of parts("reasoning")) assert.ok(part.time?.completed, JSON.stringify(part));
+});
+
+test("Undo from Studio restores the files and conversation on its owning computer Lab", {
+  timeout: 150000, skip: boxBinary().typescript || !hasWire(),
+}, async t => {
+  const binary = boxBinary();
+  const { computer, leases, relay } = await bench(t, { agents: true });
+  const main = await computer("Studio");
+  const other = await computer("Lab", binary, folder => claudeEnvironment(binary, path.join(folder, "box"), isolatedEnv(folder), { turns: true }));
+  if (process.platform === "win32") {
+    other.env.PATH += path.delimiter + path.dirname(execFileSync("where.exe", ["git"], { encoding: "utf8" }).trim().split(/\r?\n/)[0]);
+  }
+  const primary = main.connect(await main.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "Studio did not claim its lease.");
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+
+  const session = "ses_farUndo", folder = path.join(other.home, "project");
+  const local = path.join(main.home, "project");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(local, { recursive: true });
+  execFileSync("git", ["-C", folder, "init", "-q"], { env: other.env });
+  const file = path.join(folder, "a.txt"), localFile = path.join(local, "a.txt");
+  write(file, "first\n");
+  write(localFile, "Studio stays as it is\n");
+  seedClaudeSession(other.home, session, { directory: folder });
+  write(path.join(other.env.HOME, "claude-script.json"), JSON.stringify({
+    "First": [...streams("$UUID", [{ type: "text", text: "First reply." }]), result(["$UUID"])],
+    "Second": [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "undo-go" }, result(["$UUID"])],
+    "Continue": [...streams("$UUID", [{ type: "text", text: "Continued." }]), result(["$UUID"])],
+  }));
+  const labRun = other.start();
+  const member = other.connect(await labRun.ready());
+  const laptop = await relayDesktop(t, relay, other, member, Buffer.alloc(32, 96), 419, "Studio desktop", { pairOn: primary });
+  const route = "kuvo/agents/api/session/" + session;
+  const ask = (method, suffix, body) => laptop.ask(method, route + suffix, body);
+  const rows = async () => (await ask("GET", "/message?order=asc")).json?.data ?? [];
+  const send = async (id, text) => {
+    const response = await ask("POST", "/prompt", { id, text });
+    assert.equal(response.status, 200, JSON.stringify(response));
+  };
+  const finished = async count => until(async () => (await rows()).filter(row => row.type === "idle").length >= count, () => labRun.log(), 40000);
+  await send("msg_farFirst", "First");
+  await finished(1);
+  await send("msg_farSecond", "Second");
+  await until(async () => JSON.stringify(await rows()).includes("Working."), () => labRun.log(), 40000);
+  write(file, "second\n");
+  write(path.join(other.env.HOME, "undo-go"), "");
+  await finished(2);
+  const note = path.join(other.home, "agents/sessions", session, "agent.json");
+  await until(() => { try { return Array.isArray(readJSON(note).snapshots.msg_farSecond.files); } catch { return false; } }, "Lab's snapshot did not finish.");
+  const status = await ask("GET", "/revert/status/msg_farSecond");
+  assert.equal(status.status, 200, JSON.stringify(status));
+  assert.deepEqual(status.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });
+  const undo = await ask("POST", "/revert/stage", { messageID: "msg_farSecond" });
+  assert.equal(undo.status, 200, JSON.stringify(undo));
+  assert.equal(undo.json.data.canRestoreFiles, true);
+  assert.equal(fs.readFileSync(file, "utf8"), "first\n");
+  assert.equal(fs.readFileSync(localFile, "utf8"), "Studio stays as it is\n");
+  assert.equal((await ask("GET", "")).json.data.revert.messageID, "msg_farSecond");
+  assert.equal((await ask("DELETE", "/revert")).status, 200);
+  assert.equal(fs.readFileSync(file, "utf8"), "second\n");
+  assert.equal((await ask("GET", "")).json.data.revert ?? null, null);
+  assert.equal((await ask("POST", "/revert/stage", { messageID: "msg_farSecond" })).status, 200);
+  // The stand-in matches the first scripted line of a prompt. The fresh
+  // native thread also gets the surviving prior conversation, so remove
+  // the earlier scripts before asking it to continue.
+  write(path.join(other.env.HOME, "claude-script.json"), JSON.stringify({
+    "Continue": [...streams("$UUID", [{ type: "text", text: "Continued." }]), result(["$UUID"])],
+  }));
+  await send("msg_farContinue", "Continue");
+  let last = [];
+  const final = await until(async () => {
+    last = await rows();
+    return last.some(row => row.type === "idle") && JSON.stringify(last).includes("Continued.") && last;
+  }, () => ["Lab's conversation did not continue.", JSON.stringify(last), labRun.log(),
+    fs.existsSync(path.join(other.env.HOME, "claude-heard.jsonl")) ? fs.readFileSync(path.join(other.env.HOME, "claude-heard.jsonl"), "utf8").slice(-10000) : ""].join("\n"), 40000);
+  assert.deepEqual(final.filter(row => row.type === "user").map(row => row.id).sort(), ["msg_farContinue", "msg_farFirst"]);
+  assert.ok(JSON.stringify(final).includes("First reply."));
+  const heard = fs.readFileSync(path.join(other.env.HOME, "claude-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+  const continuation = heard.filter(row => row.type === "user")
+    .flatMap(row => row.message?.content ?? []).find(part => part.text?.includes("User message:\nContinue"));
+  assert.ok(continuation?.text.includes("First reply."));
+  assert.ok(!continuation.text.includes("Second"));
+  assert.equal(fs.readFileSync(file, "utf8"), "first\n");
 });

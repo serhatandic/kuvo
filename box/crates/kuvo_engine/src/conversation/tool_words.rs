@@ -82,7 +82,14 @@ impl ToolWords {
                     continue;
                 };
                 let state = &step["state"];
-                let words = servers.words(name, &state["input"]);
+                let words = servers.words(
+                    name,
+                    if name.eq_ignore_ascii_case("taskstop") {
+                        &state["metadata"]
+                    } else {
+                        &state["input"]
+                    },
+                );
                 let failure =
                     self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()));
                 if let Some((said, doing)) = words {
@@ -199,11 +206,35 @@ impl Servers {
         if name.is_empty() || catalog::BUILT_IN.contains(&name) {
             return None;
         }
+        if name.eq_ignore_ascii_case("taskstop")
+            && matches!(
+                input["task_type"].as_str(),
+                Some("local_agent" | "remote_agent")
+            )
+        {
+            return Some(("Stopped a subagent".into(), "Stopping a subagent".into()));
+        }
         if let Some((said, doing)) = catalog::BRIDGE
             .iter()
-            .find_map(|&(id, said, doing)| (id == name).then_some((said, doing)))
+            .find_map(|&(id, said, doing)| id.eq_ignore_ascii_case(name).then_some((said, doing)))
         {
             return Some((said.into(), doing.into()));
+        }
+        // Namespaced Codex function tools use the same catalogue as unqualified calls.
+        if let Some((namespace, tool)) = name.split_once('.')
+            && matches!(
+                namespace,
+                "functions"
+                    | "collaboration"
+                    | "multi_agent_v1"
+                    | "multi_agent_v2"
+                    | "web"
+                    | "image_gen"
+                    | "code_mode"
+            )
+            && let Some(words) = self.words(tool, input)
+        {
+            return Some(words);
         }
         let known = self
             .0
@@ -223,7 +254,15 @@ impl Servers {
                 };
                 format!("{name} · {}", humanized(strip_server(tool, server)))
             }
-            None => humanized(name),
+            None => {
+                if let Some((server, tool)) =
+                    name.strip_prefix("mcp__").and_then(|n| n.split_once("__"))
+                {
+                    format!("{} · {}", humanized(server), humanized(tool))
+                } else {
+                    humanized(name)
+                }
+            }
         };
         Some((words.clone().into(), words.into()))
     }
@@ -316,4 +355,108 @@ fn humanized(name: &str) -> String {
         return name.to_owned();
     };
     first.to_uppercase().chain(chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    macro_rules! tool_words {
+        ($test:ident, $tool:literal, $expected:literal) => {
+            #[test]
+            fn $test() {
+                let (said, doing) = Servers::new(&json!({})).words($tool, &json!({})).unwrap();
+                assert_eq!(said, $expected);
+                assert!(!doing.eq_ignore_ascii_case($tool));
+            }
+        };
+    }
+
+    tool_words!(task_stop, "taskstop", "Stopped a background command");
+    tool_words!(task_output, "taskoutput", "Read a background task's output");
+    tool_words!(monitor, "monitor", "Watched a background command");
+    tool_words!(tool_search, "toolsearch", "Looked up tools");
+    tool_words!(workflow, "workflow", "Ran a workflow");
+    tool_words!(send_message, "sendmessage", "Sent a message");
+    tool_words!(list_agents, "listagents", "Listed the agents");
+    tool_words!(schedule_wakeup, "schedulewakeup", "Scheduled a wake-up");
+    tool_words!(report_findings, "reportfindings", "Reported findings");
+    tool_words!(enter_worktree, "enterworktree", "Entered a worktree");
+    tool_words!(exit_worktree, "exitworktree", "Left a worktree");
+    tool_words!(enter_plan_mode, "enterplanmode", "Started planning");
+    tool_words!(cron_create, "croncreate", "Scheduled a recurring task");
+    tool_words!(cron_delete, "crondelete", "Canceled a recurring task");
+    tool_words!(cron_list, "cronlist", "Listed recurring tasks");
+    tool_words!(remote_trigger, "remotetrigger", "Managed a scheduled cloud task");
+    tool_words!(push_notification, "pushnotification", "Sent you a notification");
+    tool_words!(codex_send_input, "agent_sendInput", "Wrote to a subagent");
+    tool_words!(
+        codex_resume_agent,
+        "agent_resumeAgent",
+        "Resumed a subagent"
+    );
+    tool_words!(codex_close_agent, "agent_closeAgent", "Closed a subagent");
+    tool_words!(codex_wait, "wait", "Waited for subagents");
+    tool_words!(codex_update_plan, "update_plan", "Updated its plan");
+    tool_words!(codex_question, "request_user_input", "Asked a question");
+    tool_words!(codex_tool_search, "tool_search", "Looked up tools");
+    tool_words!(codex_shell_command, "shell_command", "Ran a command");
+    tool_words!(codex_exec_command, "exec_command", "Ran a command");
+    tool_words!(codex_write_stdin, "write_stdin", "Sent input to a command");
+    tool_words!(codex_spawn_agent, "spawn_agent", "Started a subagent");
+    tool_words!(codex_send_input_legacy, "send_input", "Wrote to a subagent");
+    tool_words!(
+        codex_resume_agent_legacy,
+        "resume_agent",
+        "Resumed a subagent"
+    );
+    tool_words!(codex_close_agent_legacy, "close_agent", "Closed a subagent");
+    tool_words!(codex_wait_agent, "wait_agent", "Waited for subagents");
+    tool_words!(
+        codex_list_resources,
+        "list_mcp_resources",
+        "Listed available resources"
+    );
+    tool_words!(
+        codex_list_templates,
+        "list_mcp_resource_templates",
+        "Listed resource templates"
+    );
+    tool_words!(codex_read_resource, "read_mcp_resource", "Read a resource");
+    tool_words!(codex_view_image, "view_image", "Viewed an image");
+
+    #[test]
+    fn all_bridge_tools_have_distinct_plain_words() {
+        let servers = Servers::new(&json!({}));
+        for &(name, expected, active) in catalog::BRIDGE {
+            let (said, doing) = servers.words(name, &json!({})).unwrap();
+            assert_eq!(said, expected, "{name}");
+            assert_eq!(doing, active, "{name}");
+            assert!(!said.eq_ignore_ascii_case(name), "{name}");
+        }
+        assert_eq!(
+            servers
+                .words("taskstop", &json!({"task_type":"local_agent"}))
+                .unwrap()
+                .0,
+            "Stopped a subagent"
+        );
+        assert_eq!(
+            servers
+                .words("mcp__example__get_item", &json!({}))
+                .unwrap()
+                .0,
+            "Example · Get item"
+        );
+    }
+
+    #[test]
+    fn historical_command_ask_has_current_words() {
+        let (said, doing) = Servers::new(&json!({}))
+            .words("kuvo-browser_sandbox_ask", &json!({}))
+            .unwrap();
+        assert_eq!(said, "Asked to run a command");
+        assert!(!doing.to_lowercase().contains("sandbox"));
+    }
 }

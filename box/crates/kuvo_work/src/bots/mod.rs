@@ -366,10 +366,11 @@ impl Bots {
     }
 
     /// What this computer tells your other computers its bots are doing (`bots` in its lists), with
-    /// each one's look and job for what it tells them its agents are.
-    pub fn peer_activity(&self) -> BTreeMap<String, Value> {
-        self.with_now()
-            .0
+    /// each one's look and job for what it tells them its agents are; and when the first may change
+    /// state with nothing else changing (ms).
+    pub fn peer_activity(&self) -> (BTreeMap<String, Value>, Option<i64>) {
+        let (bots, turns) = self.with_now();
+        let told = bots
             .into_iter()
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
@@ -379,9 +380,15 @@ impl Bots {
                         activity.insert(field.into(), value.clone());
                     }
                 }
+                if let Some(scope) = kuvo_services::marketplace::bots::marketplace_scope(
+                    &self.inner.bots.join(&id).join("workspace"),
+                ) {
+                    activity.insert("marketplaceAgent".into(), json!(scope.agent));
+                }
                 Some((id, Value::Object(activity)))
             })
-            .collect()
+            .collect();
+        (told, turns)
     }
 
     /// This computer's wake-ups.

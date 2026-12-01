@@ -170,7 +170,6 @@ pub(super) fn inventory(
             ("box/agents-update-themselves.json", Setting::AgentsUpdate),
             ("box/conversation-compaction.json", Setting::Compaction),
             ("browser/settings.json", Setting::Browser),
-            ("box/sandbox.json", Setting::Sandbox),
             ("box/git.json", Setting::Git),
             ("agents/usage/settings.json", Setting::UsageDisplay),
         ]

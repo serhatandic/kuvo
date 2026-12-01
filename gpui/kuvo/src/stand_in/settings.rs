@@ -42,6 +42,9 @@ pub struct Settings {
     /// The coding agents' bridge isn't running: what every route needing it answers (`503`, the
     /// state as a box words it: PROTOCOL.md, "The coding agents' state"); none while it runs.
     pub agents_away: Option<Value>,
+    /// The engine still reading its providers: what its accounts answer (`503`,
+    /// `providersReading`); none once they're read.
+    pub providers_reading: Option<Value>,
     /// Whether Try Again (`kuvo/agents/start`) gets the bridge running.
     pub agents_start: bool,
     /// Sign-ins finish by themselves after a few asks (the app's `--stand-in`).
@@ -72,6 +75,8 @@ pub struct Settings {
     pub activity_older: bool,
     /// The anonymous usage switch, for all your computers (`kuvo/analytics`): on unless turned off.
     pub analytics_off: bool,
+    /// Its note not shown yet: nothing sent, though it's on (`why: notShown`).
+    pub analytics_unnoted: bool,
     /// Its sections can't be read now (`503`).
     pub pages_down: bool,
     /// How this computer stands (`kuvo/settings/computer`).
@@ -289,6 +294,7 @@ impl Default for Settings {
             attempts: BTreeMap::new(),
             next: 1,
             agents_away: None,
+            providers_reading: None,
             agents_start: true,
             finishes: false,
             defer_pasted_codes: false,
@@ -311,6 +317,7 @@ impl Default for Settings {
             activity_card: BTreeMap::new(),
             activity_older: false,
             analytics_off: false,
+            analytics_unnoted: false,
             pages_down: false,
             computer: Computer::default(),
             mcp: mcp::Mcp::default(),
@@ -325,9 +332,13 @@ fn path_part(part: &str) -> String {
 }
 
 impl Settings {
-    /// The anonymous usage switch as `kuvo/analytics` answers it (sending, its note shown).
+    /// The anonymous usage switch as `kuvo/analytics` answers it (sending, unless its note is unshown).
     fn analytics(&self) -> Value {
-        json!({ "enabled": !self.analytics_off, "noted": true, "sending": !self.analytics_off, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl" })
+        let mut said = json!({ "enabled": !self.analytics_off, "noted": !self.analytics_unnoted, "sending": !self.analytics_off && !self.analytics_unnoted, "setupWide": true, "log": "/tmp/kuvo-stand-in/analytics.jsonl" });
+        if self.analytics_unnoted {
+            said["why"] = json!("notShown");
+        }
+        said
     }
 
     /// A new computer: no coding agent's program is installed and nothing is signed in.
@@ -559,6 +570,9 @@ impl Settings {
                 let agents = query("agents").is_some();
                 if agents && let Some(away) = &self.agents_away {
                     return Some((503, away.clone()));
+                }
+                if !agents && let Some(reading) = &self.providers_reading {
+                    return Some((503, reading.clone()));
                 }
                 let list = if agents { &self.agents } else { &self.engine };
                 let accounts: Vec<Value> = list

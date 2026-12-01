@@ -7,11 +7,20 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - A message that hasn't left your computer yet says so under it, for example "Not sent yet · waiting to reach mini-local", also in the queue over the message box, until it has gone.
+- Marketplace works for your other computers too: browsing, adding and removing apps there no longer fails with "Marketplace changes are waiting for the main computer."
+- A bot on another of your computers shows its green dot as soon as it starts working, and loses it when it's done, without opening its conversation. Before, the dot could lag a step behind until you opened the bot.
+- Bots in a group chat no longer talk on and on among themselves after your message: each says its piece once (the lead first), a bot asked something by another answers once, and then the chat waits for you. When what's left is your call, they say what they need from you.
+- In a bot's own chat, its answer to one of its group chats shows once, with a quiet "Posted to" line naming the chat (click it to open the chat), and the next card shows only what the others said: before, the answer came back as the first line of the next card.
+- Settings › Privacy no longer shows a line under Share anonymous usage saying nothing is sent until Kuvo has told you about it.
+- Accounts asks again within seconds while OpenCode's providers are still being read, in Settings and on the first run, so Add a Provider fills in as soon as they're read instead of half a minute later.
 - Long conversations open at once, also on your other computers: the first opening after Kuvo started (as after each update) took seconds for a long bot conversation, as Kuvo read through all of it first. A conversation you opened before shows right away when you go back to it, and earlier messages come as you scroll up.
 - Activity opens as a column of its own right of the conversation, with one card at its top, instead of a tab in the side panel. The conversation narrows to make room; only Activity's button closes it, and the side panel opens beside it. Its card is quieter: how many sessions work is said once, each working session shows its agent's mark turning, there are no dark count chips or blue links, and the finished sessions' filter keeps one size.
 - Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names.
+- Usage that hasn't been read for over half an hour is drawn in grey, in its circle and its card, instead of looking current in green.
 - A question a session asks, and the end of its turn, reach its bot also when Kuvo was too busy to follow every step as it happened, and the end of a long turn of a session the bot stopped and set going again is no longer lost.
 - A message to a bot or session on one of your computers goes at once while another of your computers is asleep or slow: it no longer waits behind a message for that one. Taking back or editing a message just as it goes to another computer now does what it says: before, the message could still reach the agent as first written. While that computer may already have it, Kuvo says it's waiting for that computer to answer.
+- Permissions no longer mention a sandbox Kuvo doesn't have: Full Access now reads "Runs everything and never asks."
+- Every Claude Code and Codex tool step reads in plain words, such as "Stopped a background command" with the command's description, instead of its tool name.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - Switching Codex sign-ins no longer leaves the new account's usage circles empty after a refresh.
 - Refreshing usage on one computer now sends changed usage to the others, including newly seen models and accounts removed from that computer.
