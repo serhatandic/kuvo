@@ -316,7 +316,12 @@ impl Wakes {
         }
     }
 
-    async fn post_add(&self, session: &str, given: Map<String, Value>) -> Result<Listing, Refusal> {
+    async fn post_add(
+        &self,
+        session: &str,
+        given: Map<String, Value>,
+        caller: &kuvo_server::Caller,
+    ) -> Result<Listing, Refusal> {
         let due = number(given.get("due"));
         let note = trimmed(&given, "note");
         let every = given
@@ -342,7 +347,16 @@ impl Wakes {
             ));
         }
         let folder = self.existing_or_new(session).await?;
-        if folder::moving(&folder) {
+        if caller
+            .pairing()
+            .is_some_and(|pairing| !pairing.is_current())
+        {
+            return Err(refused(
+                StatusCode::FORBIDDEN,
+                kuvo_peers::forward_ledger::REVOKED,
+            ));
+        }
+        if folder::moving(&folder) || self.roots().away().contains(session) {
             return Err(refused(StatusCode::CONFLICT, MOVING));
         }
         if folder::read(&folder, Detail::Line).wakes.len() >= WAKE_LIMIT {
@@ -440,6 +454,7 @@ impl Wakes {
         session: &str,
         given: Map<String, Value>,
         deadline: Duration,
+        caller: &kuvo_server::Caller,
     ) -> Result<(), Refusal> {
         let folder = self
             .roots()
@@ -475,6 +490,15 @@ impl Wakes {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             };
+            if caller
+                .pairing()
+                .is_some_and(|pairing| !pairing.is_current())
+            {
+                return Err(refused(
+                    StatusCode::FORBIDDEN,
+                    kuvo_peers::forward_ledger::REVOKED,
+                ));
+            }
             if folder::moving(&folder) || self.roots().away().contains(session) {
                 return Err(refused(StatusCode::CONFLICT, MOVING));
             }
@@ -679,8 +703,19 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
     routes.register::<add::Spec, _, _>(Access::Any, move |call| {
         let wakes = here.clone();
         async move {
+            let session = session_of(&call)?;
+            if let Some(reply) = wakes
+                .inner
+                .engine
+                .forward_session_write(&session, &call)
+                .await?
+            {
+                return Ok(reply);
+            }
             let session = posted(&wakes, &call)?;
-            let listing = wakes.post_add(&session, given(&call)).await?;
+            let listing = wakes
+                .post_add(&session, given(&call), &call.request.caller)
+                .await?;
             Ok(RouteReply::json::<200>(typed(listing)?))
         }
     });
@@ -697,6 +732,15 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
     routes.register::<pause::Spec, _, _>(Access::Any, move |call| {
         let wakes = here.clone();
         async move {
+            let session = session_of(&call)?;
+            if let Some(reply) = wakes
+                .inner
+                .engine
+                .forward_session_write(&session, &call)
+                .await?
+            {
+                return Ok(reply);
+            }
             let session = posted(&wakes, &call)?;
             let listing = wakes.post_pause(&session, given(&call)).await?;
             Ok(RouteReply::json::<200>(typed(listing)?))
@@ -706,9 +750,23 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
     routes.register::<cancel::Spec, _, _>(Access::Any, move |call| {
         let wakes = here.clone();
         async move {
+            let session = session_of(&call)?;
+            if let Some(reply) = wakes
+                .inner
+                .engine
+                .forward_session_write(&session, &call)
+                .await?
+            {
+                return Ok(reply);
+            }
             let session = posted(&wakes, &call)?;
             wakes
-                .post_cancel(&session, given(&call), Duration::from_secs(2))
+                .post_cancel(
+                    &session,
+                    given(&call),
+                    Duration::from_secs(2),
+                    &call.request.caller,
+                )
                 .await?;
             Ok(RouteReply::json::<200>(typed(json!({}))?))
         }

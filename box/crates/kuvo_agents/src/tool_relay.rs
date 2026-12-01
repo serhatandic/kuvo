@@ -13,6 +13,7 @@
 mod places;
 mod servers;
 mod settings_servers;
+pub mod sign_ins;
 
 pub use places::{TOOL_SERVER_NAME, ToolPlaces};
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};

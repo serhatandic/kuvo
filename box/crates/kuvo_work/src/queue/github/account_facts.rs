@@ -18,7 +18,9 @@ const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigrav
 
 /// What each listed account is to Accounts, with its facts: `(account, facts)`, in their order.
 /// `agents`: the coding agents' accounts. `computer`: this box's computer, as named in a sentence.
-pub fn describe(listed: &[Value], agents: bool, computer: &str, ended_subscriptions: &BTreeSet<String>) -> Vec<(Value, Value)> {
+/// `ended`: the saved sign-in the box saw end, by account. `ended_subscriptions`: the accounts
+/// whose plan subscription the usage readings saw end.
+pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, computer: &str, ended_subscriptions: &BTreeSet<String>) -> Vec<(Value, Value)> {
     let mut described: Vec<(Value, Value)> = listed
         .iter()
         .filter(|account| account["id"].is_string())
@@ -37,7 +39,8 @@ pub fn describe(listed: &[Value], agents: bool, computer: &str, ended_subscripti
                 facts.insert("service".into(), service.into());
             }
             let subscription_ended = !agents && account["id"].as_str().is_some_and(|id| ended_subscriptions.contains(id));
-            if let Value::Object(said) = state(account, &offered, agents, None, computer, subscription_ended) {
+            let ended = account["id"].as_str().and_then(|id| ended.get(id)).and_then(Value::as_str);
+            if let Value::Object(said) = state(account, &offered, agents, ended, computer, subscription_ended) {
                 facts.extend(said);
             }
             (account.clone(), Value::Object(facts))
@@ -453,7 +456,7 @@ mod tests {
             json!({"id": "antigravity", "name": "Antigravity"}),
             json!({"id": "claude-code@w0rk", "name": "Claude Code"}),
         ];
-        let ids: Vec<_> = describe(&listed, true, "lokum", &BTreeSet::new()).into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
+        let ids: Vec<_> = describe(&listed, true, &Default::default(), "lokum", &BTreeSet::new()).into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(ids, ["claude-code", "claude-code@w0rk", "codex-cli", "antigravity"]);
     }
 

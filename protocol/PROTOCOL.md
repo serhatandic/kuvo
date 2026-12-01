@@ -218,6 +218,8 @@ are unchanged.
   only when the conversation is unknown, and `503` while its own list can't say yet. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
+  Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
+  conversations are at `agents`; `engine` belongs to earlier boxes.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
@@ -379,6 +381,9 @@ kinds belong to the main, and a Work Queue item belongs to its queue.
   `202`, and the owner's receipt carries `acceptedAt`. Pending messages and receipts survive a
   restart. If nobody can know whether the owner accepted it, the client shows "interrupted" and opens
   the owner's conversation before it offers to send again.
+- Queue hold, resume and reorder, and wake-up add, pause and cancel, follow the current
+  conversation owner. The serving box returns that computer's answer; a move still in progress
+  fences the change.
 
 ### Offline field edits
 

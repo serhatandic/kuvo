@@ -1,16 +1,16 @@
-use kuvo_os::timer_fires::{self, Timer};
 use super::{
     HANDSHAKE, PROTOCOL, RUST_HOLDER, SAFE_INTEGER, endpoint, invalid,
     journal::Journal,
     protocol::{self, Exit, Hello, Identity, Input, Launch, Output, Ready, Record, Welcome},
 };
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_os::{
     ipc::{Listener, LocalStream},
     platform::{Environment, which},
     process::{ChildGroup, GroupSignal, Spawn, Stdio},
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     fs,
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
@@ -141,7 +141,9 @@ pub(super) async fn run(
         connection_id: 0,
         portable_requests: boot.spec.portable_requests,
         lifecycle: folder.join("lifecycle.log"),
+        sessions: BTreeSet::new(),
     };
+    state.note_sessions();
     let stopping = termination(state.files.stop.clone())?;
     state.publish()?;
     state.report("holder listening", serde_json::json!({}));
@@ -157,6 +159,23 @@ pub(super) async fn run(
         return Err(error);
     }
     let result = state.serve(listener, child, stopping).await;
+    match super::evidence::retain(folder, id) {
+        Ok(true) => state.report(
+            "holder journal retained",
+            serde_json::json!({
+                "first": state.journal.first(),
+                "seq": state.journal.seq,
+                "acked": state.acked,
+            }),
+        ),
+        Ok(false) => {}
+        Err(error) => state.report(
+            "holder journal retention failed",
+            serde_json::json!({
+                "error": error.to_string(),
+            }),
+        ),
+    }
     drop(program_lease);
     result
 }
@@ -326,6 +345,7 @@ struct State {
     connection_id: u64,
     portable_requests: Option<Vec<String>>,
     lifecycle: PathBuf,
+    sessions: BTreeSet<String>,
 }
 
 struct Connection {
@@ -385,7 +405,10 @@ impl State {
         let (waiting, mut handshakes) = mpsc::channel(8);
         let handshake_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
         let (commands, mut input) = mpsc::channel(16);
-        let mut exited = agent.group.as_ref().and_then(|group| group.identity().watch_exit().ok());
+        let mut exited = agent
+            .group
+            .as_ref()
+            .and_then(|group| group.identity().watch_exit().ok());
         agent.poll_exit()?;
         let mut fallback = Instant::now() + Duration::from_millis(25);
         let mut killed = None;
@@ -396,7 +419,9 @@ impl State {
         self.departure = Some(Instant::now() + self.orphan);
         loop {
             self.pump()?;
-            if agent.status.is_some() { exit_seen.get_or_insert_with(Instant::now); }
+            if agent.status.is_some() {
+                exit_seen.get_or_insert_with(Instant::now);
+            }
             // A full controller stream holds back agent output. Keep accepting
             // successors even when the current controller has stopped reading.
             let has_room = self.controller.as_ref().is_none_or(|controller| {
@@ -433,13 +458,27 @@ impl State {
             if stdin.is_none() {
                 pending_input = None;
             }
-            let output_deadline = exit_seen.filter(|_| agent.status.is_some() && !(stdout_closed && stderr_closed))
+            let output_deadline = exit_seen
+                .filter(|_| agent.status.is_some() && !(stdout_closed && stderr_closed))
                 .map(|seen| seen + OUTPUT_AFTER_EXIT);
-            let stop_deadline = self.stopping.filter(|_| agent.group.is_some()).map(|(start, sent_term)| {
-                killed.map_or(start + Duration::from_secs(if sent_term { 15 } else { 5 }), |at: Instant| at + Duration::from_secs(1))
-            });
-            let due = [self.departure, output_deadline, stop_deadline,
-                (agent.group.is_some() && exited.is_none()).then_some(fallback)].into_iter().flatten().min();
+            let stop_deadline =
+                self.stopping
+                    .filter(|_| agent.group.is_some())
+                    .map(|(start, sent_term)| {
+                        killed.map_or(
+                            start + Duration::from_secs(if sent_term { 15 } else { 5 }),
+                            |at: Instant| at + Duration::from_secs(1),
+                        )
+                    });
+            let due = [
+                self.departure,
+                output_deadline,
+                stop_deadline,
+                (agent.group.is_some() && exited.is_none()).then_some(fallback),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             tokio::select! {
                 stream = listener.accept() => {
                     let stream = stream?;
@@ -555,7 +594,8 @@ impl State {
             self.stopping = Some((Instant::now(), false));
         }
         // An agent already gone with nobody to tell leaves now, not after the linger it began with.
-        self.departure = (self.record.exited.is_some() && self.controller.is_none()).then(Instant::now);
+        self.departure =
+            (self.record.exited.is_some() && self.controller.is_none()).then(Instant::now);
         agent.stdin.take();
         if self.controller.is_none() {
             // No successor came to claim the pin. Drain the remaining pipe data
@@ -566,27 +606,20 @@ impl State {
     }
 
     fn report(&self, event: &str, details: serde_json::Value) {
-        let record = &self.record;
-        let mut line = serde_json::json!({
-            "at": jiff::Timestamp::now().to_string(),
-            "event": event,
-            "id": record.id,
-            "holder": record.pid,
-            "child": record.child,
-            "bridge": record.bridge,
-            "provider": record.meta.get("provider"),
-            "generation": record.generation,
-        });
-        if let Some(fields) = details.as_object() {
-            line.as_object_mut()
-                .expect("lifecycle event is an object")
-                .extend(fields.clone());
-        }
-        if !self.lifecycle.exists() {
-            let _ = kuvo_store::files::write_new(&self.lifecycle, b"");
-        }
-        if let Ok(mut file) = fs::OpenOptions::new().append(true).open(&self.lifecycle) {
-            let _ = file.write_all(format!("{line}\n").as_bytes());
+        super::evidence::report(
+            &self.lifecycle,
+            &self.record,
+            &self.sessions,
+            event,
+            details,
+        );
+    }
+
+    fn note_sessions(&mut self) {
+        let sessions = super::evidence::sessions(&self.record);
+        if sessions != self.sessions {
+            self.sessions = sessions;
+            self.report("holder sessions recorded", serde_json::json!({}));
         }
     }
 
@@ -649,6 +682,8 @@ impl State {
             || !bool::from(hello.key.as_bytes().ct_eq(self.record.key.as_bytes()))
         {
             Some("Not this holder's key.".into())
+        } else if self.stopping.is_some() || self.files.stop.exists() {
+            Some("This holder is stopping.".into())
         } else if hello.generation > SAFE_INTEGER
             || hello.generation < self.record.generation
             || (hello.generation == self.record.generation && self.controller.is_some())
@@ -779,6 +814,7 @@ impl State {
         } else if let Some(meta) = frame.meta {
             self.record.meta.extend(meta);
             self.publish()?;
+            self.note_sessions();
         } else if let Some(from) = frame.prepare {
             let portable = self
                 .portable_requests
@@ -865,7 +901,9 @@ fn termination(
     let asked = async move {
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
         files.set_files(vec![request.clone()]);
-        while !request.exists() { files.changed().await; }
+        while !request.exists() {
+            files.changed().await;
+        }
     };
     #[cfg(unix)]
     {
