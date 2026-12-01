@@ -464,13 +464,32 @@ fn get(url: &str) -> (String, String) {
     (head.to_owned(), body.to_owned())
 }
 
+/// A POST of JSON on 127.0.0.1 with `headers`, as an agent's MCP client sends one (HTTP/1.0, so
+/// its body is whole): its status and its body.
+fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u16, String) {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").expect("an http address");
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut stream = std::net::TcpStream::connect(host).expect("reached");
+    let body = body.to_string();
+    let mut head = format!("POST {path} HTTP/1.0\r\nHost: {host}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n", body.len());
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    write!(stream, "{head}\r\n{body}").expect("asked");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("its answer");
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    let status = head.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or_default();
+    (status, body.to_owned())
+}
+
+/// #991: B has no OpenCode (the fixture installs none). The server's sign-in is B's box's own: its page opens on A, the address
+/// it ends on is pasted back, and B keeps the sign-in; B's agent then reaches the server through
+/// B's tools relay, which adds it.
 #[test]
-fn a_server_added_to_b_from_the_app_on_a_opens_its_sign_in_on_a_and_the_pasted_return_signs_b_in() {
-    let Some(opencode) = std::env::var_os("KUVO_TEST_OPENCODE") else {
-        eprintln!("Skipped: set KUVO_TEST_OPENCODE to the pinned OpenCode (B signs in through it).");
-        return;
-    };
-    let two = TwoComputers::with_opencode(std::path::Path::new(&opencode));
+fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it_without_opencode() {
+    let two = TwoComputers::start();
     let server = SignInServer::start();
     let b = two.b_from_a();
     let page = b.settings_page("mcp").expect("B's Your Servers, from A");
@@ -496,14 +515,41 @@ fn a_server_added_to_b_from_the_app_on_a_opens_its_sign_in_on_a_and_the_pasted_r
     pasted.insert("code".into(), json!(back));
     let sent = b.setting_form_at("mcp", &row.id, &row.revision, "finish", &pasted).expect("pasted on A");
     assert!(matches!(sent, kuvo_box::settings_pages::Sent::Changed(Changed::Done(_))), "B didn't take the address: {sent:?}");
-    // Signed in on B: connected there, and its tools listed with the sign-in.
-    let done = until("B to sign in and connect the server", Duration::from_secs(60), || {
+    // Signed in on B: its tools listed there with the sign-in.
+    let done = until("B to sign in to the server", Duration::from_secs(60), || {
         let page = two.on_b().settings_page("mcp").ok()?;
         let row = page.row("server-Cloudflare-MCP")?.clone();
         (row.flow.as_ref().is_some_and(|flow| flow.state == kuvo_box::settings_pages::FlowState::Done) && row.badge.as_ref().is_some_and(|badge| badge.words == "Connected")).then_some(row)
     });
     assert_eq!(done.flow.expect("its flow").line, "Signed in. The agent can use its tools now.");
-    until("its tools, listed with the sign-in", Duration::from_secs(30), || {
-        server.calls().iter().any(|call| call["method"] == "tools/list" && call["authorization"].as_str().is_some_and(|said| said.starts_with("Bearer "))).then_some(())
+    let signed = server.calls().iter().find(|call| call["method"] == "tools/list").and_then(|call| call["authorization"].as_str().map(str::to_owned)).expect("its tools, listed with the sign-in");
+    assert!(signed.starts_with("Bearer "), "{signed}");
+
+    // A conversation on B: its agent is given the server through B's relay, and reaches it there.
+    let session = "ses_mcpSignedIn";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.agents("B", "agents.script", json!(["Look at my zones", [{ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Looking" } } }]]));
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let delivery = DeliveryBox::new(two.app(), Some(two.b.key.clone())).expect("A delivers to your other computers");
+    delivery.send(session, &Draft::new(BoxClient::new_id(), "Look at my zones"), None).expect("sent from A");
+    let given = until("B's agent to be given the server", Duration::from_secs(60), || {
+        let heard = two.agents("B", "agents.heard", json!([]));
+        heard.as_array()?.iter().rev().find_map(|line| {
+            line["message"]["params"]["mcpServers"].as_array()?.iter().find(|server| server["name"] == "Cloudflare-MCP").cloned()
+        })
     });
+    let url = given["url"].as_str().expect("its address on B's relay");
+    assert!(url.starts_with("http://127.0.0.1:") && !url.contains(&server.origin), "the relay's, not the server's: {url}");
+    let headers = given["headers"].as_array().into_iter().flatten().map(|header| (header["name"].as_str().unwrap().to_owned(), header["value"].as_str().unwrap().to_owned())).collect::<Vec<_>>();
+    assert!(headers.iter().all(|(_, value)| value != &signed), "the agent is never given the sign-in itself");
+    let listed_before = server.calls().iter().filter(|call| call["method"] == "tools/list").count();
+    let (status, _) = post(url, &headers, &json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent","version":"1"}}}));
+    assert_eq!(status, 200);
+    let (status, listed) = post(url, &headers, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}));
+    assert_eq!(status, 200, "{listed}");
+    assert!(listed.contains("list_zones"), "{listed}");
+    let calls = server.calls();
+    let through = calls.iter().filter(|call| call["method"] == "tools/list").collect::<Vec<_>>();
+    assert_eq!(through.len(), listed_before + 1, "{calls:?}");
+    assert!(through.last().unwrap()["authorization"].as_str().is_some_and(|said| said.starts_with("Bearer ")), "{calls:?}");
 }
