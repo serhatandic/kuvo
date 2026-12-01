@@ -146,7 +146,7 @@ describe("update notices", () => {
     await box.read()
     await box.read()
     const notices = await box.notices()
-    expect(notices.map((each) => [each.title, each.body, each.action])).toEqual([["codex-n4 Agent updated to 1.1.0", "It was 1.0.0.", undefined]])
+    expect(notices.map((each) => [each.title, each.body, each.action])).toEqual([["codex-n4 Agent updated to 1.1.0", "It was 1.0.0. It updates itself, as set in Settings › Computer.", undefined]])
     expect(heard.notices.map((each) => each.id)).toEqual(["codex-n4-updated-1.1.0"])
     await box.ask(`kuvo/updates/notices/${notices[0].id}`, "DELETE")
     expect(await box.notices()).toEqual([])
