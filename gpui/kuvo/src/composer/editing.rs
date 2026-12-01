@@ -152,6 +152,8 @@ impl Composer {
                     if let Some(outgoing) = this.outgoing.iter_mut().find(|outgoing| outgoing.id == edited) {
                         outgoing.words = shown_words;
                         outgoing.files = shown_files;
+                        // (What was pasted was of the words before: its box keeps no marks for an edit.)
+                        outgoing.draft.pasted.clear();
                     }
                     this.end_edit(cx);
                     this.note = this.quiet_line();

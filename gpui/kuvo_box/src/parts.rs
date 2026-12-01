@@ -121,16 +121,19 @@ pub fn pasted_in(words: &str, pasted: impl IntoIterator<Item = Pasted>) -> Vec<P
 }
 
 /// `pasted`, of what was typed, for `words`, what's sent: the same where they're the same; moved
-/// past what it replies to where `words` ends with `typed` (a quote ahead of it); none otherwise.
+/// past what it replies to where `words` ends with `typed`, trimmed, as a quote writes it ahead of
+/// it (`quoting::message`), each kept inside it; none otherwise.
 pub fn pasted_for(typed: &str, words: &str, pasted: &[Pasted]) -> Vec<Pasted> {
     if words == typed {
         return pasted.to_vec();
     }
-    if !words.ends_with(typed) {
+    let trimmed = typed.trim();
+    if !words.ends_with(trimmed) {
         return Vec::new();
     }
-    let by = words.len() - typed.len();
-    pasted.iter().map(|each| Pasted { start: each.start + by, end: each.end + by }).collect()
+    let (lead, by) = (typed.len() - typed.trim_start().len(), words.len() - trimmed.len());
+    let at = |at: usize| by + at.saturating_sub(lead).min(trimmed.len());
+    pasted_in(words, pasted.iter().map(|each| Pasted { start: at(each.start), end: at(each.end) }))
 }
 
 impl Parts {
@@ -409,6 +412,10 @@ mod pasted_tests {
         assert_eq!(pasted_for(words, words, &pasted), pasted);
         assert_eq!(pasted_for(words, &format!("> q\n\n{words}"), &pasted), [Pasted { start: 11, end: 14 }]);
         assert!(pasted_for(words, "other", &pasted).is_empty());
+        // A quote writes what was typed trimmed: what was pasted at its ends stays inside it.
+        let typed = format!("  {words}\n");
+        let edges = [Pasted { start: 8, end: typed.len() }];
+        assert_eq!(pasted_for(&typed, &format!("> q\n\n{words}"), &edges), [Pasted { start: 11, end: 14 }]);
         assert!(is_long_paste(&"line\n".repeat(15)) && !is_long_paste(&"line\n".repeat(14)) && is_long_paste(&"x".repeat(1501)));
     }
 }

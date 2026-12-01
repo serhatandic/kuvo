@@ -150,17 +150,24 @@ fn pasted_parts(given: Option<&Value>, words: &str, kept: &str) -> Vec<Pasted> {
 }
 
 /// The pasted parts a draft gave of `from` (what was typed), for `to`, the words it's sent with:
-/// the same where they're the same; moved past what it replies to where `to` is `from` after a
-/// quote; none where they're other words (a typed command's).
+/// the same where they're the same; moved past what it replies to where `to` ends with `from`
+/// trimmed, as a client writes a quote ahead of it, each kept inside it; none where they're other
+/// words (a typed command's).
 pub(crate) fn moved_pasted(given: &Value, from: &str, to: &str) -> Option<Value> {
     if to == from {
         return Some(given.clone());
     }
-    let by = to.len().checked_sub(from.len()).filter(|_| to.ends_with(from))? as u64;
+    let trimmed = from.trim();
+    let by = to.len().checked_sub(trimmed.len()).filter(|_| to.ends_with(trimmed))?;
+    let lead = from.len() - from.trim_start().len();
+    let at = |value: &Value| {
+        let at = usize::try_from(value.as_u64()?).ok()?;
+        by.checked_add(at.saturating_sub(lead).min(trimmed.len()))
+    };
     let moved = given
         .as_array()?
         .iter()
-        .filter_map(|each| Some(json!({ "start": each["start"].as_u64()? + by, "end": each["end"].as_u64()? + by })))
+        .filter_map(|each| Some(json!({ "start": at(&each["start"])?, "end": at(&each["end"])? })))
         .collect::<Vec<_>>();
     Some(Value::Array(moved))
 }
@@ -662,9 +669,13 @@ mod pasted_tests {
 
     #[test]
     fn a_drafts_pasted_parts_follow_its_words_past_a_quote_and_go_with_other_words() {
-        let given = json!([{ "start": 4, "end": 9 }]);
+        let given = json!([{ "start": 4, "end": 7 }]);
         assert_eq!(moved_pasted(&given, "See log", "See log"), Some(given.clone()));
-        assert_eq!(moved_pasted(&given, "See log", "> quoted\n\nSee log"), Some(json!([{ "start": 14, "end": 19 }])));
+        assert_eq!(moved_pasted(&given, "See log", "> quoted\n\nSee log"), Some(json!([{ "start": 14, "end": 17 }])));
         assert_eq!(moved_pasted(&given, "/plan See log", "See log"), None);
+        // A quote writes what was typed trimmed: what was pasted at its ends stays inside it.
+        let edges = json!([{ "start": 6, "end": 13 }]);
+        assert_eq!(moved_pasted(&edges, "  See log\n", "> q\n\nSee log"), Some(json!([{ "start": 9, "end": 12 }])));
+        assert_eq!(moved_pasted(&json!([{ "start": u64::MAX, "end": u64::MAX }]), "See log", "> q\n\nSee log"), Some(json!([{ "start": 12, "end": 12 }])));
     }
 }
