@@ -64,8 +64,6 @@ pub struct State {
     pub kept_days: u32,
     pub agents: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub agents_waiting: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tampered: bool,
     pub generations: BTreeMap<String, Generation>,
 }
@@ -367,7 +365,7 @@ impl Vault {
             }))
     }
 
-    pub fn state(&mut self, agents: bool, agents_waiting: bool) -> Result<State> {
+    pub fn state(&mut self, agents: bool) -> Result<State> {
         let pause = self.pause()?;
         Ok(State {
             made: self.made(),
@@ -381,7 +379,6 @@ impl Vault {
             },
             kept_days: 365,
             agents,
-            agents_waiting,
             tampered: self.signed.tampered(),
             generations: self.signed.generations(),
         })

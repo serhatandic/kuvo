@@ -106,11 +106,8 @@ impl ToolWords {
                     });
                 let words = servers.words(
                     name,
-                    if name.eq_ignore_ascii_case("taskstop") {
-                        &state["metadata"]
-                    } else {
-                        &state["input"]
-                    },
+                    &state["input"],
+                    &state["metadata"],
                 );
                 let failure =
                     self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()));
@@ -273,22 +270,11 @@ impl Servers {
         Self(servers)
     }
 
-    fn words(&self, name: &str, input: &Value) -> Option<Words> {
+    fn words(&self, name: &str, input: &Value, metadata: &Value) -> Option<Words> {
         if name.is_empty() || catalog::BUILT_IN.contains(&name) {
             return None;
         }
-        if name.eq_ignore_ascii_case("taskstop")
-            && matches!(
-                input["task_type"].as_str(),
-                Some("local_agent" | "remote_agent")
-            )
-        {
-            return Some(("Stopped a subagent".into(), "Stopping a subagent".into()));
-        }
-        if let Some((said, doing)) = catalog::BRIDGE
-            .iter()
-            .find_map(|&(id, said, doing)| id.eq_ignore_ascii_case(name).then_some((said, doing)))
-        {
+        if let Some((said, doing)) = catalog::bridge_words(name, metadata) {
             return Some((said.into(), doing.into()));
         }
         // Namespaced Codex function tools use the same catalogue as unqualified calls.
@@ -303,7 +289,7 @@ impl Servers {
                     | "image_gen"
                     | "code_mode"
             )
-            && let Some(words) = self.words(tool, input)
+            && let Some(words) = self.words(tool, input, metadata)
         {
             return Some(words);
         }
@@ -437,7 +423,7 @@ mod tests {
         ($test:ident, $tool:literal, $expected:literal) => {
             #[test]
             fn $test() {
-                let (said, doing) = Servers::new(&json!({})).words($tool, &json!({})).unwrap();
+                let (said, doing) = Servers::new(&json!({})).words($tool, &json!({}), &Value::Null).unwrap();
                 assert_eq!(said, $expected);
                 assert!(!doing.eq_ignore_ascii_case($tool));
             }
@@ -501,21 +487,21 @@ mod tests {
     fn all_bridge_tools_have_distinct_plain_words() {
         let servers = Servers::new(&json!({}));
         for &(name, expected, active) in catalog::BRIDGE {
-            let (said, doing) = servers.words(name, &json!({})).unwrap();
+            let (said, doing) = servers.words(name, &json!({}), &Value::Null).unwrap();
             assert_eq!(said, expected, "{name}");
             assert_eq!(doing, active, "{name}");
             assert!(!said.eq_ignore_ascii_case(name), "{name}");
         }
         assert_eq!(
             servers
-                .words("taskstop", &json!({"task_type":"local_agent"}))
+                .words("taskstop", &Value::Null, &json!({"task_type":"local_agent"}))
                 .unwrap()
                 .0,
             "Stopped a subagent"
         );
         assert_eq!(
             servers
-                .words("mcp__example__get_item", &json!({}))
+                .words("mcp__example__get_item", &json!({}), &Value::Null)
                 .unwrap()
                 .0,
             "Example · Get item"
@@ -525,7 +511,7 @@ mod tests {
     #[test]
     fn historical_command_ask_has_current_words() {
         let (said, doing) = Servers::new(&json!({}))
-            .words("kuvo-browser_sandbox_ask", &json!({}))
+            .words("kuvo-browser_sandbox_ask", &json!({}), &Value::Null)
             .unwrap();
         assert_eq!(said, "Asked to run a command");
         assert!(!doing.to_lowercase().contains("sandbox"));

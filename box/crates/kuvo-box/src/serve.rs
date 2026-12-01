@@ -270,6 +270,19 @@ pub async fn run(
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
     ).with_server(opencode.clone());
+    let engine = engine.with_attachment_source(
+        Arc::new(agents::sessions::AttachmentInventory {
+            store: sessions.clone(),
+            opencode: opencode_history.clone(),
+            home: home.to_owned(),
+        }),
+        std::env::var_os("KUVO_MAC_ATTACHMENTS")
+            .filter(|root| !root.is_empty())
+            .map(std::path::PathBuf::from),
+    );
+    if let Err(error) = engine.reconcile_attachments().await {
+        eprintln!("Kuvo could not reconcile conversation attachments: {error}");
+    }
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
