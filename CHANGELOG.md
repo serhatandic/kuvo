@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
 - Icon-only marks and buttons say what they are on hover: the Work Queue's priority bars, status rings and assignees, the marks beside sessions in the sidebar (not sent yet, at work, waiting on you, new reply, pinned), the ••• and × buttons, and the › on a message line.
 - The sidebar button is shown only on pages that have a sidebar: Insights no longer shows it.
 - Back and forward sit at the right end of the sidebar's side of the top bar, as in Codex, with the sidebar button on the left.

@@ -1829,7 +1829,8 @@ impl Workspace {
 
     /// "Show more" under a project's list, or "Show fewer" where it's opened.
     pub fn toggle_all(&mut self, project: &str, cx: &mut Context<Self>) {
-        if self.pages_lists() {
+        // (Chats aren't paged by the box: all of them are listed, the first few shown.)
+        if self.pages_lists() && project != crate::sidebar::CHATS {
             return if self.pages.contains_key(project) && self.more_of(project).is_none() { self.show_fewer(project, cx) } else { self.show_more(project, cx) };
         }
         if !self.showing_all.remove(project) {
@@ -3009,7 +3010,9 @@ impl Workspace {
     /// goes back to the search.
     pub fn walk(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let lines = sidebar::lines(self, cx);
-        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable()).map(|(ix, _)| ix).collect();
+        // (Archived chats don't fold: their header isn't a stop there.)
+        let archived = self.archived_filter();
+        let walkable: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.walkable() && !(archived && matches!(line, Line::Header(_)))).map(|(ix, _)| ix).collect();
         if walkable.is_empty() {
             return;
         }
@@ -3051,7 +3054,9 @@ impl Workspace {
                 self.walked = Some(Line::Project(directory.clone()).key());
                 self.toggle_project(&directory, cx);
             }
-            Some(Line::More(directory)) if self.pages_lists() => self.show_more(&directory, cx),
+            // (Chats fold as a project does, from their header.)
+            Some(Line::Header("Chats")) if !self.archived_filter() => self.toggle_project(sidebar::CHATS, cx),
+            Some(Line::More(directory)) if self.pages_lists() && directory != sidebar::CHATS => self.show_more(&directory, cx),
             Some(Line::More(directory)) => self.toggle_all(&directory, cx),
             Some(Line::Fewer(directory)) => self.show_fewer(&directory, cx),
             Some(Line::Session { id, .. }) | Some(Line::Found { id, .. }) | Some(Line::Needs { id, .. }) => {

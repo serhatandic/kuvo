@@ -56,6 +56,8 @@ pub(crate) fn visible_width(width: Pixels) -> Pixels {
 
 /// How many of a project's sessions show before "Show more".
 pub const SHOWN: usize = 6;
+/// What Chats' fold and "Show all" go by, beside the projects' folders (never a folder's path).
+pub const CHATS: &str = "chats";
 /// The key context of the list while the keyboard walks it, and of the search around its field.
 pub const CONTEXT: &str = "Sidebar";
 pub const SEARCH: &str = "SidebarSearch";
@@ -118,7 +120,8 @@ pub enum Line {
 impl Line {
     /// Whether the keyboard stops on it.
     pub fn walkable(&self) -> bool {
-        matches!(self, Line::Project(_) | Line::Session { .. } | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. })
+        // (Chats' header folds them, as a project's row does.)
+        matches!(self, Line::Project(_) | Line::Header("Chats") | Line::Session { .. } | Line::More(_) | Line::Fewer(_) | Line::Found { .. } | Line::Needs { .. })
     }
 
     /// What it's known by while the list changes under it.
@@ -205,10 +208,17 @@ pub fn lines(workspace: &Workspace, cx: &App) -> Vec<Line> {
             lines.push(Line::More(group.directory.clone()));
         }
     }
+    // Chats fold and show their first few as a project's list does.
     if !sidebar.chats.is_empty() {
         lines.push(Line::Header("Chats"));
-        let ordered = raise_pinned(listing, &sidebar.chats);
-        lines.extend(ordered.into_iter().map(|id| Line::Session { id, section: "chat", nested: false }));
+        if !workspace.is_collapsed(CHATS) {
+            let ordered = raise_pinned(listing, &sidebar.chats);
+            let shown = if workspace.shows_all(CHATS) { ordered.len() } else { ordered.len().min(SHOWN) };
+            lines.extend(ordered[..shown].iter().map(|id| Line::Session { id: id.clone(), section: "chat", nested: false }));
+            if ordered.len() > SHOWN {
+                lines.push(Line::More(CHATS.to_owned()));
+            }
+        }
     }
     lines
 }
@@ -455,6 +465,21 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .child(SectionHeader::new("header-Projects", "Projects").action(div().debug_selector(|| "add-project".into()).child(add)))
                 .into_any_element()
         }
+        // (Chats fold as a project does: its header opens and closes them.)
+        Line::Header("Chats") if !workspace.archived_filter() => {
+            let collapsed = workspace.is_collapsed(CHATS);
+            let fold = Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::Nav).color(c.icon);
+            div()
+                .id("header-chats-fold")
+                .debug_selector(|| "header-Chats".into())
+                // (Where the keyboard is: a wash, without moving the rows under it.)
+                .rounded(radius::NAV)
+                .when(cursor, |d| d.bg(c.hover))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_project(CHATS, cx)))
+                .child(SectionHeader::new("header-Chats", "Chats").action(fold))
+                .into_any_element()
+        }
         Line::Header(title) => {
             let selector = format!("header-{title}");
             div()
@@ -584,20 +609,22 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             .into_any_element(),
         Line::More(directory) => {
             let sidebar = workspace.listing().sidebar();
-            let count = sidebar.projects.iter().find(|group| &group.directory == directory).map_or(0, |group| group.sessions.len());
+            let count = if directory == CHATS { sidebar.chats.len() } else { sidebar.projects.iter().find(|group| &group.directory == directory).map_or(0, |group| group.sessions.len()) };
             let label = if workspace.shows_all(directory) { "Show fewer".to_owned() } else { format!("Show all {count}") };
             let toggle = directory.clone();
-            NavRow::new(SharedString::from(format!("more-{directory}")), label)
+            let selector = format!("more-{directory}");
+            let row = NavRow::new(SharedString::from(format!("more-{directory}")), label)
                 .muted(true)
                 .cursor(cursor)
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_all(&toggle, cx)))
-                .into_any_element()
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_all(&toggle, cx)));
+            div().debug_selector(move || selector).child(row).into_any_element()
         }
         Line::Found { id, snippet } => found_row(workspace, id, snippet, cursor, cx),
         Line::Needs { id, asks } => needs_row(workspace, id, asks, cursor, cx),
     };
     // A project's own rows hang off a thin line under it, unbroken from one to the next.
-    let nested = matches!(line, Line::Session { nested: true, .. } | Line::More(_) | Line::Fewer(_) | Line::PageFailed { .. } | Line::Empty(_));
+    let chats_more = matches!(line, Line::More(key) if key == CHATS);
+    let nested = !chats_more && matches!(line, Line::Session { nested: true, .. } | Line::More(_) | Line::Fewer(_) | Line::PageFailed { .. } | Line::Empty(_));
     // (A subagent sits under the session that started it, a step further in.)
     let subagent = matches!(line, Line::Session { section: "subagent", .. });
     div()
