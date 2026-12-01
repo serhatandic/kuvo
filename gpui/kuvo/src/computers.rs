@@ -23,6 +23,7 @@ use kuvo_box::follow::{Follow, Followed};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
+    menu::Tooltip,
     small::spinner,
     text_field::{TextField, TextFieldEvent},
     theme::{radius, space},
@@ -1708,7 +1709,14 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
     let dot = (size * 0.32).min(px(12.));
     // (Reached, its update says more where it's behind or failed: amber, red.)
     let reached = computer.here || computer.reach == "connected";
-    let update = reached.then(|| crate::fleet::standing(computer)).flatten().and_then(|standing| crate::fleet::dot(&standing.line, cx));
+    let standing = reached.then(|| crate::fleet::standing(computer)).flatten();
+    let update = standing.as_ref().and_then(|standing| crate::fleet::dot(&standing.line, cx));
+    // (What the dot means on hover: its update's words where they colour it, else how it stands.)
+    let words = standing
+        .as_ref()
+        .filter(|_| update.is_some())
+        .and_then(|standing| crate::fleet::short_words(&standing.line).map(str::to_owned))
+        .unwrap_or_else(|| dot_words(computer));
     div()
         .relative()
         .flex()
@@ -1721,8 +1729,34 @@ pub fn tile(computer: &Computer, size: gpui::Pixels, cx: &App) -> AnyElement {
         .border_1()
         .border_color(c.border)
         .child(Icon::new(if computer.is_mac() { IconName::Computer } else { IconName::Terminal }).size(if size > px(40.) { IconSize::Card } else { IconSize::Nav }).color(c.icon))
-        .children(update.or_else(|| reach_color(computer, cx)).map(|color| div().debug_selector(move || dot_selector).absolute().bottom(px(-2.)).right(px(-2.)).size(dot).rounded(radius::PILL).border_2().border_color(c.surface).bg(color)))
+        .children(update.or_else(|| reach_color(computer, cx)).map(|color| {
+            div()
+                .id(SharedString::from(format!("{dot_selector}-mark")))
+                .debug_selector(move || dot_selector)
+                .absolute()
+                .bottom(px(-2.))
+                .right(px(-2.))
+                .size(dot)
+                .rounded(radius::PILL)
+                .border_2()
+                .border_color(c.surface)
+                .bg(color)
+                .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
+        }))
         .into_any_element()
+}
+
+/// What a computer's dot says on hover: how it stands, in the box's words ("Connected",
+/// "Can’t be reached"); this computer is connected by being here.
+pub(crate) fn dot_words(computer: &Computer) -> String {
+    let words = state_words(computer);
+    if !words.is_empty() {
+        words.to_owned()
+    } else if computer.here {
+        "Connected".to_owned()
+    } else {
+        computer.reach_titles.get(computer.reach.as_str()).cloned().unwrap_or_default()
+    }
 }
 
 impl Render for ComputersView {

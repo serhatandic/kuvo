@@ -16,6 +16,12 @@ fn boxed(mark: impl IntoElement) -> AnyElement {
     div().flex().flex_none().items_center().justify_center().size(px(BOX)).child(mark).into_any_element()
 }
 
+/// A colour's name, as a swatch says it on hover: the box's id, capitalised ("mint" is "Mint").
+pub fn color_name(id: &str) -> String {
+    let mut letters = id.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// A status's mark, by its id: a ring that fills as work moves on, a check done, a cross canceled.
 pub fn status_mark(id: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
