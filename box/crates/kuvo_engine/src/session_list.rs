@@ -723,6 +723,9 @@ struct Listed {
     /// The news message for the pending direct ask, beside the public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "askingMessage")]
     asking_message: Option<String>,
+    /// A direct ask that the work watcher is to tell its starter, before the news has an id.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "waitingForAskNews")]
+    waiting_for_ask_news: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -761,6 +764,8 @@ struct Facts {
     turn: bool,
     #[serde(skip)]
     asking_message: Option<String>,
+    #[serde(skip)]
+    waiting_for_ask_news: bool,
 }
 
 impl Facts {
@@ -1016,6 +1021,7 @@ impl Snapshot {
                     work: facts.work.clone(),
                     turn: Some(facts.turn),
                     asking_message: facts.asking_message.clone(),
+                    waiting_for_ask_news: facts.waiting_for_ask_news,
                     facts,
                     seq: next,
                     place: Some(place.into()),
@@ -1185,6 +1191,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
         row.facts.work.clone_from(&row.work);
         row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
         row.facts.asking_message.clone_from(&row.asking_message);
+        row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
     }
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
@@ -1356,7 +1363,7 @@ async fn background_changes(edits: &mut Option<Subscription>, has_agent_asks: bo
             Notice::Changed { paths }
                 if paths
                     .iter()
-                    .any(|path| path == Path::new("background.json") || (has_agent_asks && path == Path::new("told.json"))) =>
+                    .any(|path| path == Path::new("background.json") || (has_agent_asks && (path == Path::new("told.json") || path == Path::new("stopped.json")))) =>
             {
                 return Some(());
             }
@@ -1479,7 +1486,20 @@ fn measure<'a>(
 ) -> (Sessions, Projects, Vec<Value>, Vec<Value>) {
     let filing = Filing::new(projects, worktrees, engine_facts);
     let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
+    let mut news_sessions = BTreeMap::new();
     sessions.extend(rows.map(|row| {
+        let notes = row.session.notes();
+        if let Some(starter) = notes
+            .and_then(|notes| notes.get("startedBy"))
+            .and_then(Value::as_str)
+            .filter(|starter| !starter.is_empty())
+            .filter(|_| notes
+                .and_then(|notes| notes.get("wake"))
+                .and_then(Value::as_array)
+                .is_some_and(|wake| wake.iter().any(|when| when == "asks")))
+        {
+            news_sessions.insert(row.session.id.clone(), starter.to_owned());
+        }
         (
             row.session.id.clone(),
             facts(
@@ -1586,7 +1606,13 @@ fn measure<'a>(
         kuvo_store::files::text_of(&home.join("run/work/told.json"))
             .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     };
-    let messages: BTreeMap<String, String> = direct.iter().filter_map(|(&session, &(key, _))| {
+    let stopped: Value = if direct.is_empty() {
+        Value::Null
+    } else {
+        kuvo_store::files::text_of(&home.join("run/work/stopped.json"))
+            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    };
+    let news: BTreeMap<String, (Option<String>, bool)> = direct.iter().filter_map(|(&session, &(key, at))| {
         let ask = key.strip_prefix("agents:")?;
         // The watcher tells a native subagent's news as its root conversation's.
         let mut root = session;
@@ -1596,11 +1622,28 @@ fn measure<'a>(
             else { break; };
             root = parent;
         }
-        let message = told["sessions"][root]["askNews"][ask].as_str()?;
-        Some((session.to_owned(), message.to_owned()))
+        let record = &told["sessions"][root];
+        let message = record["askNews"][ask].as_str().map(str::to_owned);
+        let has = |field: &str| record[field].as_array()
+            .is_some_and(|asks| asks.iter().any(|each| each == ask));
+        // A new ask may precede the watcher. Once told, only hold one that the
+        // watcher explicitly kept pending. Old releases recorded asks without
+        // their message IDs; those must remain visible and not wait forever.
+        let reachable_lead = news_sessions.get(root)
+            .and_then(|starter| sessions.get(starter))
+            .is_some_and(|lead| !lead.flag("archived") && !lead.flag("away"));
+        let can_tell = reachable_lead
+            && sessions.get(root).is_some_and(|session| !session.flag("archived"))
+            && stopped[root].as_u64().is_none_or(|stop| at > stop);
+        let waiting = message.is_none() && can_tell
+            && !has("askNewsSuppressed")
+            && (!has("asks") || has("askNewsPending"));
+        Some((session.to_owned(), (message, waiting)))
     }).collect();
     for (session, facts) in &mut sessions {
-        facts.asking_message = messages.get(session).cloned();
+        let (message, waiting) = news.get(session).cloned().unwrap_or_default();
+        facts.asking_message = message;
+        facts.waiting_for_ask_news = waiting;
     }
     let mut needs = Vec::new();
     for (session, facts) in &mut sessions {
@@ -1709,6 +1752,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         work: work::listed_work(session),
         turn,
         asking_message: None,
+        waiting_for_ask_news: false,
     };
     let mut set = |key: &str, value: Value| {
         facts.extra.insert(key.to_owned(), value);

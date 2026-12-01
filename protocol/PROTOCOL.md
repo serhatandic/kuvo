@@ -680,10 +680,11 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 Bots lead sessions; this is how the box keeps that work.
 
 An Activity session row in state `asking` may carry `asking: {messageID}`: the message in its
-lead’s conversation that tells of the exact pending ask. If the news has no assigned message ID
-or cannot be identified, this field is absent; never substitute earlier news. The message may still
-be in delivery. Answering removes the association from current Activity, and another ask names its
-own news once assigned. Other computers receive the same Activity facts.
+lead’s conversation that tells of the exact pending ask. When the work watcher is to tell a lead
+of an ask, Activity holds that asking row until the news has an assigned message ID, so the first
+asking row names it. Asks not told as news, or older already-told asks with no saved news ID, have
+no such association; never substitute earlier news. The message may still be in delivery. Answering removes the association from current Activity,
+and another ask names its own news. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
