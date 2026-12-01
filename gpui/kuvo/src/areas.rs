@@ -235,6 +235,7 @@ impl AreaView {
                             this.select(None, cx);
                             cx.emit(Picked);
                         }
+                        BotsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
                         BotsEvent::Marketplace => cx.emit(Go::Marketplace),
@@ -256,6 +257,7 @@ impl AreaView {
                             this.select(None, cx);
                             cx.emit(Picked);
                         }
+                        GroupsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The chats as the box lists them now (a change's answer shows meanwhile).
                         GroupsEvent::Changed => this.read_list(cx),
                     }),
@@ -840,6 +842,31 @@ impl AreaView {
         self.selected = key;
         self.show_section(cx);
         cx.notify();
+    }
+
+    /// After the bot or group chat `key` names was deleted: the one below it in the sidebar's list
+    /// (bots, or group chats), or the one above where it was the last; with none left, nothing
+    /// picked, and the page's empty state.
+    fn pick_after_delete(&mut self, key: &str, cx: &mut Context<Self>) {
+        let keys: Vec<String> = match &self.bots {
+            Reading::Ready(bots) if key.starts_with("group:") => bots.groups.iter().map(|group| format!("group:{}", group.id)).collect(),
+            Reading::Ready(bots) => bots.bots.iter().map(|bot| format!("bot:{}", bot.id))
+                .chain(bots.elsewhere.iter().map(|listed| format!("elsewhere:{}", There::of(listed).id)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        // (Already gone from the list, read again before the delete's answer: its first.)
+        let next = match keys.iter().position(|each| each == key) {
+            Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
+            None => keys.first(),
+        };
+        match next.cloned() {
+            Some(next) => self.pick(next, cx),
+            None => {
+                self.select(None, cx);
+                cx.emit(Picked);
+            }
+        }
     }
 
     pub(crate) fn pick(&mut self, key: String, cx: &mut Context<Self>) {

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Deleting a bot or a group chat from its page moves to the one below it in the sidebar (or above, if it was the last), or to the empty Bots page when none is left, instead of staying on a page saying the bot is gone.
 - A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
 - A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
 - The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.

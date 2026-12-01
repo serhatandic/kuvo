@@ -55,6 +55,8 @@ pub enum BotsEvent {
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
     Select(Option<String>),
+    /// The bot whose page shows, by its row's key, was deleted here: the sidebar picks another.
+    Deleted(String),
     /// The box's bots changed: its list is to be read again.
     Changed,
     /// Marketplace › Agents, where ready-made bots are.
@@ -1588,8 +1590,14 @@ impl BotsView {
                 }
                 Outcome::Done(None) if deleted => {
                     said.bots.retain(|each| each.id != bot);
-                    if self.shown == Shown::Bot(bot.to_owned()) {
-                        cx.emit(BotsEvent::Select(None));
+                    // (Its page never stays on it: another bot is picked, or none is left.)
+                    let key = match &self.shown {
+                        Shown::Bot(id) if id == bot => Some(format!("bot:{bot}")),
+                        Shown::Elsewhere(id) if id == bot => Some(format!("elsewhere:{bot}")),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        cx.emit(BotsEvent::Deleted(key));
                     }
                 }
                 Outcome::Done(None) => {}

@@ -46,6 +46,8 @@ pub enum GroupsEvent {
     BotChat { bot: String, session: String },
     /// Pick this row in the sidebar (none: nothing).
     Select(Option<String>),
+    /// The chat whose page shows, by its row's key, was deleted here: the sidebar picks another.
+    Deleted(String),
     /// The chats changed: the list is to be read again.
     Changed,
 }
@@ -431,10 +433,11 @@ impl GroupsView {
                         chat.update(cx, |chat, cx| chat.set_shown(false, cx));
                     }
                     this.form.asking_delete = false;
-                    cx.emit(GroupsEvent::Changed);
+                    // (Its neighbour picked from the list as it was, before it's read again.)
                     if this.shown == from {
-                        cx.emit(GroupsEvent::Select(None));
+                        cx.emit(GroupsEvent::Deleted(format!("group:{id}")));
                     }
+                    cx.emit(GroupsEvent::Changed);
                 }
                 Err(error) => this.form.error = Some(kuvo_box::accounts::said(&error)),
             }
