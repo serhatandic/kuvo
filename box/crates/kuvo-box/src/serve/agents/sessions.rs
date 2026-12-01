@@ -2,7 +2,7 @@
 
 use http::StatusCode;
 use kuvo_agents::acp::opencode_history::OpenCodeHistory;
-use kuvo_agents::live_asks::Ask;
+use kuvo_agents::live_asks::{Ask, PendingAsk};
 use kuvo_agents::{
     accounts::Provider,
     inbox::{Delivery, Input},
@@ -117,18 +117,12 @@ impl Inventory {
     }
 }
 
-/// The asks waiting now, each with when it was first heard (`heard`, kept across calls).
-fn waiting_now(
-    pending: &std::collections::BTreeMap<AskKey, Ask>,
-    heard: &mut std::collections::BTreeMap<AskKey, u64>,
-    now: u64,
-) -> Vec<AgentWaiting> {
-    heard.retain(|key, _| pending.contains_key(key));
+/// The asks waiting now, each with when the agent first asked rather than when we read it.
+fn waiting_now(pending: &std::collections::BTreeMap<AskKey, PendingAsk>) -> Vec<AgentWaiting> {
     pending
         .iter()
-        .map(|(key, ask)| {
-            let at = *heard.entry(key.clone()).or_insert(now);
-            let (id, ask) = match ask {
+        .map(|(key, pending)| {
+            let (id, ask) = match &pending.ask {
                 Ask::Permission(permission) => (
                     key.client_id(false),
                     AgentAsk::Permission {
@@ -141,7 +135,7 @@ fn waiting_now(
             AgentWaiting {
                 id,
                 session: key.session.clone(),
-                at,
+                at: pending.at,
                 ask,
             }
         })
@@ -222,23 +216,14 @@ impl AgentSessionSource for Inventory {
 
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         let mut pending = self.running.as_ref()?.asks().pending();
-        let mut heard = std::collections::BTreeMap::new();
-        let (tell, waiting) = watch::channel(Arc::new(waiting_now(
-            &pending.borrow_and_update(),
-            &mut heard,
-            kuvo_agents::background::now(),
-        )));
+        let (tell, waiting) = watch::channel(Arc::new(waiting_now(&pending.borrow_and_update())));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     changed = pending.changed() => if changed.is_err() { return; },
                     () = tell.closed() => return,
                 }
-                let next = waiting_now(
-                    &pending.borrow_and_update(),
-                    &mut heard,
-                    kuvo_agents::background::now(),
-                );
+                let next = waiting_now(&pending.borrow_and_update());
                 tell.send_if_modified(|current| {
                     let changed = **current != next;
                     if changed {
@@ -963,7 +948,7 @@ fn feed_events(runs: &SessionRuns, store: SessionStore) -> AgentEventHub {
                     for (key, ask) in now.iter().filter(|(key, _)| !known.contains(*key)) {
                         let mut card = super::asks::card(key, ask);
                         super::asks::with_sources(&store, &key.session, std::slice::from_mut(&mut card)).await;
-                        let (kind, data) = match ask {
+                        let (kind, data) = match &ask.ask {
                             Ask::Permission(_) => ("permission.asked", card),
                             Ask::Question(_) => ("form.created", serde_json::json!({ "form": card })),
                         };

@@ -4,6 +4,7 @@ use crate::session::{Answer, Decision, PermissionAsk, QuestionAsk};
 use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -37,6 +38,13 @@ pub enum Ask {
     Question(QuestionAsk),
 }
 
+/// When this resident first heard an ask (or an earlier resident did).
+#[derive(Clone, Debug)]
+pub struct PendingAsk {
+    pub ask: Ask,
+    pub at: u64,
+}
+
 #[derive(Clone, Debug)]
 pub enum Reply {
     Permission(Decision),
@@ -62,6 +70,7 @@ enum Command {
 
 struct Pending {
     ask: Ask,
+    at: u64,
     policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
     answer: ResultSender<Reply>,
 }
@@ -90,17 +99,21 @@ type Allowances = watch::Sender<Vec<crate::permissions::Allowance>>;
 #[derive(Clone)]
 pub struct LiveAsks {
     commands: mpsc::Sender<Command>,
-    pending: watch::Receiver<Arc<BTreeMap<AskKey, Ask>>>,
+    pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
     ended: broadcast::Sender<Ended>,
     remembered: Arc<Mutex<BTreeMap<String, Allowances>>>,
 }
 
 impl LiveAsks {
     pub fn start() -> Self {
+        Self::start_with(None)
+    }
+
+    pub(crate) fn start_with(sessions: Option<PathBuf>) -> Self {
         let (commands, requests) = mpsc::channel(32);
         let (published, pending) = watch::channel(Arc::new(BTreeMap::new()));
         let ended = broadcast::channel(64).0;
-        tokio::spawn(run(requests, published, ended.clone()));
+        tokio::spawn(run(requests, published, ended.clone(), sessions));
         Self {
             commands,
             pending,
@@ -138,7 +151,7 @@ impl LiveAsks {
         self.ended.subscribe()
     }
 
-    pub fn pending(&self) -> watch::Receiver<Arc<BTreeMap<AskKey, Ask>>> {
+    pub fn pending(&self) -> watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>> {
         let mut changes = self.pending.clone();
         changes.mark_unchanged();
         changes
@@ -284,8 +297,9 @@ impl TurnAsks {
 
 async fn run(
     mut commands: mpsc::Receiver<Command>,
-    published: watch::Sender<Arc<BTreeMap<AskKey, Ask>>>,
+    published: watch::Sender<Arc<BTreeMap<AskKey, PendingAsk>>>,
     ended: broadcast::Sender<Ended>,
+    sessions: Option<PathBuf>,
 ) {
     let mut pending = BTreeMap::<AskKey, Pending>::new();
     let mut kept = false;
@@ -324,6 +338,7 @@ async fn run(
                 if retired.load(Ordering::Acquire) {
                     Pending {
                         ask,
+                        at: 0,
                         policy,
                         answer,
                     }
@@ -340,10 +355,17 @@ async fn run(
                     )));
                     continue;
                 }
+                let at = match pending.get(&key) {
+                    Some(existing) => existing.at,
+                    None => {
+                        ask_time(sessions.as_deref(), &key, matches!(&ask, Ask::Question(_))).await
+                    }
+                };
                 pending.insert(
                     key,
                     Pending {
                         ask,
+                        at,
                         policy,
                         answer,
                     },
@@ -399,7 +421,15 @@ async fn run(
         let before = published.send_replace(Arc::new(
             pending
                 .iter()
-                .map(|(key, entry)| (key.clone(), entry.ask.clone()))
+                .map(|(key, entry)| {
+                    (
+                        key.clone(),
+                        PendingAsk {
+                            ask: entry.ask.clone(),
+                            at: entry.at,
+                        },
+                    )
+                })
                 .collect(),
         ));
         for (key, ask) in before.iter().filter(|(key, _)| !pending.contains_key(*key)) {
@@ -409,7 +439,7 @@ async fn run(
                 .map(|(_, reply)| reply.clone());
             let _ = ended.send(Ended {
                 key: key.clone(),
-                ask: ask.clone(),
+                ask: ask.ask.clone(),
                 reply,
             });
         }
@@ -424,6 +454,28 @@ async fn run(
     }
     for (_, ask) in pending {
         ask.cancel();
+    }
+}
+
+/// The first appearance belongs to the ask, not to the resident or one of its observers.
+async fn ask_time(sessions: Option<&Path>, key: &AskKey, question: bool) -> u64 {
+    let now = crate::turn_projection::now();
+    let Some(sessions) = sessions else {
+        return now;
+    };
+    match crate::session_store::SessionStore::remember_ask_time(
+        sessions.to_owned(),
+        key.session.clone(),
+        key.client_id(question),
+        now,
+    )
+    .await
+    {
+        Ok(at) => at,
+        Err(error) => {
+            eprintln!("Kuvo could not keep the time of an ask: {error}");
+            now
+        }
     }
 }
 
