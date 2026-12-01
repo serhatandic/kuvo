@@ -102,13 +102,20 @@ fn a_bots_group_answer_shows_once_as_a_line_to_the_chat_and_it_opens_the_chat(cx
 }
 
 #[gpui::test]
-fn the_answers_last_words_are_the_line_and_a_chat_not_here_isnt_opened(cx: &mut TestAppContext) {
+fn all_the_answers_words_are_one_line_and_a_chat_not_here_isnt_opened(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, shapes());
-    // Its last words, after the tool call, went to the chat (a blank block after them shows nothing).
-    assert!(bounds(cx, "letter-a1-0").is_none(), "the words before the tool call stay a reply");
-    let line = bounds(cx, "letter-a1#2-0").expect("the words after it");
+    // All its words went to the chat, joined, as its box posts them: one line, after the tool call
+    // (a blank block after them shows nothing).
+    let line = bounds(cx, "letter-a1-0").expect("its words, to the chat");
+    assert!(bounds(cx, "entry-a1#2").is_none(), "one line, not split at the tool call");
+    let steps = bounds(cx, "entry-a1#1").expect("what it did");
     let next = bounds(cx, "letter-u2-0").expect("the next line");
-    assert!(line.bottom() < next.top());
+    assert!(steps.bottom() <= line.top() && line.bottom() < next.top());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Card("a1".into(), 0), cx));
+    cx.run_until_parked();
+    let text = view.read_with(cx, |view, _| view.message_text(view.entries().iter().position(|entry| entry.key() == "a1").unwrap()));
+    assert!(text.contains("Let me look.") && text.contains("All 10 pass."), "opened, all its words: {text:?}");
     // A chat this computer doesn't list (its chats read once Bots was shown) stays where you
     // are, rather than opening as gone.
     let rail = bounds(cx, "rail-bots").expect("the rail");

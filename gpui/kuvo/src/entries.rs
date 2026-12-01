@@ -188,6 +188,9 @@ pub fn entries(mut conversation: Conversation) -> (Vec<Entry>, Vec<u64>) {
 /// in order with the text and steps around them.
 fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
     let key = |n: usize| if n == 0 { step.id.clone() } else { format!("{}#{n}", step.id) };
+    // (Words its box marks as posted to a group chat went there whole, all its words joined: one
+    // message line, after what it did.)
+    let posted = step.posted().is_some();
     let mut words: Vec<usize> = Vec::new();
     let flush = |words: &mut Vec<usize>, error: bool, at: usize, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>| {
         if words.is_empty() && !error {
@@ -200,7 +203,9 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
     for (n, content) in step.content.iter().enumerate() {
         match content {
             Content::Text(text) if !text.trim().is_empty() => {
-                *group = None;
+                if !posted {
+                    *group = None;
+                }
                 words.push(n);
             }
             Content::Tool { .. } if sends(content) => {
@@ -210,7 +215,9 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
                 revisions.push(revision);
             }
             Content::Reasoning { .. } | Content::Tool { .. } => {
-                flush(&mut words, false, n, rows, revisions);
+                if !posted {
+                    flush(&mut words, false, n, rows, revisions);
+                }
                 match *group {
                     Some(ix) => {
                         if let Some(Entry::Steps { items, .. }) = rows.get_mut(ix) {
@@ -305,6 +312,8 @@ pub struct Around {
     pub open_session: Rc<dyn Fn(&str, &mut Window, &mut App)>,
     /// Opens a group chat, by its id.
     pub open_group: Rc<dyn Fn(&str, &mut Window, &mut App)>,
+    /// Whether a message line's › can open its party here (none where nothing opens).
+    pub parties: bool,
     pub waiting: bool,
     pub now: f64,
 }
@@ -312,7 +321,7 @@ pub struct Around {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), waiting: false, now: time::now_ms() }
+        Around { open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, now: time::now_ms() }
     }
 }
 
@@ -352,7 +361,16 @@ pub fn render(
         Entry::Words { key, step, parts, error } => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(key.clone()), base);
             match posted_letter(step, parts) {
-                Some(letter) => from_agents(key, &[letter], step.time.created, open, toggle, around, &sel, looks, cx),
+                // (Opened, its own words as the conversation draws them, pictures and all; how it
+                // failed shows under its line, opened or not.)
+                Some(letter) => {
+                    let body = letter.opens(open, key, 0).then(|| words(step, parts, false, &sel, looks, cx));
+                    let line = from_agents_with(key, &[letter], body, step.time.created, open, toggle, around, &sel, looks, cx);
+                    match step.error.as_ref().filter(|_| *error) {
+                        Some(failed) => div().w_full().min_w_0().flex().flex_col().gap(GAP).child(line).child(callout(&step.id, error_words(failed), cx)).into_any_element(),
+                        None => line,
+                    }
+                }
                 None => words(step, parts, *error, &sel, looks, cx),
             }
         }
@@ -476,7 +494,8 @@ pub fn reply_ends(rows: &[Entry]) -> Vec<Option<usize>> {
         match row {
             Entry::Words { .. } | Entry::Steps { .. } | Entry::Sent { .. } => {
                 start.get_or_insert(ix);
-                if matches!(row, Entry::Words { .. }) {
+                // (An answer posted to a group chat is a message line, not words to you.)
+                if matches!(row, Entry::Words { step, parts, .. } if posted_under(step, parts).is_none()) {
                     last_words = Some(ix);
                 }
             }
@@ -502,7 +521,7 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
             }
             _ => None,
         },
-        Entry::Words { step, parts, .. } => {
+        Entry::Words { step, parts, .. } if posted_under(step, parts).is_none() => {
             let text = parts.iter().filter_map(|n| match &step.content[*n] {
                 Content::Text(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
                 _ => None,
@@ -563,9 +582,8 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
             message => message_units(message, open, items),
         },
         Entry::Words { key, step, parts, .. } => match posted_letter(step, parts) {
-            Some(letter) if letter.opens(open, key, 0) => markdown::units(&labeled(items, &letter.said, true), &[0]),
-            Some(_) => Vec::new(),
-            None => parts
+            Some(letter) if !letter.opens(open, key, 0) => Vec::new(),
+            _ => parts
                 .iter()
                 .filter_map(|n| match &step.content[*n] {
                     Content::Text(text) => Some(markdown::units(&labeled(items, text, true), &[*n as u32])),
@@ -937,7 +955,7 @@ fn posted_under(step: &Step, parts: &[usize]) -> Option<kuvo_box::messages::Post
 }
 
 /// A bot's answer its box marks as posted to a group chat, as words sent there: "To <chat>" with
-/// what it said, opening the chat. Only the words that end its step went there.
+/// what it said, opening the chat: all its step's words, as its box posts them joined.
 fn posted_letter(step: &Step, parts: &[usize]) -> Option<Letter> {
     let posted = posted_under(step, parts)?;
     let said = parts
@@ -1567,6 +1585,8 @@ pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
 
 /// The latest question of each of `asking` (sessions its box says wait on this conversation now),
 /// among `rows`: each a session's news that it asks, and the last news of that session here.
+/// BOX-NEEDED: the box naming the question that waits (its news message on the Activity's asking
+/// row), so a session asking again before its news comes doesn't reopen the one answered.
 pub fn waiting_asks(rows: &[Entry], asking: &HashSet<String>) -> HashSet<Fold> {
     let mut waiting = HashSet::new();
     if asking.is_empty() {
@@ -1597,7 +1617,14 @@ const SET_IN: gpui::Pixels = px(14.);
 /// set in by a quiet rule. A click on its line (or its preview) opens or collapses it.
 #[allow(clippy::too_many_arguments)]
 fn from_agents(message: &str, letters: &[Letter], at: f64, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
+    from_agents_with(message, letters, None, at, open, toggle, around, sel, looks, cx)
+}
+
+/// [`from_agents`], the first opened one's text drawn as `body` rather than from what it said.
+#[allow(clippy::too_many_arguments)]
+fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>, at: f64, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + Clone + 'static, around: &Around, sel: &dyn Fn(&[u32]) -> Selectable, looks: &Looks, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
+    let mut body = body;
     let rows = letters.iter().enumerate().map(|(n, letter)| {
         let id = format!("letter-{message}-{n}");
         let whole = letter.opens(open, message, n);
@@ -1610,7 +1637,7 @@ fn from_agents(message: &str, letters: &[Letter], at: f64, open: &HashSet<Fold>,
             Icon::new(mark).size(IconSize::XSmall).color(tint).into_any_element()
         };
         // ›: the session, the bot or the group chat, on its own (the rest of the line opens the text).
-        let opens_party = letter.target.clone().map(|target| {
+        let opens_party = letter.target.clone().filter(|_| around.parties).map(|target| {
             let (open_session, open_group) = (around.open_session.clone(), around.open_group.clone());
             let selector = format!("open-{message}-{n}");
             div()
@@ -1669,7 +1696,7 @@ fn from_agents(message: &str, letters: &[Letter], at: f64, open: &HashSet<Fold>,
         };
         let said = whole.then(|| {
             let selector = format!("{id}-said");
-            let words = with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks);
+            let words = body.take().filter(|_| n == 0).unwrap_or_else(|| with_items(Markdown::new(SharedString::from(format!("{id}-said")), &labeled(looks.items.as_deref(), &letter.said, true)).selectable(sel(&[n as u32])), looks).into_any_element());
             div().debug_selector(move || selector).min_w_0().border_l_2().border_color(c.border).pl(SET_IN - px(2.)).child(words)
         });
         let error = letter.error.clone().map(|error| div().min_w_0().pl(SET_IN).child(Notice::inline(SharedString::from(format!("{id}-error")), Tone::Error, "Not delivered").detail(error)));
