@@ -71,7 +71,13 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        drop(self.file.take());
+        if let Some(file) = self.file.take() {
+            // On Unix a concurrent fork can temporarily inherit the lease's
+            // open file description even though it is closed on exec. Release
+            // our lock explicitly; closing only our descriptor can leave a
+            // retired version held until that unrelated child execs.
+            let _ = file.unlock();
+        }
         retire_if_unused(&self.program_dir, &self.version_name);
     }
 }
