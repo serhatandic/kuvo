@@ -1305,7 +1305,7 @@ pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bo
         view.roster.members.iter().map(|member| {
             let caps = [
                 told::FEATURE, "data.offline-edits", "data.queued-device-authority",
-                hand::MOVE_FEATURE, "data.forward-evidence",
+                hand::MOVE_FEATURE, "data.forward-evidence", super::copies::FEATURE,
             ].map(|feature| view.advertises(&member.key, feature));
             (member.key, member.address, member.name.clone(), member.kind,
                 view.away(&member.key), view.standing(member.key, now),

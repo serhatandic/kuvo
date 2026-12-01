@@ -75,6 +75,8 @@ struct MainSide {
     sent: HashMap<String, u64>,
     history: VecDeque<Delta>,
     said: i64,
+    /// The members online when it last said where it stands: one that comes online is told at once.
+    heard: HashSet<ComputerKey>,
     catching: Option<CatchUp>,
 }
 
@@ -282,17 +284,27 @@ impl Copies {
                     return self.catch_up(&setup, term).await;
                 }
                 self.publish(&setup, term).await?;
+                let online = self.online();
                 let mut main = self.0.main.lock().await;
-                if now.saturating_sub(main.said) >= SAYING {
+                let every = now.saturating_sub(main.said) >= SAYING;
+                // (One gone offline is told again when it's back.)
+                main.heard.retain(|key| online.iter().any(|(each, _)| each == key));
+                let told: Vec<_> = online
+                    .into_iter()
+                    .filter(|(key, _)| every || !main.heard.contains(key))
+                    .collect();
+                if every {
                     main.said = now;
-                    let at = json!({"copyAt":{"setup":setup,"term":main.term,"seq":main.seq}});
-                    drop(main);
-                    for (_, host) in self.online() {
-                        self.send(host, at.clone()).await;
-                    }
-                    return Ok(Some(now + SAYING));
+                    main.heard.clear();
                 }
-                Ok(Some(main.said + SAYING))
+                main.heard.extend(told.iter().map(|(key, _)| *key));
+                let at = json!({"copyAt":{"setup":setup,"term":main.term,"seq":main.seq}});
+                let next = main.said + SAYING;
+                drop(main);
+                for (_, host) in told {
+                    self.send(host, at.clone()).await;
+                }
+                Ok(Some(next))
             }
             Role::Member { setup, main } => {
                 let was_main = self.blocking(|store| Ok(files::read_main(store))).await?;
