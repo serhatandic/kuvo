@@ -52,9 +52,7 @@ impl Service {
         // folder, but no longer use their unproven quota readings.
         if !standalone {
             for account in before.values().chain(accounts).filter(|account| {
-                account.service == Provider::Codex
-                    && account.account.is_some()
-                    && account.identity.is_some()
+                account.service == Provider::Codex && account.account.is_some()
             }) {
                 let identity = account.identity.clone();
                 let first = state
@@ -75,11 +73,10 @@ impl Service {
                     .any(|a| provider == &a.provider && same_sign_in(a, &entry.account))
         });
         let mut imported = false;
+        let mut withdrawn = BTreeSet::new();
         for account in accounts {
-            let ambiguous_logs = state
-                .codex_log_accounts
-                .get(&account.provider)
-                .is_some_and(Option::is_none);
+            let ambiguous_logs = account.service == Provider::Codex
+                && !super::observe::log_admitted(&state, account);
             let entry = state
                 .entries
                 .entry(account.provider.clone())
@@ -105,6 +102,30 @@ impl Service {
                 entry.trails = trails;
                 entry.window_order = order;
                 imported = true;
+            }
+            if ambiguous_logs {
+                // Old persisted Turn windows do not say whether they came
+                // from an authenticated turn or a shared native log. Withdraw
+                // just the unproven ones; new authenticated turns keep proof.
+                let count = entry.trails.len();
+                entry.trails.retain(|_, trail| {
+                    trail.current.source != super::super::readings::Source::Turn
+                        || trail.codex_account_proven
+                });
+                if entry.trails.len() != count {
+                    entry
+                        .window_order
+                        .retain(|id| entry.trails.contains_key(id));
+                    entry
+                        .partial_missing
+                        .retain(|id| entry.trails.contains_key(id));
+                    entry
+                        .notices
+                        .retain(|notice| entry.trails.contains_key(&notice.window));
+                    entry.facts.next = Some(now);
+                    entry.borrowed_until = None;
+                    withdrawn.insert(account.row(&self.key));
+                }
             }
             // Unlike a never-read sign-in (which may get its first reading
             // from a log), a replacement account needs a new maker read on
@@ -165,7 +186,14 @@ impl Service {
                 .iter()
                 .any(|(id, e)| before.get(id) != Some(&e.account))
             || old_order != state.order;
-        if !changed && !imported && !log_accounts_changed {
+        if !withdrawn.is_empty() {
+            let mut book = self.peer_book.lock().expect("peer limits");
+            for row in &withdrawn {
+                book.groups.remove(row);
+            }
+            self.save_peers(&book);
+        }
+        if !changed && !imported && !log_accounts_changed && withdrawn.is_empty() {
             return;
         }
         // Persist imports, removals and changed sign-ins, even when the account count stays equal.
@@ -175,7 +203,10 @@ impl Service {
                 .get(id)
                 .is_none_or(|e| a.sign_in != e.account.sign_in || !same_sign_in(a, &e.account))
         });
-        if (imported || log_accounts_changed || removed && self.file.exists())
+        if (imported
+            || log_accounts_changed
+            || !withdrawn.is_empty()
+            || removed && self.file.exists())
             && self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
             && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
@@ -410,11 +441,8 @@ impl Service {
         state.entries.get(provider).is_some_and(|entry| {
             !entry.no_allowance()
                 && (entry.trails.values().any(|t| !t.current.fresh(now))
-                    || state
-                        .codex_log_accounts
-                        .get(provider)
-                        .is_some_and(Option::is_none)
-                        && entry.trails.is_empty()
+                    || entry.account.service == Provider::Codex
+                        && !super::observe::log_admitted(&state, &entry.account)
                         && entry.facts.next.is_none_or(|at| at <= now))
         })
     }
