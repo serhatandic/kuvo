@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Try Again on a computer's failed set up, update or uninstall over SSH tries it again on that computer, and its page shows the new try as it goes, instead of doing nothing or listing it apart from the computer.
+- Try Again on a computer's failed setup, update or uninstall over SSH tries it again on that computer, and its page shows the new try as it goes, instead of doing nothing or listing it apart from the computer.
 - Restoring a backup no longer fails when the replacement computer has just made a record with the same name: Kuvo keeps the local record and recovers the backup copy for review.
 
 - A message that hasn't left your computer yet says so under it, for example "Not sent yet · waiting to reach mini-local", instead of "Reaches it after this step", until it has gone.

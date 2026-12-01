@@ -654,14 +654,15 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     assert!(shown(cx, "row-allowed-alw_srv"), "devbox's Permissions, as it was left");
 }
 
-/// A failed try names the computer it's about (`retryKey`), where the row has no SSH address of
-/// its own to match: it's said on that computer's page, not as a leftover; Try Again asks that
-/// computer again, by its key, and the page follows the new try.
+/// A failed try names the computer it's about (`retryKey`), at an address other than the one the
+/// row is listed at: it's said on that computer's page, not as a leftover; Try Again asks that
+/// computer again, by its key, and the page follows the new try at its listed address.
 #[gpui::test]
 fn try_again_on_a_failed_try_asks_the_computer_its_retry_key_names(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.lists_at("key_studio", "studio");
     stand_in.sets_up_again("key_studio");
-    stand_in.failed_try("setup", "studio", Some("key_studio"));
+    stand_in.failed_try("setup", "studio-old", Some("key_studio"));
     let (_workspace, page, cx) = open(cx, stand_in.clone());
     assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty(), "not a leftover of a computer gone");
     click(cx, "computer-key_studio");
@@ -671,7 +672,19 @@ fn try_again_on_a_failed_try_asks_the_computer_its_retry_key_names(cx: &mut Test
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/setup").len(), 1);
     let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
     assert_eq!((now.state.as_str(), now.title.as_str(), now.destination.as_str()), ("working", "Setting it up again…", "studio"));
-    assert!(now.id != failed.id);
+}
+
+/// The computer a try's `retryKey` names is the one it's about, even where another is listed at
+/// its destination.
+#[gpui::test]
+fn a_failed_try_is_about_the_computer_its_key_names_not_its_address(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.failed_try("setup", "devbox", Some("key_studio"));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "computer-key_devbox");
+    assert!(page.read_with(cx, |page, _| page.tries_drawn()).is_empty());
+    click(cx, "computer-key_studio");
+    assert_eq!(page.read_with(cx, |page, _| page.tries_drawn()).pop().map(|tried| tried.destination).as_deref(), Some("devbox"));
 }
 
 /// An older box names no key on a failed try: it's matched to the computer at its destination,
@@ -690,4 +703,16 @@ fn a_failed_try_from_an_older_box_is_matched_by_its_destination(cx: &mut TestApp
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_devbox/setup").len(), 1);
     let now = page.read_with(cx, |page, _| page.tries_drawn()).pop().expect("the new try");
     assert_eq!((now.state.as_str(), now.destination.as_str()), ("working", "devbox"));
+}
+
+/// Try Again the box refuses says why on the computer's page, in the box's words.
+#[gpui::test]
+fn a_refused_try_again_says_why_on_the_computers_page(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.failed_try("uninstall", "studio", Some("key_studio"));
+    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    click(cx, "computer-key_studio");
+    click(cx, "add-try-again");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_studio/uninstall").len(), 1);
+    assert_eq!(said(&page, cx, "manage-problem").map(|(_, words)| words).as_deref(), Some("That isn’t a computer this one set up over SSH."));
 }
