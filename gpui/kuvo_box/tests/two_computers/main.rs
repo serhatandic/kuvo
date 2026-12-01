@@ -396,3 +396,114 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
         queue.items?.iter().all(|item| item.id != id || item.delivery_line.is_none()).then_some(())
     });
 }
+
+// MARK: A server added to B from the app on A signs in (#5310)
+
+/// The stand-in server on the web that you sign in to (`oauth-mcp.mjs`), its sign-in page named at
+/// another address, as a real one's is: stopped with the test.
+struct SignInServer {
+    child: std::process::Child,
+    url: String,
+    origin: String,
+    page: String,
+}
+
+impl SignInServer {
+    fn start() -> SignInServer {
+        use std::io::BufRead;
+        let script = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/conformance/oauth-mcp.mjs");
+        let mut child = std::process::Command::new("node")
+            .arg(script)
+            .args(["--page", "https://sign-in.example.test/authorize"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("node runs the stand-in server");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().expect("its output")).read_line(&mut line).expect("its address");
+        let said: serde_json::Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the stand-in server said {line:?}"));
+        let text = |key: &str| said[key].as_str().expect(key).to_owned();
+        SignInServer { url: text("url"), origin: text("origin"), page: text("page"), child }
+    }
+
+    /// The browser on A, on the sign-in page `opened`: it signs in, and is sent back to the address
+    /// the page returns to (on B, where it can't load from A).
+    fn sign_in(&self, opened: &str) -> String {
+        let query = opened.strip_prefix(&format!("{}?", self.page)).unwrap_or_else(|| panic!("not its sign-in page: {opened}"));
+        let (head, _) = get(&format!("{}/authorize?{query}", self.origin));
+        assert!(head.lines().next().is_some_and(|status| status.contains(" 302 ")), "its sign-in page answered {head}");
+        head.lines().find_map(|line| line.strip_prefix("location: ").or_else(|| line.strip_prefix("Location: "))).expect("where it sends the browser").trim().to_owned()
+    }
+
+    /// Its MCP calls, each with the sign-in it came with.
+    fn calls(&self) -> Vec<serde_json::Value> {
+        let (_, body) = get(&format!("{}/calls", self.origin));
+        serde_json::from_str(&body).expect("its calls")
+    }
+}
+
+impl Drop for SignInServer {
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A GET on 127.0.0.1, as a browser would (no redirect followed; HTTP/1.0, so its body is whole):
+/// its head and its body.
+fn get(url: &str) -> (String, String) {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").expect("an http address");
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let mut stream = std::net::TcpStream::connect(host).expect("reached");
+    write!(stream, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").expect("asked");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("its answer");
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    (head.to_owned(), body.to_owned())
+}
+
+#[test]
+fn a_server_added_to_b_from_the_app_on_a_opens_its_sign_in_on_a_and_the_pasted_return_signs_b_in() {
+    let Some(opencode) = std::env::var_os("KUVO_TEST_OPENCODE") else {
+        eprintln!("Skipped: set KUVO_TEST_OPENCODE to the pinned OpenCode (B signs in through it).");
+        return;
+    };
+    let two = TwoComputers::with_opencode(std::path::Path::new(&opencode));
+    let server = SignInServer::start();
+    let b = two.b_from_a();
+    let page = b.settings_page("mcp").expect("B's Your Servers, from A");
+    let add = page.row("servers").and_then(|row| row.add.clone()).expect("Add Server");
+    let was = add.form.as_ref().and_then(|form| form.revision.clone()).expect("its form's revision");
+    let values = json!({ "name": "Cloudflare MCP", "runs": "remote", "url": server.url, "oauth": true, "codemode": true });
+    let sent = b.setting_form_at("mcp", "servers", &was, "add", values.as_object().unwrap()).expect("added from A");
+    let kuvo_box::settings_pages::Sent::Changed(Changed::Done(page)) = sent else { panic!("B refused the server: {sent:?}") };
+    // Its sign-in started on B as it was added: its page is for A's browser, and what it returns to
+    // (on B) is pasted back.
+    let row = page.row("server-Cloudflare-MCP").expect("the server, on B");
+    let flow = row.flow.clone().unwrap_or_else(|| panic!("its sign-in didn't start as it was added: {:?}", row.badge));
+    assert_eq!(flow.state, kuvo_box::settings_pages::FlowState::Waiting);
+    assert_eq!(flow.line, "Finish signing in in your browser. If the last page can’t load, copy its address and paste it here.");
+    let opens = flow.opens.clone().expect("the page A opens");
+    assert!(opens.starts_with(&format!("{}?", server.page)), "{opens}");
+    let code = flow.code.clone().expect("a field for the address the page ended on");
+    assert_eq!((code.title.as_str(), code.action.as_str()), ("Or paste the address the page ended on", "finish"));
+
+    let back = server.sign_in(&opens);
+    assert!(back.starts_with("http://127.0.0.1:") && back.contains("code="), "{back}");
+    let mut pasted = serde_json::Map::new();
+    pasted.insert("code".into(), json!(back));
+    let sent = b.setting_form_at("mcp", &row.id, &row.revision, "finish", &pasted).expect("pasted on A");
+    assert!(matches!(sent, kuvo_box::settings_pages::Sent::Changed(Changed::Done(_))), "B didn't take the address: {sent:?}");
+    // Signed in on B: connected there, and its tools listed with the sign-in.
+    let done = until("B to sign in and connect the server", Duration::from_secs(60), || {
+        let page = two.on_b().settings_page("mcp").ok()?;
+        let row = page.row("server-Cloudflare-MCP")?.clone();
+        (row.flow.as_ref().is_some_and(|flow| flow.state == kuvo_box::settings_pages::FlowState::Done) && row.badge.as_ref().is_some_and(|badge| badge.words == "Connected")).then_some(row)
+    });
+    assert_eq!(done.flow.expect("its flow").line, "Signed in. The agent can use its tools now.");
+    until("its tools, listed with the sign-in", Duration::from_secs(30), || {
+        server.calls().iter().any(|call| call["method"] == "tools/list" && call["authorization"].as_str().is_some_and(|said| said.starts_with("Bearer "))).then_some(())
+    });
+}

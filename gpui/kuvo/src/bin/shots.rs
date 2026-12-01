@@ -696,6 +696,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-servers-add-grown", width: 900., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
     Screen { slug: "market-servers-add-error", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add_error) },
     Screen { slug: "market-servers-signing-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_signing_in) },
+    Screen { slug: "market-servers-sign-in-failed", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
@@ -3434,6 +3435,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("market-servers") {
                 stand_in.show_mcp();
+            }
+            if screen.slug == "market-servers-sign-in-failed" {
+                stand_in.with_mcp(|settings| settings.mcp_sign_in_failed("linear", "The sign-in was turned down on its page. Try again to sign in."));
             }
             if screen.slug == "settings1130-custom-auto" {
                 stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), kuvo::stand_in::settings::custom_auto::page());

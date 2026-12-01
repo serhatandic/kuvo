@@ -80,8 +80,9 @@ export const SETTING_BADGE_TONES = ["quiet", "good", "busy", "warning", "failed"
 export const SETTING_BADGE = object({ words: string, tone: words(...SETTING_BADGE_TONES) });
 
 /** A flow the box leads for a row (signing in to it in the browser): how it stands (`waiting`,
- * `done`, `failed`), the box's words, the page to finish it on (`opens`: the client that started it
- * opens it once; any other draws its actions, one of which `opens` it too), where the page you end
+ * `done`, `failed`), the box's words, the page to finish it on (`opens`: the client that started it,
+ * by its row's action or by a form that added the row, opens it once; any other draws its actions,
+ * one of which `opens` it too), where the page you end
  * on can't reach the box's computer the address to paste back (`code`, sent as `values.code` with
  * the action that takes it), and its actions (cancel, again, dismiss…). */
 export const SETTING_FLOW_STATES = ["waiting", "done", "failed"] as const;
