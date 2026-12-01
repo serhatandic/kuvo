@@ -687,6 +687,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-custom-auto-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(custom_auto_add) },
     Screen { slug: "market-servers", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     Screen { slug: "market-servers-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
+    // Opened in a small window, then the window made large: the sheet still dims all of it, its
+    // form in the middle (#5312).
+    Screen { slug: "market-servers-add-grown", width: 900., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add) },
     Screen { slug: "market-servers-add-error", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_add_error) },
     Screen { slug: "market-servers-signing-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_signing_in) },
     // Settings › Vault (`kuvo/settings/vault`), a machine's, as your other devices read it: what
@@ -4520,6 +4523,15 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<ShotHoverPoint>(); });
+            }
+            if screen.slug == "market-servers-add-grown" {
+                // (Drawn small first, as it opened.)
+                cx.capture_screenshot(any)?;
+                cx.update_window(any, |_, window, cx| {
+                    window.resize(size(px(1440.), px(960.)));
+                    window.bounds_changed(cx);
+                })?;
+                cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, if appearance.is_dark() { "dark" } else { "light" });

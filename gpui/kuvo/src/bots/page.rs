@@ -2,7 +2,7 @@
 
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
+    AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, list,
     prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Bot, Look};
@@ -737,6 +737,7 @@ impl BotsView {
         div()
             .id(SharedString::from(format!("bot-sheet-{:?}-{subject_id}", std::mem::discriminant(&sheet))))
             .debug_selector(|| "bot-sheet".into())
+            .occlude()
             .track_focus(&self.sheet_focus)
             .when(matches!(sheet, Sheet::Personality(_)), |d| d.tab_group().capture_key_down(cx.listener(|this, event, window, cx| {
                 let focus = window.focused(cx);
@@ -940,7 +941,7 @@ impl Render for BotsView {
         });
         let sheet = self.sheet().cloned().map(|sheet| {
             let content = self.sheet_content(sheet, cx);
-            div().id("bots-sheet").absolute().inset_0().flex().items_center().justify_center().p(space::S6).bg(dim(cx)).occlude().child(content)
+            crate::overlay::sheet("bots-sheet", content, cx)
         });
         div()
             .id("bots-page")
@@ -953,9 +954,4 @@ impl Render for BotsView {
             .children(problem)
             .children(sheet)
     }
-}
-
-/// What's under a sheet is dimmed by.
-pub fn dim(cx: &App) -> Hsla {
-    if cx.theme().appearance.is_dark() { gpui::hsla(0., 0., 0., 0.45) } else { gpui::hsla(0., 0., 0., 0.12) }
 }

@@ -284,6 +284,38 @@ fn add_servers_form_says_the_boxs_words_as_its_typed_and_adds_one(cx: &mut TestA
     assert!(shown(cx, "row-server-my-files"));
 }
 
+/// A sheet over the window as it's drawn now: its dimming the whole window (title bar, rail,
+/// sidebar and the page's heading among it), its card in the middle.
+fn covers_the_window(cx: &mut VisualTestContext, backdrop: &str, card: &str) {
+    let window = cx.update(|window, _| Bounds { origin: gpui::Point::default(), size: window.viewport_size() });
+    assert_eq!(bounds(cx, backdrop), Some(window), "{backdrop} dims the whole {:?} window", window.size);
+    let card = bounds(cx, card).unwrap_or_else(|| panic!("{card} is open"));
+    let (x, y) = (card.center().x - window.center().x, card.center().y - window.center().y);
+    // (Its motion in moves it 4 px at most, down.)
+    assert!(x.abs() < px(0.5) && y.abs() <= px(4.), "{card} is centred in the {:?} window: off by {x:?}, {y:?}", window.size);
+}
+
+/// The user's: Add Server opened in a small window, then the window made large (and small again).
+#[gpui::test]
+fn add_server_covers_the_window_and_stays_centred_as_the_window_grows_and_shrinks(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    cx.simulate_resize(size(px(900.), px(720.)));
+    cx.run_until_parked();
+    servers(&workspace, cx);
+    click(cx, "row-servers-add-add-server");
+    covers_the_window(cx, "settings-sheet", "settings-form");
+    for (width, height) in [(1600., 1100.), (1000., 760.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        covers_the_window(cx, "settings-sheet", "settings-form");
+    }
+    // Still the form it was, and the sidebar under it takes no press.
+    assert!(shown(cx, "settings-form-name-field"));
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "settings-form"), "a press on the dimmed sidebar doesn't leave the sheet");
+}
+
 #[gpui::test]
 fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::InUse);
