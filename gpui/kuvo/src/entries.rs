@@ -1671,6 +1671,7 @@ fn from_agents_with(message: &str, letters: &[Letter], body: Option<AnyElement>,
                         Opens::Group(group) => open_group(group, window, cx),
                     }
                 })
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Open").build(cx))
                 .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(c.text_faint))
         });
         let group = SharedString::from(format!("{id}-head"));
