@@ -688,11 +688,16 @@ impl BoxClient {
     // MARK: Counts
 
     /// The Work Queue's counts, every queue on the box (`owner=all`), read without asking GitHub:
-    /// how many are open is the box's count (`counts.open`).
+    /// how many are open, and how many there are, are the box's counts (none of them listed).
     pub fn work_counts(&self) -> Result<WorkCounts> {
-        let view: Value = self.get("kuvo/work-queue?owner=all&glance=1&counts=1")?;
-        let all = view.get("items").and_then(Value::as_array).map_or(0, Vec::len);
-        let open = view.get("counts").and_then(|counts| counts.get("open")).and_then(Value::as_u64).unwrap_or(0) as usize;
+        let view: Value = self.get("kuvo/work-queue?owner=all&glance=1&counts=1&rows=0")?;
+        let counts = view.get("counts");
+        let listed = view.get("items").and_then(Value::as_array).map_or(0, Vec::len);
+        let counted = counts.and_then(|counts| counts.get("statuses")).and_then(Value::as_object)
+            .map(|statuses| statuses.values().filter_map(Value::as_u64).sum::<u64>() as usize);
+        // (A box that lists them all, as older ones do, counts what it lists.)
+        let all = counted.unwrap_or(0).max(listed);
+        let open = counts.and_then(|counts| counts.get("open")).and_then(Value::as_u64).unwrap_or(0) as usize;
         Ok(WorkCounts { open, all })
     }
 

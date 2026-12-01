@@ -65,6 +65,14 @@ pub async fn register(
     .await??;
 
     let references = Arc::new(References::new());
+    let pages = super::pages::Pages::new(
+        store.clone(),
+        references.clone(),
+        sessions.clone(),
+        setup.clone(),
+        peers.clone(),
+        memory.clone(),
+    );
     let github = github::Reader::new(&store);
     let sign_in_directory = if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {
         home.parent().unwrap_or(home).to_owned()
@@ -95,6 +103,7 @@ pub async fn register(
         peers: peers.clone(),
         sessions: sessions.clone(),
         setup: setup.clone(),
+        pages: pages.clone(),
     };
     let reader = lists.clone();
     registry.register::<get_kuvo_work_queue::Spec, _, _>(Access::Any, move |call| {
@@ -127,6 +136,7 @@ pub async fn register(
         peers: peers.clone(),
         sessions: sessions.clone(),
         transport: memory,
+        pages,
     };
     labels::register(
         registry,
@@ -291,6 +301,7 @@ struct Views {
     peers: Reader,
     sessions: LocalSessions,
     setup: SetupHandle,
+    pages: super::pages::Pages,
 }
 
 impl Views {
@@ -347,15 +358,18 @@ impl Views {
     }
 
     async fn read_with_deadline(&self, query: Arc<Query>, wait: Duration) -> Result<(Value, Option<i64>), Refusal> {
-        let next = if !query.glance {
+        let seen = async {
+            if query.glance {
+                return Ok(None);
+            }
             let here = self.clone();
             let selected = query.clone();
             let issues = blocking(move || here.visible_sources(&selected)).await?;
-            self.github
-                .read_seen(self.parser.clone(), issues, wait)
-                .await
-        } else { None };
-
+            Ok::<_, Refusal>(self.github.read_seen(self.parser.clone(), issues, wait).await)
+        };
+        // (Each other computer that answers is asked for what it shows of this view, meanwhile.)
+        let (next, answered) = tokio::join!(seen, self.pages.ask(&query));
+        let next = next?;
         let here = self.clone();
         let key = self
             .peers
@@ -372,6 +386,7 @@ impl Views {
                 &Sessions::read(&here.sessions),
                 here.setup.queue_setup().as_ref(),
                 &here.peers.view(),
+                &answered,
             )
         })
         .await?;
