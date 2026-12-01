@@ -1290,6 +1290,7 @@ impl Actor {
                 method,
                 params,
                 sequence,
+                sign_in,
             } => {
                 if self
                     .server
@@ -1299,7 +1300,7 @@ impl Actor {
                 {
                     return Ok(());
                 }
-                self.notification(&method, &params, sequence).await
+                self.notification(&method, &params, sequence, sign_in).await
             }
         }
     }
@@ -2066,6 +2067,7 @@ impl Actor {
         method: &str,
         params: &Value,
         sequence: u64,
+        sign_in: Option<String>,
     ) -> io::Result<()> {
         if method == "thread/started" {
             if let Some(native) = params["thread"]["id"].as_str() {
@@ -2240,13 +2242,7 @@ impl Actor {
                 // Where the plan's limits stand, for the account the turn runs on, under the
                 // sign-in it was heard under.
                 let windows = super::account::windows(&params["rateLimits"]);
-                let sign_in = self
-                    .shared
-                    .program
-                    .credentials()
-                    .await
-                    .map(|found| super::program::fingerprint(&found.token));
-                if windows.is_empty() {
+                if windows.is_empty() || sign_in.is_none() {
                     return Ok(());
                 }
                 let event =

@@ -159,6 +159,12 @@ pub async fn refresh(
                     continue;
                 }
                 let account = account_of(entry, &provider, sign_in);
+                // Codex may have restarted for a replacement login during
+                // this round, ahead of the sign-in watcher. Admit that
+                // current login rather than dropping its first reading.
+                if provider.kind == AgentKind::Codex && !service.is_confirmed(&account) {
+                    confirm(&service, &agents).await;
+                }
                 let at = limits::now();
                 let facts = direct_facts(&reading, at, provider.kind);
                 let only_resets = reading.only_resets;
