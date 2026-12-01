@@ -1199,6 +1199,16 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "localWorkQueuePreferences",
+        owner: Authority::Fixed(Owner::LocalComputer),
+        conflict: Conflict::Fields,
+        backup: Backup::Excluded("The local app mirrors its own appearance preference."),
+        restore: Restore::MachineLocal,
+        families: &["Computer settings and local tools"],
+        shared: None,
+        external: None,
+    },
+    DataDeclaration {
         kind: "localSettingsAndPermissions",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,

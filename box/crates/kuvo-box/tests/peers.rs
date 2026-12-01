@@ -3286,3 +3286,54 @@ async fn remove_project_keeps_files_unless_its_source_is_explicitly_confirmed() 
     }
     resident.kill().await.unwrap();
 }
+
+// The app's per-computer preference changes what the running box offers agents,
+// without removing their tools. A restart preserves the choice.
+#[tokio::test]
+async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let (mut box_process, record) = start(&home).await;
+    let preference = "kuvo/work-queue/preferences";
+    let tools = "kuvo/work-queue/tools";
+    assert_eq!(
+        request(&record, "GET", preference, None, true).await,
+        (200, json!({"visible":true}))
+    );
+    let (status, shown) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
+    assert!(shown["instructions"].as_str().unwrap().contains("Keep work items"));
+    let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
+    assert_eq!(status, 200);
+    assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":"false"})), true).await.0, 400);
+    let hidden = json!({"visible":false});
+    assert_eq!(
+        request(&record, "PATCH", preference, Some(hidden.clone()), true).await,
+        (200, hidden.clone())
+    );
+    let (status, offered) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(offered["instructions"], " The user has hidden the Work Queue on this computer. Use it only when the user asks you to.");
+    let offered_tools = offered["tools"].as_array().unwrap();
+    assert_eq!(offered_tools.len(), shown["tools"].as_array().unwrap().len());
+    for tool in offered_tools {
+        assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
+    }
+    // An agent may read the tool catalog, but cannot change the app's preference.
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
+    box_process.kill().await.unwrap();
+
+    let (_box_process, record) = start(&home).await;
+    assert_eq!(request(&record, "GET", preference, None, true).await, (200, hidden));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
+    let second = scratch.path().join("second");
+    let (_other_box, other) = start(&second).await;
+    assert_eq!(request(&other, "GET", preference, None, true).await, (200, json!({"visible":true})));
+
+    assert_eq!(
+        request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
+        (200, json!({"visible":true}))
+    );
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
+}

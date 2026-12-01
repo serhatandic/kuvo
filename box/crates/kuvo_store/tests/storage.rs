@@ -491,10 +491,16 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
 
 /// Kinds declared here alone, as `protocol/conformance/reference-gaps.mjs` names the routes:
 /// what came after the TypeScript box was frozen.
-const RUST_ONLY_KINDS: &[(&str, &str)] = &[(
-    "setupAnalytics",
-    "the analytics switch, first-launch note and setup ID came after the TypeScript box was frozen",
-)];
+const RUST_ONLY_KINDS: &[(&str, &str)] = &[
+    (
+        "setupAnalytics",
+        "the analytics switch, first-launch note and setup ID came after the TypeScript box was frozen",
+    ),
+    (
+        "localWorkQueuePreferences",
+        "the local app's Work Queue visibility is mirrored for agents on this computer",
+    ),
+];
 
 #[test]
 fn declarations_cover_each_required_kind_and_family_with_queue_specific_authority() {

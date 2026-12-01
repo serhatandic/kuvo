@@ -2,3 +2,4 @@ agents.edit-resend
 agents.undo.status
 projects.remove
 work-queue.pages
+work-queue.preferences

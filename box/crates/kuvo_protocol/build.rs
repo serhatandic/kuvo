@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 mod generate;
 mod project_removal;
+mod queue_preferences;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -176,6 +177,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_activity(&mut answers)?;
     extend_session_actions(&mut answers)?;
     project_removal::extend(&mut answers)?;
+    queue_preferences::extend(&mut answers)?;
     features.extend(native);
     features.sort();
 
