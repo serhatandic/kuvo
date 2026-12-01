@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- OpenCode chats can move into a project on the same computer, keeping their conversation history. Sessions whose agent keeps its original folder cannot be moved this way.
+
 - The Work Queue on one computer lists every item kept on your other computers again, Done ones included, more as you scroll, with their real counts: since the Rust box it showed only the 100 most recently closed. Agents' queue_list lists every item too, a page of 200 at a time.
 - In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.

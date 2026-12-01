@@ -291,6 +291,28 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn can_move_project(&self, header: &Map<String, Value>) -> bool {
+        kuvo_agents::session_store::can_move_project(header)
+    }
+
+    fn move_project<'a>(&'a self, id: &'a str, directory: &'a str, folders: Vec<String>)
+        -> AgentCall<'a, Option<Map<String, Value>>>
+    {
+        Box::pin(async move {
+            self.taken(id).await?;
+            let runtime = kuvo_agents::runtime::Runtime::for_home(
+                &kuvo_store::home::Home::new(self.home.clone())?);
+            if runtime.held_sessions().await?.contains(id) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Wait until the conversation has finished working."));
+            }
+            let info = match &self.running {
+                Some(runs) => runs.move_project(id.to_owned(), directory.to_owned(), folders).await?,
+                None => self.store.move_project(id, directory.to_owned(), folders).await?,
+            };
+            Ok(info.map(|header| session_view::for_clients(header, &self.home)))
+        })
+    }
+
     fn prepare_move<'a>(&'a self, id: &'a str) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;
