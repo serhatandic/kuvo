@@ -18,9 +18,8 @@ use kuvo_protocol::routes::{
     get_kuvo_data_messages_operation as receipt,
     get_kuvo_data_messages_operation_events as receipt_events,
     get_kuvo_sessions_id_delivery as read, get_kuvo_sessions_id_delivery_events as events,
-    post_kuvo_data_messages as addressed, post_kuvo_sessions_id_delivery as save,
-    get_kuvo_sessions_id_delivery_message_edit as open_edit,
-    post_kuvo_sessions_id_delivery_message_ack as ack,
+    get_kuvo_sessions_id_delivery_message_edit as open_edit, post_kuvo_data_messages as addressed,
+    post_kuvo_sessions_id_delivery as save, post_kuvo_sessions_id_delivery_message_ack as ack,
     post_kuvo_sessions_id_delivery_message_edit as save_edit,
     post_kuvo_sessions_id_delivery_message_now as now,
     post_kuvo_sessions_id_delivery_message_steer as steer, post_kuvo_sessions_id_submit as submit,
@@ -39,8 +38,8 @@ use tokio::{
 };
 
 use crate::{
-    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, Unanswered, disk, queue,
-    sessions,
+    Engine, LocalSessions, OwnedRequest, OwnerAction, OwnerMail, Submitter, Unanswered, disk,
+    queue, sessions,
     typed::{self, Draft},
 };
 
@@ -288,7 +287,10 @@ impl Target {
                 .is_some_and(|key| encode(&key) == computer)
         {
             // (This computer by the name its setup has: a Mac's link file holds none.)
-            let name = engine.ownership.as_ref().and_then(|ownership| ownership.here());
+            let name = engine
+                .ownership
+                .as_ref()
+                .and_then(|ownership| ownership.here());
             return Ok(Self {
                 setup,
                 owner: "here".into(),
@@ -339,16 +341,25 @@ impl Target {
     /// A change already waiting on a send can wait for its retry while the
     /// destination is still answering. An away computer gets a busy answer.
     fn reachable(&self, engine: &Engine, session: &str) -> bool {
-        let Some(key) = decode_exact(&self.owner) else { return false; };
-        let Some(authority) = &engine.ownership else { return false; };
-        let Ok(scope) = authority.scope(session, None) else { return false; };
+        let Some(key) = decode_exact(&self.owner) else {
+            return false;
+        };
+        let Some(authority) = &engine.ownership else {
+            return false;
+        };
+        let Ok(scope) = authority.scope(session, None) else {
+            return false;
+        };
         if scope.held || scope.setup.as_deref() != Some(&self.setup) {
             return false;
         }
         if let Some(owner) = scope.owner {
             return owner.key == Some(key) && owner.reachable;
         }
-        authority.members().iter().any(|owner| owner.key == Some(key) && owner.reachable)
+        authority
+            .members()
+            .iter()
+            .any(|owner| owner.key == Some(key) && owner.reachable)
     }
 }
 
@@ -461,7 +472,9 @@ async fn finish(
         return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
-        apply_delivery(engine, list, op, None).await.map_err(Unanswered::Refused)
+        apply_delivery(engine, list, op, None)
+            .await
+            .map_err(Unanswered::Refused)
     } else {
         contact_owner(engine, op, saved.at).await
     };
@@ -557,7 +570,11 @@ fn checking() -> Refusal {
 /// Busy while the conversation's computer may have the message: only it can say, once it
 /// answers.
 fn awaiting(target: &Target) -> Refusal {
-    match target.name.as_deref().filter(|name| target.owner != "here" && !name.is_empty()) {
+    match target
+        .name
+        .as_deref()
+        .filter(|name| target.owner != "here" && !name.is_empty())
+    {
         Some(name) => Refusal::json(
             StatusCode::CONFLICT,
             json!({ "message": format!("Waiting for {name} to answer before this can change."), "busy": true }),
@@ -570,14 +587,20 @@ fn awaiting(target: &Target) -> Refusal {
 /// was away can be reachable now without having published another list. Probe by
 /// delivering on the normal retry timer, not by waiting indefinitely on reach.
 fn waiting_for_owner(engine: &Engine, op: &Operation) -> bool {
-    engine.ownership.as_ref()
+    engine
+        .ownership
+        .as_ref()
         .and_then(|authority| authority.scope(&op.record, None).ok())
         .is_some_and(|scope| scope.held)
 }
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {
     match owner {
-        Some(events) => if events.next().await.is_none() { *owner = None; },
+        Some(events) => {
+            if events.next().await.is_none() {
+                *owner = None;
+            }
+        }
         None => std::future::pending().await,
     }
 }
@@ -610,11 +633,7 @@ async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64) -> Result<
             .and_then(|owner| owner.key)
             .is_some_and(|owner| owner != key)
     {
-        return Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "The conversation’s owner changed.",
-        )
-        .into());
+        return Err(Refusal::new(StatusCode::CONFLICT, "The conversation’s owner changed.").into());
     }
     // (One that needs the update first is waited for: it's said so in the receipt.)
     let owner_features = match &scope.owner {
@@ -647,11 +666,10 @@ async fn contact_owner(engine: &Engine, op: Operation, saved_at: u64) -> Result<
             }
         },
     };
-    let answer = authority
-        .request(key, request, OWNER_WAIT)
-        .await?;
+    let answer = authority.request(key, request, OWNER_WAIT).await?;
     // (An answer that can't be read can't say whether it took it.)
-    let status = StatusCode::from_u16(answer.status).map_err(|_| Unanswered::Lost(unavailable()))?;
+    let status =
+        StatusCode::from_u16(answer.status).map_err(|_| Unanswered::Lost(unavailable()))?;
     if awaiting_announcement && status == StatusCode::CONFLICT {
         return Err(unavailable().into());
     }
@@ -937,11 +955,27 @@ impl Lanes {
     async fn dispatch(mut self, mut nudge: mpsc::Receiver<()>) {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
-        files.set_targets(Vec::new(), vec![(self.root.join("outbox"), false), (self.root.join("message-receipts"), false)]);
+        files.set_targets(
+            Vec::new(),
+            vec![
+                (self.root.join("outbox"), false),
+                (self.root.join("message-receipts"), false),
+            ],
+        );
         let run = self.engine.home.join("run");
         let mut routing = kuvo_os::watch::FileSet::new(hub);
-        routing.set_targets(vec![run.join("link.json")], vec![(run.join("moves"), false), (run.join("moves/decisions"), false)]);
-        let mut owner = self.engine.ownership.as_ref().and_then(|authority| authority.changes());
+        routing.set_targets(
+            vec![run.join("link.json")],
+            vec![
+                (run.join("moves"), false),
+                (run.join("moves/decisions"), false),
+            ],
+        );
+        let mut owner = self
+            .engine
+            .ownership
+            .as_ref()
+            .and_then(|authority| authority.changes());
         self.hears_owners = owner.is_some();
         let mut sessions = self.list.clone();
         let mut states = self.engine.states();
@@ -953,7 +987,9 @@ impl Lanes {
         let mut power = kuvo_os::power::IdleSleepHold::default();
         let mut resumes = kuvo_os::power::watch_resumes();
         let remote = RemotePending(self.engine.ownership.clone());
-        let bump = |updates: &watch::Sender<u64>| updates.send_modify(|change| *change = change.wrapping_add(1));
+        let bump = |updates: &watch::Sender<u64>| {
+            updates.send_modify(|change| *change = change.wrapping_add(1))
+        };
         loop {
             if read {
                 retry = None;
@@ -1021,7 +1057,8 @@ impl Lanes {
                 match self.try_one(&key).await {
                     Tried::Gone => {}
                     Tried::Sent => {
-                        self.updates.send_modify(|change| *change = change.wrapping_add(1));
+                        self.updates
+                            .send_modify(|change| *change = change.wrapping_add(1));
                         self.settled.notify_one();
                     }
                     Tried::Waiting => {
@@ -1045,7 +1082,12 @@ impl Lanes {
 
     async fn try_one(&self, key: &str) -> Tried {
         let (saved, op, first, _out) = {
-            let _writer = self.engine.decision_writer.acquire().await.expect("the decision writer stays open");
+            let _writer = self
+                .engine
+                .decision_writer
+                .acquire()
+                .await
+                .expect("the decision writer stays open");
             let (saved, op) = match lookup(&self.root, key).await {
                 Ok(Some(saved)) => match saved.queued().cloned() {
                     Some(op) => (saved, op),
@@ -1066,7 +1108,10 @@ impl Lanes {
             let mut saved = saved;
             if first {
                 saved.tried = true;
-                if disk::durable(file(&self.root, "outbox", key), saved.clone()).await.is_err() {
+                if disk::durable(file(&self.root, "outbox", key), saved.clone())
+                    .await
+                    .is_err()
+                {
                     return Tried::Again;
                 }
             }
@@ -1087,7 +1132,12 @@ impl Lanes {
 
     /// A message whose only try didn't reach its computer, no longer taken as maybe there.
     async fn untried(&self, key: &str) {
-        let _writer = self.engine.decision_writer.acquire().await.expect("the decision writer stays open");
+        let _writer = self
+            .engine
+            .decision_writer
+            .acquire()
+            .await
+            .expect("the decision writer stays open");
         if let Ok(Some(mut saved)) = lookup(&self.root, key).await
             && saved.queued().is_some()
             && saved.tried
@@ -1272,7 +1322,8 @@ impl Delivery {
     /// Editing a draft in place may leave the lane's IDs unchanged; unlike a
     /// routine save notification it explicitly asks the lane to try again.
     fn edited(&self) {
-        self.reach.send_modify(|change| *change = change.wrapping_add(1));
+        self.reach
+            .send_modify(|change| *change = change.wrapping_add(1));
         self.changed();
     }
 
@@ -1300,11 +1351,19 @@ impl Delivery {
         let deadline = Instant::now() + OWNER_WAIT + AGAIN * 2;
         let (_writer, mut saved) = loop {
             changes.borrow_and_update();
-            let writer = engine.decision_writer.acquire().await.expect("the decision writer stays open");
+            let writer = engine
+                .decision_writer
+                .acquire()
+                .await
+                .expect("the decision writer stays open");
             if !matches!(edit, Edit::Open) && self.sending.has(&key) {
                 waited = true;
                 drop(writer);
-                if !self.sending.ended(&key, deadline.saturating_duration_since(Instant::now())).await {
+                if !self
+                    .sending
+                    .ended(&key, deadline.saturating_duration_since(Instant::now()))
+                    .await
+                {
                     return Err(awaiting(&target));
                 }
                 continue;
@@ -1314,7 +1373,9 @@ impl Delivery {
                 .map_err(store_error)?
                 .filter(|saved| target.owns(saved))
                 .ok_or_else(missing)?;
-            if waited && saved.tried && saved.queued_delivery.is_some()
+            if waited
+                && saved.tried
+                && saved.queued_delivery.is_some()
                 && target.reachable(engine, &session)
             {
                 drop(writer);
@@ -1355,7 +1416,9 @@ impl Delivery {
         // Handing its words back from here would leave the queue's copy to go as well.
         if target.owner == "here" && arrived(engine, &session, id).await? {
             saved.queued_delivery = None;
-            saved.receipt.outcome = Outcome::Committed { accepted_at: disk::now() };
+            saved.receipt.outcome = Outcome::Committed {
+                accepted_at: disk::now(),
+            };
             disk::durable(terminal, saved).await.map_err(store_error)?;
             let _ = tokio::fs::remove_file(outbox).await;
             self.changed();
@@ -1363,16 +1426,16 @@ impl Delivery {
         }
         // Tried here before without an answer: its draft is kept as first sent, and the next try
         // settles it. A change waits for that.
-        if matches!(edit, Edit::Change) && target.owner == "here" && typed::tried(engine, &session, id).await {
+        if matches!(edit, Edit::Change)
+            && target.owner == "here"
+            && typed::tried(engine, &session, id).await
+        {
             return Err(checking());
         }
         if matches!(edit, Edit::Change) {
             return self.change(call, saved, id, &target, outbox).await;
         }
-        let op = saved
-            .queued_delivery
-            .as_mut()
-            .ok_or_else(missing)?;
+        let op = saved.queued_delivery.as_mut().ok_or_else(missing)?;
         let answer = match edit {
             Edit::SetMode(mode) => {
                 op.delivery_mode = Some(mode);
@@ -1410,10 +1473,15 @@ impl Delivery {
                     .as_str()
                     .or_else(|| op.body["text"].as_str())
                     .unwrap_or_default();
-                let files = op.body["message"]["files"].as_array().cloned().unwrap_or_default();
+                let files = op.body["message"]["files"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
                 let attached = queue::sendable(&files);
-                return Ok(json!({ "id": id, "words": words, "draft": words, "files": files,
-                    "attached": attached, "revision": saved.revision }));
+                return Ok(
+                    json!({ "id": id, "words": words, "draft": words, "files": files,
+                    "attached": attached, "revision": saved.revision }),
+                );
             }
             Edit::Acknowledge | Edit::Change => unreachable!("handled above"),
         };
@@ -1436,7 +1504,10 @@ impl Delivery {
         outbox: PathBuf,
     ) -> Result<Value, Refusal> {
         let given: Changed = serde_json::from_slice(&call.request.body).map_err(|_| {
-            Refusal::new(StatusCode::BAD_REQUEST, "Give the message's words and the revision it was opened at.")
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "Give the message's words and the revision it was opened at.",
+            )
         })?;
         if given.revision != saved.revision {
             return Err(Refusal::json(
@@ -1446,11 +1517,19 @@ impl Delivery {
         }
         let local = target.owner == "here";
         if given.words.trim().is_empty()
-            || given.files.as_ref().is_some_and(|files| !files.iter().all(|file| inline(file, local)))
+            || given
+                .files
+                .as_ref()
+                .is_some_and(|files| !files.iter().all(|file| inline(file, local)))
         {
-            return Err(Refusal::new(StatusCode::BAD_REQUEST, "Write something, with files this computer can carry."));
+            return Err(Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "Write something, with files this computer can carry.",
+            ));
         }
-        let op = saved.queued_delivery.as_mut().ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That message isn’t waiting here."))?;
+        let op = saved.queued_delivery.as_mut().ok_or_else(|| {
+            Refusal::new(StatusCode::NOT_FOUND, "That message isn’t waiting here.")
+        })?;
         op.body["text"] = json!(given.words);
         if let Some(body) = op.body.as_object_mut() {
             body.remove("quotedText");
@@ -1539,17 +1618,26 @@ impl Delivery {
                 .collect::<Vec<_>>();
             // (How it goes, as it was sent or since changed: a steer is the agent's next step's.)
             let steers = op.delivery_mode.is_some()
-                || matches!(op.body["message"]["delivery"].as_str(), Some("steer" | "now"));
+                || matches!(
+                    op.body["message"]["delivery"].as_str(),
+                    Some("steer" | "now")
+                );
             let delivery = if steers { "steer" } else { "queue" };
             let mut item = json!({"id":id,"words":words,"files":files,"from":null,"on":"box","delivery":delivery,"held":false});
             if saved.revision > 0 {
                 item["revision"] = json!(saved.revision);
             }
-            let carried = crate::queue::sendable(op.body["message"]["files"].as_array().map_or(&[], Vec::as_slice));
+            let carried = crate::queue::sendable(
+                op.body["message"]["files"]
+                    .as_array()
+                    .map_or(&[], Vec::as_slice),
+            );
             if let Some(kept) = crate::queue::listed(carried) {
                 item["attached"] = kept;
             }
-            if target.owner != "here" && let Some(name) = &target.name {
+            if target.owner != "here"
+                && let Some(name) = &target.name
+            {
                 if saved.tried {
                     item["deliveryLine"] = json!(format!("Waiting for {name} to confirm delivery"));
                     unconfirmed = true;
@@ -1870,12 +1958,20 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
         if opening {
             routes.register::<open_edit::Spec, _, _>(Access::Any, move |call| {
                 let answer = answer.clone();
-                async move { Ok(RouteReply::json::<200>(sessions::typed(answer(call).await?)?)) }
+                async move {
+                    Ok(RouteReply::json::<200>(sessions::typed(
+                        answer(call).await?,
+                    )?))
+                }
             });
         } else {
             routes.register::<save_edit::Spec, _, _>(Access::Any, move |call| {
                 let answer = answer.clone();
-                async move { Ok(RouteReply::json::<200>(sessions::typed(answer(call).await?)?)) }
+                async move {
+                    Ok(RouteReply::json::<200>(sessions::typed(
+                        answer(call).await?,
+                    )?))
+                }
             });
         }
     }
