@@ -548,6 +548,7 @@ impl SettingsView {
                 self.read_open(cx);
             }
         }
+        self.computers_changed(cx);
         self.rebuild(cx);
     }
 

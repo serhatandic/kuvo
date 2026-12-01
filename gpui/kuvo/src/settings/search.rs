@@ -31,8 +31,7 @@ pub(super) struct Asked {
 
 #[derive(Clone, Debug)]
 enum Answer {
-    /// Asked, with what it answered the search before (shown until it answers this one).
-    Asking(Option<Searched>),
+    Asking,
     Answered(Searched),
     /// It couldn't be asked, or didn't answer.
     None,
@@ -41,7 +40,7 @@ enum Answer {
 impl Asked {
     fn searched(&self) -> Option<&Searched> {
         match &self.answer {
-            Answer::Answered(searched) | Answer::Asking(Some(searched)) => Some(searched),
+            Answer::Answered(searched) => Some(searched),
             _ => None,
         }
     }
@@ -62,16 +61,19 @@ fn has_all(text: &str, words: &[&str]) -> bool {
 
 impl SettingsView {
     /// The search typed: asked of every computer once typing pauses (at once where nothing is
-    /// live), and the page shows what's found as each answers.
+    /// live), and the page shows what's found as each answers. Meanwhile it says it's searching:
+    /// what was found for what was typed before isn't shown for this.
     pub(super) fn searched(&mut self, query: String, cx: &mut Context<Self>) {
         if query == self.query {
             return;
         }
         self.query = query;
         self.searches.tasks.clear();
+        self.searches.asked.clear();
         if self.query.is_empty() {
-            self.searches.asked.clear();
+            // (Nothing to ask.)
         } else if self.live {
+            self.searches.asked = self.to_ask().into_iter().map(|(key, name, client)| Asked { key, name, answer: if client.is_some() { Answer::Asking } else { Answer::None } }).collect();
             self.searches.tasks.push(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PAUSE).await;
                 this.update(cx, |this, cx| this.ask_everywhere(cx)).ok();
@@ -82,38 +84,45 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
-    /// Asks each of your computers' boxes what the search finds there: the window's, and each
-    /// other one this app reaches. One away, on an older Kuvo, or not reached from here is asked
-    /// nothing, and said not to have answered.
-    fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.clone();
+    /// Your computers a search asks, each with its box where this app reaches it now: the
+    /// window's, and each other one. One away, on an older Kuvo, or not reached from here has none.
+    fn to_ask(&self) -> Vec<(String, String, Option<BoxClient>)> {
         let computers = match &self.computers {
             Reading::Ready(computers) if computers.iter().any(|computer| computer.here) => computers.clone(),
             // (Before your computers are read, the window's alone.)
-            _ => Vec::new(),
+            _ => return vec![(String::new(), self.this_box.clone(), Some(self.home.clone()))],
         };
-        let listed: Vec<(String, String, Option<BoxClient>)> = if computers.is_empty() {
-            vec![(String::new(), self.this_box.clone(), Some(self.home.clone()))]
-        } else {
-            computers
-                .iter()
-                .map(|computer| {
-                    if computer.here {
-                        return (String::new(), self.this_box.clone(), Some(self.home.clone()));
-                    }
-                    let reached = !computer.is_older() && !matches!(computer.reach.as_str(), "away" | "connecting" | "unknown");
-                    (computer.key.clone(), computer.name.clone(), reached.then(|| self.home.computer(computer)).flatten())
-                })
-                .collect()
-        };
-        self.searches.tasks.clear();
-        self.searches.asked = listed
+        computers
             .iter()
-            .map(|(key, name, client)| {
-                let before = self.searches.asked.iter().find(|each| each.key == *key).and_then(Asked::searched).cloned();
-                Asked { key: key.clone(), name: name.clone(), answer: if client.is_some() { Answer::Asking(before) } else { Answer::None } }
+            .map(|computer| {
+                if computer.here {
+                    return (String::new(), self.this_box.clone(), Some(self.home.clone()));
+                }
+                let reached = !computer.is_older() && !matches!(computer.reach.as_str(), "away" | "connecting" | "unknown");
+                (computer.key.clone(), computer.name.clone(), reached.then(|| self.home.computer(computer)).flatten())
             })
-            .collect();
+            .collect()
+    }
+
+    /// Your computers changed while searching: one now reached that wasn't asked is (they all are,
+    /// for the same search).
+    pub(super) fn computers_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.is_searching() || self.searches.asked.is_empty() {
+            return;
+        }
+        let unasked = self.to_ask().into_iter().any(|(key, _, client)| client.is_some() && !self.searches.asked.iter().any(|each| each.key == key && !matches!(each.answer, Answer::None)));
+        if unasked {
+            self.ask_everywhere(cx);
+        }
+    }
+
+    /// Asks each of your computers' boxes what the search finds there; one with none is said not
+    /// to have answered.
+    fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.clone();
+        let listed = self.to_ask();
+        self.searches.tasks.clear();
+        self.searches.asked = listed.iter().map(|(key, name, client)| Asked { key: key.clone(), name: name.clone(), answer: if client.is_some() { Answer::Asking } else { Answer::None } }).collect();
         for (key, _, client) in listed {
             let Some(client) = client else { continue };
             if !self.live {
@@ -137,7 +146,7 @@ impl SettingsView {
             self.searches.tasks.push(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(WAIT).await;
                 this.update(cx, |this, cx| {
-                    this.searches.asked.iter_mut().filter(|each| matches!(each.answer, Answer::Asking(_))).for_each(|each| each.answer = Answer::None);
+                    this.searches.asked.iter_mut().filter(|each| matches!(each.answer, Answer::Asking)).for_each(|each| each.answer = Answer::None);
                     this.rebuild(cx);
                 })
                 .ok();
@@ -186,10 +195,13 @@ impl SettingsView {
             let by_words = |title: &str, line: &str, keywords: &str| has_all(&format!("{title} {line} {keywords}"), &words);
             let found: Vec<Found> = match &searched.found {
                 Some(found) => found.clone(),
-                // (An older box doesn't search: its sections, by their own words.)
+                // (A box that doesn't search, the TypeScript one: its sections, by their own words.
+                // Goes once every computer runs a box that searches.)
                 None => searched.sections.iter().filter(|section| by_words(&section.title, &section.line, &section.keywords.join(" "))).map(|section| Found { section: section.id.clone(), row: None, title: section.title.clone(), line: Some(section.line.clone()), group: None }).collect(),
             };
-            // What this app still draws itself for a computer, by its name and words.
+            // What this app still draws itself for a computer, by its name and words alone.
+            // BOX-NEEDED: Accounts, Models and Usage described by the box (#741), so their rows (an
+            // account's or a model's name) are found by it as every other page's are.
             let own = rows::OWN.iter().filter(|listed| !searched.sections.iter().any(|section| section.id == listed.id) && by_words(listed.title, "", listed.keywords)).map(|listed| Found { section: listed.id.into(), row: None, title: listed.title.into(), line: None, group: None });
             let found: Vec<Found> = found.into_iter().chain(own).filter(|each| !layout::off_tabs(&each.section)).collect();
             for tab in layout::TABS {
@@ -202,7 +214,7 @@ impl SettingsView {
             }
         }
         let mut items = vec![Item::Title("Search".into())];
-        let asking = self.searches.asked.iter().any(|each| matches!(each.answer, Answer::Asking(None)));
+        let asking = self.searches.asked.iter().any(|each| matches!(each.answer, Answer::Asking));
         if groups.is_empty() && !asking {
             items.push(Item::Nothing(self.query.clone()));
         }

@@ -87,4 +87,7 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     until(cx, "B's Agents, with its agent", Duration::from_secs(30), |cx| view.read_with(cx, |view, _| view.place() == format!("box/{}/agents", two.b.key) && view.page_words().contains("Reviews changes on the second computer.")));
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), b_name);
     assert!(!view.read_with(cx, |view, _| view.is_searching()));
+    // At its row: the agent's row is drawn.
+    let agent = format!("row-{}", row.rsplit_once("-agents-").expect("its id").1);
+    until(cx, "B's agent's row on screen", Duration::from_secs(10), |cx| cx.debug_bounds(Box::leak(agent.clone().into_boxed_str())).is_some());
 }

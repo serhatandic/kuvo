@@ -295,6 +295,8 @@ struct Context {
     receipts: Arc<std::sync::Mutex<Vec<String>>>,
     vault_client: Arc<tokio::sync::OnceCell<Option<crate::vault::VerifiedVaultClient>>>,
     quiet: bool,
+    /// Read for a search (`search.rs`): a page starts nothing and reads only what's quick.
+    searching: bool,
 }
 
 impl Context {
@@ -321,6 +323,7 @@ impl Context {
             receipts: Default::default(),
             vault_client: Default::default(),
             quiet: false,
+            searching: false,
         }
     }
 

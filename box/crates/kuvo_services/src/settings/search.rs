@@ -31,11 +31,9 @@ fn row_found(row: &Value, around: &str, words: &[String]) -> bool {
 }
 
 fn found_row(section: Section, group: &Value, row: &Value) -> Value {
-    let mut found = json!({"section":section.id(),"row":row["id"],"title":row["title"]});
     // (A row with no title of its own, written full width under its card, is named by its card.)
-    if found["title"].as_str().is_none_or(str::is_empty) {
-        found["title"] = group["title"].clone();
-    }
+    let title = [&row["title"], &group["title"]].into_iter().filter_map(Value::as_str).find(|title| !title.is_empty()).unwrap_or(section.id());
+    let mut found = json!({"section":section.id(),"row":row["id"],"title":title});
     if let Some(line) = row["line"].as_str().filter(|line| !line.is_empty()) {
         found["line"] = json!(line);
     }
@@ -55,7 +53,10 @@ pub(super) async fn found(ctx: &Context, listed: &Value, query: &str) -> Vec<Val
     // (Archived sessions are found by the sessions list's own search; skills and servers aren't
     // listed here.)
     let sections: Vec<Section> = Section::ALL.into_iter().filter(|section| !matches!(section, Section::Archived | Section::Skills | Section::Mcp)).collect();
-    let pages = join_all(sections.iter().map(|section| async move { tokio::time::timeout(READING, ctx.read(*section)).await.ok() })).await;
+    let mut reading = ctx.clone();
+    reading.searching = true;
+    let reading = &reading;
+    let pages = join_all(sections.iter().map(|section| async move { tokio::time::timeout(READING, reading.read(*section)).await.ok() })).await;
     let mut found = Vec::new();
     for (section, page) in sections.into_iter().zip(pages) {
         let described = listed["sections"].as_array().into_iter().flatten().find(|each| each["id"] == section.id());
