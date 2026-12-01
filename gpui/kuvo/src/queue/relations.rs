@@ -1,4 +1,4 @@
-use gpui::{AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TextField, TypeSize, theme::{radius, space}};
 
 use super::QueueView;
@@ -68,12 +68,13 @@ impl QueueView {
                 cx.notify();
             }))
         });
-        Some(div().id("link-item-sheet").absolute().inset_0().occlude().bg(crate::bots::dim(cx))
-            .flex().justify_center().items_start().pt(px(70.)).px(space::S5)
+        // (Where it stood on the page, under the title bar.)
+        Some(crate::overlay::over_window(crate::overlay::backdrop("link-item-sheet", cx)
+            .flex().justify_center().items_start().pt(px(crate::title_bar::HEIGHT + 70.)).px(space::S5)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" { this.close_relation_picker(cx); }
             }))
-            .child(div().w(px(500.)).max_w_full().rounded(radius::CARD).border_1().border_color(c.border)
+            .child(div().w(px(500.)).max_w_full().occlude().rounded(radius::CARD).border_1().border_color(c.border)
                 .bg(c.elevated).shadow(cx.theme().elevated_shadow()).p(space::S4).flex().flex_col().gap(space::S2)
                 .child(div().flex().justify_between().items_center().child(if picker.kind == "parent-of" { "Add sub-item" } else { "Link item" })
                     .child(Button::icon_only("close-link-item", IconName::Close, "Close").ghost().size(ButtonSize::Small)
@@ -82,7 +83,6 @@ impl QueueView {
                 .child(picker.field.clone())
                 .child(div().id("link-item-results").max_h(px(260.)).overflow_y_scroll()
                     .when(empty, |d| d.p(space::S3).text_ui(TypeSize::Small).text_color(c.text_muted).child("No matching items."))
-                    .children(choices)))
-            .into_any_element())
+                    .children(choices)))))
     }
 }
