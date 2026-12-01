@@ -129,6 +129,21 @@ impl TurnSink for ResidentSink {
         })
     }
 
+    fn save_fresh_state(&self, state: VendorState) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            if !self.port.asks.is_ended()
+                && self
+                    .store
+                    .save_fresh_state(&self.session, &self.provider, state)
+                    .await?
+            {
+                Ok(())
+            } else {
+                Err(closed())
+            }
+        })
+    }
+
     fn handover<'a>(
         &'a self,
         prompt: &'a str,
