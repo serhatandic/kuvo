@@ -542,7 +542,6 @@ pub struct PermissionAsk {
     pub save: Vec<String>,
     pub message: Option<String>,
     pub metadata: Map<String, Value>,
-    pub sandboxed: Option<bool>,
     pub already_weighed: bool,
     pub unclassified: bool,
 }

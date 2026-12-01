@@ -110,6 +110,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notebook_edit_words_keep_its_file() {
+        assert_eq!(
+            kuvo_tool("NotebookEdit", &json!({"notebook_path":"/notes.ipynb"})),
+            ("edit".into(), json!({"path":"/notes.ipynb"}))
+        );
+    }
+
+    #[test]
+    fn exit_plan_mode_words_keep_its_text() {
+        assert_eq!(
+            kuvo_tool("ExitPlanMode", &json!({"plan":"Check the files"})),
+            ("plan".into(), json!({"plan":"Check the files"}))
+        );
+    }
+
+    #[test]
+    fn ask_user_question_words_keep_its_choices() {
+        let input = json!({"questions":[{"question":"Which file?"}]});
+        assert_eq!(
+            kuvo_tool("AskUserQuestion", &input),
+            ("question".into(), input)
+        );
+    }
+
+    #[test]
     fn names_and_reads_each_kind_as_the_app_does() {
         assert_eq!(
             kuvo_tool("Bash", &json!({"command":"ls","run_in_background":true})),

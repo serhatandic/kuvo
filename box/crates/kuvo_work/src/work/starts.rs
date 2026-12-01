@@ -196,7 +196,7 @@ fn got_words(got: &str) -> &'static str {
     match got {
         "askFirst" => "It asks before it edits or runs commands.",
         "acceptEdits" => "It edits on its own, and asks before it runs commands.",
-        "auto" => "It works on its own inside the sandbox, and asks for anything beyond it.",
+        // (No start gets Auto: it isn't offered in this version.)
         _ => "",
     }
 }
