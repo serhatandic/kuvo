@@ -2410,6 +2410,16 @@ impl Workspace {
     }
 
     /// The landing view, for a new conversation in `project` (or the one picked last).
+    /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.landing_place = Some(StartIn::Chat);
+        self.landing_picked = true;
+        self.new_session(None, window, cx);
+    }
+
     pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
             return;
@@ -4224,6 +4234,55 @@ impl Workspace {
         window.defer(cx, move |window, cx| {
             handle.open(crate::moves::MovesView::menu(&moves, target, window, cx), window, cx);
         });
+    }
+
+    /// Move to Project…: this computer's projects, as the list has them, in a menu where the chat's
+    /// menu was; the one picked takes it in (`POST kuvo/sessions/<id>/move`).
+    pub fn move_to_project_menu(&mut self, session: &str, anchor: &PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match anchor {
+            PopoverAnchor::TitleBar => self.session_menu.title_menu.clone(),
+            PopoverAnchor::Row(key) => self.session_menu.row_menu_handle(key),
+        };
+        let projects: Vec<(String, String)> = self.listing().sidebar().projects.into_iter().filter(|group| !group.elsewhere).map(|group| (group.directory, group.name)).collect();
+        let (workspace, session) = (cx.entity().downgrade(), session.to_owned());
+        window.defer(cx, move |window, cx| {
+            let menu = cx.new(|cx| {
+                let mut menu = Menu::new(cx).width(px(240.)).header("Move to Project");
+                if projects.is_empty() {
+                    menu = menu.header("No projects on this computer yet.");
+                }
+                for (directory, name) in projects {
+                    let (workspace, session) = (workspace.clone(), session.clone());
+                    menu = menu.entry(kuvo_ui::menu::MenuEntry::new(name).icon(kuvo_ui::IconName::Folder).on_select(move |_, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.move_to_project(&session, &directory, cx)).ok();
+                    }));
+                }
+                menu
+            });
+            handle.open(menu, window, cx);
+        });
+    }
+
+    /// Moves a chat into the project `directory` names, on this computer; the lists follow the box.
+    pub fn move_to_project(&mut self, session: &str, directory: &str, cx: &mut Context<Self>) {
+        self.session_menu.action_error = None;
+        let (client, session, directory) = (self.client.clone(), session.to_owned(), directory.to_owned());
+        let done = |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+            match result {
+                Ok(()) => this.refresh_list_after_action(cx),
+                Err(error) => this.session_menu.action_error = Some(error.to_string()),
+            }
+            cx.notify();
+        };
+        if !self.live {
+            let result = client.move_session(&session, &directory);
+            done(self, result, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await;
+            this.update(cx, |this, cx| done(this, result, cx)).ok();
+        }));
     }
 
     fn is_move_chat(&self, session: &str) -> bool {

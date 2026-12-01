@@ -3087,6 +3087,26 @@ impl StandIn {
                 state.list_changed();
                 answer(200, json!({ "session": session, "info": info }))
             }
+            // A conversation moved into a project here, its conversation and all (`sessions.move`).
+            ("POST", ["kuvo", "sessions", session, "move"]) => {
+                let session = (*session).to_owned();
+                let directory = body.get("directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if !directory.starts_with('/') {
+                    return answer(400, json!({ "message": "Say where it goes (directory, a full path)." }));
+                }
+                let Some(facts) = state.sessions.get_mut(&session) else {
+                    return answer(404, json!({ "message": "That conversation isn't here." }));
+                };
+                if State::is_subagent(facts) {
+                    return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
+                }
+                facts["kind"] = json!("project");
+                facts["project"] = json!(directory);
+                facts["directory"] = json!(directory);
+                let info = facts.clone();
+                state.list_changed();
+                answer(200, json!({ "session": session, "directory": directory, "info": info }))
+            }
             ("POST", ["kuvo", "sessions", session, "archive"]) => {
                 let session = (*session).to_owned();
                 if let Some(held) = state.held_sessions.get(&session).cloned() {
