@@ -257,13 +257,35 @@ pub fn replace(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
     save(&folder, &queues, &changed)
 }
 
-/// A computer taking over as main: its copy, and what it caught up from another computer, merged
-/// into its own queue (each item as it changed last). Its copy is then gone.
-pub fn take_over(store: &Store, caught_up: Vec<Row>) -> Result<(), Error> {
-    let copy = copy_rows(store)?;
-    put(&own_queues(store), copy, &[], true)?;
-    put(&own_queues(store), caught_up, &[], true)?;
+/// A computer taking over as main: the furthest copy it caught up from another computer (or, with
+/// none further, its own copy), merged into its own queue, each item as it changed last. Its copy
+/// is then gone. (A copy given takes the place of its own older one: an item the main dropped since
+/// isn't brought back from it.)
+pub fn take_over(store: &Store, given: Option<Vec<Row>>) -> Result<(), Error> {
+    let base = match given {
+        Some(rows) => rows,
+        None => copy_rows(store)?,
+    };
+    put(&own_queues(store), base, &[], true)?;
     remove_copy(store)
+}
+
+/// What `mine` has that `theirs` lacks, or changed later than it: what a computer that held the
+/// queue under an earlier main gives the new one, so no change of its is lost.
+pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
+    let theirs: HashMap<&str, f64> = theirs
+        .iter()
+        .filter_map(|row| Some((row.id()?, row.changed_at())))
+        .collect();
+    mine.into_iter()
+        .filter(|row| row.id().is_none_or(|id| theirs.get(id).is_none_or(|at| row.changed_at() > *at)))
+        .filter(|row| row.id().is_some())
+        .collect()
+}
+
+/// Rows put into this computer's own queue, each kept as it changed last.
+pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
+    put(&own_queues(store), rows, &[], true)
 }
 
 /// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
@@ -345,7 +367,8 @@ mod tests {
         let store = Store::new(home.path());
         put(&own_queues(&store), vec![row("usr_you", "a", 9, "Own newer"), row("usr_you", "c", 1, "Own only")], &[], false).unwrap();
         apply(&store, vec![row("usr_you", "a", 3, "Copy older"), row("usr_you", "b", 4, "Copy only")], &[]).unwrap();
-        take_over(&store, vec![row("usr_you", "b", 8, "Caught up")]).unwrap();
+        take_over(&store, None).unwrap();
+        merge_own(&store, vec![row("usr_you", "b", 8, "Caught up")]).unwrap();
         assert_eq!(
             titles(&own_rows(&store).unwrap()),
             [("usr_you".into(), "Caught up".into()), ("usr_you".into(), "Own newer".into()), ("usr_you".into(), "Own only".into())]
@@ -358,5 +381,17 @@ mod tests {
         assert_eq!(copy_rows(&store).unwrap().len(), 3);
         assert_eq!(read_mark(&store), Some(mark));
         assert_eq!(read_main(&store), None);
+    }
+
+    #[test]
+    fn a_copy_given_takes_the_place_of_an_older_one_and_only_later_changes_are_given_back() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        apply(&store, vec![row("usr_you", "a", 1, "Dropped by the main since")], &[]).unwrap();
+        take_over(&store, Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
+        assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Given".into())]);
+        let mine = vec![row("usr_you", "a", 5, "Changed later here"), row("usr_you", "b", 1, "Older here"), row("usr_you", "c", 1, "Only here")];
+        let theirs = vec![row("usr_you", "a", 4, "Main's"), row("usr_you", "b", 3, "Main's newer")];
+        assert_eq!(titles(&newer_than(mine, &theirs)), [("usr_you".into(), "Changed later here".into()), ("usr_you".into(), "Only here".into())]);
     }
 }

@@ -35,6 +35,9 @@ pub struct Shown {
     pub item: String,
     #[serde(default)]
     pub create: bool,
+    /// An item made by an agent, whose id the main gives: it can't be changed until it's made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(default)]
@@ -145,6 +148,9 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) {
         }
         row["updated"] = stamp;
         row["waitingFor"] = entry.main.clone().into();
+        if shown.fixed {
+            row["waitingFixed"] = true.into();
+        }
         let Some(mut item) = Item::read(&owner, &row) else {
             continue;
         };

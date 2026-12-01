@@ -235,6 +235,13 @@ impl WorkQueueTransfer for QueueKeeper {
         mut allowance: u64,
     ) -> io::Result<Option<StagedQueue>> {
         let _guard = self.lock()?;
+        // (The main keeps every queue, whichever computer its conversation moves to, #5340.)
+        if let Some(setup) = self.setup.queue_setup().filter(|setup| setup.main_here)
+            && super::copies::files::read_main(&self.store)
+                .is_some_and(|mark| mark.setup == setup.id && mark.ready)
+        {
+            return Ok(None);
+        }
         let Some(mut carried) = self.collect(owners, own)? else {
             return Ok(None);
         };
