@@ -857,6 +857,29 @@ impl StandIn {
         self.state().areas.set_up_again.push(key.to_owned());
     }
 
+    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
+    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
+    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
+        let mut state = self.state();
+        state.areas.tried += 1;
+        let title = match kind {
+            "uninstall" => format!("Couldn’t uninstall Kuvo Code from {destination}"),
+            "update" => format!("Couldn’t update Kuvo on {destination}"),
+            _ => format!("Couldn’t set up {destination} again"),
+        };
+        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
+            "title": title, "steps": [], "failure": { "title": title, "message": format!("Couldn’t reach {destination}."), "again": true } });
+        if let Some(key) = retry_key {
+            tried["retryKey"] = json!(key);
+        }
+        state.areas.tries.insert(0, tried);
+    }
+
+    /// It lists the computer `key` at the SSH destination `id`.
+    pub fn lists_at(&self, key: &str, id: &str) {
+        self.state().areas.ids.push((key.to_owned(), id.to_owned()));
+    }
+
     /// It says the older machine `key`, which it didn't set up over SSH, is to be set up over SSH
     /// from here (its row's `update`, and `add`).
     pub fn needs_set_up_over_ssh(&self, key: &str) {
