@@ -114,7 +114,8 @@ describe("the waitlist", () => {
     const token = await signIn("vic@example.com");
     await call("POST", "/v1/waitlist", { token, body: { plan: "starter" } });
     assert.deepEqual(roomMails(), ["vic@example.com"]);
-    for (let i = 0; i < 3; i++) await join("vic@example.com", "pro", `192.0.2.${50 + i}`);
+    // The same plan (it fits the room) and another one.
+    for (const [i, plan] of ["starter", "pro", "starter"].entries()) await join("vic@example.com", plan, `192.0.2.${50 + i}`);
     await minuteJob();
     assert.deepEqual(roomMails(), ["vic@example.com"]);
     assert.deepEqual({ ...db().get<object>("SELECT plan, notified_at IS NOT NULL AS mailed FROM waitlist WHERE email = 'vic@example.com'") }, { plan: "starter", mailed: 1 });

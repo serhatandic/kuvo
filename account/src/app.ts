@@ -220,6 +220,7 @@ export function createService(deps: Deps): Service {
   });
 
   // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
+  // Remove after 12-15: the last ones were mailed by 12-01 and were good for a week.
   route("GET", "/v1/waitlist/confirm", () => html("<p>You're on the list. There's nothing more to confirm.</p>"));
 
   // The unsubscribe link in a release list's mail. Opening it unsubscribes at once and lands on the
