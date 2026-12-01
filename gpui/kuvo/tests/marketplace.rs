@@ -306,6 +306,26 @@ fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut 
     assert!(!shown(cx, "row-server-linear-flow"));
 }
 
+/// A server on the web that signs in when it asks, added: its sign-in starts as it's added, and the
+/// app that added it opens the page (#5310: it opened nothing).
+#[gpui::test]
+fn adding_a_server_that_asks_for_a_sign_in_opens_its_sign_in_page(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.show_mcp();
+    servers(&workspace, cx);
+    click(cx, "row-servers-add-add-server");
+    click(cx, "settings-form-name-field");
+    cx.simulate_input("Cloudflare MCP");
+    click(cx, "settings-form-runs-remote");
+    click(cx, "settings-form-url-field");
+    cx.simulate_input("https://mcp.example.com/mcp");
+    click(cx, "settings-form-submit");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/settings/mcp/servers/add").len(), 1);
+    assert!(!shown(cx, "settings-form"), "added: the sheet closes");
+    assert_eq!(cx.opened_url().as_deref(), Some(kuvo::stand_in::settings::mcp::SIGN_IN_PAGE));
+    assert!(shown(cx, "row-server-Cloudflare-MCP-flow") && shown(cx, "row-server-Cloudflare-MCP-flow-cancel"));
+}
+
 /// Your Servers of another computer (as a window showing it draws them): its sign-in takes the
 /// address the page ended on, pasted here.
 #[gpui::test]

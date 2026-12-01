@@ -93,15 +93,20 @@ pub struct TwoComputers {
 
 impl TwoComputers {
     pub fn start() -> TwoComputers {
-        TwoComputers::with(None)
+        TwoComputers::with(None, None)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
     pub fn with_browser(build: &Path) -> TwoComputers {
-        TwoComputers::with(Some(build))
+        TwoComputers::with(Some(build), None)
     }
 
-    fn with(chrome: Option<&Path>) -> TwoComputers {
+    /// B with OpenCode: the pinned program, as B would have installed it (started there on demand).
+    pub fn with_opencode(program: &Path) -> TwoComputers {
+        TwoComputers::with(None, Some(program))
+    }
+
+    fn with(chrome: Option<&Path>, opencode: Option<&Path>) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -117,6 +122,9 @@ impl TwoComputers {
         command.env("KUVO_BOX_BIN", &binary);
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);
+        }
+        if let Some(opencode) = opencode {
+            command.env("KUVO_TEST_OPENCODE", opencode);
         }
         let mut child = command.spawn().expect("node runs the two computers' fixture (it must be on the PATH, as for the conformance cases)");
         let output = child.stdout.take().expect("its output");
