@@ -299,7 +299,13 @@ impl BotEngine {
             return false;
         };
         match source.session(session).await {
-            Ok(Some(_)) => source.delete(session).await.is_ok(),
+            Ok(Some(_)) => {
+                if source.delete(session).await.is_err() {
+                    return false;
+                }
+                self.engine.deleted_attachments(session).await;
+                true
+            }
             Ok(None) => true,
             Err(_) => false,
         }

@@ -4,11 +4,15 @@ use kuvo_store::{
     format::{Fields, ObjectFormat},
 };
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{io, path::Path};
 
 const GIT: ObjectFormat = ObjectFormat::additive("Git preferences migration record");
 
 pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error> {
+    if metadata(&disk.path(kuvo_store::settings::FILE)?)?.is_some() {
+        kuvo_store::settings::load(&disk.0, false)?;
+        return Ok(());
+    }
     let git_path = disk.path("box/git.json")?;
     let git = GIT.read(&git_path)?;
     let saved = disk.path("box/opencode.json")?;
@@ -24,6 +28,13 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
         || metadata(&keys)?.is_some()
         || files::text_of(&launch).is_some_and(|launch| launch.lines().any(settings_line));
     let mut current = settings_at(&saved)?;
+    if matches!(current, Settings::Unreadable) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The machine's old settings could not be read",
+        )
+        .into());
+    }
     if matches!(current, Settings::Missing) && eligible {
         current = Settings::Plain(adopt(disk, &saved, &global, &legacy, &shown, None)?.0);
     }
@@ -43,6 +54,7 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
         }
         save_json(&git_path, &GIT.encode(git.fields))?;
     }
+    kuvo_store::settings::load(&disk.0, false)?;
     Ok(())
 }
 
@@ -73,7 +85,9 @@ fn settings_at(file: &Path) -> Result<Settings, Error> {
         return Ok(Settings::Plain(Fields::new()));
     }
     Ok(match serde_json::from_slice(&bytes) {
-        Ok(Value::Object(fields)) => Settings::Plain(fields),
+        Ok(Value::Object(fields)) if kuvo_store::settings::validate(&fields).is_ok() => {
+            Settings::Plain(fields)
+        }
         _ => Settings::Unreadable,
     })
 }
@@ -87,9 +101,18 @@ fn adopt(
     seed: Option<&Value>,
 ) -> Result<(Fields, bool), Error> {
     let global_settings = settings_at(global)?;
-    let global_readable = !matches!(global_settings, Settings::Unreadable);
+    let legacy_settings = settings_at(legacy)?;
+    if matches!(global_settings, Settings::Unreadable)
+        || matches!(legacy_settings, Settings::Unreadable)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The old settings could not be read",
+        )
+        .into());
+    }
     let mut merged = global_settings.into_fields();
-    merge(&mut merged, settings_at(legacy)?.into_fields());
+    merge(&mut merged, legacy_settings.into_fields());
     let seeded = merged.is_empty()
         && seed
             .and_then(|value| value.get("settings"))
@@ -100,6 +123,10 @@ fn adopt(
             .cloned()
             .unwrap_or_default();
     }
+    kuvo_store::settings::validate(&merged).map_err(|error| Error::Input {
+        path: saved.to_owned(),
+        source: error,
+    })?;
     let root = disk.0.to_string_lossy();
     for value in merged.values_mut() {
         key_paths(value, &root, shown);
@@ -141,9 +168,7 @@ fn adopt(
             files::write_secret(&disk.path(target)?, &bytes)?;
         }
     }
-    if global_readable {
-        files::write_atomic(&disk.path("box/global-adopted")?, b"")?;
-    }
+    files::write_atomic(&disk.path("box/global-adopted")?, b"")?;
     // Publish the settings before retiring the old launch overrides. The
     // caller also retires them on replay once the settings exist.
     save_settings(saved, &merged)?;
@@ -170,9 +195,31 @@ pub fn adopt_legacy_settings(home: &Path, shown: &str, seed: &Value) -> Result<V
         &disk.path("run/.config.lock")?,
         std::time::Duration::from_secs(15),
     )?;
-    let saved = disk.path("box/opencode.json")?;
+    if home
+        .join(kuvo_store::settings::FILE)
+        .symlink_metadata()
+        .is_ok()
+        && let Some(settings) = kuvo_store::settings::load(home, false)?
+    {
+        return Ok(json!({"status":"own","settings":settings}));
+    }
+    let saved = disk.path(kuvo_store::settings::FILE)?;
     if metadata(&saved)?.is_some() {
-        return Ok(json!({"status":"own","settings":settings_at(&saved)?.into_fields()}));
+        let settings = kuvo_store::settings::load(home, false)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The computer's settings could not be read",
+            )
+        })?;
+        return Ok(json!({"status":"own","settings":settings}));
+    }
+    // A legacy sender may adopt before the first resident start. Preserve
+    // its own existing settings rather than asking it to seed again.
+    if home.join("box/opencode.json").is_file()
+        && !home.join(kuvo_store::settings::MIGRATED).is_file()
+        && let Some(settings) = kuvo_store::settings::load(home, false)?
+    {
+        return Ok(json!({"status":"own","settings":settings}));
     }
     let (mut settings, seeded) = adopt(
         &disk,
@@ -184,6 +231,7 @@ pub fn adopt_legacy_settings(home: &Path, shown: &str, seed: &Value) -> Result<V
     )?;
     default_permissions(&disk, &saved, &mut settings)?;
     clear_launch_settings(&disk.path("run/launch.env")?)?;
+    kuvo_store::settings::initialize(home, false)?;
     Ok(json!({"status":"adopted","seeded":seeded,"settings":settings}))
 }
 
@@ -268,6 +316,10 @@ fn save_settings(path: &Path, fields: &Fields) -> Result<(), Error> {
     if metadata(path)?.is_some_and(|meta| !meta.is_file()) {
         return Err(Error::Busy(path.into()));
     }
+    kuvo_store::settings::validate(fields).map_err(|source| Error::Input {
+        path: path.to_owned(),
+        source,
+    })?;
     let content = format!(
         "{}\n",
         serde_json::to_string_pretty(fields).map_err(|source| Error::Input {
@@ -275,5 +327,5 @@ fn save_settings(path: &Path, fields: &Fields) -> Result<(), Error> {
             source
         })?
     );
-    Ok(files::write_atomic(path, content.as_bytes())?)
+    Ok(files::write_secret(path, content.as_bytes())?)
 }

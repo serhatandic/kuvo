@@ -6,6 +6,7 @@
 //! installs or removes. Held to protocol/vectors/sign-in.json (`accounts`, `states`).
 
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 use super::providers::offered;
 
@@ -17,7 +18,9 @@ const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigrav
 
 /// What each listed account is to Accounts, with its facts: `(account, facts)`, in their order.
 /// `agents`: the coding agents' accounts. `computer`: this box's computer, as named in a sentence.
-pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, computer: &str) -> Vec<(Value, Value)> {
+/// `ended`: the saved sign-in the box saw end, by account. `ended_subscriptions`: the accounts
+/// whose plan subscription the usage readings saw end.
+pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, computer: &str, ended_subscriptions: &BTreeSet<String>) -> Vec<(Value, Value)> {
     let mut described: Vec<(Value, Value)> = listed
         .iter()
         .filter(|account| account["id"].is_string())
@@ -35,7 +38,9 @@ pub fn describe(listed: &[Value], agents: bool, ended: &Map<String, Value>, comp
             if let Some(service) = service(account, agents) {
                 facts.insert("service".into(), service.into());
             }
-            if let Value::Object(said) = state(account, &offered, agents, account["id"].as_str().and_then(|id| ended.get(id)).and_then(Value::as_str), computer) {
+            let subscription_ended = !agents && account["id"].as_str().is_some_and(|id| ended_subscriptions.contains(id));
+            let ended = account["id"].as_str().and_then(|id| ended.get(id)).and_then(Value::as_str);
+            if let Value::Object(said) = state(account, &offered, agents, ended, computer, subscription_ended) {
                 facts.extend(said);
             }
             (account.clone(), Value::Object(facts))
@@ -69,7 +74,7 @@ pub(super) fn needing(
         if !kind(account, agents).1 || !is_plan(&offered) {
             return None;
         }
-        let said = state(account, &offered, agents, ended.get(id).and_then(Value::as_str), computer);
+        let said = state(account, &offered, agents, ended.get(id).and_then(Value::as_str), computer, false);
         (said["added"] != true && matches!(said["state"].as_str(), Some("ended" | "problem")))
             .then(|| id.to_owned())
     }).collect()
@@ -241,7 +246,7 @@ fn connection(connection: &Value, name: &str, computer: &str, ended: bool) -> Sa
 /// `account`'s state, line, sign-ins and actions. `offered`: its ways in, as the box offers them.
 /// `agents`: a coding agent's account. `ended`: the id of its saved sign-in the box saw end, if
 /// any. `computer`: this box's computer, as named in a sentence.
-pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Option<&str>, computer: &str) -> Value {
+pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Option<&str>, computer: &str, subscription_ended: bool) -> Value {
     let id = account["id"].as_str().unwrap_or("");
     let name = match plain(&account["name"]) {
         name if name.is_empty() => id.to_owned(),
@@ -251,10 +256,14 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
     let flag = |key: &str| meta.get(key) == Some(&Value::Bool(true));
     let words_of = |key: &str| meta.get(key).map(plain).unwrap_or_default();
     let listed: Vec<&Value> = account["connections"].as_array().into_iter().flatten().filter(|each| each.is_object()).collect();
+    let saved_at = listed.iter().position(|each| each["type"] == "credential");
+    let subscription_ended = !agents && subscription_ended && saved_at.is_some();
     let said: Vec<Said> = listed
         .iter()
-        .map(|each| {
-            let saw_end = !agents && ended.is_some() && each["type"] == "credential" && each["id"].as_str() == ended;
+        .enumerate()
+        .map(|(at, each)| {
+            let saw_end = subscription_ended && Some(at) == saved_at
+                || (!agents && ended.is_some() && each["type"] == "credential" && each["id"].as_str() == ended);
             connection(each, &name, computer, saw_end)
         })
         .collect();
@@ -297,6 +306,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
 
     let line = match standing {
         Standing::NotInstalled => format!("Not installed on {computer}"),
+        Standing::Ended if subscription_ended => "Subscription ended".into(),
         Standing::Ended => "Sign-in ended".into(),
         Standing::Problem => in_use.map(|said| said.trouble.clone()).unwrap_or_default(),
         Standing::Unchecked => "Couldn’t check just now".into(),
@@ -446,8 +456,31 @@ mod tests {
             json!({"id": "antigravity", "name": "Antigravity"}),
             json!({"id": "claude-code@w0rk", "name": "Claude Code"}),
         ];
-        let ids: Vec<_> = describe(&listed, true, &Default::default(), "lokum").into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
+        let ids: Vec<_> = describe(&listed, true, &Default::default(), "lokum", &BTreeSet::new()).into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(ids, ["claude-code", "claude-code@w0rk", "codex-cli", "antigravity"]);
+    }
+
+    #[test]
+    fn an_ended_sign_in_and_an_ended_subscription_each_end_the_saved_key() {
+        let go = json!({
+            "id": "opencode-go", "name": "OpenCode Go",
+            "methods": [{"type": "api", "label": "API key"}],
+            "connections": [{"type": "credential", "id": "cred_1", "method": "api"}],
+        });
+        let stands = |ended: Option<&str>, subscription: bool, agents: bool| {
+            let ended: Map<String, Value> = ended.map(|id| ("opencode-go".to_owned(), json!(id))).into_iter().collect();
+            let subscriptions: BTreeSet<String> = subscription.then(|| "opencode-go".to_owned()).into_iter().collect();
+            let (_, facts) = describe(std::slice::from_ref(&go), agents, &ended, "Studio", &subscriptions).remove(0);
+            (facts["state"].clone(), facts["line"].clone(), facts["connections"][0]["state"].clone())
+        };
+        let ended = |line: &str| (json!("ended"), json!(line), json!("ended"));
+        assert_eq!(stands(Some("cred_1"), false, false), ended("Sign-in ended"));
+        assert_eq!(stands(None, true, false), ended("Subscription ended"));
+        // Both at once: the plan's answer names why (as the Go fix shows it).
+        assert_eq!(stands(Some("cred_1"), true, false), ended("Subscription ended"));
+        // Another saved sign-in that ended doesn't end this one.
+        assert_ne!(stands(Some("cred_9"), false, false).0, json!("ended"));
+        assert_ne!(stands(None, false, false).0, json!("ended"));
     }
 
     #[test]
@@ -464,7 +497,7 @@ mod tests {
     fn each_account_stands_as_the_box_says() {
         for case in vectors()["states"].as_array().unwrap() {
             let agents = case["agents"] == true;
-            let said = state(&case["account"], &case["offered"], agents, case["ended"].as_str(), case["computer"].as_str().unwrap());
+            let said = state(&case["account"], &case["offered"], agents, case["ended"].as_str(), case["computer"].as_str().unwrap(), false);
             for key in ["state", "line", "actions", "connections"] {
                 assert_eq!(said[key], case[key], "{}: {key}", case["about"]);
             }

@@ -151,7 +151,7 @@ async fn the_box_signs_in_itself_and_an_agent_reaches_the_server_with_its_token_
 
     // An agent's calls, through the relay, carry it.
     let opencode = Arc::new(OpenCode::default());
-    let host = Arc::new(SettingsServers::new(home.path().to_owned(), opencode.clone(), None));
+    let host = Arc::new(SettingsServers::new(home.path().to_owned(), opencode.clone()));
     let bearer = token(&host, &folder).await.expect("the relay adds the sign-in");
     let relay = ToolRelay::with_host(None, Arc::new(ToolPlaces::default()), host.clone()).unwrap();
     let found = relay.computer_servers(&folder).await;
@@ -188,7 +188,7 @@ async fn a_token_that_runs_out_is_refreshed_once_however_many_agents_ask() {
     let sign_ins = McpSignIns::for_home(home.path());
     sign_in(&sign_ins, &server, &integration).await;
     let opencode = Arc::new(OpenCode::default());
-    let host = SettingsServers::new(home.path().to_owned(), opencode.clone(), None);
+    let host = SettingsServers::new(home.path().to_owned(), opencode.clone());
     let before = token(&host, &folder).await.unwrap();
     server.post("expire").await;
     runs_out(home.path(), &integration);
@@ -211,7 +211,7 @@ async fn a_server_that_turns_down_its_token_is_refreshed_and_one_whose_refresh_i
     let sign_ins = McpSignIns::for_home(home.path());
     sign_in(&sign_ins, &server, &integration).await;
     let opencode = Arc::new(OpenCode::default());
-    let host = SettingsServers::new(home.path().to_owned(), opencode.clone(), None);
+    let host = SettingsServers::new(home.path().to_owned(), opencode.clone());
     token(&host, &folder).await.unwrap();
     // Turned down before its time (revoked): the relay asks the host again, which refreshes it.
     server.post("expire").await;
@@ -265,7 +265,7 @@ async fn a_sign_in_opencode_made_is_taken_once_and_refreshed_by_the_box() {
     server.post("expire").await;
 
     let opencode = Arc::new(OpenCode::default());
-    let host = SettingsServers::new(home.path().to_owned(), opencode.clone(), None);
+    let host = SettingsServers::new(home.path().to_owned(), opencode.clone());
     let bearer = token(&host, &folder).await.expect("OpenCode's sign-in, taken and refreshed");
     assert_ne!(bearer, format!("Bearer {}", made.access));
     assert_eq!(server.read("tokens").await.last(), Some(&json!("refresh_token")));
