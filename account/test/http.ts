@@ -56,13 +56,6 @@ export class MailCatcher implements Mailer {
     if (!code) throw new Error(`no sign-in code was sent to ${address}`);
     return code;
   }
-  /** The confirmation link in the newest waitlist or release list mail to `address`. */
-  confirmLinkFor(address: string): URL {
-    const mail = this.to(address).findLast((m) => m.subject.startsWith("Confirm "));
-    const link = mail?.text.match(/https?:\/\/\S+/)?.[0];
-    if (!link) throw new Error(`no confirmation link was sent to ${address}`);
-    return new URL(link);
-  }
 }
 
 export class TestHumanCheck implements HumanCheck {
@@ -157,6 +150,7 @@ export function useService(env: Env = {}): void {
 }
 
 export const db = () => current().db;
+export const deps = () => current().deps;
 export const creem = () => current().creem;
 export const dataFolder = () => current().folder;
 
@@ -182,7 +176,8 @@ export async function call(method: string, path: string, options: CallOptions = 
   if (options.token) headers.set("authorization", `Bearer ${options.token}`);
   const body = options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
   if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const res = await fetch(`${current().base}${path}`, { method, headers, body });
+  // Redirects are answers to check, not to follow.
+  const res = await fetch(`${current().base}${path}`, { method, headers, body, redirect: "manual" });
   const text = await res.text();
   let json: any = null;
   if (text && (res.headers.get("content-type") ?? "").includes("json")) json = JSON.parse(text);

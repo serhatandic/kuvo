@@ -11,9 +11,9 @@ VPS beside the relay. It does:
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
 - **the work licence**: $12 a month or $120 a year per person, included with Pro and Max;
-- **the waitlist**: double opt-in from the website, mailed in order when room opens;
-- **release lists** (launch, Windows, Linux): double opt-in from the website, for one mail when
-  that release is out;
+- **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
+- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
+  release is out, with a one-click unsubscribe;
 - **an admin API**: capacity, pauses, flags, alerts and the numbers.
 
 The machines themselves (boat) come in slice 4: a sandbox's `state` in the database (`live` may
@@ -64,6 +64,7 @@ start, with every problem listed.
 | `CHECKOUT_SUCCESS_URL` | Where Creem sends the buyer after paying |
 | `TURNSTILE_SECRET` | Checks the website's waitlist form with Cloudflare Turnstile. Empty: no check |
 | `WEBSITE_ORIGINS` | The website's origins, whose pages may post to `POST /waitlist` (CORS). Default `https://kuvo.run,https://www.kuvo.run` |
+| `WEBSITE_URL` | The website, for links in mail and the page an unsubscribe link lands on (`/unsubscribed/`). Default `https://www.kuvo.run` |
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
@@ -85,8 +86,9 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
 | `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?}`: a session token, making the account if new |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): mails a confirmation link (or, for a release list the address is confirmed on, that it's on already), the same answer whether or not the address is on the list. Signed in: `{plan}` or `{list}`, joined at once. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
-| `GET`, `POST /waitlist/confirm` | the mailed link | A page with one button (so mail scanners don't confirm), then the confirmation |
+| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. Signed in: `{plan}` or `{list}`. The one route the website's pages call (CORS for `WEBSITE_ORIGINS`) |
+| `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
+| `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
@@ -116,8 +118,7 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
   be ended one by one). Only a token's SHA-256 is stored.
 - **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
   waitlist joins per IP and 5 licence checkouts per account, every 15 minutes; one inbox gets at
-  most 10 codes and 3 waitlist links a day, from however many IPs; nginx has its own per-route
-  limits in front.
+  most 10 codes a day, from however many IPs; nginx has its own per-route limits in front.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
   open hold, three an hour, three sandboxes. The decision and the insert are one statement in a
@@ -145,15 +146,17 @@ in `src/errors.ts`, plus `Retry-After` where waiting helps.
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales; so do the admin's switch and (slice 4)
   boat's alarms. Only the admin ends a pause.
-- **Waitlist** (`src/waitlist.ts`): website joins pass Turnstile (when `TURNSTILE_SECRET` is set)
-  and confirm by a mailed link (one per 10 minutes); a website join for an address already on the
-  list changes its plan only once that link is opened; only confirmed entries are mailed when room
-  opens, in order, counting each one's plan against the free units. Unconfirmed entries go after
-  a week.
+- **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
+  `TURNSTILE_SECRET` is set) and count at once, with nothing mailed; a website join for an address
+  already on the list changes nothing (only the signed-in app changes a plan). When room opens,
+  entries are mailed in order, counting each one's plan against the free units.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
-  joins (one inbox's 3 links a day are shared), one entry per address and list, never mailed when
-  room opens. Unconfirmed entries go after a week. Mailing a list when its release is out is not
-  built yet.
+  joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
+  its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
+  built yet), with an unsubscribe link and `List-Unsubscribe` headers. The link's token is the
+  address and list signed with `SIGNIN_SECRET` (nothing stored; changing that secret ends old
+  links), and opening it takes the address off at once: each list gets one mail, so a mail scanner
+  opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
   ran out, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
@@ -234,7 +237,6 @@ rm account.sqlite
 
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
-rule, flags for a day); waitlist emails until they buy, leave, or a week passes unconfirmed; release list emails until
-a week passes unconfirmed; confirmed ones stay until that release's mail is sent (not built yet:
-until then, someone asking to leave is taken off by hand). No
-card data (Creem holds it), no conversations or files.
+rule, flags for a day); waitlist emails until they buy or leave; release list emails until they
+unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
+data (Creem holds it), no conversations or files.
