@@ -106,8 +106,6 @@ impl SettingsView {
                     ),
             )
             .child(div().id("settings-sections").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sections_scroll).px(space::S2).pb(space::S4).children(rows))
-            // A sign-in or a confirm open: the sidebar waits under the same dimming as the page.
-            .when(self.sign_in.is_some() || self.confirm.is_some() || self.folder_picker.is_some() || self.rename_account.is_some(), |d| d.child(div().id("settings-sidebar-dim").debug_selector(|| "settings-sidebar-dim".into()).absolute().inset_0().bg(dim(cx)).occlude()))
             .into_any_element()
     }
 
@@ -1091,30 +1089,14 @@ pub(crate) fn confirm_card(
         .into_any_element()
 }
 
-/// What's under a sheet is dimmed by.
-pub(crate) fn dim(cx: &App) -> Hsla {
-    if cx.theme().appearance.is_dark() { gpui::hsla(0., 0., 0., 0.45) } else { gpui::hsla(0., 0., 0., 0.12) }
-}
-
-/// A sheet over the page, on a dimmed backdrop that takes the clicks.
+/// A sheet over the window, on a dimmed backdrop that takes the clicks.
 pub(crate) fn sheet(content: AnyElement, cx: &App) -> AnyElement {
     sheet_keyed(content, "sheet-content", cx)
 }
 
 fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, cx: &App) -> AnyElement {
-    let dim = dim(cx);
-    div()
-        .id("settings-sheet")
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(space::S6)
-        .bg(dim)
-        .occlude()
-        .child(div().id((id.into(), "settings-sheet-content")).child(content).animate_in(Direction::FromTop, true))
-        .into_any_element()
+    let card = div().id((id.into(), "settings-sheet-content")).debug_selector(|| "settings-sheet-content".into()).occlude().child(content).animate_in(Direction::FromTop, true);
+    crate::overlay::sheet("settings-sheet", card, cx)
 }
 
 /// A computer's page head: its name and what it is, then its tabs along the top.

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, deferred, div, px,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
     relative,
 };
 use kuvo_box::search::{Found, SEARCHED_FROM};
@@ -502,17 +502,12 @@ impl Workspace {
                         })),
                 );
         Some(
-            deferred(
-                div()
-                    .id("sidebar-search-overlay")
-                    .absolute()
-                    .inset_0()
+            crate::overlay::over_window(
+                crate::overlay::backdrop("sidebar-search-overlay", cx)
                     .flex()
                     .justify_center()
                     .items_start()
                     .pt(px(78.))
-                    .occlude()
-                    .bg(crate::bots::dim(cx))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -521,9 +516,7 @@ impl Workspace {
                         }),
                     )
                     .child(popup),
-            )
-            .with_priority(2)
-            .into_any_element(),
+            ),
         )
     }
 }
