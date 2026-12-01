@@ -527,58 +527,87 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
 }
 
 
-/// One search for everything (#5111): the topics, and the tabs of the computer last shown, with
-/// what it finds on each; a box's words for a section find it whole.
+/// One search for all of Settings (#5285): your own topics, and every computer's tabs, each
+/// computer's found by its own box (`kuvo/settings?q=`). One page of results, grouped by where each
+/// lives; a computer that couldn't be asked says it didn't answer, rather than being left out.
 #[gpui::test]
-fn the_search_finds_topics_tabs_and_rows(cx: &mut TestAppContext) {
-    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
-    section(&workspace, cx, "Models");
+fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // On This Mac's Permissions: what's elsewhere is found as well.
+    section(&workspace, cx, "Permissions");
     click(cx, "settings-search");
     cx.simulate_input("search engine");
     cx.run_until_parked();
-    assert!(shown(cx, "settings-found-browser"));
-    assert!(!shown(cx, "settings-found-accounts") && !shown(cx, "setting-appearance"), "what has nothing found leaves");
-    // The page open had nothing: the first that has is shown, with only what was found.
-    assert!(shown(cx, "row-search-engine") && !shown(cx, "row-tidies"));
-    // An account's name finds it too.
-    cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("copilot");
-    cx.run_until_parked();
-    assert!(shown(cx, "settings-found-accounts"));
-    assert!(shown(cx, "account-github-copilot") && !shown(cx, "account-openrouter"));
-    // A word the box gave for a section (not on its page) finds it whole.
-    cx.simulate_keystrokes("cmd-a backspace");
-    cx.simulate_input("passwords");
-    cx.run_until_parked();
-    assert!(shown(cx, "settings-found-browser") && shown(cx, "row-tidies"));
-    // Escape clears it: everything again.
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    assert!(shown(cx, "setting-appearance") && shown(cx, "settings-computer-key_devbox"));
-}
-
-#[gpui::test]
-fn a_search_from_a_topic_finds_a_computers_rows_and_goes_there(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, cx) = open(cx, stand_in.clone());
-    side(&workspace, cx, Side::Yours);
-    click(cx, "settings-search");
-    cx.simulate_input("sandbox");
-    cx.run_until_parked();
-    assert!(!shown(cx, "setting-appearance"), "nothing of your own matches");
-    assert!(shown(cx, "settings-computer-here") && shown(cx, "settings-found-permissions"));
-    click(cx, "settings-found-permissions");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.side()), Side::Computer);
-    assert!(shown(cx, "row-sandbox"), "landed on the row");
-    // From a computer's tab, one of your own.
-    click(cx, "settings-search");
+    let view = settings(&workspace, cx);
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Search"));
+    // Each computer's own box was asked, the search's words with it.
+    for each in [&stand_in, &devbox] {
+        assert!(each.seen_at("GET", "kuvo/settings").iter().any(|seen| seen.path.contains("q=search%20engine")), "{:?}", each.seen_at("GET", "kuvo/settings"));
+    }
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Browser".to_owned(), "devbox › Browser".to_owned()]);
+    assert!(shown(cx, "found-here-browser-search-engine") && shown(cx, "found-key_devbox-browser-search-engine"));
+    assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
+    assert!(!shown(cx, "row-allowed-alw_1") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
+    // Away, and on an older Kuvo: asked nothing, and each says so.
+    for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
+        assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
+        assert!(view.read_with(cx, |view, _| view.page_words()).contains(&format!("{name} didn’t answer.")));
+    }
+    // Your own topics are found here, each under its own name, before the computers.
     cx.simulate_keystrokes("cmd-a backspace");
     cx.simulate_input("dark");
     cx.run_until_parked();
-    click(cx, "setting-appearance");
-    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.side()), Side::Yours);
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()).first().map(String::as_str), Some("Appearance"));
+    assert!(shown(cx, "found-row-theme"));
+    // A computer that couldn't answer says so; the others still show what they found.
+    devbox.settings_readable(false);
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("sandbox");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Permissions".to_owned()]);
+    assert!(shown(cx, "search-no-answer-key_devbox"));
+    // Nothing anywhere says so.
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("zzzz");
+    cx.run_until_parked();
+    assert!(shown(cx, "settings-nothing-found"));
+    // Escape clears it: the page open again.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "row-allowed-alw_1") && !shown(cx, "settings-nothing-found"));
+}
+
+#[gpui::test]
+fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // (A short window, so the row is down the page.)
+    cx.simulate_resize(size(px(1280.), px(560.)));
+    side(&workspace, cx, Side::Yours);
+    click(cx, "settings-search");
+    cx.simulate_input("search engine");
+    cx.run_until_parked();
+    click(cx, "found-key_devbox-browser-search-engine");
+    let view = settings(&workspace, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/browser");
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
+    assert!(!view.read_with(cx, |view, _| view.is_searching()), "the search is left");
+    assert!(shown(cx, "row-search-engine"), "landed on the row");
+    // One of your own: its topic, at its row.
+    click(cx, "settings-search");
+    cx.simulate_input("dark");
+    cx.run_until_parked();
+    click(cx, "found-row-theme");
+    assert_eq!(view.read_with(cx, |view, _| view.place()), "yours/appearance");
     assert!(shown(cx, "row-theme"));
+    // Picking from the sidebar leaves the search too.
+    click(cx, "settings-search");
+    cx.simulate_input("sandbox");
+    cx.run_until_parked();
+    click(cx, "setting-general");
+    assert!(!view.read_with(cx, |view, _| view.is_searching()) && shown(cx, "row-editor"));
 }
 
 // MARK: Accounts
@@ -1412,25 +1441,35 @@ mod live {
         }
     }
 
+    /// Typed live: the search is asked once typing pauses, once for what was typed by then, and
+    /// what each computer answers shows as it comes.
     #[gpui::test]
-    fn a_search_typed_before_the_pages_are_read_finds_them_as_they_come(cx: &mut TestAppContext) {
+    fn a_search_is_asked_once_typing_pauses(cx: &mut TestAppContext) {
         cx.update(|cx| {
             Theme::init(Appearance::Light, cx);
             kuvo::bind_keys(cx);
         });
-        let client = BoxClient::new(RequestBox(StandIn::at(Replies::Never, NOW)));
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let client = BoxClient::new(RequestBox(stand_in.clone()));
         let (host, cx) = cx.add_window_view(|_, cx| {
             let settings = cx.new(|cx| SettingsView::new(client, true, cx));
             cx.subscribe(&settings, |host: &mut Host, _, pick: &Pick, cx| host.settings.update(cx, |settings, cx| settings.set_place(&pick.place, cx))).detach();
             Host { settings }
         });
         cx.simulate_resize(size(px(1280.), px(1400.)));
-        // The computer's settings, opened and searched before its box has said anything.
         host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| settings.set_place("Clock", cx)));
-        click(cx, "settings-search");
-        cx.simulate_input("copilot");
         cx.run_until_parked();
-        assert!(shown(cx, "account-github-copilot"), "the page with it, once Accounts is read");
+        click(cx, "settings-search");
+        cx.simulate_input("sand");
+        cx.run_until_parked();
+        cx.simulate_input("box");
+        cx.run_until_parked();
+        let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/settings").into_iter().filter(|seen| seen.path.contains("q=")).map(|seen| seen.path).collect::<Vec<_>>();
+        assert!(asked(&stand_in).is_empty(), "nothing asked while typing");
+        cx.executor().advance_clock(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+        assert_eq!(asked(&stand_in), vec!["kuvo/settings?q=sandbox".to_owned()]);
+        assert!(shown(cx, "found-here-permissions-sandbox"));
         let _ = host;
     }
 
@@ -1830,9 +1869,10 @@ fn sleep_finds_keep_awake_on_this_macs_overview_and_its_switch_goes_to_the_box(c
     click(cx, "settings-search");
     cx.simulate_input("sleep");
     cx.run_until_parked();
-    assert!(shown(cx, "settings-found-overview"));
+    assert!(settings(&workspace, cx).read_with(cx, |view, _| view.found_groups()).contains(&"This Mac › Overview".to_owned()));
+    click(cx, "found-here-computer-keep-awake");
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.place()), "box//overview", "landed on the tab that has it");
-    assert!(shown(cx, "row-keep-awake-switch") && !shown(cx, "row-version"), "only what was found");
+    assert!(shown(cx, "row-keep-awake-switch"));
     click(cx, "row-keep-awake-switch");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/computer");
     assert_eq!(sent.len(), 1);

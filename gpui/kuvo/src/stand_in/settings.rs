@@ -475,7 +475,7 @@ impl Settings {
         if let Some(answer) = self.vault_answer(method, &segments, body) {
             return Some(answer);
         }
-        if let Some(answer) = self.pages_answer(method, &segments, body, name, here) {
+        if let Some(answer) = self.pages_answer(method, &segments, query("q").as_deref(), body, name, here) {
             return Some(answer);
         }
         let agents_side = route.starts_with("kuvo/agents/api/");

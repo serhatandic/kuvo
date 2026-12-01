@@ -48,9 +48,36 @@ fn refused(status: u16, message: &str) -> (u16, Value) {
 }
 
 impl Settings {
+    /// What a search finds on its pages, as a box finds it (`kuvo/settings?q=`): a section by its
+    /// own words, then the rows and list items whose own title and line have every word.
+    fn found(&self, sections: &Value, query: &str, name: &str, here: bool) -> Vec<Value> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let has_all = |text: String| !words.is_empty() && words.iter().all(|word| text.to_lowercase().contains(word.as_str()));
+        let said = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let mut found = Vec::new();
+        for section in sections.as_array().into_iter().flatten().filter(|section| section["id"] != "archived") {
+            let id = said(&section["id"]);
+            let keywords = section["keywords"].as_array().into_iter().flatten().map(said).collect::<Vec<_>>().join(" ");
+            if has_all(format!("{} {} {keywords}", said(&section["title"]), said(&section["line"]))) {
+                found.push(json!({ "section": id, "title": section["title"], "line": section["line"] }));
+            }
+            let Some(page) = self.page(&id, name, here) else { continue };
+            for group in page["groups"].as_array().into_iter().flatten() {
+                for row in group["rows"].as_array().into_iter().flatten().flat_map(|row| std::iter::once(row).chain(row["items"].as_array().into_iter().flatten())) {
+                    if !said(&row["title"]).is_empty() && has_all(format!("{} {}", said(&row["title"]), said(&row["line"]))) {
+                        let mut each = json!({ "section": id, "row": row["id"], "title": row["title"], "line": row["line"], "group": group["title"] });
+                        each.as_object_mut().expect("an object").retain(|_, value| !value.is_null());
+                        found.push(each);
+                    }
+                }
+            }
+        }
+        found
+    }
+
     /// Its answer to one of `kuvo/settings`' routes; `name` the computer's, `here` whether the
     /// app asking runs beside it.
-    pub(super) fn pages_answer(&mut self, method: &str, segments: &[&str], body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
+    pub(super) fn pages_answer(&mut self, method: &str, segments: &[&str], search: Option<&str>, body: &Value, name: &str, here: bool) -> Option<(u16, Value)> {
         let ["kuvo", "settings", rest @ ..] = segments else { return None };
         if let Some(answer) = self.mcp_answer(method, rest, body, name, here) {
             return Some(answer);
@@ -65,7 +92,13 @@ impl Settings {
                 if let Some(listed) = sections.as_array_mut() {
                     listed.insert(3.min(listed.len()), Settings::computer_section(name, here));
                 }
-                (200, json!({ "sections": sections }))
+                match search {
+                    Some(query) => {
+                        let found = self.found(&sections, query, name, here);
+                        (200, json!({ "sections": sections, "found": found }))
+                    }
+                    None => (200, json!({ "sections": sections })),
+                }
             }
             ("GET", [section]) | ("GET", [section, "events"]) => match self.page(section, name, here) {
                 Some(page) => (200, page),
