@@ -577,7 +577,10 @@ pub async fn run(
         vault.clone(),
         skills.store.clone(),
         skills.library.clone(),
-        Arc::new(marketplace::PeerBridge::new(peers.reader())),
+        Arc::new(marketplace::PeerBridge::new(
+            peers.reader(),
+            work_queue.marketplace_forward(),
+        )),
     )
     .await;
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
@@ -606,6 +609,7 @@ pub async fn run(
     resident_marketplace
         .service
         .give_agent_bots(Arc::new(bots.clone()));
+    work_queue.serve_marketplace(resident_marketplace.service.clone());
     // Edits held for bots on your other computers, sent; and theirs for bots here, taken.
     let bots_held = peers
         .relay_handle()

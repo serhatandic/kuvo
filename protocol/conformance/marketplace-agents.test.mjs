@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { request, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
@@ -73,4 +73,86 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.equal(again.status, 201, again.text);
   assert.equal(again.json.bot.id, bot.id);
   assert.equal(fs.readdirSync(path.join(home, "bots")).filter(name => name.startsWith("bot_")).length, 1);
+});
+
+// Two real residents: the member asks the main to keep the agent's skills and make the bot
+// there, and reads the main's offered models and installed bot through peer mail.
+test("Marketplace can add an agent on another computer", { timeout: 120000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true, presenceEvents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  for (const { home } of [studio, lab]) {
+    write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
+    write(path.join(home, "box", "opencode.json"), "{}\n");
+  }
+  const primary = studio.connect(await studio.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const agent = "kuvo/marketplace/agents/coding-reviewer";
+  const key = setup.you.key;
+  await until(async () => {
+    const details = await member("GET", agent, undefined, app);
+    assert.equal(details.status, 200, details.text);
+    return details.json.computers.find(c => c.key === key)?.available;
+  }, "Lab never heard of Studio's Marketplace.", 30000);
+  const far = await member("GET", `${agent}/options?computer=${encodeURIComponent(key)}`, undefined, app);
+  assert.equal(far.status, 200, far.text);
+  const own = await primary("GET", `${agent}/options?computer=${encodeURIComponent(key)}`, undefined, app);
+  assert.equal(own.status, 200, own.text);
+  assert.deepEqual(far.json, own.json);
+  const offered = far.json.models.find(each => each.providerID === "grok-cli");
+  assert.ok(offered, JSON.stringify(far.json.models));
+  const model = { providerID: offered.providerID, id: offered.id };
+  const body = { computer: key, version: "1.0.0", request: "remote-marketplace-request", model };
+  const refused = await member("POST", `${agent}/add`, {
+    ...body, request: "remote-marketplace-refusal", model: { providerID: model.providerID, id: "not-here" },
+  }, app);
+  assert.equal(refused.status, 422, refused.text);
+  assert.equal(refused.json.message, "Choose a model and account available on this computer.");
+  const made = await member("POST", `${agent}/add`, body, app);
+  assert.equal(made.status, 201, made.text);
+  assert.equal(made.json.bot.name, "Coding Reviewer");
+  assert.deepEqual(made.json.bot.model, model);
+  const id = made.json.bot.id;
+  const folder = path.join(studio.home, "bots", id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
+    { agent: "coding-reviewer", version: "1.0.0", request: body.request, apps: [], skills: ["review-changes"] });
+  const again = await member("POST", `${agent}/add`, body, app);
+  assert.equal(again.status, 201, again.text);
+  assert.equal(again.json.bot.id, id);
+  assert.equal(fs.readdirSync(path.join(studio.home, "bots")).filter(name => name.startsWith("bot_")).length, 1);
+  assert.ok(!fs.existsSync(path.join(lab.home, "bots")) || fs.readdirSync(path.join(lab.home, "bots")).every(name => !name.startsWith("bot_")));
+  const listed = await until(async () => {
+    const details = await member("GET", agent, undefined, app);
+    assert.equal(details.status, 200, details.text);
+    return details.json.bots.find(bot => bot.id === id);
+  }, "Lab never listed the installed agent on Studio.", 30000);
+  assert.deepEqual(listed, { id, name: "Coding Reviewer", computer: key });
+  // The skill kept by Studio travels back in the signed shared state before Lab can use it.
+  await until(async () => {
+    const skill = await member("GET", "kuvo/marketplace/skills/review-changes", undefined, app);
+    assert.equal(skill.status, 200, skill.text);
+    return skill.json.installed === true;
+  }, "Lab did not receive the required skill from Studio.", 30000);
+
+  const labKey = (await member("GET", "kuvo/setup")).json.you.key;
+  await until(async () => {
+    const details = await primary("GET", agent, undefined, app);
+    return details.json.computers.find(c => c.key === labKey)?.available;
+  }, "Studio never heard of Lab's Marketplace.", 30000);
+  const otherOptions = await primary("GET", `${agent}/options?computer=${encodeURIComponent(labKey)}`, undefined, app);
+  assert.equal(otherOptions.status, 200, otherOptions.text);
+  const otherModel = otherOptions.json.models.find(each => each.providerID === "grok-cli");
+  assert.ok(otherModel, JSON.stringify(otherOptions.json.models));
+  const otherBody = { ...body, computer: labKey, request: "remote-marketplace-agent-on-lab", model: { providerID: otherModel.providerID, id: otherModel.id } };
+  const other = await primary("POST", `${agent}/add`, otherBody, app);
+  assert.equal(other.status, 201, other.text);
+  assert.notEqual(other.json.bot.id, id);
+  assert.equal(fs.readdirSync(path.join(lab.home, "bots")).filter(name => name.startsWith("bot_")).length, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(lab.home, "bots", other.json.bot.id, "workspace", ".kuvo-marketplace.json"), "utf8")).request, otherBody.request);
 });
