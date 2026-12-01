@@ -344,14 +344,19 @@ impl Service {
             if account.identity.is_none() && account.sign_in == entry.account.sign_in {
                 account.identity = entry.account.identity.clone();
             }
+            // The Grok CLI can renew its own cached token on a later billing
+            // request; unlike a direct maker request, an old refusal isn't
+            // a reason to keep it held until the credential changes.
+            let can_renew = account.service == Provider::Grok && account.account.is_some();
             if entry.facts.next.is_some_and(|at| at > now)
-                || entry.facts.problem.as_ref().is_some_and(|p| {
-                    matches!(
-                        p.kind,
-                        super::super::plan_facts::ProblemKind::Expired
-                            | super::super::plan_facts::ProblemKind::Unreadable
-                    )
-                })
+                || !can_renew
+                    && entry.facts.problem.as_ref().is_some_and(|p| {
+                        matches!(
+                            p.kind,
+                            super::super::plan_facts::ProblemKind::Expired
+                                | super::super::plan_facts::ProblemKind::Unreadable
+                        )
+                    })
             {
                 return true;
             }
