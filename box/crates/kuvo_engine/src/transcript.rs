@@ -146,6 +146,28 @@ impl Engine {
             ),
             other => kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, other.to_string()),
         };
+        // A page at a time where its rows can be read so: never the whole transcript for 40 rows.
+        if let Ok(Some((source, _))) = self.agent_session(session).await {
+            let newest_first = match offset {
+                Some(offset) => source
+                    .before(session, offset, PAGE as u32 + 1)
+                    .await
+                    .ok()
+                    .flatten(),
+                None => source.recent(session, PAGE as u32 + 1).await.ok(),
+            };
+            if let Some(mut rows) = newest_first {
+                let older = (rows.len() > PAGE)
+                    .then(|| rows[PAGE - 1]["id"].as_str().map(str::to_owned))
+                    .flatten();
+                rows.truncate(PAGE);
+                let mut result = serde_json::json!({"messages": rows});
+                if let Some(next) = older {
+                    result["cursor"] = serde_json::json!({"next": next});
+                }
+                return Ok(result);
+            }
+        }
         let (_, mut rows) = self
             .agent_transcript(session)
             .await

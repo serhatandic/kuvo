@@ -1866,14 +1866,12 @@ impl Service {
         }
         for header in headers {
             let session = header.id().to_owned();
-            // (Closed, and Codex's replies an older bridge kept with its directives as words read,
-            // as its messages are first needed: one nobody opens stays as it was. One whose turn
-            // goes on here has them read now.)
+            // (Closed, and a title an older bridge kept with Codex's directives as words read, as
+            // its messages are first needed: one nobody opens stays as it was. One whose turn goes
+            // on here has it read now. Its replies are read so a page at a time, as they're read.)
             if !going_on.contains(&session) && !self.store.background().has_child(&session) {
                 self.store.repair_when_needed([session.clone()]);
-            } else if let Err(error) =
-                crate::codex::read_kept_citations(&self.store, &session).await
-            {
+            } else if let Err(error) = crate::codex::read_kept_title(&self.store, &session).await {
                 eprintln!("Kuvo could not read Codex's citations in {session}: {error}");
             }
             let Ok(Some(line)) = self.store.line(&session).await else {

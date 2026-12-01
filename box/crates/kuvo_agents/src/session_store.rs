@@ -195,8 +195,9 @@ impl SessionStore {
         }
     }
 
-    /// The conversation `id`, if it's still waiting for that, repaired and its Codex citations
-    /// read (`codex::read_kept_citations`), before its messages are used.
+    /// The conversation `id`, if it's still waiting for that, repaired and its title's Codex
+    /// citations read (`codex::read_kept_title`), before its messages are used. Each reads only
+    /// the newest rows or the header: never the whole transcript.
     async fn prepare(&self, id: &str) {
         let pending = self.unrepaired.lock().expect("unrepaired").get(id).cloned();
         let Some(pending) = pending else {
@@ -211,7 +212,7 @@ impl SessionStore {
                 if let Err(error) = self.repair(id).await {
                     eprintln!("Kuvo could not close the unfinished turn in {id}: {error}");
                 }
-                if let Err(error) = crate::codex::read_kept_citations(self, id).await {
+                if let Err(error) = crate::codex::read_kept_title(self, id).await {
                     eprintln!("Kuvo could not read Codex's citations in {id}: {error}");
                 }
             })
@@ -370,23 +371,23 @@ impl SessionStore {
                 return Ok(None);
             }
             let db = folder.join(TRANSCRIPT);
+            if !db.try_exists()? && folder.join("messages.json").try_exists()? {
+                // A transcript kept as one array (an older release's) is taken into the database
+                // as it's first read, once: every page after reads only its own rows, not the
+                // whole array again. (The array stays, for going back a version.) Where it can't
+                // be now (another read or write taking it in, a full disk), it's read as before.
+                match adopt_legacy(&folder, &id, &lock, attachments.as_deref()) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    Err(error) => {
+                        eprintln!("Kuvo could not take in the saved transcript of {id}: {error}")
+                    }
+                }
+            }
             let messages = if db.try_exists()? {
                 query_messages(&db, after.as_deref(), limit, order)?
             } else {
-                let page = legacy_page(&folder, after.as_deref(), limit, order)?;
-                if let Some(attachments) = &attachments
-                    && page.iter().any(pictures::has_inline)
-                {
-                    drop(page);
-                    let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
-                    if read_header(&folder, &id)?.is_none() {
-                        return Ok(None);
-                    }
-                    write_messages_retaining(&folder, vec![], Some((attachments, &id)))?;
-                    query_messages(&db, after.as_deref(), limit, order)?
-                } else {
-                    page
-                }
+                legacy_page(&folder, after.as_deref(), limit, order)?
             };
             let mut page = MessagePage {
                 messages,
@@ -394,7 +395,10 @@ impl SessionStore {
             };
             page.more = page.messages.len() > limit as usize;
             page.messages.truncate(limit as usize);
-            page.messages.iter_mut().for_each(close_ended_thinking);
+            for message in &mut page.messages {
+                close_ended_thinking(message);
+                crate::codex::read_kept_reply(message);
+            }
             Ok(Some(page))
         })
         .await?
@@ -962,8 +966,8 @@ fn write_messages_retaining(
     Ok(())
 }
 
-/// A streaming legacy import keeps one message in memory; only pictures on an explicitly opened
-/// legacy chat cause its rollback array to be normalized. The DB is not published until complete.
+/// A streaming legacy import keeps one message in memory; only pictures in an opened legacy chat
+/// cause its rollback array to be normalized. The DB is not published until complete.
 fn import_legacy(
     folder: &Path,
     transaction: &rusqlite::Transaction<'_>,
@@ -1026,6 +1030,24 @@ fn encoded_projection(body: &Value, view: projection::View) -> io::Result<Option
     projection::project(body, view)
         .map(|value| serde_json::to_string(&value).map_err(Into::into))
         .transpose()
+}
+
+/// The array transcript in `folder` taken into its database, under the conversation's `lock`;
+/// false where the conversation is gone.
+fn adopt_legacy(
+    folder: &Path,
+    id: &str,
+    lock: &Path,
+    attachments: Option<&Path>,
+) -> io::Result<bool> {
+    let _guard = OwnedLock::acquire(lock, Duration::from_secs(1))?;
+    if read_header(folder, id)?.is_none() {
+        return Ok(false);
+    }
+    if !folder.join(TRANSCRIPT).try_exists()? {
+        write_messages_retaining(folder, vec![], attachments.map(|path| (path, id)))?;
+    }
+    Ok(true)
 }
 
 fn legacy_page(
