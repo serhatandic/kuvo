@@ -1,0 +1,432 @@
+//! Every colour the app draws with: a theme's palette ([`Palette`]) and what's derived from it.
+//!
+//! Derived, never stated by a theme: every hover and pressed step, a diff's washes, shadows, the
+//! backdrop's dots, a terminal's 16 colours, and the tints of what's drawn in code (bots, charts,
+//! the library's pictures, the sky). They're mixed here, by the theme's appearance, so no block
+//! outside the theme ever picks a colour for light or dark itself.
+
+use gpui::{Hsla, Rgba, hsla};
+
+use super::Appearance;
+use super::palette::{Palette, Syntax, hex, hexa};
+
+/// Every colour a block may use. Blocks never write a colour literal of their own.
+#[derive(Clone, Debug)]
+pub struct Colors {
+    // The theme's own (see [`Palette`] for what each is for).
+    pub background: Hsla,
+    pub sidebar: Hsla,
+    pub surface: Hsla,
+    pub card: Hsla,
+    pub elevated: Hsla,
+    pub sunken: Hsla,
+    pub element: Hsla,
+    pub element_raised: Hsla,
+    pub border: Hsla,
+    pub border_strong: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub text_faint: Hsla,
+    pub text_on_primary: Hsla,
+    pub text_on_accent: Hsla,
+    pub icon: Hsla,
+    pub icon_on: Hsla,
+    pub hover: Hsla,
+    pub selected: Hsla,
+    pub pressed: Hsla,
+    pub primary: Hsla,
+    pub accent: Hsla,
+    pub accent_text: Hsla,
+    pub focus_ring: Hsla,
+    pub selection: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub warning_text: Hsla,
+    pub danger: Hsla,
+    pub danger_fill: Hsla,
+    pub diff_added: Hsla,
+    pub diff_removed: Hsla,
+    pub scrim: Hsla,
+    pub syntax: Syntax,
+
+    // Derived.
+    /// The primary call to action under the pointer and pressed.
+    pub primary_hover: Hsla,
+    pub primary_pressed: Hsla,
+    /// The accent's fill under the pointer and pressed, each keeping its words readable.
+    pub accent_hover: Hsla,
+    pub accent_pressed: Hsla,
+    /// A destructive button under the pointer and pressed, each dark enough for white words.
+    pub danger_hover: Hsla,
+    pub danger_pressed: Hsla,
+    /// Behind a diff's added and removed lines.
+    pub diff_added_wash: Hsla,
+    pub diff_removed_wash: Hsla,
+    /// The dots of the dotted backdrop.
+    pub backdrop_dot: Hsla,
+    /// Fills for avatars without a picture, picked by name so a person keeps theirs.
+    pub avatars: [Hsla; 6],
+    /// A terminal's 16 colours: black, red, green, yellow, blue, magenta, cyan, white, then bright.
+    pub ansi: [Hsla; 16],
+    /// What's drawn in code rather than laid out: charts, bots, the library's pictures, the sky.
+    pub art: Art,
+    /// A picture opened over the window: dark chrome, whatever the theme.
+    pub viewer: Viewer,
+    /// The shadows' colours (see [`super::Theme::elevated_shadow`] and the others).
+    pub shadows: Shadows,
+}
+
+/// The colours of shadows: under what's lifted, under a selected row's card, under a card.
+#[derive(Clone, Debug)]
+pub struct Shadows {
+    pub elevated_near: Hsla,
+    pub elevated_far: Hsla,
+    pub selected: Hsla,
+    pub card: Hsla,
+}
+
+/// The tints of what's drawn in code.
+#[derive(Clone, Debug)]
+pub struct Art {
+    /// The parts of a whole (a storage bar), in order: blue, green, amber, violet. (The last part
+    /// of several, what's left, is `text_faint`.)
+    pub parts: [Hsla; 4],
+    /// A chart's line and its points: the accent's hue, softened to sit among words.
+    pub chart: Hsla,
+    /// The wash under a chart's line.
+    pub chart_area: Hsla,
+    /// A bar's share filled in.
+    pub chart_bar: Hsla,
+    /// A chart's grid lines.
+    pub chart_grid: Hsla,
+    /// How bots are painted: their colours' lightness and chroma.
+    pub bot: BotTone,
+    /// The library's pictures of an item with no thumbnail.
+    pub thumb: Thumb,
+    /// The sky behind the new-session view.
+    pub sky: &'static Sky,
+    /// The plate a service's logo sits on: white, as its maker drew it for, in every theme.
+    pub logo_plate: Hsla,
+}
+
+/// The lightness and chroma (OKLCH) a bot's own colour is painted at: muted, all at one
+/// lightness, so a list of them sits calmly beside a quiet interface. On a dark theme a little
+/// darker, so none glows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BotTone {
+    pub body_lightness: f32,
+    pub body_chroma: f32,
+    /// What an offline bot's body greys towards.
+    pub offline_lightness: f32,
+    /// The eyes: a soft deep shade of the bot's own colour, not black.
+    pub eye_lightness: f32,
+    pub eye_chroma: f32,
+    pub eye_offline_lightness: f32,
+}
+
+/// The library's picture of an item with no thumbnail: a page of a document, a page's window, a
+/// file, on a stage tinted by the item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thumb {
+    /// The stage's lightness and chroma (OKLCH), its hue the item's.
+    pub stage_lightness: f32,
+    pub stage_chroma: f32,
+    /// A picture's stage, behind the picture.
+    pub picture_stage: Hsla,
+    /// The item's mark (a page's button, a file): its hue, at this lightness.
+    pub mark_lightness: f32,
+    /// A file's body, the mark at this strength.
+    pub file_alpha: f32,
+    /// A document's paper and the ink on it.
+    pub paper: Hsla,
+    pub ink: Hsla,
+    pub ink_soft: Hsla,
+    /// A page's window and its bar.
+    pub frame: Hsla,
+    pub bar: Hsla,
+    /// The lines and blocks drawn on a page.
+    pub line: Hsla,
+    /// The lines on a file's body.
+    pub file_lines: [Hsla; 2],
+}
+
+/// The sky's colours for each time of day: dawn, day, dusk and night.
+#[derive(Debug, PartialEq)]
+pub struct Sky {
+    /// The dots' tones: zenith, mid sky, horizon and the clouds' highlight (`#RRGGBB`).
+    pub tones: [[u32; 4]; 4],
+    /// The soft wash under the dots, top and bottom: a colour (`#RRGGBB`) and its strength.
+    pub wash: [[(u32, f32); 2]; 4],
+    /// The strongest a dot gets.
+    pub max_alpha: [f32; 4],
+    /// Whether day is drawn as the bright baseline (in light themes).
+    pub bright_day: bool,
+}
+
+/// A picture opened over the window: its chrome stays dark in every theme, so the picture is
+/// what you see.
+#[derive(Clone, Debug)]
+pub struct Viewer {
+    pub scrim: Hsla,
+    /// The floating pills (the picture's name, its actions) and a pill's lighter steps.
+    pub pill: Hsla,
+    pub pill_hover: Hsla,
+    pub pill_pressed: Hsla,
+    /// A caption laid on a picture.
+    pub caption: Hsla,
+    /// The chrome's words and icons, in three levels.
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub text_faint: Hsla,
+    /// What the chrome's washes and edges are made of, at a strength the caller picks.
+    pub ink: Hsla,
+}
+
+/// Mixes `color` towards `toward` by `amount` (0 to 1), in RGB.
+pub fn mix(color: Hsla, toward: Hsla, amount: f32) -> Hsla {
+    let (a, b): (Rgba, Rgba) = (color.into(), toward.into());
+    let t = amount.clamp(0., 1.);
+    Rgba { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a }.into()
+}
+
+/// A look's colour, by the box's name for it (graphite for one this doesn't know): a label's or a
+/// bot's own colour, picked by a person, the same in every theme.
+pub fn look_tint(color: &str) -> Hsla {
+    hex(match color {
+        "mint" => 0x5EC7B8,
+        "sky" => 0x4F9CF5,
+        "indigo" => 0x5C5CF0,
+        "violet" => 0x8A5CF5,
+        "pink" => 0xED70B5,
+        "coral" => 0xF2735C,
+        "orange" => 0xF5993D,
+        "amber" => 0xF2C24F,
+        "lime" => 0x8CCC4F,
+        _ => 0x6E7380,
+    })
+}
+
+fn white() -> Hsla {
+    hex(0xFFFFFF)
+}
+
+fn black() -> Hsla {
+    hex(0x000000)
+}
+
+impl Colors {
+    /// Kuvo Light's colours.
+    pub fn light() -> Self {
+        Self::of(Appearance::Light, &super::palette::kuvo_light())
+    }
+
+    /// Kuvo Dark's colours.
+    pub fn dark() -> Self {
+        Self::of(Appearance::Dark, &super::palette::kuvo_dark())
+    }
+
+    /// A palette's colours, with everything derived from it for its appearance.
+    pub fn of(appearance: Appearance, p: &Palette) -> Self {
+        let dark = appearance == Appearance::Dark;
+        // A fill with words on it darkens under the pointer and more when pressed, so its words
+        // stay readable; the primary lightens (it's dark in light themes, light in dark ones,
+        // and lighter reads as "on" either way).
+        let (primary_hover, primary_pressed) = if dark {
+            (mix(p.primary, white(), 0.6), mix(p.primary, black(), 0.1))
+        } else {
+            (mix(p.primary, white(), 0.08), mix(p.primary, black(), 0.3))
+        };
+        let steps = |fill: Hsla| (mix(fill, black(), 0.08), mix(fill, black(), 0.16));
+        let (accent_hover, accent_pressed) = steps(p.accent);
+        let (danger_hover, danger_pressed) = steps(p.danger_fill);
+        Self {
+            background: p.background,
+            sidebar: p.sidebar,
+            surface: p.surface,
+            card: p.card,
+            elevated: p.elevated,
+            sunken: p.sunken,
+            element: p.element,
+            element_raised: p.element_raised,
+            border: p.border,
+            border_strong: p.border_strong,
+            text: p.text,
+            text_muted: p.text_muted,
+            text_faint: p.text_faint,
+            text_on_primary: p.text_on_primary,
+            text_on_accent: p.text_on_accent,
+            icon: p.icon,
+            icon_on: p.icon_on,
+            hover: p.hover,
+            selected: p.selected,
+            pressed: p.pressed,
+            primary: p.primary,
+            accent: p.accent,
+            accent_text: p.accent_text,
+            focus_ring: p.focus_ring,
+            selection: p.selection,
+            success: p.success,
+            warning: p.warning,
+            warning_text: p.warning_text,
+            danger: p.danger,
+            danger_fill: p.danger_fill,
+            diff_added: p.diff_added,
+            diff_removed: p.diff_removed,
+            scrim: p.scrim,
+            syntax: p.syntax.clone(),
+
+            primary_hover,
+            primary_pressed,
+            accent_hover,
+            accent_pressed,
+            danger_hover,
+            danger_pressed,
+            diff_added_wash: p.success.opacity(if dark { 0.12 } else { 0.10 }),
+            diff_removed_wash: p.danger.opacity(if dark { 0.14 } else { 0.09 }),
+            backdrop_dot: if dark { white().opacity(0.10) } else { p.text.opacity(0.12) },
+            avatars: if dark {
+                [hex(0x2B3A52), hex(0x4A3528), hex(0x2A4232), hex(0x3E2F4A), hex(0x463D24), hex(0x24404A)]
+            } else {
+                [hex(0xD9E4F5), hex(0xF5E1D3), hex(0xDCEFDF), hex(0xEDDDF3), hex(0xF3E9C9), hex(0xD7ECEE)]
+            },
+            ansi: ansi(dark, p),
+            art: art(dark, p),
+            viewer: viewer(dark),
+            shadows: if dark {
+                Shadows { elevated_near: black().opacity(0.40), elevated_far: black().opacity(0.35), selected: black().opacity(0.35), card: black().opacity(0.30) }
+            } else {
+                Shadows { elevated_near: black().opacity(0.06), elevated_far: black().opacity(0.08), selected: black().opacity(0.05), card: black().opacity(0.04) }
+            },
+        }
+    }
+}
+
+/// A terminal's 16 colours, from the theme's own calm ones (no palette of the terminal's own).
+fn ansi(dark: bool, p: &Palette) -> [Hsla; 16] {
+    let s = &p.syntax;
+    // Black is the theme's text on light; on dark, a step above the surface, so a block drawn in
+    // it still shows. White is the muted text on light (white on white wouldn't read).
+    let (black, white, bright_white) = if dark { (p.border_strong, p.text, p.text) } else { (p.text, p.text_muted, p.text_faint) };
+    [
+        black,
+        p.diff_removed,
+        p.diff_added,
+        p.warning,
+        s.function,
+        s.keyword,
+        s.property,
+        white,
+        p.text_faint,
+        p.danger,
+        p.success,
+        s.number,
+        p.accent,
+        s.type_name,
+        s.property,
+        bright_white,
+    ]
+}
+
+fn art(dark: bool, p: &Palette) -> Art {
+    // The parts of a whole: even hues at one lightness for the appearance.
+    let (lightness, saturation) = if dark { (0.62, 0.70) } else { (0.52, 0.72) };
+    let chart = Hsla { h: p.accent.h, s: if dark { 0.56 } else { 0.62 }, l: if dark { 0.66 } else { 0.50 }, a: 1. };
+    Art {
+        parts: [
+            hsla(214. / 360., saturation, lightness, 1.),
+            hsla(146. / 360., saturation - 0.15, lightness - 0.06, 1.),
+            hsla(38. / 360., 0.88, lightness + 0.04, 1.),
+            hsla(268. / 360., saturation - 0.12, lightness + 0.04, 1.),
+        ],
+        chart,
+        chart_area: chart.opacity(if dark { 0.13 } else { 0.095 }),
+        chart_bar: chart.opacity(if dark { 0.72 } else { 0.62 }),
+        chart_grid: if dark { white().opacity(0.06) } else { black().opacity(0.055) },
+        bot: if dark {
+            BotTone { body_lightness: 0.68, body_chroma: 0.072, offline_lightness: 0.46, eye_lightness: 0.31, eye_chroma: 0.04, eye_offline_lightness: 0.3 }
+        } else {
+            BotTone { body_lightness: 0.81, body_chroma: 0.078, offline_lightness: 0.8, eye_lightness: 0.41, eye_chroma: 0.055, eye_offline_lightness: 0.58 }
+        },
+        thumb: if dark {
+            Thumb {
+                stage_lightness: 0.21,
+                stage_chroma: 0.014,
+                picture_stage: white().opacity(0.04),
+                mark_lightness: 0.66,
+                file_alpha: 0.5,
+                paper: hsla(60. / 360., 0.07, 0.95, 1.),
+                ink: hsla(0., 0., 0.16, 0.7),
+                ink_soft: hsla(0., 0., 0.16, 0.16),
+                frame: hsla(220. / 360., 0.12, 0.11, 1.),
+                bar: hsla(220. / 360., 0.12, 0.15, 1.),
+                line: white().opacity(0.12),
+                file_lines: [white().opacity(0.55), white().opacity(0.4)],
+            }
+        } else {
+            Thumb {
+                stage_lightness: 0.94,
+                stage_chroma: 0.014,
+                picture_stage: black().opacity(0.03),
+                mark_lightness: 0.56,
+                file_alpha: 0.4,
+                paper: white(),
+                ink: hsla(0., 0., 0.16, 0.7),
+                ink_soft: hsla(0., 0., 0.16, 0.16),
+                frame: white(),
+                bar: hsla(220. / 360., 0.14, 0.96, 1.),
+                line: black().opacity(0.10),
+                file_lines: [white().opacity(0.55), white().opacity(0.4)],
+            }
+        },
+        sky: if dark { &SKY_DARK } else { &SKY_LIGHT },
+        logo_plate: white(),
+    }
+}
+
+fn viewer(dark: bool) -> Viewer {
+    Viewer {
+        scrim: if dark { hexa(0x0B0C0EE8) } else { hexa(0x121318DE) },
+        pill: hexa(0x1E2026EB),
+        pill_hover: hexa(0x2A2D36F2),
+        pill_pressed: hexa(0x2D303AF2),
+        caption: hexa(0x14161ACC),
+        text: white().opacity(0.94),
+        text_muted: white().opacity(0.66),
+        text_faint: white().opacity(0.45),
+        ink: white(),
+    }
+}
+
+const SKY_LIGHT: Sky = Sky {
+    tones: [
+        [0x6B7FA8, 0xA48C9C, 0xC9A490, 0xDFCBBF],
+        [0x2560C4, 0x4984DD, 0x7EAEEB, 0xB6D3F7],
+        [0x5E5E92, 0x92768D, 0xBE9184, 0xD6B8B0],
+        [0x4E6184, 0x6D7FA0, 0x98A7BF, 0xBCC6D8],
+    ],
+    wash: [
+        [(0x7B8EB8, 0.08), (0xDFB49A, 0.06)],
+        [(0x3F80DF, 0.12), (0x9BC2F2, 0.05)],
+        [(0x6C6A9A, 0.09), (0xCE9C8E, 0.06)],
+        [(0x4F6386, 0.08), (0x8899B4, 0.03)],
+    ],
+    max_alpha: [0.45, 0.54, 0.44, 0.42],
+    bright_day: true,
+};
+
+const SKY_DARK: Sky = Sky {
+    tones: [
+        [0x576682, 0x726470, 0x887066, 0x937D73],
+        [0x4F6D96, 0x5B7698, 0x6B829E, 0x7E92AA],
+        [0x5A5580, 0x745E6E, 0x866862, 0x927670],
+        [0x465878, 0x526480, 0x61718A, 0x708098],
+    ],
+    wash: [
+        [(0x2B3752, 0.11), (0x4E3B33, 0.07)],
+        [(0x28436A, 0.12), (0x1E2A3B, 0.04)],
+        [(0x332E52, 0.12), (0x4D373A, 0.07)],
+        [(0x202D46, 0.13), (0x191F2C, 0.04)],
+    ],
+    max_alpha: [0.34, 0.36, 0.35, 0.32],
+    bright_day: false,
+};

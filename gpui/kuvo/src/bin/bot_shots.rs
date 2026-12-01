@@ -106,7 +106,7 @@ fn main() -> anyhow::Result<()> {
             tick(&mut cx, any)?;
         }
         let image = cx.capture_screenshot(any)?;
-        let name = format!("bots-live-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        let name = format!("bots-live-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
         cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -115,7 +115,7 @@ fn main() -> anyhow::Result<()> {
     let Some(frames) = frames else { return Ok(()) };
     for appearance in [Appearance::Light, Appearance::Dark] {
         cx.update(|cx| Theme::set_appearance(appearance, cx));
-        let folder = frames.join(if appearance.is_dark() { "dark" } else { "light" });
+        let folder = frames.join(appearance.slug());
         std::fs::create_dir_all(&folder)?;
         let stand_in = stand_in();
         let any = open(&mut cx, &stand_in)?;

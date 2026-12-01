@@ -711,7 +711,7 @@ impl BrowserView {
     fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let c = theme.colors.clone();
-        let field_fill = if theme.appearance.is_dark() { c.sunken } else { c.sidebar };
+        let field_fill = c.element;
         let page = self.page();
         let (back, forward, loading) = page.map_or((false, false, false), |page| (page.can_go_back, page.can_go_forward, page.loading));
         let has_page = page.is_some();

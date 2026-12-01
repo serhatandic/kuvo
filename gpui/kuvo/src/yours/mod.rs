@@ -612,7 +612,11 @@ pub fn keep(moved: Moved, cx: &App) {
 
 /// Light or dark, for every window, kept as your pick (⌘⇧L: from System too).
 pub fn set_theme(appearance: kuvo_ui::Appearance, cx: &mut App) {
-    change(Change::Theme(if appearance.is_dark() { Theme::Dark } else { Theme::Light }), cx);
+    let theme = match appearance {
+        kuvo_ui::Appearance::Light => Theme::Light,
+        kuvo_ui::Appearance::Dark => Theme::Dark,
+    };
+    change(Change::Theme(theme), cx);
 }
 
 /// The appearance a window opens in: your pick, else the system's (`system`, the window's).

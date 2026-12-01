@@ -377,7 +377,7 @@ pub fn render(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         .into_any_element()
 }
 
-/// The search: a sunken field with its glass, and × to clear while it has words. (Archived
+/// The search: a field with its glass, and × to clear while it has words. (Archived
 /// sessions are listed and restored in Settings › Archived Sessions.)
 fn search_field(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let c = cx.theme().colors.clone();
@@ -392,7 +392,7 @@ fn search_field(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElemen
         .pl(space::S2)
         .pr(space::S1)
         .rounded(radius::NAV)
-        .bg(c.sunken)
+        .bg(c.element)
         .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
         .child(div().flex_1().min_w_0().child(workspace.search().clone()))
         .when(has_words, |d| {

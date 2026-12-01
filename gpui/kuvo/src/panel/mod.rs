@@ -21,9 +21,9 @@ pub mod tabs;
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _,
-    px, rgba,
+    px,
 };
 use kuvo_box::BoxClient;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{radius, space}};
@@ -115,42 +115,6 @@ pub enum PanelEvent {
     Close,
     /// Open this session's conversation in the window (a subagent's, to talk to it).
     OpenSession(String),
-}
-
-/// The glass the panel draws its light elements in (never a dark slab): the showing tab's pill,
-/// the New tab page's tiles, and the sheet it slides over the conversation in.
-pub(crate) struct Glass {
-    pub pill: Hsla,
-    pub pill_edge: Hsla,
-    pub tile: Hsla,
-    pub tile_hover: Hsla,
-    pub tile_edge: Hsla,
-    pub sheet_edge: Hsla,
-    pub scrim: Hsla,
-}
-
-pub(crate) fn glass(cx: &App) -> Glass {
-    if cx.theme().appearance.is_dark() {
-        Glass {
-            pill: rgba(0xFFFFFF11).into(),
-            pill_edge: rgba(0xFFFFFF12).into(),
-            tile: rgba(0xFFFFFF08).into(),
-            tile_hover: rgba(0xFFFFFF10).into(),
-            tile_edge: rgba(0xFFFFFF0D).into(),
-            sheet_edge: rgba(0xFFFFFF18).into(),
-            scrim: rgba(0x00000052).into(),
-        }
-    } else {
-        Glass {
-            pill: rgba(0x2929290C).into(),
-            pill_edge: rgba(0x2929290D).into(),
-            tile: rgba(0x29292907).into(),
-            tile_hover: rgba(0x2929290F).into(),
-            tile_edge: rgba(0x2929290A).into(),
-            sheet_edge: rgba(0x29292914).into(),
-            scrim: rgba(0x2929291F).into(),
-        }
-    }
 }
 
 /// A tab's own view, kept while the tab's open.
@@ -750,7 +714,7 @@ impl SidePanel {
     fn strip_bar(&self, conversation: &Conversation, cx: &mut Context<Self>) -> AnyElement {
         let strip = &conversation.strip;
         let c = cx.theme().colors.clone();
-        let glass = glass(cx);
+        let (pill, pill_edge) = { let c = &cx.theme().colors; (c.element, c.border) };
         let fresh = strip.is_fresh();
         let active = strip.active().id;
         let tabs = strip.tabs().iter().map(|tab| {
@@ -776,7 +740,7 @@ impl SidePanel {
                 // an icon; where they don't all fit, the strip scrolls, the one showing in view.)
                 .flex_none()
                 .max_w(px(TAB_WIDEST))
-                .when(selected, |d| d.bg(glass.pill).border_color(glass.pill_edge))
+                .when(selected, |d| d.bg(pill).border_color(pill_edge))
                 .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
                 .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, _, cx| {

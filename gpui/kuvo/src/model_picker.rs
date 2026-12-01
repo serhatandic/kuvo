@@ -1534,7 +1534,7 @@ impl ModelPicker {
                 .items_center()
                 .p(px(2.))
                 .rounded(radius::NAV)
-                .bg(c.sunken)
+                .bg(c.element)
                 .children(choices.map(|(id, name, description)| {
                     let on = picked == id;
                     let selector = format!("model-speed-{}", id.as_deref().unwrap_or("standard"));
@@ -1627,7 +1627,7 @@ impl ModelPicker {
                 .shadow(theme.elevated_shadow())
                 .occlude()
                 .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Permissions"))
-                .child(div().flex().items_center().p(px(2.)).rounded(radius::NAV).bg(c.sunken).children(modes.into_iter().map(|approval| {
+                .child(div().flex().items_center().p(px(2.)).rounded(radius::NAV).bg(c.element).children(modes.into_iter().map(|approval| {
                     let on = approval == shown.approval;
                     let choice = shown.choice(&approval);
                     let refused = choice.and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
