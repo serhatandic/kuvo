@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A long message you send no longer fills the conversation. What you paste long, such as a log or some code, shows in a box of its own in your message: in a monospaced font with no line wrapping, the first 12 lines with "Show all N lines" under them, and "Show less" to fold it again. A long message with nothing pasted in it fades out after 12 lines, with "Show more". Copy still takes the whole message.
 - The bell in the window's top bar holds notices only, such as an agent update being available: replies from sessions, bots and group chats no longer appear there or count on it, though they still show as notifications as before. An agent update now shows in the bell, and as a notification, whatever "A session finishes" is set to.
 - Starting a session in a new worktree no longer needs OpenCode to be running. If the session can’t start, Kuvo removes the unused checkout and its branch.
 - Marketplace works for your other computers too: browsing, adding and removing apps there no longer fails with "Marketplace changes are waiting for the main computer."

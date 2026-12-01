@@ -1455,6 +1455,10 @@ impl Delivery {
         if let Some(body) = op.body.as_object_mut() {
             body.remove("quotedText");
         }
+        // (Where its pasted parts were is of the words it had.)
+        if let Some(message) = op.body["message"].as_object_mut() {
+            message.remove("pasted");
+        }
         if let Some(files) = given.files {
             op.body["message"]["files"] = json!(files);
         }

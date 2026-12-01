@@ -102,6 +102,26 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   assert.deepEqual(here.agents.prompts().map(text => text.split("\n")[0]), [body.words, letter.split("\n")[0], letter.split("\n")[0]]);
 });
 
+test("a message's pasted parts are kept with it, of the words it keeps", {
+  skip: boxBinary().typescript && "Pasted parts are kept by the Rust box only.", timeout: 45000,
+}, async t => {
+  const target = "ses_pasted";
+  const { here, record } = await onAgents(t, "engine-pasted", [target]);
+  const send = body => request(record, "POST", "kuvo/sessions/" + target + "/send", body, desktop);
+  const log = Array.from({ length: 20 }, (_, n) => `2026-11-30 03:0${n % 10}:00 Wake Requests [process=mDNSResponder]`).join("\n");
+  const words = `  Here's the log:\n\n${log}\n`;
+  const start = Buffer.byteLength(words.slice(0, words.indexOf("2026")));
+  // (One inside the first, one reaching past the words: left out.)
+  const pasted = [{ start, end: start + Buffer.byteLength(log) }, { start: 3, end: 5 }, { start: 0, end: 100000 }];
+  assert.equal((await send({ id: "msg_pasted", words, pasted })).status, 200);
+  assert.equal((await send({ id: "msg_pastedWidget", words, pasted: pasted.slice(0, 1), widget: "Logs" })).status, 200);
+  const rows = await userRows(here, record, target, 2);
+  // Of the words kept: trimmed, so two bytes earlier.
+  const kept = [{ start: start - 2, end: start - 2 + Buffer.byteLength(log) }];
+  assert.deepEqual(rows[0].metadata.kuvo.parts, { words: words.trim(), pasted: kept });
+  assert.deepEqual(rows[1].metadata.kuvo.parts, { words: words.trim(), widget: "Logs", pasted: kept });
+});
+
 test("queue add preserves fields, replays, and saved parts", { timeout: 45000 }, async t => {
   const target = "ses_queue";
   const { here, record } = await onAgents(t, "engine-queue-envelope", [target]);
