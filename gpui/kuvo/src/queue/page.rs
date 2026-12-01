@@ -723,6 +723,19 @@ impl QueueView {
             Shown::List(scope) => self.scope_name(scope),
             Shown::Item(_) => String::new(),
         };
+        // How many it shows, of how many in all: the box's counts of the view (as narrowed) and of
+        // the whole queue, each status's summed ("48 items"; "12 of 48" where it's narrowed).
+        let sum = |said: &kuvo_box::work_queue::QueueSaid| said.counts.statuses.values().sum::<usize>();
+        let all = self.queue().map(sum);
+        let shown = match &self.shown {
+            Shown::List(Scope::Status(id)) => self.view().map(|view| view.counts.statuses.get(id).copied().unwrap_or(0)),
+            _ => self.view().map(sum),
+        };
+        let total = all.zip(shown).map(|(all, shown)| match (shown == all, all) {
+            (true, 1) => "1 item".to_owned(),
+            (true, _) => format!("{all} items"),
+            (false, _) => format!("{shown} of {all}"),
+        });
         div()
             .w_full()
             .debug_selector(|| "queue-head".into())
@@ -737,7 +750,12 @@ impl QueueView {
                     .items_center()
                     .border_b_1()
                     .border_color(c.border)
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+                    .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
+                        .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
+                        .children(total.map(|total| {
+                            let selector = format!("queue-total-{total}");
+                            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(total)
+                        })))
                     .when(self.queue().is_some(), |d| {
                         d.child(div().debug_selector(|| "queue-new".into()).child(Button::new("queue-new", "New item").icon(IconName::Plus).ghost().size(ButtonSize::Small).tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
                     }),
