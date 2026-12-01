@@ -398,7 +398,8 @@ runs under a revoked grant. Envelopes that carry the device go only to owners th
 
 - **Lists.** Each box mails `setupLists` with its own rows only. A receiver takes only a complete,
   newer snapshot from a current peer, and stamps each row with its computer, reach and actions.
-  Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
+  Its `bots` give each bot's state now, counting that bot's sessions on every computer, and are
+  mailed again when it changes, whether or not a conversation is open. Live reads of another computer's conversation (`sessionFollow`) are leased, for reads only.
 - **Agents mail** (`agents`: `at`, `list`, `features`, `setup`, `computer`, `owns`, `moved`, `zone`)
   goes out on each change and every ten minutes. It carries the box's bots and its 40 latest
   sessions. `owns` holds 6-character hash prefixes of up to 5,000 record ids: that's how any
