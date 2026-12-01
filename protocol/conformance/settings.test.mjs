@@ -1064,6 +1064,78 @@ test("MCP shows how a server is doing while OpenCode runs, and no status otherwi
   }
 });
 
+// Your Servers' sign-ins (#5310): OpenCode's own (the pinned one, started on demand), to a stand-in
+// server on the web that you sign in to (oauth-mcp.mjs); the browser is the test's.
+const signInSkip = (!rust && "The Rust box's page; the reference's sign-in is its stand-in engine's.") || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.");
+async function signingBox(t, name) {
+  const { oauthMcp } = await import("./oauth-mcp.mjs");
+  const server = await oauthMcp();
+  t.after(() => server.close());
+  const {computer}=await bench(t);
+  const box=await computer(name);
+  write(path.join(box.home,"box/opencode.json"),JSON.stringify({mcp:{servers:{}}}));
+  installOpenCode(box.home);
+  const started=box.start(undefined,{OPENCODE_DISABLE_MODELS_FETCH:"1"});
+  const plain=box.connect(await started.ready());
+  // (OpenCode outlives the box by design: stopped here, by the process the box recorded.)
+  t.after(async()=>{const opencode=opencodePid(box.home);await started.stop();if(opencode)await stopPids([opencode]);await stopFixtureHolders(box.home);});
+  const ask=(method,route,body)=>plain(method,route,body,{"x-kuvo-from":"app"});
+  const page=async()=>{const r=await ask("GET","kuvo/settings/mcp");assert.equal(r.status,200,r.text);return r.json;};
+  // An action of a row or its flow, as a client sends it.
+  const act=(r,id,values)=>ask("POST",`kuvo/settings/mcp/${encodeURIComponent(r.id)}/${id}`,{was:r.revision,...(values?{values}:{})});
+  const add=async()=>{
+    const servers=row(await page(),"servers");
+    return perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name:"Cloudflare MCP",runs:"remote",url:server.url,oauth:true,codemode:true},{"x-kuvo-from":"app"});
+  };
+  const shown=async(what,check)=>{let now;await until(async()=>check(now=item(await page(),"server-Cloudflare-MCP")),()=>`${what}: ${JSON.stringify(now)}`,30000,200);return now;};
+  return {server,ask,page,act,add,shown};
+}
+
+test("adding a server on the web that asks for a sign-in starts it: its page opens, and once signed in its tools are there", {timeout:120000,skip:signInSkip}, async t => {
+  const {server,add,shown}=await signingBox(t,"MCP Sign In");
+  const added=await add();
+  assert.equal(added.status,200,added.text);
+  const flow=item(added.json,"server-Cloudflare-MCP").flow;
+  assert.deepEqual([flow.state,flow.title,flow.line],["waiting","Signing in to Cloudflare-MCP","Finish signing in on its page in your browser."]);
+  assert.ok(flow.opens.startsWith(`${server.page}?`),flow.opens);
+  assert.deepEqual(flow.actions.map(a=>[a.id,a.title]),[["open-sign-in","Open Sign-In Page"],["cancel","Cancel"]]);
+  assert.equal(flow.code,undefined,"The app beside the box has nothing to paste back.");
+  // Signed in on its page: the browser comes back to OpenCode here.
+  const back=await server.browse(flow.opens);
+  assert.equal((await fetch(back)).ok,true);
+  const done=await shown("The sign-in never finished",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
+  assert.equal(done.flow.line,"Signed in. The agent can use its tools now.");
+  assert.ok(!done.actions.some(a=>a.id==="sign-in"));
+  // Its tools, listed with the sign-in it gave.
+  await until(()=>server.calls.some(c=>c.method==="tools/list"&&c.authorization.startsWith("Bearer ")),()=>`Its tools were never listed: ${JSON.stringify(server.calls)}`,30000,100);
+});
+
+test("a sign-in turned down on its page, or cancelled, leaves Sign In on the server's row, and signing in then connects it", {timeout:150000,skip:signInSkip}, async t => {
+  const {server,act,add,shown}=await signingBox(t,"MCP Sign In Again");
+  const flow=item((await add()).json,"server-Cloudflare-MCP").flow;
+  await fetch(await server.browse(flow.opens,{deny:true}));
+  const failed=await shown("The turned-down sign-in never said so",s=>s?.flow?.state==="failed");
+  assert.equal(failed.flow.line,"The sign-in was turned down on its page. Try again to sign in.");
+  assert.deepEqual(failed.flow.actions.map(a=>[a.id,a.title]),[["sign-in","Try Again"],["dismiss","OK"]]);
+  // Put away: the row offers to sign in.
+  const seen=await act(failed,"dismiss");
+  assert.equal(seen.status,200,seen.text);
+  const offered=item(seen.json,"server-Cloudflare-MCP");
+  assert.equal(offered.flow,undefined);
+  assert.deepEqual(offered.actions[0],{id:"sign-in",title:"Sign In…"});
+  assert.deepEqual(offered.badge,{words:"Needs sign-in",tone:"warning"});
+  // Started, then cancelled: offered again.
+  const again=item((await act(offered,"sign-in")).json,"server-Cloudflare-MCP");
+  assert.equal(again.flow.state,"waiting");
+  assert.ok(!again.actions.some(a=>a.id==="sign-in"));
+  const cancelled=item((await act(again,"cancel")).json,"server-Cloudflare-MCP");
+  assert.deepEqual([cancelled.flow,cancelled.actions[0]],[undefined,{id:"sign-in",title:"Sign In…"}]);
+  // Signed in from its row: connected.
+  const last=item((await act(cancelled,"sign-in")).json,"server-Cloudflare-MCP").flow;
+  await fetch(await server.browse(last.opens));
+  await shown("Signing in from its row never connected it",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
+});
+
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
   const {computer}=await bench(t);
   const box=await computer("Live Settings");
@@ -1357,6 +1429,36 @@ test("MCP Add Server checks as it's typed, fills in a pasted setup, refuses with
   assert.equal(added.status,200,added.text);
   assert.deepEqual(config().mcp.servers.docs,{type:"local",command:["npx","-y","docs-server","~/Docs"],environment:{TOKEN:"{env:DOCS}"},codemode:true});
   assert.deepEqual([item(added.json,"server-docs").value,item(added.json,"server-docs").line],[true,"npx -y docs-server ~/Docs"]);
+});
+
+test("a server that turned its sign-in down for an agent offers Sign In on its row while OpenCode isn't running", {skip:!rust&&"The Rust box's record of it; the reference's engine always runs."}, async t => {
+  const {box,ask}=await mcpBox(t,"MCP Turned Down");
+  // (As the tools relay keeps it: OpenCode's name for the sign-in, and when it was turned down.)
+  const integration="mcp_"+createHash("sha1").update("tracker\0https://tracker.example.com/mcp").digest("hex").slice(0,16);
+  write(path.join(box.home,"run/mcp-sign-ins.json"),JSON.stringify({[integration]:Date.now()}));
+  const shown=(await ask("GET","kuvo/settings/mcp")).json;
+  const tracker=item(shown,"server-tracker");
+  assert.deepEqual(tracker.actions[0],{id:"sign-in",title:"Sign In…"});
+  assert.deepEqual(tracker.badge,{words:"Needs sign-in",tone:"warning"});
+  // One that signs in no way is as it was.
+  assert.ok(!item(shown,"server-files").actions.some(a=>a.id==="sign-in"));
+  assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
+});
+
+test("a server added that may ask for a sign-in where OpenCode isn't set up says so, and leaves Sign In on its row", {skip:!rust&&"The Rust box starts OpenCode for it; the reference's engine always runs."}, async t => {
+  const {computer}=await bench(t);
+  const box=await computer("MCP No OpenCode");
+  write(path.join(box.home,"box/opencode.json"),JSON.stringify({mcp:{servers:{}}}));
+  const plain=box.connect(await box.start().ready());
+  const ask=(method,route,body)=>plain(method,route,body,{"x-kuvo-from":"app"});
+  const servers=row((await ask("GET","kuvo/settings/mcp")).json,"servers");
+  const added=await perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name:"web",runs:"remote",url:"https://mcp.example.com/mcp"},{"x-kuvo-from":"app"});
+  assert.equal(added.status,200,added.text);
+  const web=item(added.json,"server-web");
+  assert.deepEqual([web.flow.state,web.flow.line],["failed",`OpenCode isn’t set up on ${mcpHere} yet.`]);
+  const seen=await ask("POST","kuvo/settings/mcp/server-web/dismiss",{was:web.revision});
+  assert.equal(seen.status,200,seen.text);
+  assert.deepEqual(item(seen.json,"server-web").actions[0],{id:"sign-in",title:"Sign In…"});
 });
 
 test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the rest, and the page follows the file", async t => {

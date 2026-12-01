@@ -1,6 +1,7 @@
 //! One independent process per agent, and a generation-fenced controller.
 
 mod client;
+mod evidence;
 mod journal;
 mod protocol;
 mod worker;

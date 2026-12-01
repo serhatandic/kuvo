@@ -13,6 +13,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::returns::Returns;
+use kuvo_services::sign_in_return::failure_words;
 
 /// The longest a status ask waits for a change (`wait`).
 const MOST_WAIT: Duration = Duration::from_secs(25);
@@ -369,47 +370,6 @@ pub(super) fn page_is_here(url: &Value) -> bool {
         .and_then(|url| url.host_str().map(str::to_owned))
         .is_some_and(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]"))
 }
-
-/// What a client says of a sign-in that ended without signing in: timed out, or failed with
-/// OpenCode's `message` (a page that sends back an error hands OpenCode its OAuth code, as
-/// `access_denied` when you turn it down there, which it passes on as it is).
-fn failure_words(expired: bool, message: Option<&Value>) -> String {
-    if expired {
-        return "The sign-in timed out. Try again.".into();
-    }
-    let said = message.and_then(Value::as_str).map(str::trim).unwrap_or("");
-    let lower = said.to_lowercase();
-    let words = if said.is_empty() {
-        "Signing in didn’t work."
-    } else if lower.contains("access_denied") {
-        "The sign-in was turned down on its page. Try again to sign in."
-    } else if lower.contains("server_error") || lower.contains("temporarily_unavailable") {
-        "The service couldn’t sign you in just now. Try again in a moment."
-    } else if lower.contains("state mismatch") || lower.contains("state_mismatch") {
-        // (The page's answer was for another try: an address pasted from an earlier sign-in.)
-        "That page was from an earlier sign-in. Try again to sign in."
-    } else if lower == "invalid_grant" {
-        "Signing in didn’t work (invalid grant)."
-    } else if KNOWN.contains(&said) {
-        said
-    } else {
-        "Signing in didn’t work."
-    };
-    words.into()
-}
-
-/// Words already a client's, passed on as they are.
-const KNOWN: &[&str] = &[
-    "The sign-in was turned down on its page. Try again to sign in.",
-    "The service couldn’t sign you in just now. Try again in a moment.",
-    "That page was from an earlier sign-in. Try again to sign in.",
-    "Signing in didn’t work (invalid grant).",
-    "Claude Code's sign-in ended before it finished.",
-    "The sign-in ended before it finished. Try again.",
-    "That code didn't work. Start again, and paste the code from the page this sign-in opens.",
-    "Claude didn't take that code. Start again for a new one.",
-    "GitHub didn’t finish signing in. Start again for a new code.",
-];
 
 /// A refusal in a client's words, keeping its status where it's one.
 fn refused(status: StatusCode, words: &str) -> Refusal {

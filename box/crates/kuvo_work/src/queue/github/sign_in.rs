@@ -26,8 +26,9 @@ pub(in crate::queue) struct SignIn {
     /// This computer's name, as the other computers know it (none: not named yet).
     name: Arc<dyn Fn() -> String + Send + Sync>,
     returns: Arc<super::returns::Returns>,
-    temporary: PathBuf,
+    /// The box's `run` folder; its parent holds the plan readings ended subscriptions come from.
     run: PathBuf,
+    temporary: PathBuf,
     directory: PathBuf,
     attempt: Arc<Mutex<Option<Attempt>>>,
     account: Arc<Mutex<Option<(Instant, bool)>>>,
@@ -130,6 +131,25 @@ impl SignIn {
             );
 
         let service = self.clone();
+        registry.register::<post_kuvo_accounts_provider_forget::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move {
+                let provider = percent_encoding::percent_decode_str(call.param("provider").unwrap_or_default())
+                    .decode_utf8().ok().filter(|id| !id.is_empty() && !id.contains('/'))
+                    .ok_or_else(|| Refusal::json(StatusCode::NOT_FOUND, json!({})))?;
+                let engine = service.engine.as_ref().ok_or_else(|| {
+                    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")
+                })?;
+                let forgotten = engine.forget_plan(&provider).await;
+                // Even a partial refusal can remove credentials. Don't return an older discovery
+                // of the plan from before Disconnect on the subsequent Accounts read.
+                service.forget_provider_read().await;
+                forgotten?;
+                typed(json!({}))
+            }
+        });
+
+        let service = self.clone();
         registry.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, move |call| {
             let service = service.clone();
             async move { typed(service.catalog(&call.request, call.dispatcher()).await) }
@@ -154,8 +174,9 @@ impl SignIn {
                     service.engine_accounts().await
                 };
                 let accounts = side.map_err(|why| Refusal::json(StatusCode::SERVICE_UNAVAILABLE, why))?;
-                let ended = if agents { Default::default() } else { service.ended_subscriptions().await };
-                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &computer, &ended)
+                let ended = if agents { Default::default() } else { service.ended_sign_ins().await? };
+                let ended_subscriptions = if agents { Default::default() } else { service.ended_subscriptions().await };
+                let facts: Vec<Value> = super::account_facts::describe(&accounts, agents, &ended, &computer, &ended_subscriptions)
                     .into_iter()
                     .map(|(_, facts)| facts)
                     .collect();
@@ -325,8 +346,8 @@ impl SignIn {
             limits: None,
             name: Arc::new(String::new),
             returns: Arc::new(super::returns::Returns::new(run)),
-            temporary,
             run: run.to_owned(),
+            temporary,
             directory,
             attempt: Arc::default(),
             account: Arc::default(),
@@ -378,11 +399,18 @@ impl SignIn {
     /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
     /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
-        let (engine, agents, computer) = self.sides(asked, dispatcher).await;
-        let ended = self.ended_subscriptions().await;
+        let (mut engine, agents, computer) = self.sides(asked, dispatcher).await;
+        let ended = match self.ended_sign_ins().await {
+            Ok(ended) => ended,
+            Err(why) => {
+                engine = Err(said(why.reply()).await.1);
+                Default::default()
+            }
+        };
+        let ended_subscriptions = self.ended_subscriptions().await;
         let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
             let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
-            super::account_facts::describe(listed, agents, &computer, &ended)
+            super::account_facts::describe(listed, agents, &ended, &computer, &ended_subscriptions)
                 .into_iter()
                 .filter(|(account, facts)| facts["listed"] == true && account["name"].is_string())
                 .map(|(account, mut facts)| {
@@ -435,16 +463,7 @@ impl SignIn {
                     && (model["side"] == "agents" || (engine_models_known && model["free"] != true))
             })
         });
-        let path = self.run.join("ended-sign-ins.json");
-        let ended = tokio::task::spawn_blocking(move || {
-            let mut fields: serde_json::Map<String, Value> = std::fs::read(&path).ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            let version = fields.remove("/formatVersion");
-            kuvo_store::format::check_version("Ended sign-ins", version.as_ref(), 0, 1)?;
-            Ok::<_, kuvo_store::format::Error>(fields)
-        }).await.map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-            .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
+        let ended = self.ended_sign_ins().await?;
         let name = self.computer(&asked.caller);
         let mut needs_you = super::account_facts::needing(
             agents.as_deref().unwrap_or_default(), true, &Default::default(), &name,
@@ -463,6 +482,13 @@ impl SignIn {
             "ready": engine_known && agents_known && runs && needs_you.is_empty(),
             "runs": runs, "needsYou": needs_you, "pending": pending,
         }))
+    }
+
+    async fn ended_sign_ins(&self) -> Result<serde_json::Map<String, Value>, Refusal> {
+        match self.engine.as_ref() {
+            Some(engine) => engine.ended_sign_ins().await,
+            None => Ok(Default::default()),
+        }
     }
 
     /// Both sides' accounts as listed, each read once, and this computer as named to `asked`.
