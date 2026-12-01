@@ -8,6 +8,7 @@ import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { boxBinary, isolatedEnv, launch, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const version = "2.2.6";
@@ -38,7 +39,7 @@ class Arrivals {
 }
 
 describe("Terminals", { skip }, () => {
-  let root, home, work, other, box, listener, worker, engine, relay;
+  let root, home, work, other, box, listener, worker, engine, relay, env;
 
   before(async () => {
     root = fs.realpathSync(scratch());
@@ -49,7 +50,7 @@ describe("Terminals", { skip }, () => {
     for (const folder of [work, other]) fs.mkdirSync(folder, { recursive: true });
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     // A shell with no profile to ask questions: the same one for both boxes and OpenCode.
-    const env = { ...isolatedEnv(root), SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1", KUVO_SANDBOX: "off" };
+    env = { ...isolatedEnv(root), SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1", KUVO_SANDBOX: "off" };
     if (binary.typescript) {
       const program = path.join(home, "engine", version, "opencode");
       fs.mkdirSync(path.dirname(program), { recursive: true });
@@ -257,6 +258,44 @@ describe("Terminals", { skip }, () => {
     assert.equal((await call("PUT", `api/pty/${terminal.id}`, { size: { rows: 0, cols: 0 } })).status, 400);
     assert.equal((await call("PUT", "api/pty/nope", { size: { rows: 3, cols: 3 } })).status, 400);
     assert.equal((await call("DELETE", `api/pty/${terminal.id}`)).status, 204);
+  });
+
+  // (#5240: the Rust box took sockets only on its own server, and answered one asked through the relay
+  // as a plain request.)
+  test("A terminal opened from another of your computers, through the relay, takes what's typed and shows what it prints", { skip: (binary.typescript && "The reference takes sockets through the relay in its link, a process this area doesn't set up (box/src/link/relay/host.ts, `open`).") || (!hasWire() && "The TypeScript wire fixture is not available.") }, async (t) => {
+    const made = (await call("POST", "api/pty", { cwd: work })).json.data;
+    const ask = (method, route, body, headers) => request(listener, method, route, body, headers, 15000);
+    const laptop = await relayDesktop(t, relay, { home, env }, ask, Buffer.alloc(32, 77), 418, "Laptop");
+    const socket = await laptop.socket(`api/pty/${made.id}/connect`, inFolder(work));
+    assert.equal(socket.status, 101, socket.text);
+    // What it printed so far, then its note, marked binary as the socket sent it.
+    let printed = "";
+    for (;;) {
+      const message = await socket.next();
+      assert.ok(!message.end, "The socket ended before its note.");
+      if (message.text) printed += message.text;
+      if (message.binary) {
+        assert.equal(cursorOf(message.binary), printed.length);
+        break;
+      }
+    }
+    socket.send("echo relayed-$((40+2))\r");
+    while (!printed.includes("relayed-42")) {
+      const message = await socket.next();
+      assert.ok(!message.end, `The socket ended; it printed ${JSON.stringify(printed)}`);
+      if (message.text) printed += message.text;
+    }
+    // Closed from the laptop, the shell runs on; removed, its socket ends there too.
+    socket.close();
+    const again = await laptop.socket(`api/pty/${made.id}/connect`, inFolder(work));
+    assert.equal(again.status, 101, again.text);
+    assert.equal((await call("GET", `api/pty/${made.id}`)).json.data.status, "running");
+    assert.equal((await call("DELETE", `api/pty/${made.id}`)).status, 204);
+    for (;;) if ((await again.next()).end) break;
+    // A terminal that isn't there: its socket doesn't open, and the laptop is told why.
+    const gone = await laptop.socket("api/pty/pty_gone/connect", inFolder(work));
+    assert.equal(gone.status, 502, gone.text);
+    assert.match(gone.text, /terminal isn’t on this computer/);
   });
 
   test("A terminal's socket is refused without serve's password, only for a terminal and a known route version", async () => {

@@ -7,12 +7,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Long conversations open at once, also on your other computers: the first opening after Kuvo started (as after each update) took seconds for a long bot conversation, as Kuvo read through all of it first. A conversation you opened before shows right away when you go back to it, and earlier messages come as you scroll up.
+- Activity opens as a column of its own right of the conversation, with one card at its top, instead of a tab in the side panel. The conversation narrows to make room; only Activity's button closes it, and the side panel opens beside it. Its card is quieter: how many sessions work is said once, each working session shows its agent's mark turning, there are no dark count chips or blue links, and the finished sessions' filter keeps one size.
 - Usage accounts have separate circles when there are just two, and their tabs use account names instead of computer names.
 - A question a session asks, and the end of its turn, reach its bot also when Kuvo was too busy to follow every step as it happened, and the end of a long turn of a session the bot stopped and set going again is no longer lost.
 - A message to a bot or session on one of your computers goes at once while another of your computers is asleep or slow: it no longer waits behind a message for that one. Taking back or editing a message just as it goes to another computer now does what it says: before, the message could still reach the agent as first written. While that computer may already have it, Kuvo says it's waiting for that computer to answer.
 - An agent's finished thinking shows as Thought and stops spinning, and finished steps stop spinning, in earlier conversations too: they kept spinning long after the turn ended.
 - Switching Codex sign-ins no longer leaves the new account's usage circles empty after a refresh.
 - Refreshing usage on one computer now sends changed usage to the others, including newly seen models and accounts removed from that computer.
+- The side panel's Browser and Terminal work for a conversation on another of your computers updated to the new Kuvo: the browser said "Couldn't Reach the Browser · Open this route as a WebSocket." When a computer's browser can't be shown, the panel now says so plainly, with its name, and Try Again.
 - A message you send to a bot or session on another of your computers goes as soon as that computer is back after a moment out of reach, instead of seconds later, and no longer holds up your messages to your other computers meanwhile.
 - A question a session asks its bot wakes the bot, also after the bot stopped that session once and set it going again: it no longer waits unseen until the bot looks.
 - A computer with thousands of conversations no longer keeps two or three processor cores busy while agents work: Kuvo looks again only at what changed, instead of at everything, many times a second.
