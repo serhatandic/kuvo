@@ -71,6 +71,41 @@ pub struct ModelSelection {
     pub id: String,
 }
 
+/// Give a carried conversation its new folder and project identity.
+pub(super) fn place_header(header: &mut Map<String, Value>, directory: &Path, chat: bool) {
+    // (A header from another computer may carry no location: it gets this one's.)
+    let location = header.entry("location").or_insert_with(|| json!({}));
+    if !location.is_object() {
+        *location = json!({});
+    }
+    location["directory"] = json!(directory);
+    if chat {
+        header.entry("metadata").or_insert_with(|| json!({}))["kuvo"]["chat"] =
+            json!(directory);
+    } else if let Some(kuvo) = header
+        .get_mut("metadata")
+        .and_then(|metadata| metadata.get_mut("kuvo"))
+        .and_then(Value::as_object_mut)
+    {
+        kuvo.remove("chat");
+    }
+    header.insert(
+        "projectID".into(),
+        format!(
+            "prj_{}",
+            &hex::encode(Sha1::digest(directory.to_string_lossy().as_bytes()))[..16]
+        )
+        .into(),
+    );
+    header.remove("revert");
+    // This computer's project folders are not another computer's.
+    if let Some(notes) = header.get_mut("metadata").and_then(|note| note.get_mut("kuvo"))
+        .and_then(Value::as_object_mut)
+    {
+        notes.remove("projectFoldersInstruction");
+    }
+}
+
 fn selected_model(fields: &Map<String, Value>) -> Option<ModelSelection> {
     serde_json::from_value(fields.get("model")?.clone()).ok()
 }
@@ -1188,31 +1223,7 @@ fn place_now(
         if session.id == manifest.root {
             came = selected_model(&header);
         }
-        // (A header from another computer may carry no location: it gets this one's.)
-        let location = header.entry("location").or_insert_with(|| json!({}));
-        if !location.is_object() {
-            *location = json!({});
-        }
-        location["directory"] = json!(directory);
-        if chat {
-            header.entry("metadata").or_insert_with(|| json!({}))["kuvo"]["chat"] =
-                json!(directory);
-        } else if let Some(kuvo) = header
-            .get_mut("metadata")
-            .and_then(|metadata| metadata.get_mut("kuvo"))
-            .and_then(Value::as_object_mut)
-        {
-            kuvo.remove("chat");
-        }
-        header.insert(
-            "projectID".into(),
-            format!(
-                "prj_{}",
-                &hex::encode(Sha1::digest(directory.to_string_lossy().as_bytes()))[..16]
-            )
-            .into(),
-        );
-        header.remove("revert");
+        place_header(&mut header, directory, chat);
         let mut agent = read_agent(&source)?;
         for key in ["snapshots", "revertNow", "revertAt", "revertFiles"] {
             agent.remove(key);

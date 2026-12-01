@@ -8,6 +8,12 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, and what waits on you is one amber everywhere.
 - Colour themes: Settings › Appearance picks a theme for light and one for dark, from Kuvo Light and Dark, Paper, Dusk and High Contrast Light and Dark. Pointing at a theme shows the whole app in it at once, and Esc puts back yours. Follow System switches between your two as this Mac turns light or dark, and your choice is kept on this device.
+- When the app hides the Work Queue on a computer, agents there are told to use it only when asked, including on their next turn in an existing conversation.
+
+- Remove Project archives the sessions in its own folders, keeps the files by default, and offers a separate confirmation to move the source folder to the Trash where it can safely be removed.
+
+- OpenCode chats can move into a project on the same computer, keeping their conversation history. Sessions whose agent keeps its original folder cannot be moved this way.
+
 - The sidebar's Chats header, shown now even before your first chat, has a + that starts a new chat in no project, and a chat's menu has Move to Project…, which moves the whole conversation into one of that computer's projects.
 - You can choose which sections show in the left rail: right-click one ("Hide Work Queue"), or use Show in Sidebar in Settings › Appearance. A hidden section still opens from its keyboard shortcut, and your choice is kept on this device.
 - A project can be removed: Remove Project… in its ••• menu in the sidebar (or a right-click on it). It asks first and says what happens: the project leaves Kuvo and its sessions are archived, while its folder and files stay on disk.
@@ -50,6 +56,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Computers remembers where to reach your other computers over SSH, including their WSL distribution, and Try Again works for an interrupted SSH uninstall.
 - The Work Queue badge updates when an item on any of your computers needs you, including when a linked conversation asks a question.
 - Search all settings searches all of them: your own sections and every one of your computers, not just the computer selected. What it finds is listed by where it is (General, devbox › Agents), and picking one opens that page at that setting. A computer that can't be reached says it didn't answer.
+- Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.
+- Signing in to an MCP server on the web no longer needs OpenCode: each of your computers signs in, keeps the sign-in and renews it itself, and every coding agent (Claude Code, Codex, Cursor, Grok, Antigravity and OpenCode) uses it without signing in on its own. Servers you were already signed in to through OpenCode stay signed in. A sign-in that runs out is renewed; one that can't be shows Sign In on the server's row.
 - The bell in the window's top bar holds notices only, such as an agent update being available: replies from sessions, bots and group chats no longer appear there or count on it, though they still show as notifications as before. An agent update now shows in the bell, and as a notification, whatever "A session finishes" is set to.
 - Starting a session in a new worktree no longer needs OpenCode to be running. If the session can’t start, Kuvo removes the unused checkout and its branch.
 - The model picker of a conversation on another of your computers (a bot there, say) lists that computer's models as soon as it knows where the conversation runs, even if you opened it before: it no longer stays on "Finding where this conversation runs…" until you close it. When that computer isn't answering, the picker says so.

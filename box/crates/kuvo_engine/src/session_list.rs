@@ -209,6 +209,14 @@ impl LocalSessions {
         let _ = tokio::time::timeout(most, listed).await;
     }
 
+    /// The same conversation has appeared under its new folder in the list.
+    pub(crate) async fn until_in_folder(&self, id: &str, directory: &str, most: std::time::Duration) {
+        let mut changes = self.snapshot.clone();
+        let listed = changes.wait_for(|now| now.as_ref().and_then(|list| list.sessions.get(id))
+            .is_some_and(|row| row.facts.directory == directory));
+        let _ = tokio::time::timeout(most, listed).await;
+    }
+
     pub(crate) fn start(engine: Engine) -> Self {
         let (refresh, mut requests) = mpsc::channel(1);
         let (updates, snapshot) = watch::channel(None);

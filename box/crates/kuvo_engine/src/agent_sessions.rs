@@ -248,6 +248,21 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether this conversation's agent allows it to work in another project here.
+    fn can_move_project(&self, _header: &Map<String, Value>) -> bool {
+        false
+    }
+
+    /// Move the saved conversation to a project here, without changing its ID or transcript.
+    fn move_project<'a>(
+        &'a self,
+        _id: &'a str,
+        _directory: &'a str,
+        _folders: Vec<String>,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// A move explicitly takes a legacy conversation into the resident store before packing it.
     fn prepare_move<'a>(&'a self, _id:&'a str)->AgentCall<'a,()> { Box::pin(async{Ok(())}) }
 

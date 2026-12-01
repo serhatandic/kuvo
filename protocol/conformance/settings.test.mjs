@@ -1,7 +1,8 @@
 // The actual settings routes, with a private home and the same stored records on both boxes.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import http from "node:http";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
@@ -1105,9 +1106,19 @@ test("MCP shows how a server is doing while OpenCode runs, and no status otherwi
   }
 });
 
-// Your Servers' sign-ins (#5310): OpenCode's own (the pinned one, started on demand), to a stand-in
-// server on the web that you sign in to (oauth-mcp.mjs); the browser is the test's.
-const signInSkip = (!rust && "The Rust box's page; the reference's sign-in is its stand-in engine's.") || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode.");
+// Your Servers' sign-ins (#5310), made by the box itself (#991): to a stand-in server on the web
+// that you sign in to (oauth-mcp.mjs); the browser is the test's. OpenCode is "installed" as a
+// program that only leaves a mark if anything starts it, which nothing may.
+const signInSkip = !rust && "The Rust box's page; the reference's sign-in is its stand-in engine's.";
+function markingOpenCode(home) {
+  const pin = JSON.parse(readFileSync(new URL("../../box/src/shared/engine-pin.json", import.meta.url), "utf8"));
+  const program = path.join(home, "engine", pin.version, "opencode");
+  const mark = path.join(home, "opencode-started");
+  // (Asked only its version, it answers; anything else is a start.)
+  write(program, `#!/bin/sh\ncase "$1" in --version|-v) echo ${pin.version}; exit 0;; esac\necho "$@" >> '${mark}'\nexit 1\n`);
+  chmodSync(program, 0o755);
+  return () => existsSync(mark) ? readFileSync(mark, "utf8") : null;
+}
 async function signingBox(t, name) {
   const { oauthMcp } = await import("./oauth-mcp.mjs");
   const server = await oauthMcp();
@@ -1115,11 +1126,10 @@ async function signingBox(t, name) {
   const {computer}=await bench(t);
   const box=await computer(name);
   write(path.join(box.home,settingsFile),JSON.stringify({mcp:{servers:{}}}));
-  installOpenCode(box.home);
-  const started=box.start(undefined,{OPENCODE_DISABLE_MODELS_FETCH:"1"});
+  const opencodeStarted=markingOpenCode(box.home);
+  const started=box.start();
   const plain=box.connect(await started.ready());
-  // (OpenCode outlives the box by design: stopped here, by the process the box recorded.)
-  t.after(async()=>{const opencode=opencodePid(box.home);await started.stop();if(opencode)await stopPids([opencode]);await stopFixtureHolders(box.home);});
+  t.after(async()=>{await started.stop();await stopFixtureHolders(box.home);});
   const ask=(method,route,body)=>plain(method,route,body,{"x-kuvo-from":"app"});
   const page=async()=>{const r=await ask("GET","kuvo/settings/mcp");assert.equal(r.status,200,r.text);return r.json;};
   // An action of a row or its flow, as a client sends it.
@@ -1129,11 +1139,12 @@ async function signingBox(t, name) {
     return perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name:"Cloudflare MCP",runs:"remote",url:server.url,oauth:true,codemode:true},{"x-kuvo-from":"app"});
   };
   const shown=async(what,check)=>{let now;await until(async()=>check(now=item(await page(),"server-Cloudflare-MCP")),()=>`${what}: ${JSON.stringify(now)}`,30000,200);return now;};
-  return {server,ask,page,act,add,shown};
+  const noOpenCode=()=>{assert.equal(opencodeStarted(),null,"OpenCode was started");assert.deepEqual(openCodeUnder(started.child.pid),[]);};
+  return {box,server,ask,page,act,add,shown,noOpenCode};
 }
 
 test("adding a server on the web that asks for a sign-in starts it: its page opens, and once signed in its tools are there", {timeout:120000,skip:signInSkip}, async t => {
-  const {server,add,shown}=await signingBox(t,"MCP Sign In");
+  const {box,server,ask,add,shown,noOpenCode}=await signingBox(t,"MCP Sign In");
   const added=await add();
   assert.equal(added.status,200,added.text);
   const flow=item(added.json,"server-Cloudflare-MCP").flow;
@@ -1141,18 +1152,31 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   assert.ok(flow.opens.startsWith(`${server.page}?`),flow.opens);
   assert.deepEqual(flow.actions.map(a=>[a.id,a.title]),[["open-sign-in","Open Sign-In Page"],["cancel","Cancel"]]);
   assert.equal(flow.code,undefined,"The app beside the box has nothing to paste back.");
-  // Signed in on its page: the browser comes back to OpenCode here.
+  // Signed in on its page: the browser comes back to the box here.
   const back=await server.browse(flow.opens);
   assert.equal((await fetch(back)).ok,true);
   const done=await shown("The sign-in never finished",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
   assert.equal(done.flow.line,"Signed in. The agent can use its tools now.");
   assert.ok(!done.actions.some(a=>a.id==="sign-in"));
-  // Its tools, listed with the sign-in it gave.
+  // Its tools, listed with the sign-in it gave; discovery, a client registered, the code exchanged.
   await until(()=>server.calls.some(c=>c.method==="tools/list"&&c.authorization.startsWith("Bearer ")),()=>`Its tools were never listed: ${JSON.stringify(server.calls)}`,30000,100);
+  for (const step of ["GET /.well-known/oauth-protected-resource","GET /.well-known/oauth-authorization-server","POST /register","POST /token"]) assert.ok(server.asked.includes(step),`${step}: ${JSON.stringify(server.asked)}`);
+  assert.deepEqual(server.tokens,["authorization_code"]);
+  // Kept by the box, privately, and given to no settings file.
+  const kept=path.join(box.home,"keys/mcp-oauth.json");
+  assert.equal(statSync(kept).mode&0o777,0o600);
+  const token=server.calls.find(c=>c.method==="tools/list").authorization.slice("Bearer ".length);
+  assert.ok(readFileSync(kept,"utf8").includes(token));
+  assert.ok(!readFileSync(path.join(box.home,settingsFile),"utf8").includes(token));
+  noOpenCode();
+  // Removed: its sign-in goes with it.
+  const removed=await perform(ask,"mcp",done,"remove",undefined,{"x-kuvo-from":"app"});
+  assert.equal(removed.status,200,removed.text);
+  assert.ok(!readFileSync(kept,"utf8").includes(token));
 });
 
 test("a sign-in turned down on its page, or cancelled, leaves Sign In on the server's row, and signing in then connects it", {timeout:150000,skip:signInSkip}, async t => {
-  const {server,act,add,shown}=await signingBox(t,"MCP Sign In Again");
+  const {server,act,add,shown,noOpenCode}=await signingBox(t,"MCP Sign In Again");
   const flow=item((await add()).json,"server-Cloudflare-MCP").flow;
   await fetch(await server.browse(flow.opens,{deny:true}));
   const failed=await shown("The turned-down sign-in never said so",s=>s?.flow?.state==="failed");
@@ -1171,10 +1195,16 @@ test("a sign-in turned down on its page, or cancelled, leaves Sign In on the ser
   assert.ok(!again.actions.some(a=>a.id==="sign-in"));
   const cancelled=item((await act(again,"cancel")).json,"server-Cloudflare-MCP");
   assert.deepEqual([cancelled.flow,cancelled.actions[0]],[undefined,{id:"sign-in",title:"Sign In…"}]);
+  // Its page's return, once cancelled, signs nothing in (nothing listens there any more, or what
+  // still does says it ended).
+  const late=await fetch(await server.browse(again.flow.opens)).catch(()=>null);
+  assert.ok(!late||late.status===400,`${late?.status}`);
+  assert.equal(server.tokens.length,0,"no code was exchanged");
   // Signed in from its row: connected.
   const last=item((await act(cancelled,"sign-in")).json,"server-Cloudflare-MCP").flow;
   await fetch(await server.browse(last.opens));
   await shown("Signing in from its row never connected it",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
+  noOpenCode();
 });
 
 test("Agents and MCP read the running engine's catalog rather than inventing unavailable state", async t => {
@@ -1486,20 +1516,35 @@ test("a server that turned its sign-in down for an agent offers Sign In on its r
   assert.deepEqual(openCodeUnder(box.pid),[],"Settings started no OpenCode");
 });
 
-test("a server added that may ask for a sign-in where OpenCode isn't set up says so, and leaves Sign In on its row", {skip:!rust&&"The Rust box starts OpenCode for it; the reference's engine always runs."}, async t => {
+test("a server added whose sign-in can't be started says so and leaves Sign In on its row; one that can't be reached asks for none; no OpenCode is started for either", {skip:!rust&&"The Rust box's own sign-in; the reference's engine always runs."}, async t => {
   const {computer}=await bench(t);
-  const box=await computer("MCP No OpenCode");
+  const box=await computer("MCP Sign-In Not Started");
   write(path.join(box.home,settingsFile),JSON.stringify({mcp:{servers:{}}}));
+  const opencodeStarted=markingOpenCode(box.home);
   const plain=box.connect(await box.start().ready());
   const ask=(method,route,body)=>plain(method,route,body,{"x-kuvo-from":"app"});
-  const servers=row((await ask("GET","kuvo/settings/mcp")).json,"servers");
-  const added=await perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name:"web",runs:"remote",url:"https://mcp.example.com/mcp"},{"x-kuvo-from":"app"});
-  assert.equal(added.status,200,added.text);
-  const web=item(added.json,"server-web");
-  assert.deepEqual([web.flow.state,web.flow.line],["failed",`OpenCode isn’t set up on ${mcpHere} yet.`]);
+  // A server that asks for a sign-in but publishes nothing about it, and takes no client.
+  const asking=http.createServer((request,response)=>{request.resume();response.writeHead(request.url==="/mcp"?401:404);response.end();});
+  await new Promise(resolve=>asking.listen(0,"127.0.0.1",resolve));
+  t.after(()=>new Promise(resolve=>{asking.closeAllConnections();asking.close(resolve);}));
+  const add=async(name,url)=>{
+    const servers=row((await ask("GET","kuvo/settings/mcp")).json,"servers");
+    const added=await perform(ask,"mcp",servers,"add",{...opening(servers,"add"),name,runs:"remote",url},{"x-kuvo-from":"app"});
+    assert.equal(added.status,200,added.text);
+    return item(added.json,`server-${name}`);
+  };
+  const web=await add("web",`http://127.0.0.1:${asking.address().port}/mcp`);
+  assert.equal(web.flow.state,"failed");
+  assert.ok(web.flow.line.startsWith("web can't be signed in to from here."),web.flow.line);
   const seen=await ask("POST","kuvo/settings/mcp/server-web/dismiss",{was:web.revision});
   assert.equal(seen.status,200,seen.text);
   assert.deepEqual(item(seen.json,"server-web").actions[0],{id:"sign-in",title:"Sign In…"});
+  // (Port 1: nothing listens there.) Not reached, it asks for no sign-in.
+  const down=await add("down","http://127.0.0.1:1/mcp");
+  assert.equal(down.flow,undefined);
+  assert.ok(!down.actions.some(a=>a.id==="sign-in"));
+  assert.notDeepEqual(down.badge,{words:"Needs sign-in",tone:"warning"});
+  assert.equal(opencodeStarted(),null,"OpenCode was started");
 });
 
 test("MCP Edit keeps what its form doesn't show and goes stale, Remove keeps the rest, and the page follows the file", async t => {
