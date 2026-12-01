@@ -14,6 +14,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.
 - Deleting a bot or a group chat from its page moves to the one below it in the sidebar (or above, if it was the last), or to the empty Bots page when none is left, instead of staying on a page saying the bot is gone.
 - A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
+- Activity names the waiting question’s message from the first asking row, also on your other computers.
 - A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
 - The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
 - Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.

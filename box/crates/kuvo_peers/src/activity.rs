@@ -192,6 +192,9 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
                 || facts.kind == Kind::Hidden
                 || facts.review_part.is_some()
                 || !(asking || working)
+                // A question its starter will hear of must enter Activity with the
+                // exact news id. Other asks still appear immediately.
+                || (asking && row.waiting_for_ask_news)
             {
                 return None;
             }
