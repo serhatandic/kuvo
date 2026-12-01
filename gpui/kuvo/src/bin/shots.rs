@@ -475,6 +475,7 @@ const SCREENS: &[Screen] = &[
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
+    Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
     Screen { slug: "panel-file", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file) },
     Screen { slug: "panel-changes", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
@@ -4282,6 +4283,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("message-lines") {
                 stage_message_lines(&stand_in);
+            }
+            if screen.slug == "panel-terminal-refused" {
+                // (Its computer answers a new terminal with a bare 404: every computer on one version.)
+                stand_in.terminals_refused_as(Some((404, serde_json::json!({}))));
             }
             if screen.slug == "text-overflow" {
                 stage_text_overflow(&stand_in);

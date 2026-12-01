@@ -31,7 +31,9 @@ pub struct Refusal {
     pub title: Option<String>,
     /// Why, as a word a client maps (`{"reason"}`).
     pub reason: Option<String>,
-    /// The box hasn't the route at all (`404` with nothing said): one from before it.
+    /// The box hasn't the route at all (`404` with nothing said): perhaps one from before it, but
+    /// never said to be (it may be on the same version, its way there refusing): a client may fall
+    /// back quietly; only the update gate says a computer is behind ([`Error::NeedsUpdating`]).
     pub older_box: bool,
     /// What the box offers to do about it (`{"action"}`), as a button: Try Again for the coding
     /// agents (PROTOCOL.md, "The coding agents' state").
@@ -46,9 +48,6 @@ pub struct Offered {
 }
 
 impl Refusal {
-    /// What a box from before a route says, in words.
-    pub const OLDER_BOX: &'static str = "Its computer needs a newer Kuvo Code for this.";
-
     /// A refusal as a box sends it: `{"message", "reason"?}`, else a short line of text for a 4xx,
     /// else "It said no (status)". Never a page, nor what went wrong on the way (5xx bodies).
     pub fn from_answer(status: u16, body: &[u8]) -> Refusal {
@@ -69,7 +68,6 @@ impl Refusal {
             None
         };
         let message = message
-            .or_else(|| older_box.then(|| Self::OLDER_BOX.to_owned()))
             .or(plain)
             .unwrap_or_else(|| format!("It said no ({status})."));
         Refusal { status, message, title, reason, older_box, action }
@@ -143,7 +141,9 @@ mod tests {
         let said = Refusal::from_answer(409, br#"{"message":"Only the main computer adds.","reason":"mainOnly"}"#);
         assert_eq!((said.message.as_str(), said.reason.as_deref(), said.older_box), ("Only the main computer adds.", Some("mainOnly"), false));
         assert!(Refusal::from_answer(404, b"{}").older_box);
-        assert_eq!(Refusal::from_answer(404, b"{}").message, Refusal::OLDER_BOX);
+        // A route not answered isn't said to be an older computer's: it may be on the same version.
+        assert_eq!(Refusal::from_answer(404, b"{}").message, "It said no (404).");
+        assert_eq!(Refusal::from_answer(404, b"Not Found").message, "Not Found");
         assert_eq!(Refusal::from_answer(403, b"That isn't available over the link.").message, "That isn't available over the link.");
         // Never a page, nor what went wrong on the way.
         assert_eq!(Refusal::from_answer(400, b"<html>oops</html>").message, "It said no (400).");
