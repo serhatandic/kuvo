@@ -224,6 +224,9 @@ are unchanged.
   `away: {computer, lastSeen?, updating?, backAt?}`. Show it, readable, with one quiet line, keep
   the composer, and read again until the page comes without `away`. `backAt` (ms), while it's
   updating, is when it should be back, as long as its last switch took as this box heard it.
+  Its `events` topic is refused with a 5xx while that computer isn't answering: read the page
+  again then (it comes with `away`), and again until it comes without; the topic's `gap` once
+  it's back says to read it at once.
 - **Composer delivery** (`typed.delivery`). A client posts a draft, with its own id, to its nearest
   box (`…/delivery?computer=<id>`), which records it before it answers `202` and delivers each
   conversation's oldest draft first, with no client connected, retrying while the owner can't

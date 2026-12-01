@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation on another of your computers says that computer isn't answering as soon as your list of computers does, when it's switched off while the conversation is open, and goes on by itself once it's back. Before, it could act as if that computer were still there.
 - Restoring a backup no longer fails when the replacement computer has just made a record with the same name: Kuvo keeps the local record and recovers the backup copy for review.
 
 - Search all settings searches all of them: your own sections and every one of your computers, not just the computer selected. What it finds is listed by where it is (General, devbox › Agents), and picking one opens that page at that setting. A computer that can't be reached says it didn't answer.
