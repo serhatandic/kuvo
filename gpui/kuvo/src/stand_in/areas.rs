@@ -1028,12 +1028,24 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         UsageSample::CardsFew => {
             let mut claude = row("claude#own", "claude", "Claude", "", "Max 20x", Vec::new(), json!({ "title": "Claude", "name": "Max 20x", "note": "Fills in once a session runs on this account" }));
             claude.as_object_mut().unwrap().remove("checked");
-            let labs = vec![
+            let mut labs = vec![
                 lab("Lab 07", 1.0, 0.8, None, false, false),
                 lab("Lab 12", 0.82, 0.46, Some(1.0 * HOUR), true, false),
                 lab("Personal", 0.34, 0.2, None, false, false),
                 lab("Studio", 0.12, 0.3, None, false, false),
             ];
+            // Studio, last read three hours ago: all its readings old, as the box says.
+            let studio = labs.last_mut().unwrap();
+            let read = now - 3.0 * HOUR;
+            for window in studio["windows"].as_array_mut().unwrap() {
+                window["read"] = json!(read);
+            }
+            studio["card"]["asOf"] = json!([{ "text": "as of ", "at": read, "as": "time", "tone": "faint" }]);
+            studio["card"]["stale"] = json!(true);
+            for line in studio["card"]["lines"].as_array_mut().unwrap() {
+                line["stale"] = json!(true);
+            }
+            studio["usage"] = usage_display(studio, now);
             let codex = codex(false);
             // (Claude, with nothing read yet, has no ring.)
             let rail = json!([group(labs.clone()), single(&codex)]);
@@ -1051,9 +1063,22 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             for window in only["windows"].as_array_mut().unwrap() {
                 window["read"] = json!(read);
             }
+            only["usage"] = usage_display(&only, now);
             only["card"]["asOf"] = json!([{ "text": "as of ", "at": read, "as": "time", "tone": "faint" }]);
-            let rail = json!([single(&only)]);
-            (vec![only], rail)
+            // (All its readings old: the box says so of the card and of each line.)
+            only["card"]["stale"] = json!(true);
+            for line in only["card"]["lines"].as_array_mut().unwrap() {
+                line["stale"] = json!(true);
+            }
+            // Codex, current but for its week, last read three hours ago: only that line is old.
+            let mut codex = codex(false);
+            codex["windows"][1]["read"] = json!(read);
+            codex["usage"] = usage_display(&codex, now);
+            let week = &mut codex["card"]["lines"][1];
+            week["stale"] = json!(true);
+            week["words"].as_array_mut().unwrap().extend([sep.clone(), json!({ "text": "as of ", "at": read, "as": "time", "tone": "muted" })]);
+            let rail = json!([single(&only), single(&codex)]);
+            (vec![only, codex], rail)
         }
         _ => {
             let (max, twenty, codex) = (claude_max(), claude_twenty(), codex(true));
