@@ -61,7 +61,7 @@ export function releaseOutMail(to: string, list: ReleaseList, links: { website: 
   const download = new URL(DOWNLOAD_PATHS[list], links.website).toString();
   const icon = new URL("/code/icon.png", links.website).toString();
   const news = RELEASE_NEWS[list];
-  const pitch = "All your agents, all your computers, one app. It's free.";
+  const pitch = "All your agents, all your computers, one app. Free for personal use.";
   const help = "Questions, or something not working? Write to hello@kuvo.run.";
   const why = "You signed up at kuvo.run for this one mail.";
 
