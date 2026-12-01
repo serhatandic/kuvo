@@ -1197,13 +1197,19 @@ async fn publish_peer_waiting(
     }
 }
 
-/// This computer's bots' activity, as the setup's lists carry it.
+/// This computer's bots' activity, as the setup's lists carry it, and when the first may change
+/// state with nothing else changing (ms).
 fn bot_activity(
     bots: &kuvo_work::bots::Bots,
-) -> Option<std::collections::BTreeMap<String, kuvo_peers::lists::BotActivity>> {
-    serde_json::to_value(bots.peer_activity())
+) -> (
+    Option<std::collections::BTreeMap<String, kuvo_peers::lists::BotActivity>>,
+    Option<i64>,
+) {
+    let (told, turns) = bots.peer_activity();
+    let told = serde_json::to_value(told)
         .and_then(serde_json::from_value)
-        .ok()
+        .ok();
+    (told, turns)
 }
 
 /// How long after the setup's view changes this computer's bots are read again: what arrives
@@ -1212,8 +1218,9 @@ const BOTS_TOLD_SETTLES: std::time::Duration = std::time::Duration::from_millis(
 
 /// This computer's sessions and bots, handed to the setup's lists as they change. A bot's state
 /// counts its sessions here and on your other computers, as the setup has them: it's read again
-/// whenever either changes, and handed over when it did, so every computer's bot list follows it
-/// live whether or not its conversation is open anywhere.
+/// whenever what it's read from changes, or a computer goes quiet, or its next wake-up nears, and
+/// handed over when it changed, so every computer's bot list follows it live whether or not its
+/// conversation is open anywhere.
 async fn publish_local_sessions(
     run: std::path::PathBuf,
     peers: Arc<ResidentPeers>,
@@ -1222,51 +1229,88 @@ async fn publish_local_sessions(
     mut wakes: tokio::sync::watch::Receiver<u64>,
 ) {
     let mut views = peers.reader();
-    // What was last handed over, and whether this computer's own list may have changed since.
-    let mut handed: Option<Local> = None;
+    // Whether this computer's own list may have changed; what its bots were last read from; when
+    // they're read again after the view changed; when their states may change by themselves.
     let mut list_changed = true;
+    let mut read_from: Option<kuvo_peers::activity::ActivityRead> = None;
+    let mut settle: Option<tokio::time::Instant> = None;
+    let mut due: Option<tokio::time::Instant> = None;
+    let mut wakes_open = true;
     loop {
+        let mut handed = false;
         if list_changed {
+            list_changed = false;
             if let Some(record) = sessions.latest_record()
                 && let Ok(list) = serde::Deserialize::deserialize(&*record)
             {
                 let (run, listed) = (run.clone(), bots.clone());
                 if let Ok(mut local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load(&run);
-                    local.bots = bot_activity(&listed);
+                    local.bots = bot_activity(&listed).0;
                     local
                 })
                 .await
                 {
                     local.list = Some(list);
-                    peers.local(local.clone()).await;
-                    handed = Some(local);
+                    peers.local(local).await;
+                    handed = true;
                 }
             }
         }
+        let at = tokio::time::Instant::now();
+        let settled = settle.is_some_and(|settle| settle <= at);
+        let turned = due.is_some_and(|due| due <= at);
+        if settled {
+            settle = None;
+        }
+        if turned {
+            due = None;
+        }
         // (What a bot's sessions ask and do is read from the lists as the setup has them, this
         // computer's own just handed over among them: read again now, so a bot is never told a
-        // change behind.)
-        if let Some(local) = &mut handed {
+        // change behind. Its own hand-over is in the view it reads next: then its bots are as
+        // handed, and it rests.)
+        let view = views.view();
+        let differs = read_from.as_ref().is_none_or(|before| !before.same(&view));
+        if view.local.list.is_some() && (handed || turned || (settled && differs)) {
+            settle = None;
             let listed = bots.clone();
-            let now = tokio::task::spawn_blocking(move || bot_activity(&listed))
+            let (now, turns) = tokio::task::spawn_blocking(move || bot_activity(&listed))
                 .await
-                .ok()
-                .flatten();
-            if serde_json::to_value(&now).ok() != serde_json::to_value(&local.bots).ok() {
+                .unwrap_or_default();
+            let quiet = view
+                .next_activity_change(views.now())
+                .map(|quiet| quiet.saturating_sub(views.now()));
+            let turns =
+                turns.map(|turns| turns.saturating_sub(jiff::Timestamp::now().as_millisecond()));
+            due = [quiet, turns].into_iter().flatten().min().map(|after| {
+                tokio::time::Instant::now() + std::time::Duration::from_millis(after.max(1) as u64)
+            });
+            read_from = Some(view.activity_read());
+            if serde_json::to_value(&now).ok() != serde_json::to_value(&view.local.bots).ok() {
+                let mut local = (*view.local).clone();
                 local.bots = now;
-                peers.local(local.clone()).await;
+                peers.local(local).await;
             }
         }
-        // (Each hand-over changes the view too; read again, its bots are as handed, so it ends.)
+        drop(view);
         tokio::select! {
             changed = sessions.changed() => if changed { list_changed = true } else { break },
-            _ = wakes.changed() => list_changed = true,
-            changed = views.changed() => {
-                if changed.is_err() { break }
-                list_changed = false;
-                timer_fires::sleep(Timer::BotsTold, BOTS_TOLD_SETTLES).await;
+            changed = wakes.changed(), if wakes_open => {
+                if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }
+            changed = views.changed(), if settle.is_none() => {
+                if changed.is_err() { break }
+                settle = Some(tokio::time::Instant::now() + BOTS_TOLD_SETTLES);
+            }
+            () = async { match settle {
+                Some(at) => timer_fires::sleep_until(Timer::BotsTold, at).await,
+                None => std::future::pending().await,
+            } } => {}
+            () = async { match due {
+                Some(at) => timer_fires::sleep_until(Timer::BotsTold, at).await,
+                None => std::future::pending().await,
+            } } => {}
         }
     }
 }

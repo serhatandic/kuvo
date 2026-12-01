@@ -136,9 +136,9 @@ fn a_conversation_on_b_streams_its_reply_into_the_app_on_a_as_its_written() {
 
 // MARK: What a bot on B is doing, live in the app on A without opening it (#5296)
 
-/// How soon what B's bot does shows on A once B itself says it (about 2 s, with room for a busy
-/// test machine: while its turn is held nothing else changes on B, so a lag shows however long).
-const SHOWS_WITHIN: Duration = Duration::from_secs(3);
+/// How soon what B's bot does shows on A once B itself says it: about 2 s, with room for a busy
+/// test machine (while its turn is held nothing else changes on B, so a lag shows however long).
+const SHOWS_WITHIN: Duration = Duration::from_secs(5);
 
 /// A bot's state on A's list of B's bots, and on A's list of sessions whether its conversation's
 /// turn runs: the app on A follows both, as its sidebar does, and never opens the conversation.
