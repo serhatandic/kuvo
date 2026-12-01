@@ -2151,13 +2151,31 @@ impl Workspace {
         let toggle: crate::work_bars::ActivityToggle = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.toggle_activity(cx)).ok();
         });
+        let workspace = cx.entity().downgrade();
+        let group_opener: crate::work_bars::GroupOpener = std::rc::Rc::new(move |group: &str, window: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| workspace.open_group(group, window, cx)).ok();
+        });
         view.read(cx).bars().clone().update(cx, |bars, cx| {
             bars.set_opener(opener);
+            bars.set_group_opener(group_opener);
             bars.set_panel_opener(panel);
             bars.set_activity_toggle(toggle);
             bars.set_bot_look(bot_look);
             bars.set_bot(bot, cx);
         });
+    }
+
+    /// Opens group chat `group` in Bots, its row picked (from a bot's answer posted there). One
+    /// this window's computer doesn't list (deleted, or kept on another computer) isn't opened.
+    pub fn open_group(&mut self, group: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.area_view(Area::Bots).cloned() else { return };
+        if view.read(cx).groups().is_some_and(|groups| groups.read(cx).gone(group)) {
+            return;
+        }
+        self.restoring.bot = None;
+        self.in_bot_chat = false;
+        view.update(cx, |view, cx| view.select(Some(format!("group:{group}")), cx));
+        self.show_area(Area::Bots, window, cx);
     }
 
     /// Opens a session's conversation, read as the window reads (in tests and shots, at once).
