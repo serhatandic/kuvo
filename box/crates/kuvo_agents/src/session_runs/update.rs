@@ -196,9 +196,12 @@ impl Service {
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
             let session = adopted.note.session.clone();
-            let resumed_turn = self
-                .resumable(&session, &adopted.note, &adopted.provider)
-                .await;
+            let resumed_turn = if state.conversation(&session).retired {
+                None
+            } else {
+                self.resumable(&session, &adopted.note, &adopted.provider)
+                    .await
+            };
             let turn = resumed_turn
                 .as_ref()
                 .map(|(_, _, turn)| turn.clone())
