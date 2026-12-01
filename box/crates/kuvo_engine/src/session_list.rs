@@ -320,6 +320,7 @@ impl LocalSessions {
                         Some((at, rows, facts))
                     });
                 }
+                let has_agent_asks = agent_asks.as_ref().is_some_and(|asks| !asks.borrow().is_empty());
                 tokio::select! {
                     biased;
                     // (A finished read first: notices that change nothing mustn't keep it from landing.)
@@ -374,7 +375,7 @@ impl LocalSessions {
                         None => { edits = None; continue; },
                         Some(()) => {},
                     },
-                    changed = background_changes(&mut background_edits) => match changed {
+                    changed = background_changes(&mut background_edits, has_agent_asks) => match changed {
                         None => { background_edits = None; continue; },
                         Some(()) => {},
                     },
@@ -719,6 +720,9 @@ struct Listed {
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<bool>,
+    /// The news message for the pending direct ask, beside the public list facts.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "askingMessage")]
+    asking_message: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -755,6 +759,8 @@ struct Facts {
     /// so the kept list has it.)
     #[serde(skip)]
     turn: bool,
+    #[serde(skip)]
+    asking_message: Option<String>,
 }
 
 impl Facts {
@@ -1009,6 +1015,7 @@ impl Snapshot {
                 Arc::new(Listed {
                     work: facts.work.clone(),
                     turn: Some(facts.turn),
+                    asking_message: facts.asking_message.clone(),
                     facts,
                     seq: next,
                     place: Some(place.into()),
@@ -1177,6 +1184,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
         let row = Arc::make_mut(row);
         row.facts.work.clone_from(&row.work);
         row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+        row.facts.asking_message.clone_from(&row.asking_message);
     }
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
@@ -1338,7 +1346,7 @@ async fn project_changes(edits: &mut Option<Subscription>) -> Option<()> {
     None
 }
 
-async fn background_changes(edits: &mut Option<Subscription>) -> Option<()> {
+async fn background_changes(edits: &mut Option<Subscription>, has_agent_asks: bool) -> Option<()> {
     let Some(edits) = edits else {
         return std::future::pending().await;
     };
@@ -1348,7 +1356,7 @@ async fn background_changes(edits: &mut Option<Subscription>) -> Option<()> {
             Notice::Changed { paths }
                 if paths
                     .iter()
-                    .any(|path| path == Path::new("background.json")) =>
+                    .any(|path| path == Path::new("background.json") || (has_agent_asks && path == Path::new("told.json"))) =>
             {
                 return Some(());
             }
@@ -1548,11 +1556,12 @@ fn measure<'a>(
     }
 
     let mut asked = BTreeMap::<String, &crate::asks::Pending>::new();
-    let direct = asks
-        .values()
-        .map(|ask| ask.session.as_str())
-        .collect::<BTreeSet<_>>();
-    for ask in asks.values() {
+    let mut direct = BTreeMap::<&str, (&str, u64)>::new();
+    for (key, ask) in asks {
+        let entry = direct.entry(&ask.session).or_insert((key, ask.at));
+        if (ask.at, key.as_str()) < (entry.1, entry.0) {
+            *entry = (key, ask.at);
+        }
         let mut root = ask.session.as_str();
         for _ in 0..10 {
             let Some(parent) = sessions
@@ -1569,19 +1578,43 @@ fn measure<'a>(
             *entry = ask;
         }
     }
+    // The work watcher records the message ID against the ask ID, never against
+    // the last news of the session. A new ask has no news ID until it is assigned.
+    let told: Value = if direct.is_empty() {
+        Value::Null
+    } else {
+        kuvo_store::files::text_of(&home.join("run/work/told.json"))
+            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    };
+    let messages: BTreeMap<String, String> = direct.iter().filter_map(|(&session, &(key, _))| {
+        let ask = key.strip_prefix("agents:")?;
+        // The watcher tells a native subagent's news as its root conversation's.
+        let mut root = session;
+        for _ in 0..5 {
+            let Some(parent) = sessions.get(root)
+                .and_then(|facts| facts.extra.get("parent")).and_then(Value::as_str)
+            else { break; };
+            root = parent;
+        }
+        let message = told["sessions"][root]["askNews"][ask].as_str()?;
+        Some((session.to_owned(), message.to_owned()))
+    }).collect();
+    for (session, facts) in &mut sessions {
+        facts.asking_message = messages.get(session).cloned();
+    }
     let mut needs = Vec::new();
     for (session, facts) in &mut sessions {
         match asked.get(session) {
             Some(ask) => {
                 facts.extra.insert("asked".into(), json!(ask.at));
-                if !direct.contains(session.as_str()) {
+                if !direct.contains_key(session.as_str()) {
                     facts.extra.insert("childAsk".into(), json!(true));
                 }
                 if facts.waiting() && matches!(facts.kind, Kind::Project | Kind::Chat) {
                     needs.push((session, ask));
                 }
             }
-            None if direct.contains(session.as_str()) => {
+            None if direct.contains_key(session.as_str()) => {
                 facts.extra.insert("ownAsk".into(), json!(true));
             }
             None => {}
@@ -1675,6 +1708,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         extra: BTreeMap::new(),
         work: work::listed_work(session),
         turn,
+        asking_message: None,
     };
     let mut set = |key: &str, value: Value| {
         facts.extra.insert(key.to_owned(), value);

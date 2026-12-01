@@ -439,17 +439,26 @@ impl ComputersView {
     }
 
     /// Asks the box something about adding (off this thread in the app); a refusal is shown in
-    /// its words, and its tries are read again where they aren't followed.
+    /// its words where it was asked (Add a Machine, a computer's page, your computers), and its
+    /// tries are read again where they aren't followed.
     fn ask_adding(&mut self, work: Work, cx: &mut Context<Self>) {
         if self.add_busy.is_some() {
             return;
         }
         self.add_problem = None;
+        let on = self.shown.clone();
+        if on != Shown::Add {
+            self.problem = None;
+        }
         let client = self.client.clone();
-        let then = |this: &mut ComputersView, done: kuvo_box::Result<()>, cx: &mut Context<ComputersView>| {
+        let then = move |this: &mut ComputersView, done: kuvo_box::Result<()>, cx: &mut Context<ComputersView>| {
             this.add_busy = None;
             if let Err(error) = done {
-                this.add_problem = Some(said(&error));
+                if on == Shown::Add {
+                    this.add_problem = Some(said(&error));
+                } else {
+                    this.problem = Some((on, said(&error)));
+                }
             }
             if this._adding_follow.is_none() {
                 this.read_adding(cx);
@@ -506,10 +515,25 @@ impl ComputersView {
     }
 
     /// The box's tries about `computer`: it's being set up again or uninstalled, or that failed.
+    /// One that names no computer (a box from before `retryKey`) is tried again for this one.
     fn tries_of(&self, computer: &Computer) -> Vec<AddTry> {
         match &self.adding {
-            Reading::Ready(adding) if !computer.here => adding.tries.iter().filter(|tried| computer.id.as_deref() == Some(tried.destination.as_str()) && (tried.kind != "add" || tried.under_way())).cloned().collect(),
+            Reading::Ready(adding) if !computer.here => adding
+                .tries
+                .iter()
+                .filter(|tried| Self::about(tried, computer) && (tried.kind != "add" || tried.under_way()))
+                .map(|tried| AddTry { retry_key: tried.retry_key.clone().or_else(|| Some(computer.key.clone()).filter(|key| !key.is_empty())), ..tried.clone() })
+                .collect(),
             _ => Vec::new(),
+        }
+    }
+
+    /// Whether `tried` is about `computer`: the computer its `retryKey` names; without one, the
+    /// computer whose `id` is its destination.
+    fn about(tried: &AddTry, computer: &Computer) -> bool {
+        match &tried.retry_key {
+            Some(key) => *key == computer.key,
+            None => computer.id.as_deref() == Some(tried.destination.as_str()),
         }
     }
 
@@ -731,7 +755,7 @@ impl ComputersView {
         // What this box did with a machine that's no longer listed (uninstalled, or it failed and
         // the machine is gone since), where its own page can't say it.
         if let Reading::Ready(adding) = &self.adding {
-            let gone = adding.tries.iter().filter(|tried| tried.kind != "add" && !tried.under_way() && !computers.iter().any(|computer| computer.id.as_deref() == Some(tried.destination.as_str())));
+            let gone = adding.tries.iter().filter(|tried| tried.kind != "add" && !tried.under_way() && !computers.iter().any(|computer| !computer.here && Self::about(tried, computer)));
             items.extend(gone.map(|tried| Item::Try(Box::new(tried.clone()))));
         }
         // What the box said of a removal just asked, above the rest.

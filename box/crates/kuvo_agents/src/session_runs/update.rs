@@ -431,7 +431,7 @@ impl Service {
 /// their time is up.
 async fn follow_replays(
     restoring: std::sync::Arc<Restorings>,
-    mut pending: watch::Receiver<std::sync::Arc<BTreeMap<AskKey, crate::live_asks::Ask>>>,
+    mut pending: watch::Receiver<std::sync::Arc<BTreeMap<AskKey, crate::live_asks::PendingAsk>>>,
 ) {
     loop {
         let shown = pending.borrow_and_update().clone();

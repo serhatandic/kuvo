@@ -102,6 +102,26 @@ test("send distinguishes your text from a replay", { timeout: 45000 }, async t =
   assert.deepEqual(here.agents.prompts().map(text => text.split("\n")[0]), [body.words, letter.split("\n")[0], letter.split("\n")[0]]);
 });
 
+test("a message's pasted parts are kept with it, of the words it keeps", {
+  skip: boxBinary().typescript && "Pasted parts are kept by the Rust box only.", timeout: 45000,
+}, async t => {
+  const target = "ses_pasted";
+  const { here, record } = await onAgents(t, "engine-pasted", [target]);
+  const send = body => request(record, "POST", "kuvo/sessions/" + target + "/send", body, desktop);
+  const log = Array.from({ length: 20 }, (_, n) => `2026-11-30 03:0${n % 10}:00 Wake Requests [process=mDNSResponder]`).join("\n");
+  const words = `  Here's the log:\n\n${log}\n`;
+  const start = Buffer.byteLength(words.slice(0, words.indexOf("2026")));
+  // (One inside the first, one reaching past the words: left out.)
+  const pasted = [{ start, end: start + Buffer.byteLength(log) }, { start: 3, end: 5 }, { start: 0, end: 100000 }];
+  assert.equal((await send({ id: "msg_pasted", words, pasted })).status, 200);
+  assert.equal((await send({ id: "msg_pastedWidget", words, pasted: pasted.slice(0, 1), widget: "Logs" })).status, 200);
+  const rows = await userRows(here, record, target, 2);
+  // Of the words kept: trimmed, so two bytes earlier.
+  const kept = [{ start: start - 2, end: start - 2 + Buffer.byteLength(log) }];
+  assert.deepEqual(rows[0].metadata.kuvo.parts, { words: words.trim(), pasted: kept });
+  assert.deepEqual(rows[1].metadata.kuvo.parts, { words: words.trim(), widget: "Logs", pasted: kept });
+});
+
 test("queue add preserves fields, replays, and saved parts", { timeout: 45000 }, async t => {
   const target = "ses_queue";
   const { here, record } = await onAgents(t, "engine-queue-envelope", [target]);
@@ -881,6 +901,15 @@ test("Stop keeps named late messages on disk and Resume forgets the ones still m
   const stop = await request(before, "POST", route + "/stop", { items: [first, second, untilResumed] }, desktop);
   assert.equal(stop.status, 200, stop.text);
   assert.deepEqual((await send(before, first)).json, { waits: true });
+  // Stop accepts the interrupt before the native agent has finished its turn.
+  // Restart after that interruption actually settles, not while the old
+  // controller is still recording its last rows.
+  const ended = async (resident, id, outcome) => {
+    const rows = await here.agents.rows(resident, session);
+    const start = rows.findIndex(row => row.type === "user" && row.id === id);
+    return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle" && row.outcome === outcome);
+  };
+  await until(() => ended(before, "msg_keepBusy", "interrupted"), "The stopped turn never ended.", 20000, 50);
   await box.stop();
   const after = await here.start().ready();
   assert.deepEqual((await send(after, second)).json, { waits: true });
@@ -892,6 +921,7 @@ test("Stop keeps named late messages on disk and Resume forgets the ones still m
   const notNamed = await send(after, free);
   assert.equal(notNamed.status, 200, notNamed.text);
   await until(() => here.agents.prompts().includes(free), "An unnamed message didn't go.", 20000);
+  await until(() => ended(after, free, "succeeded"), "An unnamed message didn't finish.", 20000, 50);
   const resume = await request(after, "POST", route + "/queue/resume", {}, desktop);
   assert.equal(resume.status, 200, resume.text);
   const late = await send(after, untilResumed);

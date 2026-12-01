@@ -21,7 +21,6 @@ use super::{attachments, editor};
 use super::marks::{label_chip, label_dot, no_priority_mark, priority_mark, status_mark, who_mark};
 use super::{Act, DELETED, Field, NORMAL, QueueView, Row, Scope, Sheet, Shown, Target, source_name};
 use crate::areas::look_tint;
-use crate::bots::dim;
 use crate::time;
 
 /// A lane band's height, and a row's highlight: one each, folded or open.
@@ -905,6 +904,7 @@ impl QueueView {
         div()
             .id(gpui::SharedString::from(format!("queue-sheet-{sheet:?}")))
             .debug_selector(|| "queue-sheet".into())
+            .occlude()
             .track_focus(&self.sheet_focus)
             .when(editing, |d| d.key_context("QueueEditor")
                 .on_action(cx.listener(|this, _: &editor::NextField, window, cx| {
@@ -1060,16 +1060,13 @@ impl Render for QueueView {
         let sheet = self.sheet.clone().filter(|_| self.return_to_draft.is_none()).map(|sheet| {
             let item = sheet == Sheet::New;
             let content = self.sheet_content(sheet, window, cx);
-            let layer = div().id("queue-sheet-layer").flex().justify_center()
+            let layer = crate::overlay::backdrop("queue-sheet-layer", cx).flex().justify_center()
                 .when(item, |d| d.items_start()).when(!item, |d| d.items_center())
-                .bg(dim(cx)).occlude().child(content);
-            if expanded {
-                deferred(anchored().position(point(px(0.), px(0.))).child(
-                    layer.w(viewport.width).h(viewport.height).p(px(40.)),
-                )).into_any_element()
-            } else {
-                layer.absolute().inset_0().p(space::S6).when(item, |d| d.pt(px(44.))).into_any_element()
-            }
+                .child(content);
+            // (Not enlarged, a new item's sheet stands where it stood on the page, under the title
+            // bar.)
+            let layer = if expanded { layer.p(px(40.)) } else { layer.p(space::S6).when(item, |d| d.pt(px(crate::title_bar::HEIGHT + 44.))) };
+            crate::overlay::over_window(layer)
         });
         div()
             .id("queue-page")

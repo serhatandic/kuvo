@@ -26,6 +26,7 @@ pub struct Said {
     pub refused: bool,
     pub delivery: Option<&'static str>,
     pub started_session: Option<kuvo_engine::StartedSession>,
+    pub answered_session: Option<kuvo_engine::StartedSession>,
 }
 
 fn said(text: impl Into<String>) -> Said {
@@ -34,6 +35,7 @@ fn said(text: impl Into<String>) -> Said {
         refused: false,
         delivery: None,
         started_session: None,
+        answered_session: None,
     }
 }
 
@@ -43,6 +45,7 @@ fn refused(text: impl Into<String>) -> Said {
         refused: true,
         delivery: None,
         started_session: None,
+        answered_session: None,
     }
 }
 
@@ -737,7 +740,14 @@ impl Work {
             })
             .await;
         self.work_changed(&data, Some((lead, "answered")));
-        said(answered)
+        let here = self.peers.view().roster.local();
+        Said {
+            answered_session: Some(kuvo_engine::StartedSession {
+                session: id.to_owned(), title,
+                computer: kuvo_engine::StartedComputer { id: here.id, name: here.name },
+            }),
+            ..said(answered)
+        }
     }
 }
 

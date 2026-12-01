@@ -163,6 +163,7 @@ impl RemoteWork for Elsewhere {
                         text: String::new(),
                         refused: false,
                         started_session: None,
+                        answered_session: None,
                     });
                 }
                 Tool::CompactSession => work.compact_session_tool(&engine, lead, args).await,
@@ -184,6 +185,7 @@ impl RemoteWork for Elsewhere {
                 text: said.text,
                 refused: said.refused,
                 started_session: said.started_session,
+                answered_session: said.answered_session,
             })
         })
     }
