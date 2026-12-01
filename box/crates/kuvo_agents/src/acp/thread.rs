@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as Plain,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -33,7 +33,7 @@ use crate::{
         QuestionAsk, SessionContext, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult,
         TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, ToolRelay},
+    tool_relay::{AgentTools, Holder, ToolRelay},
 };
 
 use super::{
@@ -67,8 +67,6 @@ const LIMIT_WORDS: [&str; 7] = [
     "rate limit exceeded",
     "too many requests",
 ];
-
-static HOLDERS: AtomicU64 = AtomicU64::new(1 << 40);
 
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 
@@ -120,8 +118,8 @@ impl Conversation {
         tokio::spawn(
             Actor {
                 shared,
+                holder: relay.as_ref().map_or(0, ToolRelay::allocate_holder),
                 relay,
-                holder: HOLDERS.fetch_add(1, Ordering::Relaxed),
                 session: context.session_id,
                 directory: context.directory,
                 state: context.state,
@@ -383,7 +381,7 @@ struct After {
 struct Actor {
     shared: Arc<Shared>,
     relay: Option<ToolRelay>,
-    holder: u64,
+    holder: Holder,
     session: String,
     directory: PathBuf,
     state: VendorState,
