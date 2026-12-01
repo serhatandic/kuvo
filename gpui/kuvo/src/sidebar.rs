@@ -469,6 +469,18 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
         Line::Header("Chats") if !workspace.archived_filter() => {
             let collapsed = workspace.is_collapsed(CHATS);
             let fold = Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::Nav).color(c.icon);
+            // New Chat: a session in no project, as a project's + starts one in it.
+            let add = Button::icon_only("new-chat", IconName::Plus, "New Chat")
+                .ghost()
+                .size(ButtonSize::Small)
+                .icon_size(IconSize::Medium)
+                .tooltip("New Chat")
+                .disabled(workspace.client().gate().is_held())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_chat(window, cx);
+                }));
+            let fold = div().flex().items_center().gap(space::S0_5).child(div().debug_selector(|| "new-chat".into()).child(add)).child(fold);
             div()
                 .id("header-chats-fold")
                 .debug_selector(|| "header-Chats".into())

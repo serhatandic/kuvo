@@ -820,3 +820,38 @@ fn create_project_on_another_computer_lists_its_folders_and_makes_it_there(cx: &
     assert!(stand_in.seen_at("PUT", "kuvo/projects").is_empty(), "nothing made on this computer");
     assert!(bounds(cx, "create-project").is_none());
 }
+
+/// The + at Chats starts a chat in no project: the new session's page is set to No project, and
+/// what's sent first starts a chat.
+#[gpui::test]
+fn the_plus_at_chats_starts_a_chat_in_no_project(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    // (Picked a project first, as you might have: the + still starts a chat.)
+    workspace.update_in(cx, |workspace, _, cx| workspace.pick_place(kuvo_box::models::StartIn::Project("/Users/sam/Projects/api".into()), cx));
+    click(cx, "new-chat");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.landing_place()), kuvo_box::models::StartIn::Chat);
+    cx.simulate_input("Plan a picnic for Saturday");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let started: Vec<_> = stand_in.seen_at("POST", "kuvo/sessions").into_iter().filter_map(|seen| seen.body).collect();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["chat"], serde_json::json!(true));
+}
+
+/// Move to Project… in a chat's menu: this computer's projects, and the one picked takes the
+/// chat in, as the box moves it (the same conversation, now under that project).
+#[gpui::test]
+fn a_chat_moves_into_a_project_from_its_menu(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    let row = bounds(cx, "session-chat-ses_recipes").expect("the chat under Chats");
+    right_click(cx, row.center());
+    click(cx, "menu-item-Move to Project…");
+    assert!(bounds(cx, "menu-item-Website").is_some() && bounds(cx, "menu-item-API").is_some());
+    click(cx, "menu-item-API");
+    let sent: Vec<_> = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/move").into_iter().filter_map(|seen| seen.body).collect();
+    assert_eq!(sent, vec![serde_json::json!({ "directory": "/Users/sam/Projects/api" })]);
+    assert!(bounds(cx, "session-chat-ses_recipes").is_none(), "no longer under Chats");
+    assert!(bounds(cx, "session-project-ses_recipes").is_some(), "under the project, the same conversation");
+}

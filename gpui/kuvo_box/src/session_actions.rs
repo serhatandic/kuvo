@@ -104,6 +104,14 @@ impl BoxClient {
         Ok(())
     }
 
+    /// Moves a conversation into a project on its box (`POST kuvo/sessions/<id>/move`), its
+    /// conversation and all: from then on it works in that project's folders. `directory` is the
+    /// project's main folder there. One a coding agent's or a subagent's is refused, in words.
+    pub fn move_session(&self, session: &str, directory: &str) -> Result<()> {
+        let _: Value = self.value(&Request::post(route(session, "move"), json!({ "directory": directory })))?;
+        Ok(())
+    }
+
     /// Names it as written (the box trims it, and refuses none).
     pub fn rename_session(&self, session: &str, title: &str) -> Result<Value> {
         self.change(session, "rename", json!({ "title": title }))

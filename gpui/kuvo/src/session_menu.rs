@@ -209,9 +209,16 @@ pub fn build_menu_items(
     let mut lined = false;
     let mut any_above = move_chat;
     if move_chat {
+        {
+            let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
+            items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
+            })));
+        }
+        // Into one of this computer's projects, the conversation and all.
         let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
-        items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
+        items.push(MenuItem::Entry(MenuEntry::new("Move to Project…").disabled(held).on_select(move |window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.move_to_project_menu(&session, &anchor, window, cx)).ok();
         })));
     }
     for action in &actions.actions {
