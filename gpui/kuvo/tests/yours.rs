@@ -648,7 +648,7 @@ fn home_over<'a>(cx: &'a mut TestAppContext, stand_in: StandIn) -> (Entity<Notif
 fn agents_updates() -> Told {
     serde_json::from_value(json!({ "telling": true, "notices": [
         { "id": "ntc_out", "at": 1, "notice": { "title": "Claude Code 2.4.2 is available", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude", "data": { "notice": "claude-available-2.4.2", "service": "claude", "provider": "claude-code", "update": "available", "action": "update" } } },
-        { "id": "ntc_itself", "at": 2, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0. It updates itself, as set in Settings › Computer.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
+        { "id": "ntc_itself", "at": 2, "notice": { "title": "Codex updated to 0.60.0", "body": "It was 0.59.0.", "category": "update", "thread": "update:codex", "data": { "notice": "codex-updated-0.60.0", "service": "codex", "provider": "codex-cli", "update": "updated", "system": "0" } } },
     ] })).unwrap()
 }
 
