@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
@@ -1640,19 +1640,7 @@ pub(crate) fn two_lines(name: impl Into<SharedString>, detail: impl IntoElement,
 
 /// A look's colour, by its name (graphite for one this doesn't know).
 pub fn look_tint(color: &str) -> Hsla {
-    rgb(match color {
-        "mint" => 0x5EC7B8,
-        "sky" => 0x4F9CF5,
-        "indigo" => 0x5C5CF0,
-        "violet" => 0x8A5CF5,
-        "pink" => 0xED70B5,
-        "coral" => 0xF2735C,
-        "orange" => 0xF5993D,
-        "amber" => 0xF2C24F,
-        "lime" => 0x8CCC4F,
-        _ => 0x6E7380,
-    })
-    .into()
+    kuvo_ui::theme::look_tint(color)
 }
 
 /// A bot's face, live (`bot_face`): the creature of the bot `id` in `look`.

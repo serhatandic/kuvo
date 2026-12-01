@@ -536,7 +536,7 @@ impl AskCard {
                     .items_center()
                     .gap(space::S1)
                     .child(div().min_w_0().child(title))
-                    .children(named.map(|named| div().max_w_full().min_w_0().truncate().px(space::S1).rounded(radius::SMALL).bg(c.inline_code).text_mono(TypeSize::Small).child(named)))
+                    .children(named.map(|named| div().max_w_full().min_w_0().truncate().px(space::S1).rounded(radius::SMALL).bg(c.sunken).text_mono(TypeSize::Small).child(named)))
                     .children(after.map(|after| div().min_w_0().child(after))),
             );
         }

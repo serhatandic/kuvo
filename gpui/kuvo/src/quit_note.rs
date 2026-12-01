@@ -74,7 +74,7 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
                 .py(px(2.))
                 .rounded(px(4.))
                 .bg(c.selected)
-                .child(gpui::img(kuvo_ui::icon::kuvo_mark(cx.theme().appearance.is_dark())).size(px(16.)).flex_none()),
+                .child(gpui::img(kuvo_ui::icon::kuvo_mark(cx.theme().appearance)).size(px(16.)).flex_none()),
         )
         .child(div().w(px(46.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong))
         .child(div().w(px(30.)).h(px(6.)).rounded(radius::PILL).bg(c.border_strong));

@@ -8,7 +8,7 @@ use std::{collections::{HashMap, HashSet}, time::Duration};
 
 use gpui::{
     AnyElement, App, Bounds, Context, Hsla, IntoElement, PathBuilder, Pixels, Render, ScrollHandle, SharedString,
-    Task, Window, canvas, div, hsla, point, prelude::*, px, relative, size,
+    Task, Window, canvas, div, point, prelude::*, px, relative, size,
 };
 use kuvo_box::{BoxClient, areas::Look, paths};
 use kuvo_ui::{
@@ -491,7 +491,6 @@ impl InsightsView {
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let title = |muted: bool| div().text_size(scaled(px(20.))).line_height(scaled(px(26.)))
             .when(muted, |d| d.regular().text_color(c.text_muted)).when(!muted, |d| d.medium().text_color(c.text));
         let place = match self.narrowing.split_last() {
@@ -509,7 +508,7 @@ impl InsightsView {
                     .child(chevron())
                     .child(div().id("insights-narrow-chip").debug_selector(|| "insights-narrow-chip".into())
                         .flex().items_center().gap(space::S1_5).min_w_0().h(scaled(px(30.))).px(space::S2).rounded(radius::PILL)
-                        .bg(pill_bg(dark)).border_1().border_color(pill_border(dark)).shadow(cx.theme().card_shadow())
+                        .bg(c.element_raised).border_1().border_color(c.border).shadow(cx.theme().card_shadow())
                         .cursor_pointer().on_click(cx.listener(|this, _, _, cx| { let back = this.narrowing.len() - 1; this.back_to(back, cx) }))
                         .children(narrow_icon(last, &c))
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(last.name.clone()))
@@ -517,7 +516,7 @@ impl InsightsView {
                     .into_any_element()
             }
         };
-        let periods = segmented(dark, Period::ALL.into_iter().map(|period| {
+        let periods = segmented(Period::ALL.into_iter().map(|period| {
             let id = format!("insights-period-{}", period.label());
             (SharedString::from(id), period.label().into(), self.period == period, cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 if this.period != period {
@@ -564,7 +563,7 @@ impl InsightsView {
         let change = summary.change.clone().unwrap_or_default();
         let tint = change.cache_rate.map(|rate| (rate * 100.).round() as i64).and_then(|points| match points.signum() {
             1 => Some(c.success),
-            -1 => Some(c.warning),
+            -1 => Some(c.warning_text),
             _ => None,
         });
         let block = |id: &'static str, label: &'static str, value: String, delta: Option<String>, tint: Option<Hsla>| {
@@ -587,12 +586,10 @@ impl InsightsView {
 
     fn trend(&self, summary: &Summary, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let metric = self.metric;
         let samples: Vec<f64> = summary.trend.iter().map(|day| match metric { Metric::Cost => day.cost, Metric::Tokens => day.tokens }).collect();
         let axis = Axis::new(samples.iter().copied().fold(0., f64::max), metric);
-        let accent = chart_accent(&c, dark);
-        let grid = if dark { hsla(0., 0., 1., 0.06) } else { hsla(0., 0., 0., 0.055) };
+        let art = c.art.clone();
         let selected = self.hovered_day.filter(|&i| i < samples.len());
         let caption = match selected.and_then(|i| summary.trend.get(i)) {
             Some(day) => format!("{} · {}", date(&day.day), match metric { Metric::Cost => cost(day.cost), Metric::Tokens => tokens(day.tokens) }),
@@ -601,7 +598,7 @@ impl InsightsView {
                 _ => String::new(),
             },
         };
-        let metrics = segmented(dark, [(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")].into_iter().map(|(each, label)| {
+        let metrics = segmented([(Metric::Cost, "Cost"), (Metric::Tokens, "Tokens")].into_iter().map(|(each, label)| {
             (SharedString::from(format!("insights-metric-{label}")), label.into(), metric == each, cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.metric = each;
                 cx.notify();
@@ -619,7 +616,7 @@ impl InsightsView {
                 .child(div().w(axis_width).flex_none().relative().text_ui(TypeSize::Caption).text_color(c.text_faint)
                     .children((0..=axis.intervals).map(|i| div().absolute().right_0().top(relative(axis.position(i))).mt(px(-7.)).child(axis.label(i, metric)))))
                 .child(div().id("insights-chart").debug_selector(|| "insights-chart".into()).relative().flex_1().min_w_0()
-                    .child(canvas(|_, _, _| {}, move |bounds, (), window, _| paint_trend(bounds, &samples, axis, selected, accent, grid, dark, window))
+                    .child(canvas(|_, _, _| {}, move |bounds, (), window, _| paint_trend(bounds, &samples, axis, selected, &art, window))
                         .absolute().size_full())
                     .children((0..days).map(|i| {
                         let span = last.max(1) as f32;
@@ -648,10 +645,9 @@ impl InsightsView {
 
     fn ranked(&self, summary: &Summary, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let chosen = self.list.as_deref().and_then(|key| summary.lists.iter().find(|list| list.key == key)).or(summary.lists.first());
         let Some(list) = chosen else { return div().into_any_element() };
-        let tabs = segmented(dark, summary.lists.iter().map(|each| {
+        let tabs = segmented(summary.lists.iter().map(|each| {
             let key = each.key.clone();
             (SharedString::from(format!("insights-tab-{}", each.key)), each.name.clone().into(), each.key == list.key, cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.list = Some(key.clone());
@@ -686,7 +682,6 @@ impl InsightsView {
     #[allow(clippy::too_many_arguments)]
     fn row(&self, row: &Row, i: usize, most: f64, wide: bool, nested: bool, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let share = (row.measures.cost / most).clamp(0.03, 1.) as f32;
         let narrow = Narrow::of(row);
         let toggle: AnyElement = if !row.sessions.is_empty() {
@@ -709,7 +704,7 @@ impl InsightsView {
         };
         div().id(("insights-row", i)).debug_selector(move || format!("insights-row-{i}").into())
             .flex().items_center().gap(space::S2).min_h(scaled(px(40.))).px(px(6.)).mx(px(-6.)).rounded(radius::NAV)
-            .border_b_1().border_color(if open { hsla(0., 0., 0., 0.) } else { c.border })
+            .border_b_1().border_color(if open { gpui::transparent_black() } else { c.border })
             .cursor_pointer().hover(|d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
             .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -718,8 +713,8 @@ impl InsightsView {
                 .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
                 .children(row.note.clone().map(|note| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
             .when(wide, |d| d.child(div().w(px(52.)).h(px(3.)).flex_none().rounded(radius::PILL)
-                .bg(if dark { hsla(0., 0., 1., 0.07) } else { hsla(0., 0., 0., 0.06) }).overflow_hidden()
-                .child(div().h_full().w(relative(share)).rounded(radius::PILL).bg(chart_accent(&c, dark).opacity(if dark { 0.72 } else { 0.62 })))))
+                .bg(c.element).overflow_hidden()
+                .child(div().h_full().w(relative(share)).rounded(radius::PILL).bg(c.art.chart_bar))))
             .child(figures(&row.measures, TypeSize::Small, true, &c))
             .into_any_element()
     }
@@ -756,7 +751,6 @@ impl InsightsView {
 
     fn standouts(&self, summary: &Summary, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         div().flex().flex_col().gap(space::S2).debug_selector(|| "insights-standouts".into())
             .child(div().text_ui(TypeSize::Caption).medium().text_color(c.text_muted).child("Standout"))
             .child(div().flex().flex_col().children(summary.standouts.iter().enumerate().map(|(i, standout)| {
@@ -769,7 +763,7 @@ impl InsightsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
                     .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                         .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(standout.name.clone()))
-                        .child(reason(&standout.reason, cold, dark, &c)))
+                        .child(reason(&standout.reason, cold, &c)))
                     .child(figures(&measures, TypeSize::Small, true, &c))
             })))
             .into_any_element()
@@ -830,19 +824,19 @@ type Pick = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// A row of choices on a glass track, the chosen one a lifted pill (the period, the trend's measure
 /// and the lists).
-pub(crate) fn segmented(dark: bool, choices: Vec<(SharedString, SharedString, bool, impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static)>, text: TypeSize, cx: &App) -> AnyElement {
+pub(crate) fn segmented(choices: Vec<(SharedString, SharedString, bool, impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static)>, text: TypeSize, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let shadow = cx.theme().card_shadow();
     let tall = if text == TypeSize::Small { 26. } else { 24. };
     div().p(px(2.)).flex().items_center().gap(px(2.)).rounded(radius::NAV)
-        .bg(if dark { hsla(0., 0., 1., 0.035) } else { hsla(0., 0., 0., 0.035) })
-        .border_1().border_color(if dark { hsla(0., 0., 1., 0.07) } else { hsla(0., 0., 0., 0.055) })
+        .bg(c.element)
+        .border_1().border_color(c.border)
         .children(choices.into_iter().map(|(id, label, on, pick)| {
             let pick: Pick = Box::new(pick);
             let selector = id.clone();
             div().id(id).debug_selector(move || selector.to_string()).cursor_pointer().h(scaled(px(tall))).px(px(if text == TypeSize::Small { 11. } else { 10. }))
                 .rounded(px(6.)).flex().items_center().text_ui(text)
-                .when(on, |d| d.bg(pill_bg(dark)).border_1().border_color(pill_border(dark)).shadow(shadow.clone()).text_color(c.text).medium())
+                .when(on, |d| d.bg(c.element_raised).border_1().border_color(c.border).shadow(shadow.clone()).text_color(c.text).medium())
                 .when(!on, |d| d.text_color(c.text_muted).hover(|d| d.text_color(c.text)))
                 .on_click(move |event, window, cx| pick(event, window, cx))
                 // (Which is chosen, for tests: `insights-on-30d`.)
@@ -851,29 +845,14 @@ pub(crate) fn segmented(dark: bool, choices: Vec<(SharedString, SharedString, bo
         .into_any_element()
 }
 
-fn pill_bg(dark: bool) -> Hsla {
-    if dark { hsla(0., 0., 1., 0.105) } else { hsla(0., 0., 1., 0.94) }
-}
-
-fn pill_border(dark: bool) -> Hsla {
-    if dark { hsla(0., 0., 1., 0.14) } else { hsla(0., 0., 0., 0.075) }
-}
-
-fn reason(words: &str, warn: bool, dark: bool, c: &kuvo_ui::theme::Colors) -> AnyElement {
+fn reason(words: &str, warn: bool, c: &kuvo_ui::theme::Colors) -> AnyElement {
     let (bg, border, text) = if warn {
-        (c.warning.opacity(if dark { 0.14 } else { 0.11 }), c.warning.opacity(if dark { 0.25 } else { 0.20 }), c.warning)
-    } else if dark {
-        (hsla(0., 0., 1., 0.05), hsla(0., 0., 1., 0.09), c.text_muted)
+        (c.warning.opacity(0.12), c.warning.opacity(0.22), c.warning_text)
     } else {
-        (hsla(0., 0., 0., 0.035), hsla(0., 0., 0., 0.06), c.text_muted)
+        (c.element, c.border, c.text_muted)
     };
     div().flex_none().px(px(7.)).py(px(1.)).rounded(radius::PILL).bg(bg).border_1().border_color(border)
         .text_ui(TypeSize::Caption).text_color(text).child(words.to_owned()).into_any_element()
-}
-
-/// A calm line in the accent's hue.
-fn chart_accent(c: &kuvo_ui::theme::Colors, dark: bool) -> Hsla {
-    Hsla { h: c.accent.h, s: if dark { 0.56 } else { 0.62 }, l: if dark { 0.66 } else { 0.50 }, a: 1. }
 }
 
 fn cell(width: f32) -> gpui::Div {
@@ -886,7 +865,7 @@ fn figures(measures: &Measures, text: TypeSize, strong: bool, c: &kuvo_ui::theme
     div().flex().flex_none().items_center().gap(space::S2).text_ui(text)
         .child(cell(76.).medium().text_color(if strong { c.text } else { c.text_muted }).child(cost(measures.cost)))
         .child(cell(68.).text_color(quiet).child(tokens(measures.tokens)))
-        .child(cell(52.).text_color(if measures.low_cache { c.warning } else { quiet }).child(cache(measures.cache_rate)))
+        .child(cell(52.).text_color(if measures.low_cache { c.warning_text } else { quiet }).child(cache(measures.cache_rate)))
 }
 
 fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {
@@ -1012,7 +991,8 @@ impl Axis {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_trend(bounds: Bounds<Pixels>, samples: &[f64], axis: Axis, selected: Option<usize>, accent: Hsla, grid: Hsla, dark: bool, window: &mut Window) {
+fn paint_trend(bounds: Bounds<Pixels>, samples: &[f64], axis: Axis, selected: Option<usize>, art: &kuvo_ui::theme::Art, window: &mut Window) {
+    let (accent, grid) = (art.chart, art.chart_grid);
     let (left, right, top, bottom) = (bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
     let (width, height) = (bounds.size.width, bounds.size.height);
     for i in 0..=axis.intervals {
@@ -1041,7 +1021,7 @@ fn paint_trend(bounds: Bounds<Pixels>, samples: &[f64], axis: Axis, selected: Op
     area.line_to(point(points[points.len() - 1].x, bottom));
     area.line_to(point(points[0].x, bottom));
     area.close();
-    if let Ok(path) = area.build() { window.paint_path(path, accent.opacity(if dark { 0.13 } else { 0.095 })); }
+    if let Ok(path) = area.build() { window.paint_path(path, art.chart_area); }
     let mut stroke = PathBuilder::stroke(px(1.75));
     trace(&mut stroke);
     if let Ok(path) = stroke.build() { window.paint_path(path, accent); }

@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 
 use gpui::{Hsla, Rgba};
 
+use crate::theme::BotTone;
+
 /// The bodies (the box's `shapes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Shape {
@@ -192,7 +194,7 @@ pub struct Paints {
     pub eye: Hsla,
 }
 
-pub fn paints(color: &str, dark: bool, colored: f32, alpha: f32) -> Paints {
+pub fn paints(color: &str, tone: &BotTone, colored: f32, alpha: f32) -> Paints {
     let (h, chroma_scale, grey) = match hue(color) {
         Some(h) => (h, 1., false),
         None => (255., 0.12, true),
@@ -200,19 +202,18 @@ pub fn paints(color: &str, dark: bool, colored: f32, alpha: f32) -> Paints {
     let k = colored.clamp(0., 1.);
     // Offline greys towards a neutral mid tone.
     let mix = |l: f32, c: f32, off_l: f32| (l * k + off_l * (1. - k), c * chroma_scale * k);
-    // Muted, at one lightness, so a list of them sits calmly beside a quiet interface; a little
-    // darker in dark mode, so none glows. The eyes are a soft deep shade of the bot's own colour,
-    // not black.
-    let (l, c) = if dark { (0.68, 0.072) } else { (0.81, 0.078) };
+    // At the theme's lightness and chroma (muted, all at one lightness); the eyes a soft deep
+    // shade of the bot's own colour, not black.
+    let (l, c) = (tone.body_lightness, tone.body_chroma);
     let l = if grey { l - 0.08 } else { l };
-    let off = if dark { 0.46 } else { 0.8 };
+    let off = tone.offline_lightness;
     let (lt, ct) = mix(l + 0.02, c, off);
     let (lb, cb) = mix(l - 0.03, c * 1.06, off - 0.03);
-    let (le, ce) = if dark { mix(0.31, 0.04, 0.3) } else { mix(0.41, 0.055, 0.58) };
+    let (le, ce) = mix(tone.eye_lightness, tone.eye_chroma, tone.eye_offline_lightness);
     Paints { body_top: oklch(lt, ct, h, alpha), body_bottom: oklch(lb, cb, h, alpha), eye: oklch(le, ce, h, alpha) }
 }
 
 /// A colour's swatch, as a picker shows it: the body's own colour.
-pub fn swatch(color: &str, dark: bool) -> Hsla {
-    paints(color, dark, 1., 1.).body_top
+pub fn swatch(color: &str, tone: &BotTone) -> Hsla {
+    paints(color, tone, 1., 1.).body_top
 }
