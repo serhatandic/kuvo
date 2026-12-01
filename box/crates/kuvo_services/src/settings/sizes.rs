@@ -53,7 +53,7 @@ struct Standing {
     problem: Option<String>,
 }
 use kuvo_store::now_ms as now;
-fn kept(home: &Path) -> Option<Sizes> {
+pub(super) fn kept(home: &Path) -> Option<Sizes> {
     std::fs::read(home.join("run/storage-sizes.json"))
         .ok()
         .and_then(|v| serde_json::from_slice(&v).ok())

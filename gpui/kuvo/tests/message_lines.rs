@@ -1,0 +1,248 @@
+//! Every message to or from another session, bot or group chat, in a conversation, as one faint
+//! line naming the direction and the party, its time and › (opening that party), collapsed to its
+//! line and a muted preview until it's clicked open. A question of a session still waiting on it
+//! stays open until it's answered. Words to you stay a plain reply. Against the stand-in box.
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::area::Area;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::{Value, json};
+
+const NOW: f64 = 1_794_650_000_000.0;
+
+fn idle(id: &str, at: f64) -> Value {
+    json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" })
+}
+
+fn news(id: &str, at: f64, session: &str, title: &str, status: &str, said: &str) -> Value {
+    json!({ "type": "user", "id": id, "time": { "created": at }, "text": format!("[Session {status}] \"{title}\" (address {session}):\n{said}"),
+        "metadata": { "kuvo": { "note": { "from": "Its sessions", "line": "x" }, "news": [{ "session": session, "title": title, "status": status, "said": said }] } } })
+}
+
+/// A bot's conversation with every kind of message line, beside your message and its replies.
+fn stage() -> StandIn {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Mira"));
+    let t = |minutes: f64| NOW - minutes * 60_000.0;
+    let add = |row: Value| stand_in.add_message("ses_dark", row);
+    add(json!({ "type": "user", "id": "you", "time": { "created": t(40.0) }, "text": "How's the plan going?" }));
+    add(json!({ "type": "assistant", "id": "a_reply", "time": { "created": t(39.5), "completed": t(39.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "I took it to the Launch crew chat." }] }));
+    add(idle("i0", t(39.0)));
+    // A group's new lines, and the answer posted there.
+    let said = "User: Can we ship on Friday?\n\nRelease Captain: Friday works for me.";
+    add(json!({ "type": "user", "id": "u_group", "time": { "created": t(31.0) }, "text": format!("[Group chat \"Launch crew\"]\n\n{said}"),
+        "metadata": { "kuvo": { "news": [{ "title": "Launch crew", "said": said, "group": "grp_launch" }] } } }));
+    add(json!({ "type": "assistant", "id": "a_post", "time": { "created": t(30.5), "completed": t(30.0) }, "agent": "build", "finish": "stop",
+        "metadata": { "kuvo": { "posted": { "group": "grp_launch", "title": "Launch crew" } } },
+        "content": [{ "type": "text", "text": "Friday works.\n\nWhat I need from you: the go for the release notes." }] }));
+    add(idle("i1", t(30.0)));
+    // A message from another session.
+    add(json!({ "type": "user", "id": "u_mail", "time": { "created": t(24.0) }, "text": "[From &Check the other forms] Same bug.",
+        "metadata": { "kuvo": { "parts": { "words": "The profile form has the same bug.\n\nI left it alone.", "mail": { "name": "Check the other forms", "session": "ses_sub" } } } } }));
+    // Its message to a session, waiting for the answer; a session it started with a task; its reply.
+    add(json!({ "type": "assistant", "id": "a_out", "time": { "created": t(23.5), "completed": t(22.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "tool", "id": "c_send", "name": "kuvo-browser_send_message", "title": "Sent a message", "state": { "status": "completed",
+            "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.55 green?" },
+            "content": [{ "type": "text", "text": "Release helper answered:\n\nBoth builds are green." }] } },
+        { "type": "tool", "id": "c_start", "name": "kuvo-browser_start_session", "title": "Started a session",
+            "startedSession": { "session": "ses_signup", "title": "Profile form fix", "computer": { "id": "here", "name": "Studio" } },
+            "state": { "status": "completed", "input": { "task": "Fix the profile form the same way." },
+            "content": [{ "type": "text", "text": "Started a session. It's on it now." }] } },
+        { "type": "text", "text": "Both forms are covered now." }
+    ] }));
+    add(idle("i2", t(22.0)));
+    // A session's news, a question still waiting, and a wake-up.
+    add(news("u_done", t(12.0), "ses_signup", "Profile form fix", "finished", "The profile form keeps what was typed."));
+    add(news("u_ask", t(8.0), "ses_cms", "CMS move", "asks", "Run the migration on staging now, or wait?"));
+    add(json!({ "type": "user", "id": "u_wake", "time": { "created": t(5.0) }, "text": "[Wake-up] Check the chat.",
+        "metadata": { "kuvo": { "wake": { "summary": "Check the chat", "note": "Check the chat: if the go came, start step 1." } } } }));
+    add(json!({ "type": "assistant", "id": "a_last", "time": { "created": t(4.5), "completed": t(4.0) }, "agent": "build", "finish": "stop", "content": [
+        { "type": "text", "text": "No go yet. I'll look again after lunch." }] }));
+    add(idle("i3", t(4.0)));
+    stand_in
+}
+
+/// What its Activity says of its sessions: `asking`, those that wait on it.
+fn activity(stand_in: &StandIn, asking: &[&str]) {
+    let sessions: Vec<Value> = asking.iter().map(|session| json!({ "session": session, "title": "CMS move", "state": "asking" })).collect();
+    stand_in.set_background("ses_dark", json!({ "activity": { "working": 0, "asking": sessions.len(), "sessions": sessions } }), &[]);
+}
+
+fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1080.), px(2000.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once("ses_dark", window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// Its Activity read again, as its follow would hand it.
+fn hear_activity(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
+    bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    cx.run_until_parked();
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't shown"));
+    cx.simulate_click(at.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Whether message line `letter` is collapsed: its line and a preview, none of its text whole.
+fn collapsed(cx: &mut VisualTestContext, letter: &str) -> bool {
+    assert!(bounds(cx, &format!("letter-{letter}-line")).is_some(), "{letter} has no line");
+    bounds(cx, &format!("letter-{letter}-preview")).is_some() && bounds(cx, &format!("letter-{letter}-said")).is_none()
+}
+
+fn opened(cx: &mut VisualTestContext, letter: &str) -> bool {
+    bounds(cx, &format!("letter-{letter}-said")).is_some() && bounds(cx, &format!("letter-{letter}-preview")).is_none()
+}
+
+const EVERY: [&str; 9] = [
+    "u_group-0",   // a group's lines
+    "a_post-0",    // the answer posted to it
+    "u_mail-0",    // from a session
+    "a_out-0",     // to a session
+    "a_out-1",     // its waited answer
+    "a_out#1-0",   // a session started with a task
+    "u_done-0",    // a session's news
+    "u_ask-0",     // a session's question
+    "u_wake-0",    // a wake-up
+];
+
+#[gpui::test]
+fn every_kind_is_one_line_collapsed_with_a_preview_and_replies_stay_plain(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, stage());
+    for letter in EVERY {
+        assert!(collapsed(cx, letter), "{letter} isn't collapsed to its line and a preview");
+        let line = bounds(cx, &format!("letter-{letter}-line")).unwrap();
+        let preview = bounds(cx, &format!("letter-{letter}-preview")).unwrap();
+        assert!(line.size.height < px(64.), "{letter}: one line and one preview line, {line:?}");
+        assert!(preview.size.height < px(32.), "{letter}: the preview is one line, {preview:?}");
+    }
+    // One line each, in order: the waited answer under what was sent, the start after them.
+    let top = |cx: &mut VisualTestContext, letter: &str| bounds(cx, &format!("letter-{letter}")).unwrap().top();
+    for pair in EVERY.windows(2) {
+        assert!(top(cx, pair[0]) < top(cx, pair[1]), "{} comes before {}", pair[0], pair[1]);
+    }
+    // Words to you: plain replies, no line; and no "Posted to" mark under the posted answer.
+    for reply in ["a_reply", "a_out#2", "a_last"] {
+        assert!(bounds(cx, &format!("entry-{reply}")).is_some(), "the reply {reply} shows");
+        assert!(bounds(cx, &format!("letter-{reply}-0")).is_none(), "the reply {reply} is no message line");
+    }
+    assert!(bounds(cx, "posted-a_post").is_none());
+    // The answer posted to the group is no reply to you: no time, Copy or Quote of a reply's.
+    assert!(bounds(cx, "message-actions-a_post").is_none());
+}
+
+/// An answer posted to a group whose step failed still says how it failed, under its line.
+#[gpui::test]
+fn a_posted_answer_that_failed_still_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_facts("ses_dark", |facts| facts["title"] = json!("Mira"));
+    stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "a_post", "time": { "created": NOW - 60_000.0, "completed": NOW - 59_000.0 }, "agent": "build",
+        "metadata": { "kuvo": { "posted": { "group": "grp_launch", "title": "Launch crew" } } },
+        "error": { "name": "APIError", "data": { "message": "The provider stopped answering." } },
+        "content": [{ "type": "text", "text": "Friday works." }] }));
+    stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "i1", "time": { "created": NOW - 58_000.0 }, "outcome": "failed" }));
+    let (_, cx) = open(cx, stand_in);
+    assert!(collapsed(cx, "a_post-0"));
+    let line = bounds(cx, "letter-a_post-0").unwrap();
+    let failed = bounds(cx, "stopped-a_post").expect("how it failed");
+    assert!(line.bottom() <= failed.top());
+}
+
+#[gpui::test]
+fn a_click_opens_a_message_whole_and_another_collapses_it_again(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, stage());
+    let folded = bounds(cx, "letter-u_mail-0").unwrap();
+    click(cx, "letter-u_mail-0-line");
+    assert!(opened(cx, "u_mail-0"));
+    assert!(bounds(cx, "letter-u_mail-0").unwrap().size.height > folded.size.height + px(10.), "its whole text, both paragraphs");
+    // Only that one: the rest stay as they were.
+    for letter in EVERY.iter().filter(|letter| **letter != "u_mail-0") {
+        assert!(collapsed(cx, letter), "{letter} opened with it");
+    }
+    // A click on the preview opens too; and on the line again, collapses.
+    click(cx, "letter-a_post-0-preview");
+    assert!(opened(cx, "a_post-0") && opened(cx, "u_mail-0"));
+    click(cx, "letter-u_mail-0-line");
+    assert!(collapsed(cx, "u_mail-0") && opened(cx, "a_post-0"));
+}
+
+#[gpui::test]
+fn a_question_still_waiting_stays_open_and_collapses_once_answered(cx: &mut TestAppContext) {
+    let stand_in = stage();
+    activity(&stand_in, &["ses_cms"]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    hear_activity(&workspace, cx);
+    assert!(opened(cx, "u_ask-0"), "the session still waits on it");
+    assert!(collapsed(cx, "u_done-0") && collapsed(cx, "u_mail-0"));
+    // Collapsed by hand, it stays so as its Activity is heard again; and opens by a click.
+    click(cx, "letter-u_ask-0-line");
+    assert!(collapsed(cx, "u_ask-0"));
+    hear_activity(&workspace, cx);
+    assert!(collapsed(cx, "u_ask-0"), "still waiting, but you collapsed it");
+    click(cx, "letter-u_ask-0-line");
+    assert!(opened(cx, "u_ask-0"));
+    // Answered: its box no longer says it asks.
+    activity(&stand_in, &[]);
+    hear_activity(&workspace, cx);
+    assert!(collapsed(cx, "u_ask-0"), "answered, it collapses like the rest");
+    // It opens again only by a click, as any other.
+    click(cx, "letter-u_ask-0-line");
+    assert!(opened(cx, "u_ask-0"));
+}
+
+#[gpui::test]
+fn the_arrow_opens_the_other_party_session_group_or_started_session(cx: &mut TestAppContext) {
+    // From a session: its conversation.
+    let (workspace, cx) = open(cx, stage());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    click(cx, "open-u_mail-0");
+    let text = view.read_with(cx, |view, _| view.message_text(view.entries().iter().position(|entry| entry.key() == "u_mail").unwrap()));
+    assert!(text.is_empty(), "the › opened the session, not the text: {text:?}");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_sub"));
+    // A session started with a task: the session its box named on the step.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
+    cx.run_until_parked();
+    click(cx, "open-a_out#1-0");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)).as_deref(), Some("ses_signup"));
+    // A group's lines, and the answer posted there: the chat, by the id its box named.
+    for letter in ["u_group-0", "a_post-0"] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
+        cx.run_until_parked();
+        click(cx, &format!("open-{letter}"));
+        let (area, picked) = workspace.read_with(cx, |workspace, cx| {
+            (workspace.area(), workspace.area_view(Area::Bots).and_then(|view| view.read(cx).selected().map(str::to_owned)))
+        });
+        assert_eq!((area, picked.as_deref()), (Area::Bots, Some("group:grp_launch")), "{letter}");
+        let rail = bounds(cx, "rail-sessions").expect("the rail");
+        cx.simulate_click(rail.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+    // A wake-up has nothing to open.
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_dark", window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "open-u_wake-0").is_none());
+}

@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 const STARTING: Duration = Duration::from_secs(200);
 /// How long a command to the fixture may take.
 const ANSWERING: Duration = Duration::from_secs(30);
+/// How long a computer's box may take to start again.
+const RESTARTING: Duration = Duration::from_secs(90);
 /// How long the fixture may take to stop both boxes once its input ends.
 const STOPPING: Duration = Duration::from_secs(60);
 
@@ -184,12 +186,26 @@ impl TwoComputers {
 
     /// Asks computer `on`'s scripted agent (`acp.mjs` `agentsOn`): `call` is `agents.<method>`.
     pub fn agents(&self, on: &str, call: &str, args: Value) {
+        self.command(on, call, args, ANSWERING);
+    }
+
+    /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
+    pub fn stop_box(&self, on: &str) {
+        self.command(on, "box.stop", json!([]), STOPPING);
+    }
+
+    /// Starts computer `on`'s box again (after `stop_box`), in the same home, and waits till it's ready.
+    pub fn start_box(&self, on: &str) {
+        self.command(on, "box.start", json!([]), RESTARTING);
+    }
+
+    fn command(&self, on: &str, call: &str, args: Value, within: Duration) {
         let mut fixture = self.fixture.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         fixture.1 += 1;
         let id = fixture.1;
         let input = fixture.0.input.as_mut().expect("the fixture's input");
         writeln!(input, "{}", json!({ "id": id, "on": on, "call": call, "args": args })).expect("told");
-        let line = fixture.0.line(ANSWERING, call);
+        let line = fixture.0.line(within, call);
         let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("the fixture said {line:?}"));
         assert_eq!(answer["id"], id);
         assert_eq!(answer["ok"], true, "{on}'s {call} failed: {}", answer["error"]);

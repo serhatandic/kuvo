@@ -64,6 +64,15 @@ export RUSTC_WORKSPACE_WRAPPER="$scripts/rustc-worktree.sh"
 # Incremental caches are large and tied to individual checkouts; dependencies
 # and unchanged workspace crates are already reused by Cargo.
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+# Half the compile jobs and test threads when memory is already tight as the job starts (user 12-01:
+# the Mini froze for ten minutes with a box build at full width beside nine agent sessions). With
+# room, a job keeps every core, so it isn't slower. KUVO_HEAVY_TIGHT sets the threshold (% free).
+free=$(sysctl -n kern.memorystatus_level 2>/dev/null || echo 100)
+if [ "$free" -lt "${KUVO_HEAVY_TIGHT:-40}" ]; then
+    half=$(( $(sysctl -n hw.ncpu 2>/dev/null || echo 12) / 2 ))
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$half}" RUST_TEST_THREADS="${RUST_TEST_THREADS:-$half}"
+    echo "Memory is tight ($free% free): building with $CARGO_BUILD_JOBS jobs." >&2
+fi
 status=0
 cargo "$@" || status=$?
 # The finished command has released Cargo's locks, and heavy.sh still owns

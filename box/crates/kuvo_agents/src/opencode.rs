@@ -6,6 +6,7 @@
 
 mod carried;
 mod events;
+mod rewind;
 pub mod server;
 mod thread;
 mod titles;
@@ -13,7 +14,7 @@ mod titles;
 use std::{
     collections::{BTreeMap, HashMap},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -33,7 +34,7 @@ use crate::{
     hold::{Controller, Record, TurnNote},
     roster::{Agent, Factory},
     runtime::{AdapterCall, Adoption},
-    session::{SessionContext, Thread},
+    session::{SessionContext, Thread, VendorState},
     sign_in::{Attempt, Request},
     tool_relay::ToolRelay,
 };
@@ -287,6 +288,16 @@ impl Agent for OpenCode {
             }
             Ok(())
         })
+    }
+
+    fn rewind_state(
+        &self,
+        _session: &str,
+        _directory: &Path,
+        state: VendorState,
+        removed: &[Value],
+    ) -> Option<VendorState> {
+        rewind::planned(state, removed)
     }
 
     fn compacts(&self) -> bool {

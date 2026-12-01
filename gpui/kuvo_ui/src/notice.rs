@@ -67,6 +67,7 @@ pub struct Notice {
     id: SharedString,
     tone: Tone,
     icon: Option<IconName>,
+    leading: Option<AnyElement>,
     title: SharedString,
     detail: Option<SharedString>,
     action: Option<(SharedString, Handler, bool)>,
@@ -96,12 +97,18 @@ impl Notice {
     }
 
     fn new(id: SharedString, tone: Tone, title: SharedString, form: Form) -> Self {
-        Self { id, tone, icon: None, title, detail: None, action: None, trailing: None, form }
+        Self { id, tone, icon: None, leading: None, title, detail: None, action: None, trailing: None, form }
     }
 
     /// Another icon than its tone's (a clock for a limit, a computer for one that's off).
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What it's about, drawn in the icon's place (a coding agent's mark, in its tile).
+    pub fn leading(mut self, leading: impl IntoElement) -> Self {
+        self.leading = Some(leading.into_any_element());
         self
     }
 
@@ -140,14 +147,17 @@ impl RenderOnce for Notice {
         let id = self.id.clone();
         let icon_selector = SharedString::from(format!("{id}-icon"));
         let action_selector = SharedString::from(format!("{id}-action"));
-        let icon = div()
-            .debug_selector(move || icon_selector.to_string())
-            .flex_none()
-            .size(px(16.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(IconSize::Nav).color(tone));
+        let icon = match self.leading {
+            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().flex().items_center().justify_center().child(leading),
+            None => div()
+                .debug_selector(move || icon_selector.to_string())
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(self.icon.unwrap_or_else(|| self.tone.icon())).size(IconSize::Nav).color(tone)),
+        };
         let action: Option<AnyElement> = match (self.action, self.trailing) {
             (_, Some(trailing)) => Some(div().flex_none().child(trailing).into_any_element()),
             (Some((label, on_click, disabled)), None) => Some(

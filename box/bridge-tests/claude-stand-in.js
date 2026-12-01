@@ -14,7 +14,7 @@ const boxModules = fileURLToPath(new URL("../node_modules", import.meta.url));
 
 /** The stand-in in `root`'s `.local/bin`, and the SDK in the bridge's `agents` folder: the folder to
  * put first on the bridge's PATH. */
-export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false }) {
+export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false, nativeHistory = false }) {
   const bin = nativeInstall ? path.join(root, ".local", "share", "claude", "bin") : path.join(root, ".local", "bin");
   fs.mkdirSync(bin, { recursive: true });
   const named = { opus: "Opus 5.5", sonnet: "Sonnet 5.5" };
@@ -89,11 +89,43 @@ const answer = (request_id, said) => send({ type: "control_response", response: 
 const flag = name => args.find(arg => arg.startsWith(name + "="))?.slice(name.length + 1)
   ?? (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const resumed = flag("--resume");
-const native = resumed ?? flag("--session-id");
+const forked = ${nativeHistory} && args.includes("--fork-session");
+const native = forked ? require("node:crypto").randomUUID() : resumed ?? flag("--session-id");
 const scriptedTurns = ${turns};
 const scriptFile = ${JSON.stringify(path.join(root, "claude-script.json"))};
 const heard = ${JSON.stringify(path.join(root, "claude-heard.jsonl"))};
 const hear = value => { if (scriptedTurns) fs.appendFileSync(heard, JSON.stringify({ pid: process.pid, ...value }) + "\\n"); };
+// In rewind scenarios the stand-in stores native messages independent of the box's
+// portable rows, and loads precisely the CLI's requested prefix. Tool data stays native.
+const projectHistory = paths.join(credentialHome, "projects", process.cwd().replace(/[^A-Za-z0-9]/g, "-"));
+const nativeFile = id => paths.join(projectHistory, id + ".jsonl");
+let context = [];
+if (${nativeHistory} && native) {
+  fs.mkdirSync(projectHistory, { recursive: true });
+  if (resumed && fs.existsSync(nativeFile(resumed))) {
+    context = fs.readFileSync(nativeFile(resumed), "utf8").split("\\n").filter(Boolean).map(JSON.parse);
+  }
+  const at = flag("--resume-session-at");
+  if (at) {
+    const end = context.findIndex(row => row.uuid === at);
+    if (!forked || end < 0) throw new Error("Unknown or un-forked native rewind: " + at);
+    context = context.slice(0, end + 1);
+  }
+  if (forked) {
+    context = context.map(row => ({ ...row, sessionId: native }));
+    fs.writeFileSync(nativeFile(native), context.map(row => JSON.stringify(row) + "\\n").join(""));
+  }
+  hear({ native, resumed, resumeAt: at, context });
+}
+function appendNative(message) {
+  if (!${nativeHistory} || !native) return;
+  const row = {
+    type: message.type, uuid: message.uuid ?? require("node:crypto").randomUUID(),
+    sessionId: native, parentUuid: context.at(-1)?.uuid ?? null, message: message.message,
+  };
+  context.push(row);
+  fs.appendFileSync(nativeFile(native), JSON.stringify(row) + "\\n");
+}
 // Its arguments, and what the box set for it (a secret's only that it's set).
 hear({ argv: args, script: process.argv[1], startedVersion: currentVersion(), cwd: process.cwd(), env: Object.fromEntries(Object.entries(process.env)
   .filter(([name]) => /^(CLAUDE_|DISABLE_|ANTHROPIC_|KUVO_)/.test(name))
@@ -202,6 +234,19 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   let message;
   try { message = JSON.parse(line); } catch { return; }
   hear(message);
+  if (message.type === "user" && ${nativeHistory} && native) {
+    hear({ native, beforePrompt: message.uuid, context });
+    appendNative(message);
+    appendNative({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", id: "tool-" + message.uuid, name: "Read", input: { file_path: "native-only.txt" } }] },
+    });
+    appendNative({
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-" + message.uuid, content: "native-only:" + textOf(message) }] },
+    });
+    appendNative({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "native reply to " + textOf(message) }] } });
+  }
   if (message.type === "control_response") open.delete(message.response?.request_id);
   const waiter = waiting.findIndex(each => each.test(message));
   if (waiter >= 0 && message.type !== "control_request") return waiting.splice(waiter, 1)[0].resolve(message);

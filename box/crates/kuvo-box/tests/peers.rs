@@ -1968,6 +1968,7 @@ mod work {
                 Ok(Answer {
                     text: text.into(),
                     refused: false,
+                    started_session: None,
                 })
             })
         }

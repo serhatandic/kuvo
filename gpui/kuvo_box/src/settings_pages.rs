@@ -672,6 +672,35 @@ struct Sections {
     sections: Vec<Section>,
 }
 
+/// Something a search found in a box's settings: a section by its own words (no `row`), or a row
+/// or a list's item on its page, with its words and the title of the card it's in.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Found {
+    pub section: String,
+    #[serde(default)]
+    pub row: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+/// What a box answered a search (`kuvo/settings?q=`): its sections, and what it found; none where
+/// it doesn't search (an older box), whose sections alone are its to find by.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Searched {
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub sections: Vec<Section>,
+    #[serde(default, deserialize_with = "some_readable")]
+    pub found: Option<Vec<Found>>,
+}
+
+/// A list a box may send, each of whose items it can read kept (one it can't, left out).
+fn some_readable<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<Vec<Found>>, D::Error> {
+    crate::accounts::readable(deserializer).map(Some)
+}
+
 fn page_route(section: &str) -> String {
     format!("kuvo/settings/{}", segment(section))
 }
@@ -684,6 +713,11 @@ impl BoxClient {
     /// This box's settings sections, in its order.
     pub fn settings_sections(&self) -> Result<Vec<Section>> {
         Ok(self.get::<Sections>("kuvo/settings")?.sections)
+    }
+
+    /// What `query` finds in this box's settings, as the box finds it.
+    pub fn settings_search(&self, query: &str) -> Result<Searched> {
+        self.get(&format!("kuvo/settings?q={}", crate::paths::query_value(query)))
     }
 
     /// A section's page.

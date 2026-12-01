@@ -102,7 +102,7 @@ fn five_messages_written_while_its_computer_drops_every_request_all_go_once_in_o
         (1..=5).map(|n| format!("Message {n}")).collect::<Vec<_>>());
     assert!(none_failed(&view, cx), "nothing says Not sent");
     let note = composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string()));
-    assert!(note.as_deref().is_some_and(|note| note.ends_with("isn’t answering · your messages will go when it’s back")), "one quiet line: {note:?}");
+    assert!(note.as_deref().is_some_and(|note| note.starts_with("Not sent yet · waiting to reach ")), "one quiet line, its box's: {note:?}");
 
     // It answers again: every one goes by itself, once, in the order written.
     remote.set_down(false);
