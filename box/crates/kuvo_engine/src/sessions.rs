@@ -240,6 +240,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             if let Err(error) = engine.queues.discard(&id).await {
                 eprintln!("Removing the deleted conversation's saved queue: {error}");
             }
+            engine.deleted_attachments(&id).await;
             Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
         }
     });
@@ -525,6 +526,7 @@ async fn forget(engine: &Engine, id: &str) {
     if let Err(error) = engine.queues.discard(id).await {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
+    engine.deleted_attachments(id).await;
 }
 
 fn wakes(engine: &Engine, id: &str) -> Option<std::path::PathBuf> {

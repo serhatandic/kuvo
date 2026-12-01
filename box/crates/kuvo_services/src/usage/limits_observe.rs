@@ -1,9 +1,10 @@
 //! Limits observed from the agents and their logs, and the notices they raise.
 use super::*;
 
-/// A native quota log cannot identify its maker. The only safe fallback is
-/// a folder with one confirmed account identity, still the admitted one.
-fn log_admitted(state: &Saved, account: &Account) -> bool {
+/// A native quota log cannot identify its maker. Codex shadow homes share
+/// their sessions with the default home, so every previously admitted Codex
+/// folder must have belonged to the same maker account.
+pub(super) fn log_admitted(state: &Saved, account: &Account) -> bool {
     account.service == Provider::Codex
         && account.account.is_some()
         && account.identity.as_ref().is_some_and(|identity| {
@@ -12,6 +13,13 @@ fn log_admitted(state: &Saved, account: &Account) -> bool {
                 .get(&account.provider)
                 .and_then(Option::as_ref)
                 == Some(identity)
+                && state
+                    .codex_log_accounts
+                    .values()
+                    .all(|first| first.as_ref() == Some(identity))
+                && state.entries.values().filter(|entry| {
+                    entry.account.service == Provider::Codex && entry.account.account.is_some()
+                }).all(|entry| entry.account.identity.as_ref() == Some(identity))
         })
 }
 
@@ -280,6 +288,11 @@ impl Service {
                     entry.refusals = 0;
                 }
             }
+            if entry.account.service == Provider::Opencode && !only_resets {
+                // A transient failure does not revoke the last explicit subscription answer.
+                entry.facts.go_entitlement = entry.facts.go_entitlement();
+                facts.go_entitlement = facts.go_entitlement().or(entry.facts.go_entitlement);
+            }
             if only_resets {
                 entry.facts.extras.retain(|extra| match extra {
                     super::super::plan_facts::Extra::Resets { .. } => false,
@@ -382,6 +395,8 @@ impl Service {
             let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
             if let Some(trail) = local.as_mut() {
                 if let Some(fired) = trail.observe_visible(window.clone(), local_toggles.as_ref()) {
+                    trail.codex_account_proven = entry.account.service == Provider::Codex
+                        && heard && !require_current;
                     facts.extend(fired.into_iter().map(|m| {
                         Fact::new(
                             &entry.account,
@@ -404,6 +419,10 @@ impl Service {
                 }
             } else {
                 local = Trail::new(window.clone());
+                if let Some(trail) = local.as_mut() {
+                    trail.codex_account_proven = entry.account.service == Provider::Codex
+                        && heard && !require_current;
+                }
                 if toggles.is_none()
                     && let Some(trail) = local.as_mut()
                 {

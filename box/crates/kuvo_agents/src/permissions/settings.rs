@@ -1,4 +1,4 @@
-//! Read existing Blocks from the engine settings files without rewriting them.
+//! Read Blocks from Kuvo’s settings and the project’s own settings files.
 
 use super::{Effect, Rule};
 use kuvo_store::files;
@@ -14,7 +14,7 @@ pub enum ConfigLocation {
     Machine,
 }
 
-/// Global settings have the same location the resident hands OpenCode.
+/// Global settings come from Kuvo’s own durable record.
 /// Project layers are supplied in the engine's application order.
 pub async fn read_blocks(
     home: &Path,
@@ -24,17 +24,9 @@ pub async fn read_blocks(
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut rules = Vec::new();
-        match location {
-            ConfigLocation::Desktop => {
-                read(&home.join("config/opencode/opencode.json"), &mut rules)?;
-                read(&home.join("config/opencode/opencode.jsonc"), &mut rules)?;
-            }
-            ConfigLocation::Machine => {
-                if !read(&home.join("box/opencode.json"), &mut rules)? {
-                    read(&home.join("keys/settings.json"), &mut rules)?;
-                }
-            }
-        }
+        let settings =
+            kuvo_store::settings::value(&home, matches!(location, ConfigLocation::Desktop))?;
+        append_rules(&settings, &mut rules);
         for file in project_layers {
             read(&file, &mut rules)?;
         }
@@ -53,6 +45,11 @@ fn read(path: &Path, rules: &mut Vec<Rule>) -> io::Result<bool> {
             format!("Reading Blocks in {}: {error}", path.display()),
         )
     })?;
+    append_rules(&info, rules);
+    Ok(true)
+}
+
+fn append_rules(info: &Value, rules: &mut Vec<Rule>) {
     rules.extend(
         info["policies"]
             .as_array()
@@ -73,79 +70,6 @@ fn read(path: &Path, rules: &mut Vec<Rule>) -> io::Result<bool> {
                 Some(Rule::new(action, resource, effect))
             }),
     );
-    Ok(true)
 }
 
-pub(crate) fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let mut text = bytes.to_vec();
-    let mut input = bytes.iter().copied().enumerate().peekable();
-    let mut quoted = false;
-    while let Some((at, byte)) = input.next() {
-        match byte {
-            b'"' => quoted = !quoted,
-            b'\\' if quoted => {
-                input.next();
-            }
-            b'/' if !quoted => match input.peek().map(|item| item.1) {
-                Some(b'/') => {
-                    text[at] = b' ';
-                    while let Some((position, byte)) = input.next_if(|(_, byte)| *byte != b'\n') {
-                        text[position] = if byte == b'\r' { b'\r' } else { b' ' };
-                    }
-                }
-                Some(b'*') => {
-                    text[at] = b' ';
-                    text[at + 1] = b' ';
-                    input.next();
-                    let mut closed = false;
-                    while let Some((position, byte)) = input.next() {
-                        text[position] = if matches!(byte, b'\r' | b'\n') {
-                            byte
-                        } else {
-                            b' '
-                        };
-                        if byte == b'*'
-                            && let Some((last, _)) = input.next_if(|(_, byte)| *byte == b'/')
-                        {
-                            text[last] = b' ';
-                            closed = true;
-                            break;
-                        }
-                    }
-                    if !closed {
-                        return Err("An opening comment has no end.");
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    let mut previous = None;
-    let mut quoted = false;
-    let mut at = 0;
-    while let Some(&byte) = text.get(at) {
-        if byte == b'"' {
-            quoted = !quoted;
-        } else if quoted && byte == b'\\' {
-            at += 2;
-            continue;
-        }
-        if !quoted && !byte.is_ascii_whitespace() {
-            if matches!(byte, b']' | b'}')
-                && let Some(comma) = previous.filter(|&at| text[at] == b',')
-            {
-                text[comma] = b' ';
-            }
-            previous = Some(at);
-        }
-        at += 1;
-    }
-    let value: Value =
-        serde_json::from_slice(&text).map_err(|_| "The settings file isn't valid JSON.")?;
-    if !value.is_object() {
-        return Err("The settings file isn't a JSON object.");
-    }
-    Ok(value)
-}
+pub(crate) use kuvo_store::settings::settings_object;

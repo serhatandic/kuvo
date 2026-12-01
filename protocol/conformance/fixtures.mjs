@@ -140,7 +140,7 @@ export function routeFixtures({ binary, home, root, env, engine, children, agent
       write(path.join(folder, "SKILL.md"), given.text);
     },
     settings(given) {
-      write(path.join(home, "box", "opencode.json"), given.text ?? JSON.stringify(given.value));
+      write(path.join(home, rust ? "box/kuvo-settings-v1.json" : "box/opencode.json"), given.text ?? JSON.stringify(given.value));
     },
     key(given) {
       write(path.join(home, "box", "keys", given.name), given.value);

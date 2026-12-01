@@ -108,7 +108,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
   here.agents.script(`go ${id}`, [...editing("t1", path.join(here.home, "testing", "private.txt")), words("Edited.")]);
   await go(id);
   const ask = await card(id, each => each.kind === "permission", "No card for the edit.");
-  const settings = path.join(here.home, "box", "opencode.json");
+  const settings = path.join(here.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json");
   const rules = permissions => write(settings, JSON.stringify({ permissions }));
   // (An agent's edit is matched by the file's whole path.)
   rules([{ action: "edit", resource: path.join(here.home, "testing", "private.*"), effect: "deny" }]);

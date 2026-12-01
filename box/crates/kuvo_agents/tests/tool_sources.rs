@@ -108,7 +108,7 @@ async fn the_computers_servers_for_a_folder_reach_agents_while_opencode_isnt_run
     let (home, folder, database) = machine();
     sign_in(&database, "kept", now_ms() + 3_600_000.0);
     let engine = Arc::new(Engine::default());
-    let host = SettingsServers::new(home.path().to_owned(), engine.clone(), None);
+    let host = SettingsServers::new(home.path().to_owned(), engine.clone());
     let found = host.servers(&folder, false).await;
     assert_eq!(found.key, "files linear marketplace-kept");
     let names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
@@ -137,7 +137,7 @@ async fn a_sign_in_opencode_made_is_used_until_it_runs_out_and_opencode_isnt_ask
     let engine = Arc::new(Engine::default());
     *engine.database.lock().unwrap() = Some(database.clone());
     *engine.running.lock().unwrap() = true;
-    let host = SettingsServers::new(home.path().to_owned(), engine.clone(), None);
+    let host = SettingsServers::new(home.path().to_owned(), engine.clone());
     let found = host.servers(&folder, true).await;
     let ServerKind::Remote { headers, expires, .. } = &found.servers[1].kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer stale".to_owned())]);
@@ -158,7 +158,7 @@ async fn opencodes_variables_in_the_settings_are_filled_in() {
         "{\"mcp\":{\"servers\":{\"docs\":{\"type\":\"remote\",\"url\":\"https://docs.example/mcp\",\"oauth\":false,\"headers\":{\"Authorization\":\"Bearer {file:token.txt}\",\"X-Unset\":\"[{env:KUVO_TEST_SURELY_UNSET}]\"}}}}}",
     )
     .unwrap();
-    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()), None);
+    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
     let found = host.servers(&folder, false).await;
     let docs = found.servers.iter().find(|server| server.name == "docs").expect("the folder's server");
     let ServerKind::Remote { headers, .. } = &docs.kind else { panic!() };
@@ -172,7 +172,7 @@ async fn opencodes_variables_in_the_settings_are_filled_in() {
 async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_and_the_engine() {
     let engine = Arc::new(Engine::default());
     *engine.running.lock().unwrap() = true;
-    let host = SettingsServers::new(PathBuf::from("/nowhere"), engine.clone(), None);
+    let host = SettingsServers::new(PathBuf::from("/nowhere"), engine.clone());
     host.reconnect(&PathBuf::from("/work/a b"), "linear").await;
     assert_eq!(
         *engine.asked.lock().unwrap(),
@@ -189,7 +189,7 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
 #[tokio::test]
 async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again() {
     let (home, folder, database) = machine();
-    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()), None);
+    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
     host.servers(&folder, false).await;
     assert_eq!(sign_ins::integration_id("linear", "https://linear.example/mcp"), LINEAR);
     assert!(!sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
@@ -244,7 +244,7 @@ async fn a_missing_credential_file_never_becomes_an_empty_credential() {
         folder.join("opencode.json"),
         r#"{"mcp":{"servers":{"docs":{"type":"remote","url":"https://docs.example/mcp","oauth":false,"headers":{"Authorization":"Bearer {file:missing-token}"}}}}}"#,
     ).unwrap();
-    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()), None);
+    let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
     assert!(host.servers(&folder, true).await.servers.is_empty());
     std::fs::write(folder.join("missing-token"), "readable-token").unwrap();
     let found = host.servers(&folder, true).await;

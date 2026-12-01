@@ -643,6 +643,8 @@ impl Inner {
                 "Kuvo Code hasn't set OpenCode up on this computer yet.",
             ));
         }
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || kuvo_store::settings::project_opencode(&root)).await??;
         kuvo_store::files::private_folder(&self.folder)?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?

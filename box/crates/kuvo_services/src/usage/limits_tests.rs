@@ -390,6 +390,85 @@ mod notice_and_peer_tests {
             }
         }
     }
+    #[test]
+    fn codex_empty_week_recovery_requires_fresh_and_independent_maker_evidence() {
+        use crate::usage::plan_facts::Facts;
+        let now = START + 5 * 24 * 60 * MIN;
+        let earlier = now + 2 * 24 * 60 * MIN;
+        let zero_at = now - 90 * MIN;
+        let later = zero_at + WEEK;
+        let make = |computer: &str, at, used, reset| {
+            let mut account = account();
+            account.service = Provider::Codex;
+            account.provider = "codex-cli".into();
+            let w = Window {
+                resets_at: Some(reset),
+                source: Source::Usage,
+                ..weekly(at, used)
+            };
+            view::Member {
+                entry: Entry {
+                    account,
+                    facts: Facts {
+                        checked: Some(at),
+                        ..Default::default()
+                    },
+                    trails: BTreeMap::from([(w.id.clone(), Trail::new(w).unwrap())]),
+                    partial_missing: BTreeSet::new(),
+                    window_order: vec!["seven_day".into()],
+                    notices: vec![],
+                    refusals: 0,
+                    borrowed_until: None,
+                },
+                computer: computer.into(),
+                name: computer.into(),
+                here: computer == "Mini",
+                away: now.saturating_sub(at) > 25 * MIN,
+                away_at: None,
+            }
+        };
+        let mini = make("Mini", now - MIN, 0.78, earlier);
+        let server = make("Server", zero_at - 60 * MIN, 0.41, earlier);
+        let laptop = make("Laptop", zero_at, 0., later);
+        let recover = |zero: &view::Member, candidates: &[view::Member]| {
+            let t = zero.entry.trails["seven_day"].clone();
+            let key = t.current.limit_key();
+            let mut agreed = BTreeMap::from([(key.clone(), t)]);
+            recover_empty_codex_week(&mut agreed, candidates, now);
+            agreed[&key].current.clone()
+        };
+        let corrected = recover(&laptop, &[laptop.clone(), server.clone(), mini.clone()]);
+        assert_eq!(corrected.used, 0.78);
+        assert_eq!(corrected.resets_at, Some(earlier));
+
+        // Two credentials held by the same computer are not two witnesses.
+        let same_holder = make("Mini", zero_at - 60 * MIN, 0.41, earlier);
+        let kept = recover(&laptop, &[laptop.clone(), same_holder, mini.clone()]);
+        assert_eq!(kept.used, 0.);
+        assert_eq!(kept.resets_at, Some(later));
+
+        // A recent zero or a zero agreed by independent computers may be
+        // a genuine refill; it is not corrected by stale old-window reads.
+        let recent = make("Laptop", now - 2 * MIN, 0., later);
+        assert_eq!(
+            recover(&recent, &[recent.clone(), server.clone(), mini.clone()]).used,
+            0.
+        );
+        let second_zero = make("Other", zero_at - MIN, 0., later);
+        assert_eq!(
+            recover(&laptop, &[laptop.clone(), second_zero, server, mini]).used,
+            0.
+        );
+
+        // Once the earlier window ended, it cannot be restored by more usage.
+        let elapsed = now - MIN;
+        let old_mini = make("Mini", now - MIN / 2, 0.99, elapsed);
+        let old_server = make("Server", zero_at - MIN, 0.81, elapsed);
+        assert_eq!(
+            recover(&laptop, &[laptop.clone(), old_mini, old_server]).used,
+            0.
+        );
+    }
     /// Other computers ask this one to refresh the sign-in it holds faster than it reads the asks
     /// (more than its queue keeps). It still reads, and keeps answering later asks: before, the
     /// listener stopped for good and the circle it holds was never refreshed again (#5154).

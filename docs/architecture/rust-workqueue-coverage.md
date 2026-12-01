@@ -8,13 +8,17 @@ status, order and fields, reads and writes manual relations, previews Markdown
 references, and stages client attachments with stable anchors and collision-safe
 names. Inline picture markers can be removed separately from their files. The
 peer snapshot capability exchanges combined views, retained deletions and
-reference chips. Rust snapshots also carry optional per-status counts of
-unlisted items, so setup-wide status and computer totals include older
-closed work. The two-resident conformance case checks all 150 items across
-the 100-row limit, reopening an older record and closing it again. It is
-skipped on the frozen TypeScript box, which still caps remote counts.
-Text, source, label and individual-owner filtering still counts matching
-listed rows; the aggregate does not describe the omitted rows' contents.
+reference chips. Nothing in another computer's queue is capped: a view asks
+each other Rust computer that answers (`work-queue.pages`, the
+`work-queue.list` quiet read) for its own part of exactly that view, filtered,
+sorted and counted there, each status as far down as `rows` and `more` say,
+and says how many more each status has (`more`). The snapshot is only the
+offline summary (open work first, then the latest closed, about 1 MB, its
+left-out rows counted as `untold`) and a change signal (`edition`). The
+two-resident conformance cases page through 250 Done items with label, text
+and owner filters counted there, and `queue_list` pages through 260 Done items
+on another computer. They are skipped on the frozen TypeScript box, which
+still caps remote rows.
 Whole items and attachments can be read quietly from their
 keeper through the same transport as setup search. A computer can send an item
 edit, delete or restore to its keeper through the tracked request and receipt

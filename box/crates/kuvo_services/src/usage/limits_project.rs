@@ -57,6 +57,23 @@ impl Service {
             if !self.reads(&entry.account.service) {
                 return;
             }
+            // Older peers may have kept a Codex CLI snapshot before native
+            // maker-account proof was mandatory. It can describe no admitted
+            // account, and must not contribute a second or unnamed circle.
+            let account = &entry.account;
+            if account.service == Provider::Codex
+                && (account.account.is_some()
+                    || account.provider == "codex-cli"
+                    || account.provider.starts_with("codex-cli@"))
+                && !account.identity.as_ref().is_some_and(|identity| {
+                    identity.len() == 16
+                        && identity
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+            {
+                return;
+            }
             if entry
                 .facts
                 .problem
@@ -141,6 +158,7 @@ impl Service {
             group.boxes.push(box_record);
             group.members.push(view::Member {
                 entry: entry.clone(),
+                computer: key.to_owned(),
                 name: name.to_owned(),
                 here,
                 away,
@@ -253,6 +271,19 @@ impl Service {
         book.groups.retain(|id, _| group_ids.contains_key(id));
         for (id, index) in group_ids {
             let group = &mut groups[index];
+            // An explicit Go entitlement refusal is not a transient read failure.
+            // A stale reading from another holder cannot keep its circle alive.
+            if group.entry.account.service == Provider::Opencode
+                && let Some(entitlement) = super::super::plan_facts::latest_go_entitlement(
+                    group.members.iter().map(|m| &m.entry.facts),
+                )
+                && entitlement.ended
+            {
+                book.groups.remove(&id);
+                group.entry.trails.clear();
+                group.entry.window_order.clear();
+                continue;
+            }
             group.no_allowance = group
                 .members
                 .iter()
@@ -293,6 +324,9 @@ impl Service {
             {
                 let agreed = book.groups.entry(id.clone()).or_default();
                 reconcile_account_trails(agreed, &mut group.candidates);
+                if group.entry.account.service == Provider::Codex {
+                    recover_empty_codex_week(agreed, &group.members, now);
+                }
                 group.entry.window_order = group
                     .order
                     .iter()
@@ -396,7 +430,9 @@ impl Service {
         view::named(&mut rows);
         let mut siblings = BTreeMap::<String, usize>::new();
         for row in &rows {
-            if view::railed(row) {
+            // A second signed-in Codex account still makes the first one's
+            // name relevant even if it has not reported a usable limit yet.
+            if view::railed(row) || row["agent"] == "codex" {
                 *siblings.entry(view::rail_key(row).to_owned()).or_default() += 1;
             }
         }
@@ -488,6 +524,99 @@ pub(super) fn reconcile_account_trails(
         }
     }
 }
+/// Codex can report an empty, newly anchored weekly window on one computer
+/// while the other computers continue reading the same active maker window.
+/// The general "reset never goes backwards" rule must not pin that empty
+/// snapshot indefinitely. Require a newer direct maker read of a still-active
+/// earlier window and a matching positive read from another computer. A fresh
+/// empty window, an elapsed earlier window, or independently supported newer
+/// window remains authoritative (including genuine resets).
+pub(super) fn recover_empty_codex_week(
+    agreed: &mut BTreeMap<String, Trail>,
+    members: &[view::Member],
+    now: u64,
+) {
+    use super::super::readings::Source;
+    const RESET_JITTER: u64 = 5 * 60_000;
+    for (id, trail) in agreed {
+        let empty = &trail.current;
+        let Some(empty_reset) = empty.resets_at else {
+            continue;
+        };
+        if empty.minutes != Some(10080)
+            || empty.used != 0.
+            || empty.fresh(now)
+            || empty_reset <= now
+        {
+            continue;
+        }
+        // Count computers, not credentials: native and engine reads on the
+        // same computer do not provide independent confirmation.
+        let semantic = id.as_str();
+        let evidence =
+            members
+                .iter()
+                .filter(|member| !member.entry.no_allowance())
+                .flat_map(|member| {
+                    member.entry.trails.values().filter_map(move |candidate| {
+                        let window = &candidate.current;
+                        (window.source == Source::Usage && window.limit_key() == semantic)
+                            .then_some((member.computer.as_str(), member, candidate))
+                    })
+                })
+                .collect::<Vec<_>>();
+        let agrees_with_empty = evidence
+            .iter()
+            .filter(|(_, _, candidate)| {
+                candidate
+                    .current
+                    .resets_at
+                    .is_some_and(|reset| reset.abs_diff(empty_reset) <= RESET_JITTER)
+            })
+            .collect::<Vec<_>>();
+        if agrees_with_empty
+            .iter()
+            .any(|(_, _, candidate)| candidate.current.used > 0.)
+            || agrees_with_empty
+                .iter()
+                .map(|(key, _, _)| *key)
+                .collect::<BTreeSet<_>>()
+                .len()
+                > 1
+        {
+            continue;
+        }
+        let Some((computer, _, current)) = evidence
+            .iter()
+            .filter(|(_, member, candidate)| {
+                let window = &candidate.current;
+                !member.away
+                    && member.entry.facts.problem.is_none()
+                    && window.used > 0.
+                    && window.read > empty.read
+                    && window.fresh(now)
+                    && window.resets_at.is_some_and(|reset| {
+                        reset > now && reset.saturating_add(RESET_JITTER) < empty_reset
+                    })
+            })
+            .max_by_key(|(_, _, candidate)| candidate.current.read)
+        else {
+            continue;
+        };
+        let reset = current.current.resets_at.expect("active reset");
+        if evidence.iter().any(|(other, _, candidate)| {
+            *other != *computer
+                && candidate.current.used > 0.
+                && candidate
+                    .current
+                    .resets_at
+                    .is_some_and(|at| at > now && at.abs_diff(reset) <= RESET_JITTER)
+        }) {
+            *trail = (**current).clone();
+        }
+    }
+}
+
 pub(super) fn ordered_trails(entry: &Entry) -> Vec<&Trail> {
     let mut seen = BTreeSet::new();
     entry
@@ -583,7 +712,15 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
     if let Ok(Value::Object(mut facts)) = serde_json::to_value(&entry.facts) {
         facts.shift_remove("partial");
         facts.shift_remove("valuesRead");
+        facts.shift_remove("goEntitlement");
         local.as_object_mut().expect("account").extend(facts);
+    }
+    if acc.service == Provider::Opencode
+        && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
+    {
+        local["problem"] = json!(super::super::plan_facts::Problem::new(
+            super::super::plan_facts::ProblemKind::Ended, "Subscription ended",
+        ));
     }
     let mut box_record = json!({"key":key,"name":name,"provider":acc.provider,"here":true});
     if let Some(account) = &acc.account {
@@ -674,11 +811,9 @@ pub(super) fn project(entry: &Entry, key: &str, name: &str, now: u64) -> (Value,
             row["level"] = json!(level(used));
         }
     }
-    if entry
-        .facts
-        .problem
-        .as_ref()
-        .is_some_and(|p| p.kind == super::super::plan_facts::ProblemKind::Ended)
+    if entry.facts.subscription_ended()
+        || acc.service == Provider::Opencode
+            && entry.facts.go_entitlement().is_some_and(|entitlement| entitlement.ended)
     {
         row["ended"] = json!(true);
         row["windows"] = json!([]);
