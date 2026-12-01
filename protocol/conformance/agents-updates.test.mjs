@@ -295,7 +295,10 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
     assert.equal(update.notice.title, "Codex 2.0.0 is available");
     assert.notEqual(update.notice.data.bell, "0");
     // It names its agent, offers Update, and is worth a system notification too.
-    assert.deepEqual(update.notice.data, { notice: "codex-available-2.0.0", service: "codex", provider, update: "available", action: "update" });
+    const { computerID, computerName, ...data } = update.notice.data;
+    assert.ok(computerID && computerName, "The update did not name its computer.");
+    assert.equal(update.notice.subtitle, computerName);
+    assert.deepEqual(data, { notice: "codex-available-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", update: "available", action: "update" });
     const line = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 30000);
     try {
       assert.equal(line.status, 200);
@@ -305,18 +308,19 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
       assert.deepEqual(related.filter(entry => entry.notice.data?.bell !== "0").map(entry => entry.id), [update.id]);
     } finally { line.close(); }
 
-    // An interrupted resident can have kept the update decision before adding it to its
-    // common history. The next resident catches that notice up without duplicating the reply.
+    // The pending update lives only in its own durable store, not transient news. A
+    // restarted resident serves the same notice without duplicating the reply.
     await codex.stop();
     const file = path.join(codex.home, "run", "notices", "told.json");
     const kept = JSON.parse(fs.readFileSync(file, "utf8"));
-    write(file, JSON.stringify(kept.filter(entry => entry.id !== update.id)));
+    assert.ok(!kept.some(entry => entry.notice.category === "update"));
     box.listener = await codex.start();
     const updates = await until(async () => {
       const entries = (await history()).filter(entry => entry.notice.data?.notice === "codex-available-2.0.0");
       return entries.length && entries;
     }, "The update decision was not recovered from its own store.", 30000, 100);
     assert.equal(updates.length, 1);
+    assert.equal(updates[0].id, update.id);
     assert.equal(updates[0].at, update.at);
     assert.equal(updates[0].notice.data?.bell === "0", false);
     assert.deepEqual((await history()).filter(entry => entry.id === reply.id), [reply]);
@@ -359,6 +363,92 @@ test("a cached reply from an older computer is system-only, but its update remai
   } finally { line.close(); }
 });
 
+test("an unseen update survives a closed app and reaches another computer until acknowledged", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const studioListener = await studio.start().ready();
+  const main = studio.connect(studioListener);
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "Studio didn't claim its lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+
+  // The updater's real persisted format after discovering a version yesterday. No app
+  // was following Lab then, and ordinary news from that time would already have expired.
+  const at = Date.now() - 86400000;
+  const id = "codex-available-2.0.0";
+  write(path.join(lab.home, "agents", "update-notices.json"), JSON.stringify({
+    versions: { codex: "1.0.0" },
+    notices: [{ id, program: "codex", name: "Codex", kind: "available", version: "2.0.0",
+      from: "1.0.0", at, provider, updates: true }],
+  }));
+  let resident = lab.start();
+  let member = lab.connect(await resident.ready());
+  const peer = (await member("GET", "kuvo/setup")).json.you.key;
+  const local = await member("GET", "kuvo/notices", undefined, headers);
+  assert.equal(local.status, 200, local.text);
+  const pending = local.json.notices.filter(entry => entry.notice.data?.notice === id);
+  assert.equal(pending.length, 1, local.text);
+  assert.deepEqual(pending[0].notice.data, {
+    notice: id, pending: "1", provider, service: "codex", version: "2.0.0",
+    update: "available", action: "update", computerID: peer, computerName: "Lab",
+  });
+  assert.equal(pending[0].notice.subtitle, "Lab");
+  assert.equal(pending[0].notice.title, "Codex 2.0.0 is available");
+  assert.equal(pending[0].at, at);
+
+  // An app connected to Studio sees the same notice, with the computer to reach for both
+  // the action and the acknowledgement. Keep the line open to see the acknowledgement.
+  const line = await openLine(studioListener, "", "kuvo/setup/notices/events", headers, 30000);
+  try {
+    assert.equal(line.status, 200);
+    const frames = line.frames();
+    let heard;
+    for (;;) {
+      const { value: frame, done } = await frames.next();
+      if (done) break;
+      const matches = frame.notices.filter(entry => entry.notice.data?.notice === id);
+      if (!matches.length) continue;
+      assert.equal(matches.length, 1, JSON.stringify(matches));
+      heard = matches[0];
+      break;
+    }
+    assert.ok(heard, "Lab's old but unseen update never reached Studio.");
+    assert.deepEqual(heard.computer, { id: peer, name: "Lab" });
+    assert.equal(heard.id, pending[0].id);
+    // A damaged store must not say it saved the acknowledgement. Leave the file
+    // as it was so a later acknowledgement can still save the seen ID.
+    const keptFile = path.join(lab.home, "agents", "update-notices.json");
+    const kept = fs.readFileSync(keptFile);
+    write(keptFile, "{broken");
+    const broken = await member("DELETE", `${updates}/notices/${id}`, undefined, headers);
+    assert.equal(broken.status, 503, broken.text);
+    assert.equal(broken.json.message, "Could not save the update as seen.");
+    write(keptFile, kept);
+    // The app sends the existing acknowledgement to the named owner.
+    const ack = await member("DELETE", `${updates}/notices/${id}`, undefined, headers);
+    assert.equal(ack.status, 200, ack.text);
+    const after = await member("GET", "kuvo/agents/api/kuvo/updates/notices", undefined, headers);
+    assert.equal(after.status, 200, after.text);
+    assert.deepEqual(after.json.data.notices, []);
+    await until(async () => !(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === heard.id),
+      "The seen update stayed in Lab's history.");
+    for (;;) {
+      const { value: frame, done } = await frames.next();
+      assert.ok(!done, "Studio stopped receiving the setup's notices.");
+      if (!frame.notices.some(entry => entry.id === heard.id)) break;
+    }
+  } finally { line.close(); }
+  // Reconnecting either computer after the acknowledgement can't bring the notice back.
+  await resident.stop();
+  resident = lab.start();
+  member = lab.connect(await resident.ready());
+  assert.ok(!(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.notice.data?.notice === id));
+});
+
 test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { skip, timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0" }, async (box) => {
     await box.rows(true);
@@ -380,6 +470,10 @@ test("update notices, off: a newer version is available with Update, once, also 
     assert.equal((await box.ask(`${updates}/notices/${notice.id}`, "DELETE")).status, 200);
     await box.known();
     assert.deepEqual(await box.notices(), []);
+    if (!boxBinary().typescript) {
+      await until(async () => !(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.data?.notice === notice.id),
+        "The acknowledged update was still in the bell's pending list.");
+    }
     // A newer one is raised; once it's updated in Terminal, it goes.
     box.npm.said.latest = "2.1.0";
     await box.noticesAre(["codex-available-2.1.0"]);
@@ -415,7 +509,10 @@ test("an agent that updated itself is news for the bell, but not a system notifi
       return answer.json?.notices?.find((entry) => entry.notice.category === "update");
     }, "The update never reached the notice history.", 30000, 100);
     assert.equal(told.notice.title, "Codex updated to 2.0.0");
-    assert.deepEqual(told.notice.data, { notice: "codex-updated-2.0.0", service: "codex", provider, update: "updated", system: "0" });
+    const { computerID, computerName, ...data } = told.notice.data;
+    assert.ok(computerID && computerName, "The update did not name its computer.");
+    assert.equal(told.notice.subtitle, computerName);
+    assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", update: "updated", system: "0" });
   }));
 
 test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { skip, timeout: 90000 }, () =>

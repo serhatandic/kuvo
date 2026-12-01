@@ -803,9 +803,15 @@ previous one. A compatible engine stays running across the release switch.
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
   `system: "0"`: the bell lists it, and clients never post it as a system notification.
-- `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
-  `id`, and shows none of those on its first read. `telling: false` means that box sends no news
-  until its bridge runs.
+- `kuvo/notices` lists the last ten minutes, oldest first, plus still-pending agent updates;
+  `kuvo/setup/notices/events` merges them with their owning computers. A client shows ordinary
+  news once by `id`, and none of it on its first read. An agent update with
+  `data.pending: "1"` is shown even on the first read: its stable `id` identifies this
+  computer's notice, while `data.notice` is the updater's ID. Once seen, acknowledge it at
+  its named computer with `DELETE kuvo/agents/api/kuvo/updates/notices/<data.notice>`.
+  Until that succeeds (or an update is superseded), the notice remains pending across reconnects
+  and restarts. `data.computerID`, `data.computerName`, and `subtitle` name the owner;
+  `data.version` is the version. `telling: false` means that box sends no news until its bridge runs.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 
