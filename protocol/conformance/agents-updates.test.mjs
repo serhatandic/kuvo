@@ -11,6 +11,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
+import { bench } from "./bench.mjs";
 import { provider as claudeProvider, scriptedClaude } from "./claude.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
@@ -251,6 +252,110 @@ test("a program under someone else's node_modules isn't the box's to update, alo
     assert.deepEqual((await box.ask(updates)).value.data, { updating: [] });
     assert.equal(box.updatesRun(), 0);
   }));
+
+test("a bot's reply is system-only, but an agent update is news for the bell", { skip: boxBinary().typescript, timeout: 120000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    write(path.join(codex.home, "bin", "bot-words.json"), fs.readFileSync(new URL("../../box/src/shared/bot-words.json", import.meta.url)));
+    write(path.join(codex.root, ".codex", "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-test", display_name: "GPT Test", visibility: "list", priority: 0 }] }));
+    // The previous release kept both kinds of news together, with no destination.
+    write(path.join(codex.home, "run", "notices", "told.json"), JSON.stringify(
+      ["report", "finished", "message", "usage"].map(category => ({
+        id: "ntc_old_" + category, at: Date.now(), notice: { category, title: "Old news", body: "Earlier." }
+      }))
+    ));
+  } }, async box => {
+    const { codex } = box;
+    const ask = (method, route, body) => request(box.listener, method, route, body, headers, 45000);
+    const history = async () => {
+      const result = await ask("GET", "kuvo/notices");
+      assert.equal(result.status, 200, result.text);
+      return result.json.notices;
+    };
+    const destinations = entries => entries.filter(entry => entry.id.startsWith("ntc_old_"))
+      .map(entry => [entry.notice.category, entry.notice.data?.bell ?? "1"]);
+    const expected = [["report", "0"], ["finished", "0"], ["message", "0"], ["usage", "1"]];
+    // Legacy entries have the right destinations immediately on startup, before any new save.
+    assert.deepEqual(destinations(await history()), expected);
+    await until(async () => (await ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.some(each => each.providerID === provider && each.id === "gpt-test"), "The bot's model was never offered.", 45000, 250);
+    const made = await ask("POST", "kuvo/bots", { name: "Scout", model: { providerID: provider, id: "gpt-test" }, request: "notice-destinations" });
+    assert.equal(made.status, 201, made.text);
+    const { session } = made.json.bot;
+    await codex.idles(session);
+    codex.script("How is the build?", [["item/completed", { item: { type: "agentMessage", id: "reply", text: "The build passed." } }]]);
+    const sent = await ask("POST", `kuvo/sessions/${session}/send`, { id: "msg_bellReply", words: "How is the build?", delivery: "steer" });
+    assert.equal(sent.status, 200, sent.text);
+    const reply = await until(async () => (await history()).find(entry => entry.notice.thread === session && entry.notice.body === "The build passed."), "The system notification for the bot's reply was lost.", 30000, 100);
+    assert.equal(reply.notice.category, "report");
+    assert.equal(reply.notice.data.bell, "0", "A bot's reply must never enter the bell.");
+    const saved = JSON.parse(fs.readFileSync(path.join(codex.home, "run", "notices", "told.json"), "utf8"));
+    assert.deepEqual(destinations(saved), expected);
+    assert.equal(saved.find(entry => entry.id === reply.id).notice.data.bell, "0");
+    await box.known();
+    const update = await until(async () => (await history()).find(entry => entry.notice.category === "update" && entry.notice.data?.notice === "codex-available-2.0.0"), "The update did not reach the notice stream.", 30000, 100);
+    assert.equal(update.notice.title, "Codex 2.0.0 is available");
+    assert.notEqual(update.notice.data.bell, "0");
+    const line = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 30000);
+    try {
+      assert.equal(line.status, 200);
+      const { value: frame } = await line.frames().next();
+      const related = frame.notices.filter(entry => [reply.id, update.id].includes(entry.id));
+      assert.equal(related.length, 2);
+      assert.deepEqual(related.filter(entry => entry.notice.data?.bell !== "0").map(entry => entry.id), [update.id]);
+    } finally { line.close(); }
+
+    // An interrupted resident can have kept the update decision before adding it to its
+    // common history. The next resident catches that notice up without duplicating the reply.
+    await codex.stop();
+    const file = path.join(codex.home, "run", "notices", "told.json");
+    const kept = JSON.parse(fs.readFileSync(file, "utf8"));
+    write(file, JSON.stringify(kept.filter(entry => entry.id !== update.id)));
+    box.listener = await codex.start();
+    const updates = await until(async () => {
+      const entries = (await history()).filter(entry => entry.notice.data?.notice === "codex-available-2.0.0");
+      return entries.length && entries;
+    }, "The update decision was not recovered from its own store.", 30000, 100);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].at, update.at);
+    assert.equal(updates[0].notice.data?.bell === "0", false);
+    assert.deepEqual((await history()).filter(entry => entry.id === reply.id), [reply]);
+  }));
+
+test("a cached reply from an older computer is system-only, but its update remains in the bell", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const resident = studio.start();
+  const ask = studio.connect(await resident.ready());
+  const setup = await ask("GET", "kuvo/setup");
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "Studio didn't claim its lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const peer = await until(async () => (await ask("GET", "kuvo/setup")).json.computers?.find(each => each.name === "Lab"),
+    "Lab never joined Studio's setup.");
+  await resident.stop();
+
+  // Studio has an older box's last copy, with neither destination marked.
+  const at = Date.now();
+  write(path.join(studio.home, "run", "peers", peer.key, "notices-v1.json"), JSON.stringify({
+    at, seen: at, telling: true, notices: [
+      { id: "ntc_peerReply", at, notice: { category: "report", body: "Yes.", data: { session: "ses_peer" } } },
+      { id: "ntc_peerUpdate", at, notice: { category: "update", title: "Codex 2.0.0 is available" } },
+    ],
+  }));
+  const listener = await studio.start().ready();
+  const line = await openLine(listener, "", "kuvo/setup/notices/events", headers, 30000);
+  try {
+    assert.equal(line.status, 200);
+    const { value: frame } = await line.frames().next();
+    const related = frame.notices.filter(entry => entry.computer.id === peer.key);
+    assert.deepEqual(related.map(entry => [entry.id, entry.notice.category, entry.notice.data?.bell ?? "1"]),
+      [["ntc_peerReply", "report", "0"], ["ntc_peerUpdate", "update", "1"]]);
+    assert.equal(related[0].notice.body, "Yes.");
+    assert.equal(related[0].notice.data.session, "ses_peer");
+  } finally { line.close(); }
+});
 
 test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { skip, timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0" }, async (box) => {
