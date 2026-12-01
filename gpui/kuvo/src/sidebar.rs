@@ -769,18 +769,29 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .unwrap_or_default();
     let show_actions = (is_hovered || menu_open || popover.is_some()) && !hover_buttons.is_empty();
 
-    let leading: AnyElement = if unsent {
-        status_dot(c.danger).into_any_element()
+    // (Each mark says what it means on hover, in the words the bots' marks use.)
+    let (leading, means): (AnyElement, Option<&'static str>) = if unsent {
+        (status_dot(c.danger).into_any_element(), Some("Not sent yet"))
     } else if running {
-        spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element()
+        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element(), Some("At work"))
     } else if asked {
-        Dot::NeedsYou.row(cx)
+        (Dot::NeedsYou.row(cx), Some("Waiting on you"))
     } else if unread && !selected {
-        Dot::New.row(cx)
+        (Dot::New.row(cx), Some("New reply"))
     } else if pinned {
-        Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element()
+        (Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element(), Some("Pinned"))
     } else {
-        div().into_any_element()
+        (div().into_any_element(), None)
+    };
+    let leading: AnyElement = match means {
+        Some(words) => div()
+            .id(SharedString::from(format!("mark-{section}-{id}")))
+            .flex()
+            .items_center()
+            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words).build(cx))
+            .child(leading)
+            .into_any_element(),
+        None => leading,
     };
     // How long it's been still; at work it says no time (its spinner says it works).
     let still = facts.as_ref().and_then(Facts::still_since).map(|since| time::ago(since, workspace.now()));

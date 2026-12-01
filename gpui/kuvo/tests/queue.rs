@@ -2059,3 +2059,25 @@ fn an_item_opened_from_the_whole_list_counts_its_place_in_it(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(bounds(cx, "item-bar").unwrap(), bar);
 }
+
+/// A row's marks say what they mean on hover, in the box's words: its priority, where it stands,
+/// and who it's for (the bars, rings and faces alone say it only by shape).
+#[gpui::test]
+fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = queue(cx, &stand_in);
+    for (mark, words) in [
+        ("item-wqi_232-priority-urgent", "Priority: Urgent"),
+        ("item-wqi_231-priority-high", "Priority: High"),
+        ("item-wqi_234-priority-none", "Priority: Normal"),
+        ("item-wqi_231-status-in-progress", "In progress"),
+        ("item-wqi_231-assignee", "For Mira"),
+    ] {
+        let at = bounds(cx, mark).unwrap_or_else(|| panic!("{mark} isn't on screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("tooltip-{words}")), "{mark} says “{words}” on hover");
+    }
+}

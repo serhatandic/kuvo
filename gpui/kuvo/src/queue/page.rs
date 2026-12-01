@@ -241,13 +241,24 @@ impl QueueView {
             div().flex().flex_none().items_center().justify_center().size(px(16.)).child(spinner(SharedString::from(format!("item-busy-{id}")), IconSize::Nav, c.text_muted)).into_any_element()
         } else {
             let selector = format!("item-{id}-status-{}", item.status);
-            div().debug_selector(move || selector).flex_none().child(status_mark(&item.status, cx)).into_any_element()
+            // (Its status in the box's words on hover: the mark alone says it by shape.)
+            let named = self.status_name(&item.status).unwrap_or_else(|| item.status.clone());
+            div().id(SharedString::from(format!("{selector}-mark"))).debug_selector(move || selector).flex_none()
+                .tooltip(move |_, cx| Tooltip::new(named.clone()).build(cx))
+                .child(status_mark(&item.status, cx)).into_any_element()
         };
         // Its priority, where one was set (Normal is no mark), in a place of its own.
         // (None set: three faint dashes, so the first column is never empty.)
         let set = !item.priority.is_empty() && item.priority != NORMAL;
         let priority_selector = format!("item-{id}-priority-{}", if set { item.priority.as_str() } else { "none" });
-        let priority = div().debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
+        // (Its priority in words on hover: "Priority: Urgent", "No priority".)
+        let priority_words = if item.priority.is_empty() {
+            "No priority".to_owned()
+        } else {
+            format!("Priority: {}", self.priority_name(&item.priority).unwrap_or_else(|| item.priority.clone()))
+        };
+        let priority = div().id(SharedString::from(format!("{priority_selector}-mark"))).debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
+            .tooltip(move |_, cx| Tooltip::new(priority_words.clone()).build(cx))
             .child(if set { priority_mark(&item.priority, cx) } else { no_priority_mark(cx) });
         // Its labels, as the box's view names them: the first ones, then how many more.
         let labels: Vec<_> = item.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
@@ -271,7 +282,10 @@ impl QueueView {
         let who = item.assignee.as_ref().map(|assignee| {
             let look = assignee.look.clone().or_else(|| self.queue().and_then(|said| said.assignees.iter().find(|each| each.kind == assignee.kind && each.id == assignee.id)).and_then(|each| each.look.clone()));
             let selector = format!("item-{id}-assignee");
-            div().debug_selector(move || selector).child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
+            let words = format!("For {}", assignee.name);
+            div().id(SharedString::from(selector.clone())).debug_selector(move || selector)
+                .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
+                .child(who_mark(look.as_ref(), &assignee.id, &assignee.name, px(18.), cx))
         });
         let due = item.due.as_ref().map(|due| {
             let selector = format!("item-{id}-due");
@@ -410,7 +424,7 @@ impl QueueView {
             return None;
         }
         let id = format!("item-{}-more", item.id);
-        let trigger = icon_trigger(&id, IconName::More, cx);
+        let trigger = icon_trigger(&id, IconName::More, cx).tooltip(|_, cx| Tooltip::new("Item actions").build(cx));
         Some(menu_of(SharedString::from(format!("{id}-popover")), trigger, entries, this, 220.).into_any_element())
     }
 
@@ -665,7 +679,7 @@ impl QueueView {
                     entries.push(MenuItemSpec::Entry { label, icon: None, checked: on.is_some(), danger: false, act: on.map_or(Act::AddFilter(filter), Act::RemoveFilter) });
                 }
             }
-            menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx), entries, this.clone(), 240.)
+            menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx).tooltip(|_, cx| Tooltip::new("Filter").build(cx)), entries, this.clone(), 240.)
         });
         // Labels are the box's to keep: made here, and the one shown changed or removed.
         let mut more = vec![MenuItemSpec::Entry { label: "New Label…".into(), icon: Some(IconName::Plus), checked: false, danger: false, act: Act::NewLabel }];
@@ -676,7 +690,7 @@ impl QueueView {
             more.push(MenuItemSpec::Entry { label: format!("Edit {}…", label.name), icon: Some(IconName::Pencil), checked: false, danger: false, act: Act::EditLabel(id.clone()) });
             more.push(MenuItemSpec::Entry { label: format!("Remove {}…", label.name), icon: Some(IconName::Trash), checked: false, danger: true, act: Act::RemoveLabel(id.clone()) });
         }
-        let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx), more, this, 240.);
+        let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx).tooltip(|_, cx| Tooltip::new("More actions").build(cx)), more, this, 240.);
         let chips = (!self.filters.is_empty()).then(|| {
             let chips: Vec<AnyElement> = self
                 .filters

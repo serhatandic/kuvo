@@ -2928,6 +2928,7 @@ pub fn attachment_strip<V: 'static>(attached: &[PathBuf], client: &BoxClient, re
                         .border_color(c.border)
                         .cursor_pointer()
                         .on_click(remove)
+                        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Remove").build(cx))
                         .child(Icon::new(IconName::Close).size(IconSize::Nav).color(c.text_muted)),
                 )
                 .into_any_element()

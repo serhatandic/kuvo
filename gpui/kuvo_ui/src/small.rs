@@ -281,6 +281,7 @@ impl RenderOnce for Chip {
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(move |_, window, cx| remove(window, cx))
+                    .tooltip(|_, cx| crate::menu::Tooltip::new("Remove").build(cx))
                     .child(Icon::new(IconName::Close).size(IconSize::Nav).color(text))
             }))
     }

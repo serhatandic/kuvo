@@ -1394,6 +1394,7 @@ impl AreaView {
                 .hover(move |s| s.bg(hover))
                 // (Its press is its own: the row under it isn't picked.)
                 .on_click(|_, _, cx| cx.stop_propagation())
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Label actions").build(cx))
                 .child(Icon::new(kuvo_ui::IconName::More).color(c.icon));
             let more = PopoverMenu::new(SharedString::from(format!("label-more-{}", label.id)), trigger, build.clone()).align_right();
             let row = row.hover_trailing(more);
