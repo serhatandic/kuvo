@@ -59,34 +59,67 @@ pub fn thinking_for(level: &str, efforts: &[String]) -> Option<String> {
     }
 }
 
-/// This computer's approvals as kept (none, or unreadable: empty).
+/// Read approvals for a change, distinguishing no file from a failed read.
+pub fn read_approvals(home: &Path) -> io::Result<Map<String, Value>> {
+    let file = home.join(APPROVALS);
+    let Some(bytes) = super::files::read(&file)? else {
+        return Ok(Map::new());
+    };
+    let kept: Map<String, Value> = serde_json::from_slice(&bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", file.display())))?;
+    if ["fullAccess", "otherComputers"].iter().any(|key| kept.get(*key).is_some_and(|value| !value.is_boolean()))
+        || kept.get("last").is_some_and(|value| !value.is_string())
+        || kept.get("since").is_some_and(|value| !value.is_number())
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Invalid approvals in {}", file.display())));
+    }
+    Ok(kept)
+}
+
+/// This computer's approvals as kept. A failed read confers no approvals.
 pub fn approvals(home: &Path) -> Map<String, Value> {
-    super::files::text_of(&home.join(APPROVALS))
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| match value {
-            Value::Object(kept) => Some(kept),
-            _ => None,
-        })
-        .unwrap_or_default()
+    match read_approvals(home) {
+        Ok(kept) => kept,
+        Err(error) => {
+            eprintln!("Kuvo could not read approvals: {error}");
+            Map::new()
+        }
+    }
+}
+
+/// Read and update approvals under one per-home lock, publishing only changed contents.
+pub fn change_approvals<T>(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> T) -> io::Result<T> {
+    let file = home.join(APPROVALS);
+    super::files::create_private_dirs(super::files::parent(&file)?)?;
+    let _lock = super::locks::file_lock(&home.join("box/.approval.lock"))?;
+    let mut kept = read_approvals(home)?;
+    let before = kept.clone();
+    let made = change(&mut kept);
+    if kept != before {
+        let text = serde_json::to_string_pretty(&kept).map_err(io::Error::other)?;
+        super::files::write_secret(&file, text.as_bytes())?;
+    }
+    Ok(made)
 }
 
 /// Keeps `change` in this computer's approvals, beside what else they keep.
 pub fn keep_approvals(home: &Path, change: Map<String, Value>) -> io::Result<()> {
-    let mut kept = approvals(home);
-    kept.extend(change);
-    let text = serde_json::to_string_pretty(&Value::Object(kept)).map_err(io::Error::other)?;
-    super::files::write_secret(&home.join(APPROVALS), text.as_bytes())
+    change_approvals(home, |kept| {
+        let picking_full = change.get("last") == Some(&Value::from("fullAccess"));
+        let mut next = kept.clone();
+        next.extend(change);
+        if picking_full && next.get("fullAccess") != Some(&Value::Bool(true)) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Full Access isn't confirmed on this computer"));
+        }
+        *kept = next;
+        Ok(())
+    })?
 }
 
 /// The mode new sessions start in, back to how it starts (Ask First): the approvals forget the
 /// last one picked, and keep the rest.
 pub fn forget_mode(home: &Path) -> io::Result<()> {
-    let mut kept = approvals(home);
-    if kept.remove("last").is_none() {
-        return Ok(());
-    }
-    let text = serde_json::to_string_pretty(&Value::Object(kept)).map_err(io::Error::other)?;
-    super::files::write_secret(&home.join(APPROVALS), text.as_bytes())
+    change_approvals(home, |kept| { kept.remove("last"); })
 }
 
 #[cfg(test)]

@@ -90,6 +90,8 @@ pub struct Draft {
     pub refusal: Option<String>,
     /// Now, or after the run under way.
     pub delivery: Delivery,
+    /// What was pasted in `text` (`parts::Pasted`).
+    pub pasted: Vec<crate::parts::Pasted>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +117,7 @@ impl Draft {
             widget: None,
             refusal: None,
             delivery: Delivery::Steer,
+            pasted: Vec::new(),
         }
     }
     /// Retain the quote rendering with the draft so a retry carries the same intent.
@@ -554,9 +557,11 @@ impl BoxClient {
         if let Some(answer) = typed::plain_answer(&draft.text, draft.refusal.as_deref()) {
             return Ok(Sent::Typed { answer: Box::new(answer), message: None });
         }
+        let words = quoted(&draft.text);
         let sending = Sending {
             id: Some(draft.id.clone()),
-            words: quoted(&draft.text),
+            pasted: crate::parts::pasted_for(&draft.text, &words, &draft.pasted),
+            words,
             files: draft.files.clone(),
             delivery: Some(draft.delivery),
             widget: draft.widget.clone(),
@@ -716,6 +721,8 @@ pub(crate) fn draft_body(draft: &Draft, quote: Option<&dyn Fn(&str) -> String>) 
     let message = Sending {
         files: draft.files.clone(), notes: draft.notes.clone(), comments: draft.comments.clone(),
         named: draft.named.clone(), widget: draft.widget.clone(), delivery: Some(draft.delivery),
+        // (Of its `text`: its box moves them onto the words it's sent with.)
+        pasted: draft.pasted.clone(),
         ..Sending::default()
     };
     let mut body = json!({

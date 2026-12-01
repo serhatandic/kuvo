@@ -233,6 +233,20 @@ impl Writer {
         }
         // The record it changes, and whether it takes a change now (TypeScript `acceptsMutation`).
         let (reference, admitted) = match given.act.kind() {
+            Some(forward_core::RequestKind::SessionWrite { session, kind }) => {
+                let owned = self
+                    .owners
+                    .scope(session, None)
+                    .is_ok_and(|scope| !scope.held && scope.owner.is_some_and(|owner| owner.local));
+                (
+                    Some(Reference {
+                        kind: kind.into(),
+                        id: Some(session.into()),
+                        queue: None,
+                    }),
+                    owned,
+                )
+            }
             Some(forward_core::RequestKind::Archive { session, .. }) => {
                 let held = self.owners.scope(session, None).is_ok_and(|scope| scope.held);
                 let reference = Reference {
@@ -270,7 +284,8 @@ impl Writer {
             return Ok(Some(answer));
         }
         let (key, pairing) = given.grant.device().expect("a read grant names its device");
-        let pairing = self.forward.pairing_state(&key, pairing);
+        let pairing_id = pairing.to_owned();
+        let pairing = self.forward.pairing_state(&key, &pairing_id);
         let veto = if given.replay_only || matches!(pairing, ownership::PairingState::Revoked) {
             Some(forward_core::Reply::refused(REVOKED))
         } else if !admitted || matches!(pairing, ownership::PairingState::Checking) {
@@ -283,7 +298,23 @@ impl Writer {
             None => {
                 let kept = ledger.clone();
                 off(move || Ok(kept.claim()?)).await?;
-                self.respond_to_act(peer, given.act, now).await?
+                let owners = self.owners.clone();
+                let current_id = pairing_id.clone();
+                let caller = kuvo_server::Caller::Paired {
+                    transport: kuvo_server::Transport::Relay,
+                    pairing: kuvo_server::Pairing::verified(
+                        key,
+                        pairing_id,
+                        String::new(),
+                        true,
+                        move || {
+                            owners.current_pairing(&key, &current_id)
+                                == ownership::PairingState::Allowed
+                        },
+                    ),
+                };
+                self.respond_to_act(peer, given.act, now, Some(caller))
+                    .await?
             }
         };
         let decided = answer.clone();
@@ -291,11 +322,137 @@ impl Writer {
         Ok(Some(answer))
     }
 
+    async fn answer_library(&self, act: &forward_core::Act) -> forward_core::Reply {
+        let (status, value) = match self.library.get() {
+            Some(kuvo_services::library::LibraryHandle::Ready(service))
+                if service.artifacts_ready() =>
+            {
+                let method = match act.method {
+                    forward_core::Method::Get => "GET",
+                    forward_core::Method::Post => "POST",
+                    _ => unreachable!("validated Library operation"),
+                };
+                kuvo_services::library::library_for_peer(
+                    service,
+                    method,
+                    &act.item,
+                    act.body.as_ref().and_then(Value::as_object),
+                )
+                .await
+            }
+            _ => (
+                503,
+                json!({"message":"This computer’s Library can’t be read right now. Try again in a moment."}),
+            ),
+        };
+        forward_core::Reply { status, value }
+    }
+
+    async fn answer_session_write(
+        &self,
+        session: &str,
+        act: &forward_core::Act,
+        now: i64,
+        forwarded_caller: Option<kuvo_server::Caller>,
+    ) -> Result<forward_core::Reply, Error> {
+        use http_body_util::BodyExt;
+        let scope = self.owners.scope(session, None).ok();
+        let Some(scope) = scope
+            .filter(|scope| !scope.held && scope.owner.as_ref().is_some_and(|owner| owner.local))
+        else {
+            return Ok(forward_core::Reply::refused(
+                "This computer couldn’t confirm it owns that record.",
+            ));
+        };
+        let Some(dispatch) = self
+            .archives
+            .get()
+            .and_then(|(_, dispatch)| dispatch.upgrade())
+        else {
+            return Ok(forward_core::Reply {
+                status: 503,
+                value: json!({"message":"The session list isn’t ready."}),
+            });
+        };
+        let caller =
+            forwarded_caller.unwrap_or(kuvo_server::Caller::Local(kuvo_server::Transport::Ssh {
+                internal: true,
+            }));
+        if caller
+            .pairing()
+            .is_some_and(|pairing| !pairing.is_current())
+        {
+            return Ok(forward_core::Reply::refused(
+                kuvo_peers::forward_ledger::REVOKED,
+            ));
+        }
+        let mut value = act
+            .body
+            .as_ref()
+            .map_or(Value::Null, |body| body["value"].clone());
+        if let Some(body) = value.as_object_mut() {
+            body.remove("operation");
+        }
+        let mutation = act.operation.as_ref().map(|operation| {
+            let run = self.store.root.parent().expect("Work Queue under run");
+            Arc::new(forward_core::Mutation::new(
+                run,
+                scope.setup.as_deref().unwrap_or_default(),
+                operation,
+                &act.item,
+                &value,
+            ))
+        });
+        if let Some(mutation) = mutation.as_ref() {
+            let copy = mutation.clone();
+            if let Some(answer) = tokio::task::spawn_blocking(move || copy.claim())
+                .await
+                .map_err(io::Error::other)??
+            {
+                return Ok(answer);
+            }
+        }
+        let mut extensions = http::Extensions::new();
+        extensions.insert(kuvo_engine::OwnerWriteHere);
+        let answer = dispatch
+            .dispatch_scoped(
+                kuvo_server::DispatchRequest {
+                    method: http::Method::POST,
+                    path: act.item.clone(),
+                    headers: http::HeaderMap::new(),
+                    body: serde_json::to_vec(&value).map_err(io::Error::other)?.into(),
+                    caller,
+                },
+                tokio_util::sync::CancellationToken::new(),
+                extensions,
+            )
+            .await;
+        let status = answer.status.as_u16();
+        let bytes = answer
+            .body
+            .collect()
+            .await
+            .map_err(io::Error::other)?
+            .to_bytes();
+        let reply = forward_core::Reply {
+            status,
+            value: serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+        };
+        if let Some(mutation) = mutation {
+            let kept = reply.clone();
+            tokio::task::spawn_blocking(move || mutation.decide(&kept, now))
+                .await
+                .map_err(io::Error::other)??;
+        }
+        Ok(reply)
+    }
+
     pub(super) async fn respond_to_act(
         &self,
         peer: &str,
         act: forward_core::Act,
         now: i64,
+        forwarded_caller: Option<kuvo_server::Caller>,
     ) -> Result<forward_core::Reply, Error> {
         use forward_core::{Reply, RequestKind};
         use http_body_util::BodyExt;
@@ -323,6 +480,9 @@ impl Writer {
                 status: 409,
                 value: json!({"message":format!("{here}'s clock and {there}'s are too far apart to take it: check both computers' time.")}),
             });
+        }
+        if matches!(kind, RequestKind::Library) && matches!(act.method, forward_core::Method::Get) {
+            return Ok(self.answer_library(&act).await);
         }
         if matches!(kind, RequestKind::OfflineRead) {
             return self.offline_read(act.body.unwrap_or_default(), peer).await;
@@ -368,6 +528,11 @@ impl Writer {
         // Keep its complete answer in the same replay receipt as other forwarded acts.
         let mut status = 200;
         let result = match kind {
+            RequestKind::Library => {
+                let answer = self.answer_library(&act).await;
+                status = answer.status;
+                Ok(answer.value)
+            }
             RequestKind::Marketplace => {
                 let (code, value) = match self.marketplace.get() {
                     Some(service) => service
@@ -409,6 +574,13 @@ impl Writer {
                 } else {
                     self.reads.restore_labels.here(value, false).await
                 }
+            }
+            RequestKind::SessionWrite { session, .. } => {
+                let answer = self
+                    .answer_session_write(session, &act, now, forwarded_caller)
+                    .await?;
+                status = answer.status;
+                Ok(answer.value)
             }
             RequestKind::Archive { session, action } => {
                 let owned = self

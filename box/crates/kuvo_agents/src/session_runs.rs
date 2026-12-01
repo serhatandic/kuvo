@@ -92,6 +92,10 @@ pub enum Cancelled {
 
 enum Command {
     Start(Box<Start>),
+    ToolAskSink {
+        session: String,
+        reply: Reply<Option<Arc<dyn crate::session::AskSink>>>,
+    },
     Retire {
         session: String,
         reply: Reply<Option<Live>>,
@@ -400,6 +404,50 @@ impl SessionRuns {
         &self.asks
     }
 
+    /// Queue calls use the current parent's own live ask port. Never make
+    /// a new ask handle for an idle or stopping conversation.
+    pub async fn approve_queue_tool(
+        &self,
+        session: &str,
+        name: &str,
+        writing: bool,
+        ask_id: Option<&str>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        use crate::session::PermissionAsk;
+        let sink = self
+            .call(|reply| Command::ToolAskSink {
+                session: session.to_owned(),
+                reply,
+            })
+            .await?;
+        let Some(sink) = sink else {
+            return Ok(false);
+        };
+        let id = format!("queue-{}", ask_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        let ask = PermissionAsk {
+            id: id.clone(),
+            tool_call_id: None,
+            action: format!("kuvo-browser_{name}"),
+            resources: vec!["*".into()],
+            save: vec![],
+            message: None,
+            metadata: Default::default(),
+            already_weighed: false,
+            // Like another MCP tool that changes things: Ask First's
+            // command/edit rules require approval, but reads don't.
+            unclassified: writing,
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                sink.cancel_ask(&id).await?;
+                Ok(false)
+            }
+            decision = sink.permission(ask) => Ok(decision? != Decision::Reject && !cancel.is_cancelled()),
+        }
+    }
+
     /// The line's changes, as clients are told them.
     pub fn events(&self) -> broadcast::Receiver<InboxEvent> {
         self.events.subscribe()
@@ -420,7 +468,7 @@ impl SessionRuns {
         let ask = {
             let pending = self.asks.pending();
             let current = pending.borrow();
-            match current.get(&key) {
+            match current.get(&key).map(|found| &found.ask) {
                 Some(Ask::Permission(ask)) => ask.clone(),
                 _ => return Err(ErrorKind::NotFound.into()),
             }
@@ -443,7 +491,7 @@ impl SessionRuns {
             let pending = watched.borrow();
             pending
                 .iter()
-                .filter_map(|(other, ask)| match ask {
+                .filter_map(|(other, ask)| match &ask.ask {
                     Ask::Permission(ask) if other.session == key.session && covers(&saved, ask) => {
                         Some((other.clone(), ask.clone()))
                     }
@@ -950,19 +998,24 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                if let Err(error) = async {
-                    self.store.recover_edit(header.id()).await?;
-                    self.store
+                let recovered = match self.store.recover_edit(header.id()).await {
+                    Ok(()) => self
+                        .store
                         .recover_revert(header.id(), self.agents.roster())
                         .await
-                }
-                .await
-                {
+                        // (An agent record it can't read is refused, with its file named, by
+                        // everything that would change the conversation: not hidden as gone.)
+                        .map_err(|error| (error.kind() != ErrorKind::InvalidData, error)),
+                    Err(error) => Err((true, error)),
+                };
+                if let Err((retire, error)) = recovered {
                     eprintln!(
                         "Kuvo could not recover an interrupted edit in {}: {error}",
                         header.id()
                     );
-                    state.conversation(header.id()).retired = true;
+                    if retire {
+                        state.conversation(header.id()).retired = true;
+                    }
                 }
             }
         }
@@ -1039,6 +1092,17 @@ impl Service {
                     return;
                 }
                 self.spawn_start(state, session, input, policy, note, shown, reply);
+            }
+            Command::ToolAskSink { session, reply } => {
+                let sink = state
+                    .conversations
+                    .get(&session)
+                    .filter(|conversation| !conversation.retired)
+                    .and_then(|conversation| match &conversation.doing {
+                        Doing::Running(live) => live.turn.ask_sink(),
+                        _ => None,
+                    });
+                let _ = reply.send(Ok(sink));
             }
             Command::Retire { session, reply } => {
                 if matches!(state.conversation(&session).doing, Doing::Files)
@@ -1546,7 +1610,12 @@ impl Service {
             Ok(outcome) => outcome,
             Err(error) => {
                 eprintln!("Kuvo could not finish coding-agent session {session}: {error}");
-                None
+                Some(Outcome::Failed(crate::session::TurnError {
+                    kind: "agent".into(),
+                    message: error.to_string(),
+                    status: None,
+                    limit: None,
+                }))
             }
         };
         let _ = self.events.send(InboxEvent::Ended {

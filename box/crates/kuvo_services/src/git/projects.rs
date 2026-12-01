@@ -17,26 +17,69 @@ const PROJECT_LIST: &str = "Project list";
 const PROJECT_LIST_VERSION: u32 = 1;
 pub(super) const WORKTREE_RECORDS: ObjectFormat = ObjectFormat::additive("Worktree records");
 
-/// A record this box can't read: one written by a newer box.
+/// A record this box cannot read or was written by a newer box.
 pub type Unsupported = format::Error;
 
-/// The projects `box/projects.json` keeps, each with a full path for its folder, its other folders
-/// those named by text, and without the retired terminal setting. A file that can't be read is
-/// none; one in a newer format is refused.
+/// The projects as shown to clients, with the legacy normalization of individual records.
+/// An unreadable list is never treated as an empty one.
 pub fn read_projects(box_home: &Path) -> Result<Vec<Map<String, Value>>, Unsupported> {
-    let Ok(bytes) = std::fs::read(box_home.join("box/projects.json")) else {
-        return Ok(Vec::new());
+    read_list(box_home, false)
+}
+
+/// Before editing, refuse records that the display normalization would silently discard.
+pub fn read_projects_for_edit(box_home: &Path) -> Result<Vec<Map<String, Value>>, Unsupported> {
+    read_list(box_home, true)
+}
+
+fn read_list(box_home: &Path, editing: bool) -> Result<Vec<Map<String, Value>>, Unsupported> {
+    let file = box_home.join("box/projects.json");
+    let unreadable = |source| format::Error::Unreadable {
+        path: file.clone(),
+        source,
     };
-    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(Vec::new());
+    let invalid = |shape| {
+        unreadable(Box::new(format::Error::Shape {
+            family: PROJECT_LIST.into(),
+            shape,
+        }))
     };
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(&file)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(unreadable(Box::new(error))),
+    };
+    let value =
+        serde_json::from_slice::<Value>(&bytes).map_err(|error| unreadable(Box::new(error)))?;
     let Value::Object(fields) = value else {
-        return Ok(Vec::new());
+        return Err(invalid("object"));
     };
     format::check_version(PROJECT_LIST, fields.get("version"), 0, PROJECT_LIST_VERSION)?;
     let Some(Value::Array(list)) = fields.get("projects") else {
-        return Ok(Vec::new());
+        return Err(invalid("project list"));
     };
+    if editing
+        && list.iter().any(|each| {
+            !each
+                .get("directory")
+                .and_then(Value::as_str)
+                .is_some_and(absolute)
+                || each.get("folders").is_some_and(|folders| {
+                    !folders
+                        .as_array()
+                        .is_some_and(|folders| folders.iter().all(Value::is_string))
+                })
+        })
+    {
+        return Err(invalid(
+            "list of projects with absolute directories and text folders",
+        ));
+    }
     Ok(list
         .iter()
         .filter_map(Value::as_object)
@@ -93,7 +136,7 @@ pub fn change_projects<T>(
         kuvo_store::locks::OnBusy::Refuse,
     )?
     .ok_or(ChangeFailed::Busy)?;
-    let mut projects = read_projects(box_home)?;
+    let mut projects = read_projects_for_edit(box_home)?;
     let made = change(&mut projects);
     let kept = serde_json::json!({ "version": PROJECT_LIST_VERSION, "projects": projects });
     let text = serde_json::to_string_pretty(&kept).map_err(std::io::Error::other)?;
@@ -203,7 +246,7 @@ pub fn tidy_once(box_home: &Path) -> Result<Option<Tidied>, ChangeFailed> {
     let temp = box_home.join("tmp");
     let left = |project: &Map<String, Value>| added_by_a_session(project, &temp);
     // (The list written only where there's one to take off.)
-    let tidied = if read_projects(box_home)?.iter().any(left) {
+    let tidied = if read_projects_for_edit(box_home)?.iter().any(left) {
         change_projects(box_home, |projects| {
             let mut tidied = Tidied::default();
             projects.retain(|project| {

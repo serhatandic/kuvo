@@ -95,6 +95,7 @@ pub(super) fn members(fields: &Map<String, Value>, here: Option<ComputerKey>) ->
                 return None;
             }
             Some(Member {
+                id: row["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned),
                 key,
                 address: decode_exact(row["address"].as_str()?),
                 kind: if row["kind"] == "mac" {

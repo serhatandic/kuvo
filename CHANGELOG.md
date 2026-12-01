@@ -7,10 +7,34 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The Work Queue on one computer lists every item kept on your other computers again, Done ones included, more as you scroll, with their real counts: since the Rust box it showed only the 100 most recently closed. Agents' queue_list lists every item too, a page of 200 at a time.
+- In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
+- In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
+- A refused Terminal (or anything else a computer turns down) shows that computer's own words, and no longer says the computer needs a newer Kuvo Code when every computer is on the same version.
+- A conversation on another of your computers says that computer isn't answering as soon as your list of computers does, when it's switched off while the conversation is open, and goes on by itself once it's back. Before, it could act as if that computer were still there.
+- Subagents can read and change their parent conversation’s Work Queue while it is running, with the parent’s permissions and name in the history.
+
+- Try Again on a computer's failed setup, update or uninstall over SSH tries it again on that computer, and its page shows the new try as it goes, instead of doing nothing or listing it apart from the computer.
+- A long message you send no longer fills the conversation. What you paste long, such as a log or some code, shows in a box of its own in your message: in a monospaced font with no line wrapping, the first 12 lines with "Show all N lines" under them, and "Show less" to fold it again. A long message with nothing pasted in it fades out after 12 lines, with "Show more". Copy still takes the whole message.
+- Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.
+- Deleting a bot or a group chat from its page moves to the one below it in the sidebar (or above, if it was the last), or to the empty Bots page when none is left, instead of staying on a page saying the bot is gone.
+- A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
+- A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
+- The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
+- Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
+- Icon-only marks and buttons say what they are on hover: the Work Queue's priority bars, status rings and assignees, the marks beside sessions in the sidebar (not sent yet, at work, waiting on you, new reply, pinned), the ••• and × buttons, and the › on a message line.
+- The sidebar button is shown only on pages that have a sidebar: Insights no longer shows it.
+- Back and forward sit at the right end of the sidebar's side of the top bar, as in Codex, with the sidebar button on the left.
+- A hovered row on a bot's page, such as Delete Bot, fills the whole row up to the card's rounded corners, with no unhovered strips at its sides; the first and last bots in a group chat's list take the card's corners too.
 - Restoring a backup no longer fails when the replacement computer has just made a record with the same name: Kuvo keeps the local record and recovers the backup copy for review.
 
 - A message that hasn't left your computer yet says so under it, for example "Not sent yet · waiting to reach mini-local", instead of "Reaches it after this step", until it has gone.
 - The bell shows each coding agent's update with that agent's logo, and an update that's out has an Update button right there: it updates the agent, shows it under way, then that it's done or why it couldn't. An agent that updated itself is listed in the bell without a notification popping up. In Settings › Notifications, "A session finishes" and "Bots and group chats" now choose between a notification or none; "In Kuvo only", if you had picked it, now reads as Never, as it showed you no notification before.
+- A sheet (Add Server, a confirm, a sign-in, What's New, Quick Search…) dims the whole window and sits in its middle, also after the window is resized, maximized or made full screen. Before, the Add Server sheet in Marketplace › Your Servers left its heading, the sidebar and the title bar undimmed and sat off-centre. You can still drag the window by its title bar while a sheet is open.
+- Remove from Library now works for items kept on another of your computers.
+- Queue and wake-up changes reach a conversation on its new computer, even when you make the change just after moving it.
+- Accounts shows when an OpenCode plan’s sign-in has ended, and Disconnect removes its saved sign-ins and keys again.
+- Computers remembers where to reach your other computers over SSH, including their WSL distribution, and Try Again works for an interrupted SSH uninstall.
+- The Work Queue badge updates when an item on any of your computers needs you, including when a linked conversation asks a question.
 - Search all settings searches all of them: your own sections and every one of your computers, not just the computer selected. What it finds is listed by where it is (General, devbox › Agents), and picking one opens that page at that setting. A computer that can't be reached says it didn't answer.
 - The bell in the window's top bar holds notices only, such as an agent update being available: replies from sessions, bots and group chats no longer appear there or count on it, though they still show as notifications as before. An agent update now shows in the bell, and as a notification, whatever "A session finishes" is set to.
 - Starting a session in a new worktree no longer needs OpenCode to be running. If the session can’t start, Kuvo removes the unused checkout and its branch.

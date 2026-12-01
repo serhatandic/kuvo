@@ -218,12 +218,17 @@ are unchanged.
   only when the conversation is unknown, and `503` while its own list can't say yet. To read the
   conversation through the nearest box, use `kuvo/peer-session/<computer>/<session>/<resource>`, as
   a GET or a line topic. Actions go to the owner's own routes.
+  Read the owner's `place`, rather than assuming it from its agent: on the Rust box even OpenCode
+  conversations are at `agents`; `engine` belongs to earlier boxes.
 - **Its last copy** (`line.kept-conversation`). The nearest box keeps the newest `messages` page it
   carried of each such conversation (64 for each computer, 2 MiB each, inline attachments cut).
   While that computer isn't answering, the same read answers `200` at once with that copy and
   `away: {computer, lastSeen?, updating?, backAt?}`. Show it, readable, with one quiet line, keep
   the composer, and read again until the page comes without `away`. `backAt` (ms), while it's
   updating, is when it should be back, as long as its last switch took as this box heard it.
+  Its `events` topic is refused with a 5xx while that computer isn't answering: read the page
+  again then (it comes with `away`), and again until it comes without; the topic's `gap` once
+  it's back says to read it at once.
 - **Composer delivery** (`typed.delivery`). A client posts a draft, with its own id, to its nearest
   box (`…/delivery?computer=<id>`), which records it before it answers `202` and delivers each
   conversation's oldest draft first, with no client connected, retrying while the owner can't
@@ -379,6 +384,9 @@ kinds belong to the main, and a Work Queue item belongs to its queue.
   `202`, and the owner's receipt carries `acceptedAt`. Pending messages and receipts survive a
   restart. If nobody can know whether the owner accepted it, the client shows "interrupted" and opens
   the owner's conversation before it offers to send again.
+- Queue hold, resume and reorder, and wake-up add, pause and cancel, follow the current
+  conversation owner. The serving box returns that computer's answer; a move still in progress
+  fences the change.
 
 ### Offline field edits
 
@@ -656,6 +664,12 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in
   all), stops the send; it's never quietly left out.
+- **Pasted parts.** A client marks what was pasted (over 14 lines, or 1,500 characters) as
+  `pasted: [{start, end}]`, UTF-8 byte offsets in `words` as sent (a draft's `message.pasted`, in
+  its `text`). The box keeps them in `parts.pasted`, of the words it keeps: moved past trimming
+  and a quote, leaving out any outside them, off a character's bounds or out of order, and all of
+  them when it keeps other words. Clients draw each apart (monospaced, folded); without them a
+  long message folds as words. The Rust box only; an edit in place drops them.
 - **What the box writes in.** The box's own messages to an agent (its sessions' news, a late answer of yours) are user messages marked `metadata.kuvo.note {from, line}`. A
   client shows the `line` as a line of what happened, never as your bubble, and leaves it out of
   Find, copy, export and history. Sessions' news (`metadata.kuvo.news`) and wake-up cards

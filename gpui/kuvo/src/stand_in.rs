@@ -107,6 +107,8 @@ struct State {
     move_scenario: Option<moves::Scenario>,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
     lacks: Vec<String>,
+    /// It answers a bot's job fields with a bare 404 though it says it has them.
+    job_edits_unanswered: bool,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
@@ -339,7 +341,7 @@ impl StandIn {
                 (computer.clone(), session.clone(), draft.clone(), peer.clone())
             };
             let sent = Transport::send(&peer, &Request::post(format!("kuvo/sessions/{session}/send"), json!({
-                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"],
+                "id": draft["id"], "words": draft["text"], "delivery": draft["message"]["delivery"], "pasted": draft["message"]["pasted"],
             })));
             if !sent.is_ok_and(|response| response.is_success()) { return; }
             let mut state = self.state();
@@ -613,6 +615,12 @@ impl StandIn {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
+    /// would), though its `kuvo/info` says it has them: or answers them again.
+    pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
+        self.state().job_edits_unanswered = unanswered;
+    }
+
     /// It stops answering (asleep, off, offline), or answers again.
     pub fn set_down(&self, down: bool) {
         self.state().down = down;
@@ -862,6 +870,29 @@ impl StandIn {
     /// that set it up does, without bringing it up to date itself.
     pub fn sets_up_again(&self, key: &str) {
         self.state().areas.set_up_again.push(key.to_owned());
+    }
+
+    /// Its try of `kind` (`setup`, `uninstall`, `update`) at `destination` failed, to be tried
+    /// again; `retry_key` names the computer it's about, as a box new enough says (none: older).
+    pub fn failed_try(&self, kind: &str, destination: &str, retry_key: Option<&str>) {
+        let mut state = self.state();
+        state.areas.tried += 1;
+        let title = match kind {
+            "uninstall" => format!("Couldn’t uninstall Kuvo Code from {destination}"),
+            "update" => format!("Couldn’t update Kuvo on {destination}"),
+            _ => format!("Couldn’t set up {destination} again"),
+        };
+        let mut tried = json!({ "id": format!("add_{}", state.areas.tried), "kind": kind, "destination": destination, "name": destination, "state": "failed",
+            "title": title, "steps": [], "failure": { "title": title, "message": format!("Couldn’t reach {destination}."), "again": true } });
+        if let Some(key) = retry_key {
+            tried["retryKey"] = json!(key);
+        }
+        state.areas.tries.insert(0, tried);
+    }
+
+    /// It lists the computer `key` at the SSH destination `id`.
+    pub fn lists_at(&self, key: &str, id: &str) {
+        self.state().areas.ids.push((key.to_owned(), id.to_owned()));
     }
 
     /// It says the older machine `key`, which it didn't set up over SSH, is to be set up over SSH
@@ -1287,6 +1318,12 @@ impl StandIn {
     /// Its engine won't make a terminal now (`Some`: why), or will again.
     pub fn terminals_refused(&self, why: Option<&str>) {
         self.state().terminals.refuses = why.map(str::to_owned);
+    }
+
+    /// A new terminal is answered with this status and body (`None`: made again), as its way
+    /// there says them.
+    pub fn terminals_refused_as(&self, refused: Option<(u16, Value)>) {
+        self.state().terminals.refuses_as = refused;
     }
 
     /// The way it's reached can't carry a socket (`Some`: why, as that way says it), for a
@@ -2662,7 +2699,7 @@ impl StandIn {
         // (A box from before a bot's job fields doesn't know the route that takes them: it answers
         // as an older box does.)
         if method == "PATCH" && route.starts_with("kuvo/bots/") && (body.get("jobLine").is_some() || body.get("jobDetails").is_some())
-            && state.lacks.iter().any(|name| name == "bots.job-fields")
+            && (state.job_edits_unanswered || state.lacks.iter().any(|name| name == "bots.job-fields"))
         {
             return answer(404, json!({}));
         }
@@ -3324,6 +3361,12 @@ impl StandIn {
                         }
                         if !carried.is_empty() && !state.drops_files {
                             message["files"] = json!(carried);
+                        }
+                        // What was pasted in its words, kept with its parts as the box keeps them.
+                        let given: Vec<kuvo_box::parts::Pasted> = serde_json::from_value(body["pasted"].clone()).unwrap_or_default();
+                        let pasted = kuvo_box::parts::pasted_in(&words, given);
+                        if !pasted.is_empty() {
+                            message["metadata"]["kuvo"]["parts"]["pasted"] = json!(pasted);
                         }
                         message
                     }

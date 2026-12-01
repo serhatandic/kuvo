@@ -28,6 +28,8 @@ pub type ComputerKey = [u8; 32];
 
 #[derive(Clone, Debug)]
 pub struct Member {
+    /// A machine id named by the roster, not a relay identity or an SSH grant.
+    pub id: Option<String>,
     pub key: ComputerKey,
     pub address: Option<Address>,
     pub name: String,
@@ -271,6 +273,10 @@ pub struct ComputerFacts {
     pub asking: Option<Vec<Asking>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<ComputerAgents>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wsl: Option<kuvo_os::ssh_address::WslFacts>,
     // Compatibility fields for consumers of the retained announcement, including older boxes.
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
@@ -368,6 +374,13 @@ impl CannotUpdate {
     }
 }
 
+/// The last TypeScript beta deployed before the Rust box. A computer
+/// still on it reaches Rust only through the signed TypeScript bridge release, so while it says no
+/// `releaseTarget` it is already in that hand-off, as a computer on the bridge itself is
+/// (docs/architecture/rust-updates-coverage.md, U18, U19 and U68). Goes once no computer can
+/// still be on it.
+const DEPLOYED_TYPESCRIPT_BETA: &str = "0.8.0-beta.48";
+
 impl ComputerFacts {
     /// How its update stands, for whether its going quiet is only a switch: running a release on
     /// trial (`switching`) or holding one prepared (`staged`), as a Rust computer says it, else
@@ -389,7 +402,7 @@ impl ComputerFacts {
         };
         let text = |field| self.extra.get(field).and_then(Value::as_str);
         if text("releaseTarget").is_none() {
-            return version == "0.8.0-beta.48" || version == bridge.version.as_str();
+            return version == DEPLOYED_TYPESCRIPT_BETA || version == bridge.version.as_str();
         }
         // While Rust is on trial, the last confirmed release can still be the bridge.
         version == bridge.version.as_str()
@@ -495,13 +508,30 @@ impl<'de> Deserialize<'de> for ComputerFacts {
         let engine = short("engine", 40);
         let system = short("system", 80);
         let kuvo = short("kuvo", 40);
+        let addresses = given.remove("addresses").and_then(|value| {
+            Some(
+                value.as_array()?.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|address| kuvo_os::ssh_address::advertised_address(address))
+                    .take(8)
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        });
+        let wsl = given.remove("wsl").and_then(|value| {
+            let version = u8::try_from(value.get("version")?.as_u64()?).ok()?;
+            kuvo_os::ssh_address::WslFacts {
+                version,
+                distro: value.get("distro").and_then(Value::as_str).map(str::to_owned),
+                host: value.get("host").and_then(Value::as_str).map(str::to_owned),
+            }.checked()
+        });
         let extra = given
             .into_iter()
             .filter(|(key, _)| {
                 matches!(
                     key.as_str(),
-                    "wsl"
-                        | "layout"
+                    "layout"
                         | "installedSha256"
                         | "staged"
                         | "switching"
@@ -512,7 +542,6 @@ impl<'de> Deserialize<'de> for ComputerFacts {
                         | "releaseTarget"
                         | "runningManifest"
                         | "oldApp"
-                        | "addresses"
                         | "release"
                 )
             })
@@ -528,6 +557,8 @@ impl<'de> Deserialize<'de> for ComputerFacts {
             waiting,
             asking,
             agents,
+            addresses,
+            wsl,
             extra,
         })
     }
@@ -881,6 +912,7 @@ mod tests {
     #[test]
     fn a_told_agent_keeps_a_bots_look_job_and_where_its_deleted_bots_go() {
         let peer = Member {
+            id: None,
             key: [7; 32],
             address: None,
             name: "Studio".into(),

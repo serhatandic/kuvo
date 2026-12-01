@@ -1480,3 +1480,58 @@ async fn a_steer_taken_mid_turn_is_said_delivered_once_its_agent_took_it() {
     case.release(Outcome::Succeeded);
     case.settled(&id, 1).await;
 }
+
+// A restart with an unreadable saved line must still check its uncertain handoffs
+// when the line is restored. The Codex stand-in knows whether it took the message.
+#[tokio::test]
+async fn an_uncertain_handoff_is_checked_when_an_unreadable_line_is_restored() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let store = SessionStore::new(root.join("agents/sessions"));
+    let session = "ses_unreadable_line";
+    let message = "msg_uncertain";
+    let folder = root.join("agents/sessions").join(session);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("session.json"),
+        json!({"id":session,"location":{"directory":root},"agent":"build","model":{"providerID":"codex-cli","id":"one"},"time":{"created":1,"updated":1}}).to_string(),
+    )
+    .unwrap();
+    let file = folder.join("agent.json");
+    // A record that exists but cannot be decoded as the saved inbox.
+    std::fs::write(&file, br#"{"inbox":[{}]}"#).unwrap();
+    let stand = script();
+    stand.lock().unwrap().resolve = Some(true);
+    let runs = start(root, &store, &stand).await;
+    let mut events = runs.events();
+    // The actor answers only after reading its saved sessions at boot.
+    assert!(
+        runs.cancel_input(session.into(), message.into(), false)
+            .await
+            .is_err()
+    );
+    std::fs::write(&file, json!({"inbox":[{"id":message,"text":"Was taken","delivery":"steer","steerReceipt":{"provider":"codex-cli","receipt":{"thread":"native","turn":"turn","message":message}}}]}).to_string()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let InboxEvent::Delivered {
+                session: from,
+                id,
+                row,
+            } = events.recv().await.unwrap()
+                && from == session
+                && id == message
+            {
+                assert_eq!(row["text"], "Was taken");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the restored uncertain message was not settled");
+    assert!(store.line(session).await.unwrap().unwrap().is_empty());
+    assert!(runs.has_message(session, message).await.unwrap());
+    assert!(
+        stand.lock().unwrap().runs.is_empty(),
+        "the message was sent a second time"
+    );
+}

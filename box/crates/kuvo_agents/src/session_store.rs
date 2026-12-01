@@ -103,6 +103,9 @@ pub struct SessionStore {
     listed: listed::Listed,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    /// Durable transcript writes, for a tool that reaches its MCP server
+    /// before the native event stream has projected its running block.
+    messages: tokio::sync::watch::Sender<u64>,
 }
 
 impl SessionStore {
@@ -122,6 +125,7 @@ impl SessionStore {
             unrepaired: Default::default(),
             listed: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
+            messages: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -239,9 +243,51 @@ impl SessionStore {
 
     pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {
         self.ask_book
-            .get_or_init(crate::live_asks::LiveAsks::start)
+            .get_or_init(|| crate::live_asks::LiveAsks::start_with(Some(self.root.clone())))
             .clone()
     }
+    /// An ask can be repeated by its holder after a crash or update. Keep its first appearance
+    /// in its own conversation's folder, under the same turn-scoped ID that answers use. Only the
+    /// newest 256 are kept; answered asks may replay too, until the agent hears the answer.
+    pub(crate) async fn remember_ask_time(
+        root: PathBuf,
+        session: String,
+        id: String,
+        now: u64,
+    ) -> io::Result<u64> {
+        if !valid_id(&session) {
+            return Ok(now);
+        }
+        let folder = root.join(&session);
+        tokio::task::spawn_blocking(move || -> io::Result<u64> {
+            let lock = folder.with_file_name(format!(".{session}.lock"));
+            let _guard = OwnedLock::acquire(&lock, Duration::from_secs(1))?;
+            if !folder.join("session.json").is_file() {
+                return Ok(now);
+            }
+            let file = folder.join("ask-times.json");
+            let mut dates: std::collections::BTreeMap<String, u64> = match files::read(&file)? {
+                Some(bytes) => serde_json::from_slice(&bytes)?,
+                None => Default::default(),
+            };
+            if let Some(at) = dates.get(&id) {
+                return Ok(*at);
+            }
+            // Leave room for the new ask, even on two requests in the same millisecond.
+            if dates.len() >= 256 {
+                let mut oldest: Vec<_> = dates.iter().map(|(id, at)| (*at, id.clone())).collect();
+                oldest.sort_unstable();
+                for (_, id) in oldest.into_iter().take(dates.len() - 255) {
+                    dates.remove(&id);
+                }
+            }
+            dates.insert(id, now);
+            files::write_secret(&file, &serde_json::to_vec(&dates)?)?;
+            Ok(now)
+        })
+        .await?
+    }
+
     pub(crate) fn set_child_settings(&self, settings: crate::permissions::turn::Settings) {
         self.child_settings.send_replace(Some(settings));
     }
@@ -395,7 +441,7 @@ impl SessionStore {
                 )
             })?;
             let mut agent = read_agent(&folder)?;
-            if !agent.get("threads").is_some_and(truthy) && !legacy_state(&agent).is_empty() {
+            if !agent.contains_key("threads") && !legacy_state(&agent).is_empty() {
                 // Migrate before the new message is recorded: the old agent has seen the
                 // whole conversation as it stood, not the message about to be sent.
                 let lock = folder.with_file_name(format!(".{id}.lock"));
@@ -404,7 +450,7 @@ impl SessionStore {
                     return Ok(None);
                 };
                 agent = read_agent(&folder)?;
-                if !agent.get("threads").is_some_and(truthy) {
+                if !agent.contains_key("threads") {
                     slots(&folder, &header, &mut agent)?;
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
@@ -536,21 +582,19 @@ impl SessionStore {
             let slot = threads
                 .entry(provider)
                 .or_insert_with(|| Value::Object(Map::new()));
-            if !slot.is_object() {
-                *slot = Value::Object(Map::new());
+            let slot = slot.as_object_mut().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidData, "The saved agent slot is not an object.")
+            })?;
+            slot.insert("state".into(), Value::Object(state));
+            if kind == VendorSave::Fresh || kind == VendorSave::Imported {
+                slot.remove("seen");
+                slot.remove("seenSteers");
+                slot.remove("beforePrompts");
             }
-            if let Some(slot) = slot.as_object_mut() {
-                slot.insert("state".into(), Value::Object(state));
-                if kind == VendorSave::Fresh || kind == VendorSave::Imported {
-                    slot.remove("seen");
-                    slot.remove("seenSteers");
-                    slot.remove("beforePrompts");
-                }
-                if kind == VendorSave::Imported
-                    && let Some(last) = last_message_id(folder)?
-                {
-                    slot.insert("seen".into(), last.into());
-                }
+            if kind == VendorSave::Imported
+                && let Some(last) = last_message_id(folder)?
+            {
+                slot.insert("seen".into(), last.into());
             }
             files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
@@ -608,10 +652,9 @@ impl SessionStore {
             let entries = agent
                 .entry("kuvoInstructions")
                 .or_insert_with(|| Value::Object(Map::new()));
-            if !entries.is_object() {
-                *entries = Value::Object(Map::new());
-            }
-            let entries = entries.as_object_mut().expect("an object");
+            let entries = entries.as_object_mut().ok_or_else(|| {
+                io::Error::new(ErrorKind::InvalidData, "The saved instructions are not an object.")
+            })?;
             match text {
                 Some(text) => entries.insert(key, Value::String(text)),
                 None => entries.remove(&key),
@@ -619,6 +662,10 @@ impl SessionStore {
             files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
         .await
+    }
+
+    pub fn message_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.messages.subscribe()
     }
 
     pub async fn write_messages(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
@@ -630,7 +677,7 @@ impl SessionStore {
     pub(crate) async fn write_rows(&self, id: &str, mut rows: Vec<Value>) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
-        self.mutate_existing(id, move |folder| {
+        let written = self.mutate_existing(id, move |folder| {
             if let Some(attachments) = &attachments {
                 for row in &mut rows {
                     pictures::retain(attachments, &session, row);
@@ -642,7 +689,11 @@ impl SessionStore {
                 attachments.as_deref().map(|path| (path, session.as_str())),
             )
         })
-        .await
+        .await?;
+        if written && self.messages.receiver_count() > 0 {
+            self.messages.send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        Ok(written)
     }
 
     /// Where a box keeps attachments (`<home>/attachments`), for a store in the box's own
@@ -744,12 +795,88 @@ const LEGACY: [&str; 7] = [
     "cursorInstructed",
 ];
 
-/// The bridge's per-conversation record of its agents (`agent.json`). Like
-/// the bridge, an unreadable record reads as empty.
+/// The bridge's per-conversation record of its agents (`agent.json`).
+/// Only a missing record starts empty; an unreadable record must stay untouched.
 fn read_agent(folder: &Path) -> io::Result<Map<String, Value>> {
-    Ok(files::read(&folder.join("agent.json"))?
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default())
+    let file = folder.join("agent.json");
+    let invalid = |reason: String| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("Could not read {}: {reason}", file.display()),
+        )
+    };
+    let Some(bytes) = files::read(&file)? else {
+        // A dangling symlink reads as NotFound too, but the record's directory entry exists.
+        return match file.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
+            Err(error) => Err(error),
+            Ok(_) => Err(invalid("The saved record exists but cannot be read.".into())),
+        };
+    };
+    let agent = serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+    validate_agent(&agent).map_err(invalid)?;
+    Ok(agent)
+}
+
+/// Read the shapes Kuvo owns without discarding future fields or the vendor's own keys.
+/// Old records without slots (the native IDs at the top level) and records without an
+/// inbox are valid. A present container of the wrong type, however, isn't an empty one.
+fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
+    fn strings(value: &Value) -> bool {
+        value
+            .as_array()
+            .is_some_and(|values| values.iter().all(Value::is_string))
+    }
+    if let Some(threads) = agent.get("threads") {
+        let threads = threads.as_object().ok_or("threads must be an object")?;
+        for (provider, slot) in threads {
+            let slot = slot
+                .as_object()
+                .ok_or_else(|| format!("threads.{provider} must be an object"))?;
+            if !slot.get("state").is_some_and(Value::is_object) {
+                return Err(format!("threads.{provider}.state must be an object"));
+            }
+            if slot
+                .get("seen")
+                .is_some_and(|seen| !seen.is_string() && !seen.is_null())
+            {
+                return Err(format!("threads.{provider}.seen must be a message ID"));
+            }
+            if slot.get("seenSteers").is_some_and(|seen| !strings(seen)) {
+                return Err(format!(
+                    "threads.{provider}.seenSteers must be a list of message IDs"
+                ));
+            }
+        }
+    }
+    if let Some(inbox) = agent.get("inbox") {
+        let inputs = inbox.as_array().ok_or("inbox must be an array")?;
+        for (index, input) in inputs.iter().enumerate() {
+            let _: crate::inbox::Input = serde::Deserialize::deserialize(input)
+                .map_err(|error| format!("inbox[{index}]: {error}"))?;
+        }
+    }
+    for field in ["inboxHeld", "autoHeld"] {
+        if agent.get(field).is_some_and(|value| !strings(value)) {
+            return Err(format!("{field} must be a list of IDs"));
+        }
+    }
+    if agent
+        .get("inboxInTurn")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err("inboxInTurn must be a boolean".into());
+    }
+    for field in ["cancelledPromptHandoffs", "kuvoInstructions"] {
+        if agent.get(field).is_some_and(|value| {
+            !value
+                .as_object()
+                .is_some_and(|entries| entries.values().all(Value::is_string))
+        }) {
+            return Err(format!("{field} must be an object of strings"));
+        }
+    }
+    Ok(())
 }
 
 fn slot_state(
@@ -764,7 +891,7 @@ fn slot_state(
             .cloned()
             .unwrap_or_default()
     };
-    if let Some(threads) = agent.get("threads").filter(|threads| truthy(threads)) {
+    if let Some(threads) = agent.get("threads") {
         return Ok(state(threads.get(provider)));
     }
     let legacy = legacy_state(agent);
@@ -780,7 +907,7 @@ fn slots<'a>(
     header: &SessionHeader,
     agent: &'a mut Map<String, Value>,
 ) -> io::Result<&'a mut Map<String, Value>> {
-    if !agent.get("threads").is_some_and(truthy) {
+    if !agent.contains_key("threads") {
         let legacy = legacy_state(agent);
         let mut threads = Map::new();
         if !legacy.is_empty()
@@ -797,11 +924,10 @@ fn slots<'a>(
         }
         agent.insert("threads".into(), Value::Object(threads));
     }
-    let threads = agent.get_mut("threads").expect("the slots were just made");
-    if !threads.is_object() {
-        *threads = Value::Object(Map::new());
-    }
-    Ok(threads.as_object_mut().expect("the slots are an object"))
+    agent
+        .get_mut("threads")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "The saved threads are not an object."))
 }
 
 /// Plan every native lane against the same inclusive cutoff while the old
@@ -825,6 +951,13 @@ fn cut_threads(
         .and_then(|row| row["id"].as_str())
         .ok_or(ErrorKind::NotFound)?;
     let threads = slots(folder, header, agent)?;
+    // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)
+    if threads.values().any(|slot| !slot.is_object()) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "The saved agent slot is not an object.",
+        ));
+    }
     threads.retain(|provider, slot| {
         let Some(entry) =
             roster.and_then(|roster| roster.find(&crate::accounts::Provider::of_model(provider)?))
@@ -963,12 +1096,6 @@ fn cut_rows(db: &rusqlite::Connection, cut: &str) -> io::Result<CutRows> {
         kept_last,
         legacy_provider,
     })
-}
-
-fn truthy(value: &Value) -> bool {
-    !matches!(value, Value::Null | Value::Bool(false))
-        && value.as_str() != Some("")
-        && value.as_f64() != Some(0.0)
 }
 
 fn legacy_state(agent: &Map<String, Value>) -> VendorState {
@@ -1474,4 +1601,37 @@ fn valid_id(id: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Undo and edit cut every agent's native lane in one go: a slot that isn't an object refuses
+    // the cut and keeps the record as it was, rather than going quietly with its native IDs.
+    #[test]
+    fn a_cut_refuses_a_slot_it_cannot_read_and_keeps_every_slot() {
+        let folder = tempfile::tempdir().unwrap();
+        let header = SessionHeader {
+            id: "ses_cut".into(),
+            fields: json!({"id":"ses_cut","location":{"directory":folder.path()}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let saved = json!({"threads":{
+            "codex-cli":"not a slot",
+            "claude-code":{"state":{"claudeSession":"kept"},"seen":"msg_before"},
+        }});
+        let mut agent = saved.as_object().unwrap().clone();
+        let cut = CutRows {
+            removed: vec![json!({"id":"msg_cut","type":"user"})],
+            kept_last: Some("msg_before".into()),
+            legacy_provider: None,
+        };
+        let error = cut_threads(folder.path(), &header, &mut agent, &cut, None).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(Value::Object(agent), saved);
+    }
 }

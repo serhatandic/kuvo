@@ -2073,6 +2073,15 @@ fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_ti
     let listed = |cx: &mut VisualTestContext| (0..250).filter(|ix| page.read_with(cx, |page, _| page.lists(&format!("wqi_d{ix}")))).count();
     let first = listed(cx);
     assert!(first < 250, "the first page lists part of Done: {first}");
+    // The header's count is the box's of all of it, not of the page listed (#5173).
+    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
+    let done = {
+        use kuvo_box::transport::{Request, Transport as _};
+        let answer = stand_in.send(&Request::get("kuvo/work-queue?owner=all&counts=1&rows=100")).unwrap();
+        serde_json::from_slice::<Value>(&answer.body).unwrap()["counts"]["statuses"]["done"].as_u64().unwrap() as usize
+    };
+    assert!(done >= 250 && done > first, "Done counted whole: {done}");
+    assert!(shown(cx, &format!("queue-total-{done} of {all}")), "the header counts {done} of {all}");
     let position = bounds(cx, "queue-list").expect("the list").center();
     cx.simulate_mouse_move(position, None, Modifiers::default());
     for _ in 0..200 {
@@ -2086,4 +2095,54 @@ fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_ti
     let asked: Vec<String> = stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).filter(|path| path.contains("more=")).collect();
     assert!(asked.iter().any(|path| path.ends_with("&more=done:200")) && asked.iter().any(|path| path.ends_with("&more=done:300")), "{asked:?}");
     assert!(!shown(cx, "queue-more-done"), "nothing more to ask for");
+}
+
+/// A row's marks say what they mean on hover, in the box's words: its priority, where it stands,
+/// and who it's for (the bars, rings and faces alone say it only by shape).
+#[gpui::test]
+fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, _, cx) = queue(cx, &stand_in);
+    for (mark, words) in [
+        ("item-wqi_232-priority-urgent", "Priority: Urgent"),
+        ("item-wqi_231-priority-high", "Priority: High"),
+        ("item-wqi_234-priority-none", "Priority: Normal"),
+        ("item-wqi_231-status-in-progress", "In progress"),
+        ("item-wqi_231-assignee", "For Mira"),
+    ] {
+        let at = bounds(cx, mark).unwrap_or_else(|| panic!("{mark} isn't on screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("tooltip-{words}")), "{mark} says “{words}” on hover");
+    }
+}
+
+/// The box's count of the items in `path`'s view, every status's summed.
+fn box_total(stand_in: &StandIn, path: &str) -> usize {
+    use kuvo_box::transport::{Request, Transport as _};
+    let answer = stand_in.send(&Request::get(path)).unwrap();
+    let said: Value = serde_json::from_slice(&answer.body).unwrap();
+    said["counts"]["statuses"].as_object().unwrap().values().map(|count| count.as_u64().unwrap() as usize).sum()
+}
+
+/// The header says how many items there are in all, and, where a search narrows the list, how
+/// many of them it shows: the box's counts, the lanes' summed (#5173).
+#[gpui::test]
+fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1");
+    assert!(all > 10, "the stand-in has a queue: {all}");
+    let (_, _, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue: {all} items");
+
+    click(cx, "queue-search");
+    cx.simulate_input("DOCS");
+    let found = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&q=DOCS");
+    assert_eq!(found, 5, "what the search finds");
+    assert!(shown(cx, &format!("queue-total-{found} of {all}")), "{found} of {all}");
+
+    keys(cx, "escape");
+    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue again");
 }

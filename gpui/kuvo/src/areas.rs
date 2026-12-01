@@ -235,6 +235,7 @@ impl AreaView {
                             this.select(None, cx);
                             cx.emit(Picked);
                         }
+                        BotsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
                         BotsEvent::Marketplace => cx.emit(Go::Marketplace),
@@ -256,6 +257,7 @@ impl AreaView {
                             this.select(None, cx);
                             cx.emit(Picked);
                         }
+                        GroupsEvent::Deleted(key) => this.pick_after_delete(key, cx),
                         // The chats as the box lists them now (a change's answer shows meanwhile).
                         GroupsEvent::Changed => this.read_list(cx),
                     }),
@@ -842,6 +844,31 @@ impl AreaView {
         cx.notify();
     }
 
+    /// After the bot or group chat `key` names was deleted: the one below it in the sidebar's list
+    /// (bots, or group chats), or the one above where it was the last; with none left, nothing
+    /// picked, and the page's empty state.
+    fn pick_after_delete(&mut self, key: &str, cx: &mut Context<Self>) {
+        let keys: Vec<String> = match &self.bots {
+            Reading::Ready(bots) if key.starts_with("group:") => bots.groups.iter().map(|group| format!("group:{}", group.id)).collect(),
+            Reading::Ready(bots) => bots.bots.iter().map(|bot| format!("bot:{}", bot.id))
+                .chain(bots.elsewhere.iter().map(|listed| format!("elsewhere:{}", There::of(listed).id)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        // (Already gone from the list, read again before the delete's answer: its first.)
+        let next = match keys.iter().position(|each| each == key) {
+            Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
+            None => keys.first(),
+        };
+        match next.cloned() {
+            Some(next) => self.pick(next, cx),
+            None => {
+                self.select(None, cx);
+                cx.emit(Picked);
+            }
+        }
+    }
+
     pub(crate) fn pick(&mut self, key: String, cx: &mut Context<Self>) {
         self.selected = Some(key);
         self.show_section(cx);
@@ -966,8 +993,6 @@ impl Render for AreaView {
             Area::Settings | Area::Insights | Area::Library | Area::Marketplace => Vec::new(),
             Area::Sessions => Vec::new(),
         };
-        // A sheet open on the area's page: the sidebar waits under the same dimming.
-        let dimmed = self.page.as_ref().is_some_and(|page| page.read(cx).sheet().is_some()) || self.queue_page.as_ref().is_some_and(|page| page.read(cx).sheet().is_some());
         div()
             .id("area-frame")
             .relative()
@@ -984,7 +1009,6 @@ impl Render for AreaView {
                     .when(compact, |d| d.flex().flex_col().items_center().gap(space::S1))
                     .children(rows),
             )
-            .when(dimmed, |d| d.child(div().id("area-sidebar-dim").debug_selector(|| "area-sidebar-dim".into()).absolute().inset_0().bg(crate::bots::dim(cx)).occlude()))
     }
 }
 
@@ -1394,6 +1418,7 @@ impl AreaView {
                 .hover(move |s| s.bg(hover))
                 // (Its press is its own: the row under it isn't picked.)
                 .on_click(|_, _, cx| cx.stop_propagation())
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Label actions").build(cx))
                 .child(Icon::new(kuvo_ui::IconName::More).color(c.icon));
             let more = PopoverMenu::new(SharedString::from(format!("label-more-{}", label.id)), trigger, build.clone()).align_right();
             let row = row.hover_trailing(more);

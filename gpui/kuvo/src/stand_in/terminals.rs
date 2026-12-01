@@ -18,6 +18,8 @@ pub struct Terminals {
     pub not_here: Option<String>,
     /// Its engine can't make one now: why.
     pub refuses: Option<String>,
+    /// Its way there answers a new one plainly: the status and body it says them with.
+    pub refuses_as: Option<(u16, Value)>,
 }
 
 pub(crate) struct Pty {
@@ -52,6 +54,9 @@ impl Terminals {
             ("POST", ["api", "pty"]) => {
                 if let Some(why) = &self.refuses {
                     return Some((503, json!({ "message": why })));
+                }
+                if let Some(refused) = &self.refuses_as {
+                    return Some(refused.clone());
                 }
                 self.next += 1;
                 let id = format!("pty_{}", self.next);

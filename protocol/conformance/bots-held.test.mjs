@@ -77,6 +77,16 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   assert.equal(far.waiting, true);
   assert.ok(fs.existsSync(path.join(lab.home, "run", "bots-held", "bot_far1.json")));
 
+  if (!boxBinary().typescript) {
+    const file = path.join(lab.home, "run", "bots-held", "bot_far1.json");
+    const original = fs.readFileSync(file);
+    write(file, "{ broken");
+    const refused = await ask("PATCH", "kuvo/bots/bot_far1", { name: "Lost pending edit" });
+    assert.equal(refused.status, 503, refused.text);
+    assert.equal(fs.readFileSync(file, "utf8"), "{ broken");
+    write(file, original);
+  }
+
   // Back: Studio takes it, and Lab lets it go.
   studioBox = studio.start();
   main = asApp(studio.connect(await studioBox.ready()));
@@ -105,4 +115,61 @@ test("an edit to a bot whose computer is away is held, listed, and taken there o
   ask = asApp(lab.connect(await labBox.ready()));
   await until(() => !fs.existsSync(path.join(lab.home, "bots", "bot_near1")), "Lab never deleted its bot as Studio held.", 120000, 500);
   await until(async () => (await listed(main)).held?.length === 0, "Studio still held the delete.", 60000, 500);
+});
+
+async function heldPair(t) {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  bot(studio, "bot_far1", "Far");
+  let studioBox = studio.start();
+  const studioAsk = studio.connect(await studioBox.ready());
+  const setup = await studioAsk("GET", "kuvo/setup");
+  const invite = await studioAsk("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const labBox = lab.start();
+  const ask = asApp(lab.connect(await labBox.ready()));
+  await until(async () => (await listed(ask)).elsewhere?.some(each => each.id === "bot_far1"), "Lab never listed Studio's bot.", 30000);
+  await studioBox.stop();
+  return { studio, lab, labBox, ask };
+}
+
+test("a held bot edit waits when its recipient can't read its edit receipts", { timeout: 180000, skip: boxBinary().typescript }, async t => {
+  const { studio, ask } = await heldPair(t);
+
+  const edit = await ask("PATCH", "kuvo/bots/bot_far1", { name: "Far Two" });
+  assert.equal(edit.status, 202, edit.text);
+  const receipt = path.join(studio.home, "run", "bots-held-taken.json");
+  fs.mkdirSync(receipt);
+  let studioBox = studio.start();
+  await studioBox.ready();
+  // The peer must not act while it can't read/keep the receipts that prevent repeating an edit.
+  await until(() => studioBox.log().includes("could not read the bot edit receipts") || nameOf(studio.home, "bot_far1") !== "Far",
+    "The held edit never reached Studio.", 30000);
+  assert.equal(nameOf(studio.home, "bot_far1"), "Far");
+  assert.equal((await listed(ask)).held[0].bot, "bot_far1");
+  fs.rmdirSync(receipt);
+
+  // Lab sends it again once Studio reconnects.
+  await studioBox.stop();
+  studioBox = studio.start();
+  await studioBox.ready();
+  await until(() => nameOf(studio.home, "bot_far1") === "Far Two", "Studio never took the held change.", 90000);
+  await until(async () => (await listed(ask)).held?.length === 0, "Lab still held the change.", 30000);
+});
+
+test("a refused held bot edit isn't discarded before its refusal can be kept", { timeout: 120000, skip: boxBinary().typescript }, async t => {
+  const { studio, lab, labBox, ask } = await heldPair(t);
+  assert.equal((await ask("PATCH", "kuvo/bots/bot_far1", { personality: "preset.nothing-like-it" })).status, 202);
+  const held = path.join(lab.home, "run", "bots-held", "bot_far1.json");
+  const refused = path.join(lab.home, "run", "bots-held", "refused.json");
+  fs.mkdirSync(refused);
+  const studioBox = studio.start();
+  await studioBox.ready();
+  await until(() => labBox.log().includes("could not keep a refused bot edit") || !fs.existsSync(held), "Lab never received the refusal.", 30000);
+  assert.ok(fs.existsSync(held), "Lab discarded the held change before it could keep the refusal.");
+  assert.equal((await listed(ask)).held[0].bot, "bot_far1");
 });

@@ -65,6 +65,7 @@ impl ResidentLibraryArtifacts {
         peers: Reader,
         relay: Option<RelayHandle>,
         reads: MemoryReads,
+        forward: kuvo_work::queue::LibraryForward,
         engine: kuvo_engine::Engine,
         routes: &mut Registry,
     ) -> Self {
@@ -119,13 +120,15 @@ impl ResidentLibraryArtifacts {
                 run_dir.clone(), peers.clone(), relay, artifact_handle.clone(), library_handle.clone(), peer_tx,
             )));
         }
-        let adapter = Arc::new(PeerAdapter { run: run_dir.clone(), peers, reads, changes: peer_rx });
+        let adapter = Arc::new(PeerAdapter { run: run_dir.clone(), peers, reads, forward, changes: peer_rx });
         kuvo_services::artifacts::register(routes, artifact_handle, Some(adapter.clone()));
         kuvo_services::library::register(routes, library_handle.clone(), Some(adapter));
         let agents = Arc::new(AgentsSource::new(engine));
         tasks.push(tokio::spawn(follow_agents(recorder.clone(), agents.clone())));
         Self { library: library_handle, folders, tasks, recorder, agents }
     }
+
+    pub(super) fn library(&self) -> LibraryHandle { self.library.clone() }
 
     pub(super) async fn note_download(&self, session: &str, path: &str) {
         let source: Arc<dyn SessionSource> = self.agents.clone();
@@ -154,6 +157,7 @@ struct PeerAdapter {
     run: PathBuf,
     peers: Reader,
     reads: MemoryReads,
+    forward: kuvo_work::queue::LibraryForward,
     changes: watch::Receiver<u64>,
 }
 
@@ -352,8 +356,11 @@ impl LibraryPeers for PeerAdapter {
             let view = self.peers.view();
             let member = view.roster.member(&key).ok_or_else(gone)?;
             if !view.advertises(&key, LIBRARY_FEATURE) { return Err((409, older_message(&member.name))); }
+            if method == "POST" && item.ends_with("/hide") {
+                return self.forward.hide(key, json!({"key":computer_key,"name":member.name,"kind":member.kind}), item.into(), body.map(Value::Object)).await;
+            }
             if method != "GET" {
-                return Err((503, format!("{} isn’t answering now. Try again in a moment.", member.name)));
+                return Err((405, "Read it with GET.".into()));
             }
             let read = Read { area: Some("library".into()), item: item.into(), kind: ReadKind::Record, body };
             self.reads.request(key, read).await

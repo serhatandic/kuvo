@@ -81,6 +81,7 @@ impl Engine {
         // (What it says of its sign-ins and models, its lists read again for; and its work ending,
         // which a Refresh Models waits for.)
         let catalogs = self.catalogs.clone();
+        let sign_ins = crate::ended_sign_ins::watch(self.clone());
         let (refresh, _refreshing) = crate::model_refresh::watch(self.clone());
         let state = self.state.clone();
         tokio::spawn(async move {
@@ -104,6 +105,7 @@ impl Engine {
                     (false, _) => false,
                 });
                 catalogs.event(&kind, &data);
+                sign_ins.hear(&kind, &data);
                 // A replacement server can leave a deferred refresh from the
                 // previous one. Check its identity as soon as this server is
                 // heard, not only after an unrelated turn finishes.

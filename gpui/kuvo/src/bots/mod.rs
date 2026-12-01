@@ -11,8 +11,6 @@
 
 mod page;
 
-pub use page::dim;
-
 use std::collections::HashMap;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, ListAlignment, ListState, Subscription, Task, px};
@@ -55,6 +53,8 @@ pub enum BotsEvent {
     Session(String),
     /// Pick this row in the sidebar (none: nothing).
     Select(Option<String>),
+    /// The bot whose page shows, by its row's key, was deleted here: the sidebar picks another.
+    Deleted(String),
     /// The box's bots changed: its list is to be read again.
     Changed,
     /// Marketplace › Agents, where ready-made bots are.
@@ -1588,8 +1588,14 @@ impl BotsView {
                 }
                 Outcome::Done(None) if deleted => {
                     said.bots.retain(|each| each.id != bot);
-                    if self.shown == Shown::Bot(bot.to_owned()) {
-                        cx.emit(BotsEvent::Select(None));
+                    // (Its page never stays on it: another bot is picked, or none is left.)
+                    let key = match &self.shown {
+                        Shown::Bot(id) if id == bot => Some(format!("bot:{bot}")),
+                        Shown::Elsewhere(id) if id == bot => Some(format!("elsewhere:{bot}")),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        cx.emit(BotsEvent::Deleted(key));
                     }
                 }
                 Outcome::Done(None) => {}
@@ -1623,7 +1629,6 @@ fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
         kuvo_box::Error::Refused(refusal) if refusal.message == "It’s moving to another computer. Try again once it’s there." => {
             refusal.message.clone()
         }
-        kuvo_box::Error::Refused(refusal) if refusal.older_box => format!("{problem} Update Kuvo and try again."),
         kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Update Kuvo and try again."),
         kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => {
             format!("{problem} Check that the computer is online, then try again.")
