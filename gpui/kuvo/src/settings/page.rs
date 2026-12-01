@@ -643,6 +643,48 @@ impl SettingsView {
                 .align_right()
                 .into_any_element()
             }
+            Control::Themes { shown, choices } => {
+                let this = cx.entity().downgrade();
+                let id = SharedString::from(format!("{key}-menu"));
+                let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
+                let trigger = div()
+                    .id(id.clone())
+                    .debug_selector({
+                        let id = id.to_string();
+                        move || id
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .min_w(px(200.))
+                    .h(px(32.))
+                    .px(space::S3)
+                    .rounded(radius::NAV)
+                    .border_1()
+                    .border_color(c.border_strong)
+                    .bg(c.card)
+                    .cursor_pointer()
+                    .children(picked.map(|id| kuvo_ui::menu::swatch_drawn(swatch(id))))
+                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(shown))
+                    .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)));
+                PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
+                    let (choices, this) = (choices.clone(), this.clone());
+                    cx.new(|cx| {
+                        let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
+                        // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
+                        let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
+                        for (id, name, picked, act) in choices {
+                            let this = this.clone();
+                            menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
+                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                            }));
+                        }
+                        menu
+                    })
+                })
+                .align_right()
+                .into_any_element()
+            }
             Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
             Control::Thing { buttons, menu, switch, busy } => {
                 let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() }, cx));
@@ -1156,4 +1198,11 @@ fn keys_line(shortcut: super::rows::Shortcut, cx: &App) -> AnyElement {
         .child(div().w(px(200.)).flex_none().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(place))
         .child(div().w(px(140.)).flex_none().flex().justify_end().gap(space::S1).children(caps))
         .into_any_element()
+}
+
+/// A theme's picture in the theme menus: its own surface, edge and accent.
+fn swatch(id: &str) -> kuvo_ui::menu::Swatch {
+    let theme = kuvo_ui::Theme::named(id, kuvo_ui::Appearance::Light);
+    let c = &theme.colors;
+    kuvo_ui::menu::Swatch { fill: c.surface, edge: c.border_strong, dot: c.accent }
 }

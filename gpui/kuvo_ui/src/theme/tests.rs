@@ -202,3 +202,34 @@ fn a_white_or_black_fill_still_steps() {
         }
     }
 }
+
+/// Light and dark each have Kuvo's own first, then the others, every id told apart.
+#[test]
+fn each_appearance_offers_its_themes_with_kuvos_first() {
+    let ids = |appearance| of_appearance(appearance).map(|theme| theme.id).collect::<Vec<_>>();
+    assert_eq!(ids(Appearance::Light), ["kuvo-light", "paper", "high-contrast-light"]);
+    assert_eq!(ids(Appearance::Dark), ["kuvo-dark", "dusk", "high-contrast-dark"]);
+}
+
+/// The system (or ⌘⇧L) turning light or dark shows the theme picked for it, not the default; a
+/// theme tried is put back; a theme this app doesn't know is the default.
+#[gpui::test]
+fn turning_light_or_dark_shows_the_theme_picked_for_it(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        Theme::set_picks(ThemePicks { light: Some("paper".into()), dark: Some("dusk".into()) }, cx);
+        assert_eq!(cx.theme().id, "paper");
+        Theme::set_appearance(Appearance::Dark, cx);
+        assert_eq!(cx.theme().id, "dusk");
+        Theme::set_appearance(Appearance::Light, cx);
+        assert_eq!(cx.theme().id, "paper");
+        Theme::preview(Some("high-contrast-light"), cx);
+        assert_eq!(cx.theme().id, "high-contrast-light");
+        Theme::preview(None, cx);
+        assert_eq!(cx.theme().id, "paper");
+        Theme::set_picks(ThemePicks { light: Some("a-newer-apps-theme".into()), dark: None }, cx);
+        assert_eq!(cx.theme().id, "kuvo-light");
+        Theme::set_appearance(Appearance::Dark, cx);
+        assert_eq!(cx.theme().id, "kuvo-dark");
+    });
+}
