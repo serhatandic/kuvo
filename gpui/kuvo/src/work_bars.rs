@@ -465,6 +465,11 @@ impl WorkBars {
         self.box_activity().unwrap_or(&self.legacy_activity)
     }
 
+    /// The sessions waiting on this conversation now, as its box says (not its subagents).
+    pub fn asking_sessions(&self) -> HashSet<String> {
+        self.activity().sessions.iter().filter(|row| row.state == WorkState::Asking && !row.subagent).map(|row| row.session.clone()).collect()
+    }
+
     fn box_activity(&self) -> Option<&Activity> {
         let background = self.background.activity.as_ref();
         let work = self.work.as_ref().and_then(|work| work.activity.as_ref());

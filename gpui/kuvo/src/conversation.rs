@@ -116,8 +116,11 @@ pub struct ConversationView {
     earlier_failed: Option<String>,
     /// The way back already asked for, so it's asked once.
     asked_earlier: Rc<RefCell<Option<String>>>,
-    /// Thinking blocks and tool steps opened, and outputs shown whole.
+    /// Thinking blocks and tool steps opened, outputs shown whole, and message lines opened.
     open: HashSet<Fold>,
+    /// The questions of its sessions still waiting on it, opened for them until they're answered
+    /// ([`ConversationView::keep_asks_open`]).
+    waiting_asks: HashSet<Fold>,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -161,6 +164,8 @@ pub struct ConversationView {
     tasks: Vec<Task<()>>,
     /// Yours on its way, drawn again as the composer says it changed.
     _outgoing: Subscription,
+    /// Its sessions asking, as its Activity hears them: their questions kept open.
+    _asking: Option<Subscription>,
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
@@ -243,6 +248,7 @@ impl ConversationView {
             earlier_failed: None,
             asked_earlier: Rc::default(),
             open: HashSet::new(),
+            waiting_asks: HashSet::new(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -272,6 +278,7 @@ impl ConversationView {
             _queue_follow: None,
             tasks: Vec::new(),
             _outgoing: outgoing,
+            _asking: None,
             running: false,
             pictures: HashMap::new(),
             read_from: HashMap::new(),
@@ -291,6 +298,7 @@ impl ConversationView {
             shown_open: HashMap::new(),
             now: None,
         };
+        view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
         if live {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
@@ -1259,6 +1267,7 @@ impl ConversationView {
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
+                self.keep_asks_open(cx);
                 self.note_sent(cx);
                 self.find_pictures();
                 self.read_pictures(cx);
@@ -1815,6 +1824,29 @@ impl ConversationView {
     /// The picture opened, if any.
     pub fn viewing(&self) -> Option<&str> {
         self.viewing.as_deref()
+    }
+
+    /// A question of one of its sessions that still waits on it stays open, and collapses like the
+    /// rest once it's answered (its box no longer says that session asks, or it asked again).
+    fn keep_asks_open(&mut self, cx: &mut Context<Self>) {
+        let asking = self.bars.read(cx).asking_sessions();
+        let waiting = entries::waiting_asks(&self.entries, &asking);
+        if waiting == self.waiting_asks {
+            return;
+        }
+        let was = std::mem::replace(&mut self.waiting_asks, waiting);
+        for fold in was.difference(&self.waiting_asks) {
+            self.open.remove(fold);
+        }
+        for fold in self.waiting_asks.difference(&was) {
+            self.open.insert(fold.clone());
+        }
+        for fold in was.symmetric_difference(&self.waiting_asks) {
+            if let Some(ix) = self.entries.iter().position(|entry| entry.holds(fold)) {
+                self.list.changed(ix);
+            }
+        }
+        cx.notify();
     }
 
     /// Opens or closes a thinking block or a tool step, or folds an output again.
