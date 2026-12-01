@@ -700,6 +700,40 @@ impl RenderOnce for TextRow {
     }
 }
 
+/// One row's piece of a card drawn a row at a time (the bot pages): the card's sides, its
+/// top on the first row and its bottom on the last, each with the card's rounded corners. It
+/// has no padding of its own: what's inside spans its full width, so a hover fill reaches both
+/// sides (give the inside [`CardCorners::card_corners`] and its own padding).
+pub fn card_piece(first: bool, last: bool, cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    div()
+        .w_full()
+        .bg(c.card)
+        .border_color(c.border)
+        .border_l_1()
+        .border_r_1()
+        .when(first, |d| d.rounded_t(radius::POPOVER).border_t_1())
+        .when(last, |d| d.rounded_b(radius::POPOVER).border_b_1())
+}
+
+/// The hairline between two rows of a card, inset from its sides.
+pub fn card_hairline(inset: Pixels, cx: &App) -> Div {
+    div().h(px(1.)).mx(inset).bg(cx.theme().colors.border)
+}
+
+/// Gives a row inside a [`card_piece`] the card's corners where it has them, so its hover and
+/// pressed fill takes the card's shape (drawing clips to squares, not to the card's corners).
+pub trait CardCorners: Styled + Sized {
+    fn card_corners(self, first: bool, last: bool) -> Self {
+        // (Inside the card's 1 px edge.)
+        let inner = radius::POPOVER - px(1.);
+        let shaped = if first { self.rounded_t(inner) } else { self };
+        if last { shaped.rounded_b(inner) } else { shaped }
+    }
+}
+
+impl<T: Styled> CardCorners for T {}
+
 /// A card holding rows, divided by hairlines (settings, accounts, integrations).
 pub fn row_card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
     let c = &cx.theme().colors;
