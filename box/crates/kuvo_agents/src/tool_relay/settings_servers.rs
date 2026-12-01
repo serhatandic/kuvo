@@ -6,7 +6,7 @@
 //! marketplace app the folder's scope leaves out.
 
 use super::sign_ins::integration_id;
-use super::{ComputerServer, ComputerServers, Launch, ServerHost, ServerKind, places::TOOL_SERVER_NAME};
+use super::{ComputerServer, ComputerServers, ServerHost, ServerKind, places::TOOL_SERVER_NAME};
 use crate::permissions::{settings_object, turn::project_layers};
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
@@ -25,9 +25,6 @@ pub trait EngineApi: Send + Sync + 'static {
     -> BoxFuture<'a, Result<Value, String>>;
 }
 
-/// What a command's server runs as while there's no sandbox for it.
-pub type Sandbox = Arc<dyn Fn(&Launch, &Path) -> Result<Option<Launch>, String> + Send + Sync>;
-
 /// The servers for each folder, read again at most every few seconds (each
 /// agent's turn asks) or at once (a sign-in ran out); the last ones known
 /// while a settings file can't be read, none before.
@@ -37,7 +34,6 @@ pub struct SettingsServers {
     read: Mutex<HashMap<PathBuf, (Instant, ComputerServers)>>,
     /// The servers each folder signs in to through OpenCode: their sign-ins' names, by server.
     signing: Mutex<HashMap<PathBuf, HashMap<String, String>>>,
-    sandbox: Option<Sandbox>,
 }
 
 const MARKETPLACE_SCOPE: &str = ".kuvo-marketplace.json";
@@ -46,9 +42,9 @@ const READ_AGAIN: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(10);
 
 impl SettingsServers {
-    /// `home`: the box's. `sandbox` runs a command's server in the box's sandbox while it's on.
-    pub fn new(home: PathBuf, engine: Arc<dyn EngineApi>, sandbox: Option<Sandbox>) -> Self {
-        Self { home, engine, read: Mutex::default(), signing: Mutex::default(), sandbox }
+    /// `home`: the box's.
+    pub fn new(home: PathBuf, engine: Arc<dyn EngineApi>) -> Self {
+        Self { home, engine, read: Mutex::default(), signing: Mutex::default() }
     }
 
     async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
@@ -148,23 +144,20 @@ impl ServerHost for SettingsServers {
         }
         .boxed()
     }
-
-    fn sandboxed(&self, launch: &Launch, directory: &Path) -> Result<Option<Launch>, String> {
-        self.sandbox.as_ref().map_or(Ok(None), |sandbox| sandbox(launch, directory))
-    }
 }
 
-/// The settings OpenCode reads for a folder, in its order: this computer's
-/// (`config/opencode`, then on a machine the file the box hands it), then the
+/// The computer’s own settings, then the
 /// project's, from its repository's top down. Each `mcp.servers`.
 fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
-    let mut files = vec![home.join("config/opencode/opencode.json"), home.join("config/opencode/opencode.jsonc")];
-    let mac = std::fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
-    if !mac {
-        files.extend(["box/opencode.json", "keys/settings.json"].map(|file| home.join(file)).into_iter().find(|file| file.is_file()));
-    }
-    files.extend(project_layers(folder));
     let mut layers = Vec::new();
+    let mac = kuvo_store::settings::is_mac(home);
+    if let Some(settings) = kuvo_store::settings::load(home, mac).map_err(|error| error.to_string())? {
+        let text = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+        let text = substitute(&text, &home.join("box"))?;
+        let settings = settings_object(text.as_bytes()).map_err(str::to_owned)?;
+        layers.push(settings["mcp"]["servers"].clone());
+    }
+    let files = project_layers(folder);
     for file in files {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

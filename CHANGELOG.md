@@ -7,6 +7,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The Work Queue on one computer lists every item kept on your other computers again, Done ones included, more as you scroll, with their real counts: since the Rust box it showed only the 100 most recently closed. Agents' queue_list lists every item too, a page of 200 at a time.
+- Kuvo keeps its own computer settings independently of OpenCode, so editing those settings no longer changes OpenCode’s configuration file.
+- Deleting a conversation also removes its saved attachments when no conversation or move still needs them.
+
 - In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - A refused Terminal (or anything else a computer turns down) shows that computer's own words, and no longer says the computer needs a newer Kuvo Code when every computer is on the same version.

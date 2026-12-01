@@ -389,7 +389,8 @@ fn engine_settings(
     home: &Path,
     dropped: &mut Vec<String>,
 ) -> Result<(), Error> {
-    let settings = stage.path("config/opencode/opencode.json")?;
+    let own = stage.path(kuvo_store::settings::FILE)?;
+    let settings = if metadata(&own)?.is_some() { own } else { stage.path("config/opencode/opencode.json")? };
     let before = files::read(&settings)?.unwrap_or_default();
     let Some(fields) = (if before.iter().all(u8::is_ascii_whitespace) {
         Some(Fields::new())
@@ -418,6 +419,9 @@ fn engine_settings(
     let mut value = Value::Object(fields);
     let mut changed = name_keys(&mut value, &keys);
     if let Value::Object(fields) = &mut value {
+        if settings.ends_with(kuvo_store::settings::FILE) {
+            kuvo_store::settings::validate(fields).map_err(|source| Error::Input { path: settings.clone(), source })?;
+        }
         changed |= take_git(stage, prefs, fields)?;
     }
     if changed {

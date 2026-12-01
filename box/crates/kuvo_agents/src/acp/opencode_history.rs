@@ -84,6 +84,36 @@ impl OpenCodeHistory {
         .await?
     }
 
+    /// An exhaustive read for retention: unreadable rows or metadata cannot look like
+    /// deleted conversations. Do not start OpenCode to inspect the old database.
+    pub async fn retention_headers(&self) -> io::Result<Vec<Map<String, Value>>> {
+        let database = self.0.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open_for_retention(&database)? else {
+                return Ok(Vec::new());
+            };
+            let mut query = db.prepare("SELECT id, parent_id, metadata FROM session_v2")
+                .map_err(io::Error::other)?;
+            let mut rows = query.query([]).map_err(io::Error::other)?;
+            let mut headers = Vec::new();
+            while let Some(row) = rows.next().map_err(io::Error::other)? {
+                let id: String = row.get(0).map_err(io::Error::other)?;
+                let parent: Option<String> = row.get(1).map_err(io::Error::other)?;
+                let metadata: Option<String> = row.get(2).map_err(io::Error::other)?;
+                let mut header = Map::new();
+                header.insert("id".into(), id.into());
+                if let Some(parent) = parent {
+                    header.insert("parentID".into(), parent.into());
+                }
+                if let Some(metadata) = metadata {
+                    header.insert("metadata".into(), serde_json::from_str(&metadata)?);
+                }
+                headers.push(header);
+            }
+            Ok(headers)
+        }).await?
+    }
+
     /// One conversation's header, as [`OpenCodeHistory::listed`] gives it; none where OpenCode has
     /// no such conversation.
     pub async fn header(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
@@ -147,6 +177,32 @@ impl OpenCodeHistory {
             Ok(Some(rows))
         })
         .await?
+    }
+
+    /// The transcript for retention must be complete, not a best-effort search result.
+    pub async fn retention_transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
+        let (database, id) = (self.0.database.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open_for_retention(&database)? else {
+                return Ok(None);
+            };
+            let known = db.query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
+                .optional().map_err(io::Error::other)?;
+            if known.is_none() {
+                return Ok(None);
+            }
+            let mut kept = crate::session_store::RetentionRows::default();
+            kept.read(&db, "SELECT data FROM session_message WHERE session_id = ?1", [&id])?;
+            let parts: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
+                [],
+                |row| row.get(0),
+            ).map_err(io::Error::other)?;
+            if parts {
+                kept.read(&db, "SELECT data FROM session_part WHERE session_id = ?1", [&id])?;
+            }
+            Ok(Some(kept.messages))
+        }).await?
     }
 
     /// Takes `id` into the store, if it's one of OpenCode's and isn't there yet. False when
@@ -251,6 +307,15 @@ fn open(database: &Path) -> io::Result<Option<Connection>> {
         )
         .map_err(io::Error::other)?;
     Ok(current.then_some(db))
+}
+
+/// Missing is the only reason to treat an old database as an empty inventory.
+fn open_for_retention(database: &Path) -> io::Result<Option<Connection>> {
+    match std::fs::metadata(database) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+        Ok(_) => open(database)?.map(Some).ok_or_else(unreadable),
+    }
 }
 
 /// How many messages OpenCode has for `id`; none when it has no such conversation.
