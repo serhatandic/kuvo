@@ -100,7 +100,7 @@ impl Signed {
             .into_iter()
             .map(|file| {
                 let generation = self
-                    .bytes(file)
+                    .bytes(file).ok().flatten()
                     .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
                     .map_or(0, |kept| kept.r#gen);
                 (file.name().into(), generation)
@@ -113,10 +113,14 @@ impl Signed {
         file: File,
         key: Option<&Key>,
     ) -> Result<Option<T>> {
-        let Some(bytes) = self.bytes(file) else {
+        let Some(bytes) = self.bytes(file)? else {
+            if self.newest(file).is_some_and(|generation| generation > 0) {
+                self.mark_tampered(file);
+            }
             return Ok(None);
         };
         let Some(value) = envelope(file, &bytes)? else {
+            self.mark_tampered(file);
             return Ok(None);
         };
         let Some(key) = key else { return Ok(None) };
@@ -134,6 +138,7 @@ impl Signed {
         match serde_json::from_value(kept.data) {
             Ok(data) => {
                 self.remember(file, kept.r#gen);
+                self.tampered.remove(&file);
                 Ok(Some(data))
             }
             Err(_) => {
@@ -143,22 +148,25 @@ impl Signed {
         }
     }
 
-    pub(crate) fn write(
+    /// Display can show an empty, tampered roster. A writer must distinguish
+    /// missing, invalid and unavailable, and must never use the latter as empty.
+    pub(crate) fn read_for_change<T: DeserializeOwned>(&mut self, file: File, key: &Key) -> Result<Option<T>> {
+        let result = self.read(file, Some(key))?;
+        if self.was_tampered(file) {
+            return Err(Error::refused(409, super::TAMPERED));
+        }
+        Ok(result)
+    }
+
+    /// Publish the generation selected by a verified redo record. The caller
+    /// holds the writer lock and has validated all of its predecessor records.
+    pub(crate) fn publish_generation(
         &mut self,
         file: File,
         key: &Key,
+        generation: Generation,
         data: &impl Serialize,
-    ) -> Result<Generation> {
-        let on_disk = match self.bytes(file) {
-            Some(bytes) => envelope(file, &bytes)?
-                .and_then(|value| value.get("gen").and_then(Value::as_u64))
-                .unwrap_or_default(),
-            None => 0,
-        };
-        let generation = on_disk
-            .max(self.newest(file).unwrap_or_default())
-            .checked_add(1)
-            .ok_or_else(|| Error::refused(409, "The vault's generation is out of range."))?;
+    ) -> Result<()> {
         let data = serde_json::to_value(data)
             .map_err(|_| Error::refused(503, "Couldn't encode the vault's metadata."))?;
         let sig = signature(key, file, generation, &stringify(&data));
@@ -169,11 +177,17 @@ impl Signed {
             .map_err(|error| Error::disk("Couldn't write the vault's metadata.", error))?;
         self.remember(file, generation);
         self.tampered.remove(&file);
-        Ok(generation)
+        Ok(())
     }
 
-    fn bytes(&self, file: File) -> Option<Vec<u8>> {
-        fs::read(self.folder.join(file.filename())).ok()
+    pub(crate) fn seal(&self, file: File) -> Result<()> {
+        files::seal_file(&self.folder.join(file.filename()))
+            .map_err(|error| Error::disk("Couldn't seal the vault's metadata.", error))
+    }
+
+    fn bytes(&self, file: File) -> Result<Option<Vec<u8>>> {
+        files::read(&self.folder.join(file.filename()))
+            .map_err(|error| Error::disk("Couldn't read the vault's metadata.", error))
     }
 }
 
