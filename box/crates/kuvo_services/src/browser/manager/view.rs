@@ -337,6 +337,7 @@ async fn serve(
         }
     };
     let live = &lease.live;
+    let stopping = live.pipe.stopping();
     live.refresh_targets().await?;
     let mut events = browser.events.subscribe();
     let connection = id();
@@ -385,6 +386,7 @@ async fn serve(
         }
         tokio::select! {
             ()=cancel.cancelled()=>break Ok(()),
+            ()=stopping.cancelled()=>break Ok(()),
             ()=live.changed.notified()=>{if view.as_ref().is_some_and(|v|v.inflight.len()<2){next=Some(Instant::now());}},
             message=socket.receive.recv()=>{
                 let Some(message)=message else{break Ok(());};
@@ -402,8 +404,14 @@ async fn serve(
                         reply(&socket,&message,result).await?;
                         next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                     } else {
-                        if queue.len()>=32 {return Err(bad("Too many pending view commands."));}
-                        queue.push_back(message);
+                        if queue.len()>=32 {
+                            // A slow navigation or dialog can leave input waiting. Refuse
+                            // only the excess command, not the viewer's entire socket.
+                            // Keep reading so frame credit and dialog answers can get through.
+                            reply(&socket,&message,Err(bad("Too many pending view commands."))).await?;
+                        } else {
+                            queue.push_back(message);
+                        }
                     }
                 }
             },
