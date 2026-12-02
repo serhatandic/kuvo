@@ -252,7 +252,16 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
 /// bot (`send_message`), or a session started with a task or a session's question answered, once
 /// its box names the session.
 fn sends(content: &Content) -> bool {
-    matches!(content, Content::Tool { name, started, answered, .. } if crate::tool_step::is_send_message(name) || started.is_some() || answered.is_some())
+    matches!(content, Content::Tool { name, started, answered, .. } if crate::tool_step::is_send_message(name) && refused(content).is_none() || started.is_some() || answered.is_some())
+}
+
+/// A message the agent tried to send that its box refused, nothing sent (the call was wrong), as
+/// the box says it: no message line, but one of the steps it took, quiet (#5050).
+fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
+    match content {
+        Content::Tool { sent: Some(sent), .. } if sent.outcome == kuvo_box::messages::SendOutcome::Refused => Some(sent),
+        _ => None,
+    }
 }
 
 /// Whether a step has anything to show: words, thinking, a tool step, or an error.
@@ -1250,8 +1259,16 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             }
         }
         Content::Tool { name, state, title, doing, failure, .. } => {
+            let refused = refused(&step.content[n]);
             let (busy, failed) = call_status(state);
+            // (A message refused before anything was sent is no failure: one quiet line, who it
+            // was for and the box's words, and nothing to open, never the tool's own reply.)
+            let failed = failed && refused.is_none();
             let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, step.time.created, now);
+            if let Some(refused) = refused {
+                pres.label = format!("To {} · {}", refused.target, refused.words).into();
+                pres.target = None;
+            }
             let failure = failure.as_ref().filter(|_| failed);
             // A failed step's row is its box's one short line; all it said shows once it's opened
             // (a command's in its output, under the command).
@@ -1264,6 +1281,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
                     command: state.pointer("/input/command").and_then(Value::as_str).map(|command| command.trim().to_owned()),
                     text: failure.error.clone(),
                 }),
+                _ if refused.is_some() => None,
                 _ => details(name, state),
             };
             let error = match failure {
@@ -1403,7 +1421,8 @@ fn shown_in_group(key: &str, items: &[(Rc<Step>, usize)], at: usize, open: &Hash
     }
     let (step, n) = &items[at];
     match &step.content[*n] {
-        Content::Tool { state, .. } => call_status(state).1 || (waiting && waiting_at(items) == Some(at)),
+        // (A message refused before anything was sent didn't fail: it's no warning, folded.)
+        content @ Content::Tool { state, .. } => call_status(state).1 && refused(content).is_none() || (waiting && waiting_at(items) == Some(at)),
         _ => false,
     }
 }
@@ -1460,15 +1479,22 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     }
     let fold = Fold::Group(key.to_owned());
     let opened = open.contains(&fold);
-    let calls: Vec<Call> = items
+    fn call(content: &Content, created: f64) -> Option<Call<'_>> {
+        match content {
+            Content::Tool { name, state, title, doing, .. } => Some(Call { name, title: title.as_deref(), doing: doing.as_deref(), state, created }),
+            _ => None,
+        }
+    }
+    // (Summed up without a message refused before anything was sent: it did nothing.)
+    let mut calls: Vec<Call> = items
         .iter()
         .enumerate()
-        .filter(|(at, _)| rendered_files[*at].is_none())
-        .filter_map(|(_, (step, n))| match &step.content[*n] {
-            Content::Tool { name, state, title, doing, .. } => Some(Call { name, title: title.as_deref(), doing: doing.as_deref(), state, created: step.time.created }),
-            _ => None,
-        })
+        .filter(|(at, (step, n))| rendered_files[*at].is_none() && refused(&step.content[*n]).is_none())
+        .filter_map(|(_, (step, n))| call(&step.content[*n], step.time.created))
         .collect();
+    if calls.is_empty() {
+        calls = items.iter().enumerate().filter(|(at, _)| rendered_files[*at].is_none()).filter_map(|(_, (step, n))| call(&step.content[*n], step.time.created)).collect();
+    }
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
     let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
     let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));
@@ -1752,13 +1778,13 @@ pub fn letters(user: &kuvo_box::messages::UserMessage) -> Vec<Letter> {
 /// session it started, "To <its title>" with its task; or a session whose question it answered,
 /// "To <its title>" with its answer.
 pub fn sent_letters(step: &Step, part: usize) -> Vec<Letter> {
-    let Some(Content::Tool { state, title, started, answered, .. }) = step.content.get(part) else {
+    let Some(Content::Tool { state, title, started, answered, sent, .. }) = step.content.get(part) else {
         return Vec::new();
     };
     let sent = match (started, answered) {
         (Some(started), _) => crate::tool_step::started_session(started, state),
         (None, Some(answered)) => crate::tool_step::answered_session(answered, state),
-        (None, None) => crate::tool_step::sent_message(title.as_deref(), state),
+        (None, None) => crate::tool_step::sent_message(title.as_deref(), state, sent.as_ref()),
     };
     let mut cards = vec![Letter {
         kind: Kind::Sent,
@@ -2622,6 +2648,44 @@ mod tests {
         assert_eq!(cards3[0].error.as_deref(), Some("Build runner can't be reached now. Try again later."));
 
         assert!(matches!(&rows[6], Entry::Words { .. }));
+    }
+
+    /// A send its box says how it went (`sendResult`, #5050): one refused before anything was sent
+    /// stays among the steps (no message line, no "Not delivered"); one sent and not delivered says
+    /// so in the box's words and to whom, never the tool's raw reply; one sent whose step erred
+    /// (its delivery unconfirmed) is no failure.
+    #[test]
+    fn a_send_is_drawn_as_its_box_says_it_went() {
+        let raw = "Say what to write (text).\n\nInput schema: {\"type\":\"object\",\"properties\":{\"to\":{},\"text\":{}}}";
+        let (rows, _) = entries(conversation(
+            json!([
+                step("a1", 2.0, json!([
+                    { "type": "tool", "id": "t1", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "refused", "target": "Rust box 4.8", "words": "It had no text." },
+                      "state": { "status": "error", "input": { "to": "Rust box 4.8", "message": "Ship it." }, "error": raw } },
+                    { "type": "tool", "id": "t2", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "failed", "target": "Build runner", "words": "It wasn't delivered." },
+                      "state": { "status": "error", "input": { "to": "ses_build", "text": "Run the notarized build." }, "error": "It wasn't delivered." } },
+                    { "type": "tool", "id": "t3", "name": "kuvo-browser_send_message", "title": "Sent a message",
+                      "sendResult": { "outcome": "sent", "target": "Mira", "words": "Its delivery couldn't be confirmed." },
+                      "state": { "status": "error", "input": { "to": "ses_mira", "text": "Taking a look now." }, "error": raw } },
+                    { "type": "text", "text": "Done." }
+                ])),
+            ]),
+            false,
+            None,
+        ));
+        // The refused one: a step, not a message line.
+        let Entry::Steps { items, .. } = &rows[0] else { panic!("the refused send is a step: {:?}", rows[0].key()) };
+        assert_eq!(items.len(), 1);
+        let Entry::Sent { step, part, .. } = &rows[1] else { panic!("the failed send") };
+        let failed = sent_letters(step, *part);
+        assert_eq!((failed[0].from.as_str(), failed[0].error.as_deref()), ("Build runner", Some("It wasn't delivered.")));
+        let Entry::Sent { step, part, .. } = &rows[2] else { panic!("the unconfirmed send") };
+        let sent = sent_letters(step, *part);
+        assert_eq!((sent[0].from.as_str(), sent[0].error.as_deref()), ("Mira", None));
+        assert!(matches!(&rows[3], Entry::Words { .. }));
+        assert_eq!(rows.len(), 4);
     }
 
     /// A wake-up its box marked shows as a card of its own (#768): its summary folded, its note
