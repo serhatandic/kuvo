@@ -24,7 +24,6 @@ if ((binary_only)); then
 else
     [[ -n "$release" && -z "$version" ]] || usage
 fi
-[[ "$target" != linux-arm64 ]] || { echo 'Linux ARM64 cross-build is not set up yet.' >&2; exit 1; }
 [[ -n "${KUVO_WIN_HOST:-}" ]] || usage
 host=$KUVO_WIN_HOST
 [[ "$host" == *@* ]] || host="kuvo@$host"
@@ -35,12 +34,13 @@ case "$target" in
     windows-x64) pack_target=x86_64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
     windows-arm64) pack_target=aarch64-pc-windows-gnullvm; exe=kuvo.exe; ext=zip ;;
     linux-x64) pack_target=x86_64-unknown-linux-musl; exe=kuvo; ext=tar.gz ;;
+    linux-arm64) pack_target=aarch64-unknown-linux-musl; exe=kuvo; ext=tar.gz ;;
 esac
 if (( !binary_only )); then
     release=$(cd "$release" && pwd -P)
     [[ -s "$release/boxes.json" ]] || { echo 'Missing box-release/boxes.json' >&2; exit 2; }
     version=$(python3 - "$release" "$pack_target" <<'PYTHON'
-import base64, json, pathlib, sys, urllib.parse
+import base64, json, os, pathlib, sys, urllib.parse
 media = pathlib.Path(sys.argv[1])
 manifest = json.loads(base64.b64decode(json.loads((media / "boxes.json").read_text())["manifest"]))
 pack = manifest.get("packs", {}).get(sys.argv[2])
@@ -49,6 +49,15 @@ if not pack:
 filename = pathlib.Path(urllib.parse.urlparse(pack["url"]).path).name
 if not (media / filename).is_file():
     sys.exit("Carried release is missing " + filename)
+if sys.argv[2] == "aarch64-unknown-linux-musl":
+    bootstrap = media / "kuvo-install-bin"
+    if manifest.get("launch") == "rust" or bootstrap.exists():
+        if not bootstrap.is_file() or not os.access(bootstrap, os.X_OK):
+            sys.exit("ARM64 release needs executable kuvo-install-bin")
+        with bootstrap.open("rb") as stream:
+            header = stream.read(20)
+        if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
+            sys.exit("ARM64 release needs an AArch64 ELF kuvo-install-bin")
 print(manifest["version"])
 PYTHON
 )
