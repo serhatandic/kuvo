@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
 - Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
 - The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.
 - OpenCode stays stopped on computers that don’t use it, and frees its memory a few minutes after its last conversation becomes idle.
