@@ -2055,7 +2055,7 @@ fn an_item_opened_from_the_whole_list_counts_its_place_in_it(cx: &mut TestAppCon
     let bar = bounds(cx, "item-bar").unwrap();
     let position = bounds(cx, "item-page-scroll").unwrap().center();
     cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(bounds(cx, "item-bar").unwrap(), bar);
 }
@@ -2088,7 +2088,7 @@ fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_ti
         if listed(cx) == 250 {
             break;
         }
-        cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
         cx.run_until_parked();
     }
     assert_eq!(listed(cx), 250, "every Done item, listed as it's scrolled to");
@@ -2238,7 +2238,7 @@ fn a_sub_item_waits_in_its_own_lane_till_its_parents_page_is_read(cx: &mut TestA
         if lists(cx, "wqi_d140") {
             break;
         }
-        cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+        cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
         cx.run_until_parked();
     }
     assert!(lists(cx, "wqi_d140"), "Done's next page read");

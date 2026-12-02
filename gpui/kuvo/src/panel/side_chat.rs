@@ -46,8 +46,10 @@ pub struct SideChatView {
     field: Entity<TextField>,
     asking: bool,
     failed: Option<String>,
-    /// Files to go with the next question.
+    /// Files to go with the next question, and what their tiles show.
     attached: Vec<PathBuf>,
+    previews: Entity<crate::composer::tiles::Previews>,
+    _previews: Subscription,
     /// What the next question is about, quoted ahead of it (Ask in Side Chat over a selection).
     quoted: Option<String>,
     /// The keyboard to come to the field as it's next drawn.
@@ -81,9 +83,11 @@ impl SideChatView {
             }
             _ => {}
         });
+        let previews = crate::composer::tiles::previews(cx);
+        let watching = cx.observe(&previews, |_, _, cx| cx.notify());
         SideChatView {
             client, live, session, thread, threads: Load::Loading, field, asking: false, failed: None,
-            attached: Vec::new(), quoted: None, focus_field: false, offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), _picking: Vec::new(),
+            attached: Vec::new(), previews, _previews: watching, quoted: None, focus_field: false, offered: None, own: None, picked: None, model_menu: PopoverMenuHandle::default(), _picking: Vec::new(),
             on_screen: false, scroll: ScrollHandle::new(), inset: Default::default(), _field: watch, _follow: None, _task: None,
         }
     }
@@ -198,11 +202,15 @@ impl SideChatView {
 
     /// Files and pictures to go with the next question.
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+        let mut added = Vec::new();
         for path in paths {
             if !path.is_dir() && !self.attached.contains(&path) {
-                self.attached.push(path);
+                self.attached.push(path.clone());
+                added.push(path);
             }
         }
+        let client = self.client.clone();
+        self.previews.update(cx, |previews, cx| previews.read(&client, added, cx));
         self.failed = None;
         cx.notify();
     }
@@ -410,12 +418,13 @@ impl SideChatView {
             .into_any_element()
     }
 
-    /// The conversation's own composer, as it draws it (its card, attachments, field, paperclip,
-    /// model chip and Send), with what a side question takes; no permissions, since it runs
-    /// nothing. Its bottom lines up with the conversation's.
+    /// The conversation's own composer, built as it builds its own (#5269): the box holding the
+    /// quote, the tiles, the field and Ask; under it the + and the model chip, and the status slot
+    /// spinning while it's asked. No mode and no queue, since it runs nothing. Its bottom lines up
+    /// with the conversation's.
     fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let written = !self.field.read(cx).text().trim().is_empty();
-        let strip = crate::composer::attachment_strip(&self.attached, &self.client, self.field.focus_handle(cx), |this: &mut SideChatView, at, cx| this.detach(at, cx), cx);
+        let strip = crate::composer::tiles::strip(&self.attached, &self.previews, &self.client, self.field.focus_handle(cx), |this: &mut SideChatView, at, cx| this.detach(at, cx), cx);
         let quoted = self.quoted.as_deref().map(|quoted| {
             crate::composer::quote_chip(("side-chat-quote", 0), quoted, false, cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                 this.quoted = None;
@@ -427,34 +436,30 @@ impl SideChatView {
             let efforts = self.efforts();
             let model = self.model();
             let words = crate::model_picker::ChipWords { provider: model.as_ref().map(|model| model.provider_id.clone()), effort: model.and_then(|model| model.variant).filter(|_| !efforts.is_empty()).map(|effort| kuvo_box::models::effort_title(&effort)), name, holding: None };
-            div().debug_selector(|| "side-chat-model".into()).flex().min_w_0().child(crate::model_picker::model_chip(words, held, &self.model_menu, |this: &mut SideChatView, window, cx| this.model_picker(window, cx), cx))
+            div().debug_selector(|| "side-chat-model".into()).flex().min_w_0().child(crate::model_picker::model_chip(words, held, &self.model_menu, |this: &mut SideChatView, window, cx| this.model_picker(window, cx), cx)).into_any_element()
         });
+        let ask = Button::icon_only("side-chat-send", IconName::ArrowUp, if written { "Ask" } else { "Type to ask" })
+            .accent()
+            .pill()
+            .disabled(!written || self.asking)
+            .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
+            .into_any_element();
+        let attach = div().debug_selector(|| "side-chat-attach".into()).child(crate::composer::attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element();
         div()
             .flex_none()
             .px(space::S4)
             .pb(space::S5)
+            .flex()
+            .flex_col()
+            .children(self.failed.clone().map(|why| div().pb(space::S2).child(kuvo_ui::Notice::inline("side-chat-failed", kuvo_ui::Tone::Error, "It couldn’t be asked").detail(why))))
             .child(
                 crate::composer::card(cx)
                     .debug_selector(|| "side-chat-composer".into())
                     .children(quoted)
                     .children(strip)
-                    .child(crate::composer::field_room(self.field.clone()))
-                    .children(self.failed.clone().map(|why| kuvo_ui::Notice::inline("side-chat-failed", kuvo_ui::Tone::Error, "It couldn’t be asked").detail(why)))
-                    .child(
-                        crate::composer::controls()
-                            .child(div().debug_selector(|| "side-chat-attach".into()).child(crate::composer::attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))))
-                            .children(model)
-                            .child(div().flex_1())
-                            .child(
-                            Button::icon_only("side-chat-send", IconName::ArrowUp, if written { "Ask" } else { "Type to ask" })
-                                .accent()
-                                .pill()
-                                .disabled(!written || self.asking)
-                                .loading(self.asking)
-                                .on_click(cx.listener(|this, _, _, cx| this.ask(cx))),
-                        ),
-                    ),
+                    .child(crate::composer::field_line(self.field.clone(), [ask])),
             )
+            .child(crate::composer::row([attach], model, crate::composer::status_slot(self.asking, None, cx)))
             .into_any_element()
     }
 }

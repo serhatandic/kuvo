@@ -8,8 +8,8 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyBinding, ObjectFit, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage as _, Subscription, Task, Window, actions, div, img, prelude::FluentBuilder as _, px,
+    KeyBinding, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, actions, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -25,21 +25,23 @@ use kuvo_box::models::{ModelState, Offered, OfferedModel, RunsOnComputer, Side, 
 use kuvo_box::typed::{self, Answer, ModelRef};
 use kuvo_box::groups::GroupMember;
 use kuvo_box::mentions::{For, Mention};
-use kuvo_box::image_names;
+use kuvo_box::session_context::{ContextSize, short_tokens};
 use kuvo_box::quoting::{self, Quote};
 use kuvo_box::parts::{Delivery, File};
 use kuvo_box::{BoxClient, Draft, Sent, Where};
-use kuvo_ui::text_field::{Atom, AtomsRemoved, FindAtoms};
+use kuvo_ui::text_field::AtomsRemoved;
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Pasted, StyledType, TextField, TextFieldEvent, TypeSize,
     menu::{Menu, MenuEntry, PopoverMenu, PopoverMenuHandle},
-    small::Chip,
     theme::{radius, space},
 };
 
 actions!(composer, [ListNext, ListPrevious, ListPick, ListDismiss, SendQueued, ChooseModel]);
 
 mod editing;
+pub mod dock;
+mod names;
+pub mod tiles;
 
 const CONTEXT: &str = "Composer";
 const FULL_ACCESS_CONFIRMATION: &str = "A conversation in Full Access runs every command and never asks you, so a mistake can reach anything you can: your keys, other projects, your accounts.";
@@ -131,6 +133,8 @@ pub struct Outgoing {
     for_queue: bool,
     /// What goes again, under the same id (the box takes one id once).
     draft: Draft,
+    /// Each file's name as the words write it, kept for it coming back (Edit).
+    names: Vec<(PathBuf, String)>,
     /// Still here, its computer not answering: it goes by itself once it does (Edit and Remove
     /// meanwhile).
     pub held: bool,
@@ -148,6 +152,8 @@ struct Going {
     quotes: Vec<Quote>,
     shows: bool,
     carried: std::sync::Arc<std::sync::OnceLock<Vec<File>>>,
+    /// Each file's name as the words write it.
+    names: Vec<(PathBuf, String)>,
 }
 
 /// Why a send didn't go this time: its box said no (it won't take it, however often it's asked),
@@ -314,7 +320,10 @@ pub struct Composer {
     list_at: usize,
     /// The text the mention list was put away for (with Escape): it shows again once that changes.
     list_dismissed: Option<String>,
+    /// A note said once (what couldn't go, stop or change), until what's written changes.
     note: Option<Note>,
+    /// The quiet line, as `quiet_line` last said it.
+    quiet: Option<Note>,
     /// What the field held as the note was shown: the note goes once that changes.
     noted: String,
     /// Files and pictures that go with what's written, in the order they were added.
@@ -338,8 +347,21 @@ pub struct Composer {
     /// A reply being written in its box beside what it quotes, and how many were opened.
     reply: Option<Reply>,
     replies: u64,
-    /// How many pictures are named in the words: their names are drawn as chips up to it.
-    named_pictures: Rc<std::cell::Cell<usize>>,
+    /// The names files are written as in the words ("[crash.log]"), each its file's, as its box
+    /// named it; and the chips they're drawn as.
+    references: Vec<(PathBuf, String)>,
+    names: Rc<std::cell::RefCell<names::Names>>,
+    /// The names files coming back are written as already, kept for them where they're free.
+    wanted: Vec<(PathBuf, String)>,
+    /// What each attachment's tile shows, as its box said it.
+    previews: Entity<tiles::Previews>,
+    /// Drawn in a conversation or group chat, which says its notices in its own slot, with its
+    /// own (#5103); alone (a new conversation's), it says them over itself.
+    docked: bool,
+    /// How full the conversation's context is, as its box last said: the ring in the status slot
+    /// while it's idle; and which read of it is the latest.
+    context: Option<ContextSize>,
+    context_reads: u64,
     /// The keyboard to come back to the field as it's next drawn (a reply added from its box).
     focus_field: bool,
     /// What "@" or "&" suggests for the mention being typed (the box's: `sessions.mentions`, or in a
@@ -379,6 +401,7 @@ pub struct Composer {
     _removing: Subscription,
     /// The key that sends, followed as it's changed in Settings.
     _send_with: Subscription,
+    _previews: Subscription,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -429,13 +452,15 @@ impl Composer {
             if takes_files && !item_editor { field.takes_files().marks_pastes(kuvo_box::parts::is_long_paste) } else { field }
         });
         let pasting = cx.subscribe(&field, |this: &mut Composer, _, pasted: &Pasted, cx| this.paste(pasted.clone(), cx));
-        // A picture's name is a chip in the words: one Backspace takes it, and the picture with it.
-        let named_pictures = Rc::new(std::cell::Cell::new(0));
-        let removing = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_pictures(&removed.0, cx));
+        // A file's name is a chip in the words: one Backspace takes it, and the file with it.
+        let names = Rc::new(std::cell::RefCell::new(names::Names::default()));
+        let removing = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_named(&removed.0, cx));
         if takes_files && !item_editor {
-            let find = picture_atoms(named_pictures.clone());
+            let find = names::name_atoms(names.clone());
             field.update(cx, |field, cx| field.set_atoms(find, cx));
         }
+        let previews = tiles::previews(cx);
+        let watching = cx.observe(&previews, |_, _, cx| cx.notify());
         let send_with = cx.observe_global::<crate::yours::Store>(|this: &mut Composer, cx| {
             let submits = !this.item_editor && crate::yours::now(cx).general.send_with == crate::yours::SendWith::Return;
             this.field.update(cx, |field, _| field.set_submits_on_enter(submits));
@@ -457,8 +482,9 @@ impl Composer {
                 TextFieldEvent::Changed => {
                     this.list_at = 0;
                     this.read_mentions(cx);
-                    // (Its computer not answering is said until it does, whatever's written.)
-                    if this.note.is_some() && !this.unanswered && this.quiet_line().is_none() && this.text(cx) != this.noted {
+                    // (A note said once goes as what's written changes; its computer not answering is
+                    // its own line, said until it does, whatever's written.)
+                    if this.note.is_some() && this.text(cx) != this.noted {
                         this.note = None;
                     }
                     cx.notify();
@@ -512,12 +538,19 @@ impl Composer {
             list_at: 0,
             list_dismissed: None,
             note: None,
+            quiet: None,
             noted: String::new(),
             attached: Vec::new(),
             quotes: Vec::new(),
             reply: None,
             replies: 0,
-            named_pictures,
+            references: Vec::new(),
+            names,
+            wanted: Vec::new(),
+            previews,
+            docked: false,
+            context: None,
+            context_reads: 0,
             focus_field: false,
             mentions: Vec::new(),
             mentions_for: None,
@@ -540,6 +573,7 @@ impl Composer {
             _pasting: pasting,
             _removing: removing,
             _send_with: send_with,
+            _previews: watching,
         };
         // A group chat has no model of its own to pick: its bots each have theirs.
         if read && !matches!(composer.target, Target::Group { .. }) {
@@ -606,8 +640,10 @@ impl Composer {
         &self.models
     }
 
+    /// What the composer says now: a note said once (what couldn't go, stop or change), else its
+    /// quiet line (its computer not answering, its messages waiting).
     pub fn note(&self) -> Option<&Note> {
-        self.note.as_ref()
+        self.note.as_ref().or(self.quiet.as_ref())
     }
 
     fn text(&self, cx: &App) -> String {
@@ -790,14 +826,14 @@ impl Composer {
             // Shown in it at once, until its read has it.
             Ok(Sent::Message { id }) => {
                 let draft = Draft::new(id.clone(), written.to_owned());
-                self.outgoing.push(Outgoing { id, words: written.to_owned(), files, failed: None, taken: true, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: false, draft, held: false });
+                self.outgoing.push(Outgoing { id, words: written.to_owned(), files, failed: None, taken: true, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: false, draft, held: false, names: Vec::new() });
                 cx.emit(ComposerEvent::Outgoing);
             }
             Ok(Sent::Pending { id, receipt }) => {
                 self.keep_owner_draft(Draft::new(id.clone(), written), files, OwnerReceipt::Pending, cx);
                 self.watch_draft_receipt(id, receipt.operation, cx);
             }
-            Ok(sent) => self.sent(sent, files, cx),
+            Ok(sent) => self.sent(sent, files, Vec::new(), cx),
             Err(error) => {
                 self.attach(files, cx);
                 self.put_back(written, Some(error), cx);
@@ -809,6 +845,10 @@ impl Composer {
     pub fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
         if self.running != running {
             self.running = running;
+            // (A run's end: how full its context is now, for the ring.)
+            if !running && self.shown {
+                self.read_context(cx);
+            }
             cx.notify();
         }
     }
@@ -862,6 +902,7 @@ impl Composer {
             // (Its mode may have changed elsewhere meanwhile: on the phone, or by its bot.)
             if self.live && matches!(self.target, Target::Session { .. }) {
                 self.read_approval(cx);
+                self.read_context(cx);
             }
         }
     }
@@ -999,7 +1040,10 @@ impl Composer {
         let (offered, said_all, state) = models_of(&self.client, &self.target, self.picked.as_ref(), self.offered_in().as_deref(), self.models.offered.as_ref());
         self.took_models(offered, said_all, state, cx);
         match &self.target {
-            Target::Session { id, .. } => self.approval = self.client.session_approval(id).ok(),
+            Target::Session { id, place } => {
+                self.approval = self.client.session_approval(id).ok();
+                self.context = self.client.session_context(id, *place).ok().flatten();
+            }
             Target::New(_) => self.here = self.client.approval_here().ok(),
             Target::Group { .. } => {}
         }
@@ -1313,9 +1357,7 @@ impl Composer {
             return;
         }
         self.sending = !session;
-        if !self.unanswered && self.quiet_line().is_none() {
-            self.note = None;
-        }
+        self.note = None;
         self.list_dismissed = None;
         self.field.update(cx, |field, cx| {
             field.set_text("", cx);
@@ -1361,11 +1403,13 @@ impl Composer {
                     StartIn::Chat => StartIn::Chat,
                 };
                 let (paths, here, pasted) = (files.clone(), client.here(), crate::pasted::folder(cx));
+                let names = self.sent_names(&files);
+                let kept_names = names.clone();
                 self.spawn(
                     cx,
                     move || {
                         // (Its files read first: one that can't go starts nothing.)
-                        draft.files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted))?;
+                        draft.files = names::named_files(kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted))?, &paths, &names);
                         let started = client.start_session(&place, model.as_ref(), &how).map_err(|error| error.to_string())?;
                         let sent = (!client.advertises(kuvo_box::queue::DELIVERY_FEATURE))
                             .then(|| client.send_draft(&started.session, &draft, None).map_err(|error| error.to_string()));
@@ -1392,7 +1436,7 @@ impl Composer {
                                 })
                             }
                             Err(error) => {
-                                this.attach(files, cx);
+                                this.attach_as(files, kept_names, cx);
                                 this.put_back(&text, Some(error), cx)
                             }
                         }
@@ -1417,14 +1461,16 @@ impl Composer {
         }
         if shows {
             let words = if quotes.is_empty() { text.clone() } else { quoting::message(&quotes, &text) };
-            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false });
+            let names = self.sent_names(&files);
+            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files: files.clone(), failed: None, taken: false, arrived: false, owner_receipt: None, at_box: AtBox::Unseen, for_queue: draft.delivery == Delivery::Queue && self.can_queue(), draft: draft.clone(), held: false, names });
             cx.emit(ComposerEvent::Outgoing);
         }
         let carried = std::sync::Arc::new(std::sync::OnceLock::new());
         if !draft.files.is_empty() {
             let _ = carried.set(draft.files.clone());
         }
-        self.to_go.push_back(Going { session, draft, text, files, quotes, shows, carried });
+        let names = self.sent_names(&files);
+        self.to_go.push_back(Going { session, draft, text, files, quotes, shows, carried, names });
         self.next_to_go(cx);
     }
 
@@ -1458,16 +1504,29 @@ impl Composer {
         }
     }
 
-    /// The one quiet line under it: what's said of its messages waiting, else of its computer away.
+    /// The one quiet line: its computer not answering what was sent, else what's said of its
+    /// messages waiting, else of its computer away. Its own, apart from a note said once: neither
+    /// hides the other (#5103).
     fn quiet_line(&self) -> Option<Note> {
-        self.delivery_line.as_ref().or(self.away_line.as_ref()).map(|text| Note { text: text.clone().into(), warning: false })
+        if self.unanswered {
+            return Some(Note { text: self.unanswered_words().into(), warning: true });
+        }
+        self.delivery_line.as_ref().map(|text| Note { text: text.clone().into(), warning: false })
+            .or_else(|| self.away_line.as_ref().map(|text| Note { text: text.clone().into(), warning: true }))
     }
 
     fn quiet_line_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.unanswered && self.note.as_ref().is_none_or(|note| !note.warning) {
-            self.note = self.quiet_line();
-        }
+        self.quiet = self.quiet_line();
         cx.notify();
+    }
+
+    /// What it says, for its conversation's notice slot (#5103): a note said once, and its quiet
+    /// line, each as its own notice.
+    pub fn notices(&self) -> Vec<kuvo_ui::Said> {
+        let tone = |note: &Note| if note.warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info };
+        self.note.iter().map(|note| kuvo_ui::Said::new("composer-note", tone(note), note.text.clone()))
+            .chain(self.quiet.iter().map(|note| kuvo_ui::Said::new("composer-quiet", tone(note), note.text.clone())))
+            .collect()
     }
 
     /// The next message to go, where none is on its way.
@@ -1489,7 +1548,8 @@ impl Composer {
     /// with Edit; the way to its box not answering, it's asked again under its id, a little later
     /// each time, for as long as it takes (or until it's removed), and the ones after it wait.
     fn go(&mut self, going: Going, cx: &mut Context<Self>) {
-        let Going { session, draft, text, files, quotes, shows, carried } = going.clone();
+        let Going { session, draft, text, files, quotes, shows, carried, names } = going.clone();
+        let kept_names = names.clone();
         let client = self.client.clone();
         let delivery = self.delivery_box.clone();
         let id = draft.id.clone();
@@ -1503,7 +1563,7 @@ impl Composer {
             let mut draft = draft;
             if carried.get().is_none() {
                 let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(NotNow::Refused)?;
-                let _ = carried.set(files);
+                let _ = carried.set(names::named_files(files, &paths, &names));
             }
             draft.files = carried.get().cloned().unwrap_or_default();
             let quote = |words: &str| quoting::message(&quotes, words);
@@ -1560,7 +1620,7 @@ impl Composer {
                         quotes.append(&mut this.quotes);
                         this.set_quotes(quotes, cx);
                     }
-                    this.sent(sent, files, cx);
+                    this.sent(sent, files, kept_names, cx);
                 }
                 // Its box won't take it: why, with Edit to change it.
                 Err(NotNow::Refused(why)) if shows => this.mark(&id, |outgoing| if outgoing.at_box == AtBox::Unseen { outgoing.failed = Some(why) }, cx),
@@ -1569,7 +1629,7 @@ impl Composer {
                         NotNow::Refused(why) => why,
                         NotNow::Unanswered => this.unanswered_words(),
                     };
-                    this.attach(files, cx);
+                    this.attach_as(files, kept_names, cx);
                     // (What it replied to goes back with it.)
                     let mut quotes = kept_quotes;
                     quotes.append(&mut this.quotes);
@@ -1596,7 +1656,7 @@ impl Composer {
         self.mark(&id, |outgoing| outgoing.held = true, cx);
         if !self.unanswered {
             self.unanswered = true;
-            self.note = Some(Note { text: self.unanswered_words().into(), warning: false });
+            self.quiet_line_changed(cx);
         }
         let wait = self.again_in;
         self.again_in = (self.again_in * 2).min(RETRY_MOST);
@@ -1620,7 +1680,7 @@ impl Composer {
     fn answered(&mut self, cx: &mut Context<Self>) {
         self.again_in = RETRY_FIRST;
         if std::mem::take(&mut self.unanswered) {
-            self.note = self.quiet_line();
+            self.quiet_line_changed(cx);
         }
         let mut changed = false;
         for outgoing in &mut self.outgoing {
@@ -1641,7 +1701,8 @@ impl Composer {
             outgoing.owner_receipt = Some(receipt);
         } else {
             let words = draft.quote.as_ref().unwrap_or(&draft.text).clone();
-            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files, failed: None, taken: false, arrived: false, owner_receipt: Some(receipt), at_box: AtBox::Unseen, for_queue: false, draft, held: false });
+            let names = self.sent_names(&files);
+            self.outgoing.push(Outgoing { id: draft.id.clone(), words, files, failed: None, taken: false, arrived: false, owner_receipt: Some(receipt), at_box: AtBox::Unseen, for_queue: false, draft, held: false, names });
         }
         cx.emit(ComposerEvent::Outgoing);
     }
@@ -1768,7 +1829,7 @@ impl Composer {
         let Some(at) = self.outgoing.iter().position(|outgoing| outgoing.id == id && (outgoing.failed.is_some() || outgoing.held)) else { return };
         let outgoing = self.outgoing.remove(at);
         self.drop_going(id, cx);
-        self.attach(outgoing.files, cx);
+        self.attach_as(outgoing.files, outgoing.names, cx);
         self.put_back(&outgoing.words, None, cx);
         cx.emit(ComposerEvent::Outgoing);
         cx.notify();
@@ -1817,10 +1878,10 @@ impl Composer {
 
     /// What goes back to the composer, put back, with why. Files stay attached unless the answer
     /// took them (`send`).
-    fn sent(&mut self, sent: Sent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn sent(&mut self, sent: Sent, files: Vec<PathBuf>, names: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
         let Sent::Typed { answer, .. } = sent else { return };
         if !answer.takes_files() {
-            self.attach(files, cx);
+            self.attach_as(files, names, cx);
         }
         let Answer { restore, error, .. } = *answer;
         if let Some(restore) = restore {
@@ -1885,14 +1946,16 @@ impl Composer {
         let generation = self.attachment_generation;
         self.spawn(
             cx,
-            move || files.iter().map(|file| attachable(file, &client, here, &folder).ok_or_else(|| file_name(file))).collect::<Vec<_>>(),
+            move || files.iter().map(|file| attachable(file, &client, here, &folder).map(|path| (path, file_name(file))).ok_or_else(|| file_name(file))).collect::<Vec<_>>(),
             move |this, back, cx| {
                 // (A fresh draft meanwhile, sent or cleared: they aren't its.)
                 if this.attachment_generation != generation {
                     return;
                 }
                 let (paths, lost): (Vec<_>, Vec<_>) = back.into_iter().partition(Result::is_ok);
-                this.attach(paths.into_iter().flatten(), cx);
+                // (Each under the name it went with, which its words say, where that's free.)
+                let (paths, names): (Vec<PathBuf>, Vec<(PathBuf, String)>) = paths.into_iter().flatten().map(|(path, name)| (path.clone(), (path, name))).unzip();
+                this.attach_as(paths, names, cx);
                 let lost: Vec<String> = lost.into_iter().filter_map(Result::err).collect();
                 if !lost.is_empty() {
                     let names = lost.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");
@@ -1919,9 +1982,7 @@ impl Composer {
         self.item_keys.clear();
         self.item_key = 0;
         self.attached.clear();
-        if !self.unanswered && self.quiet_line().is_none() {
-            self.note = None;
-        }
+        self.note = None;
         cx.notify();
     }
 
@@ -1950,16 +2011,28 @@ impl Composer {
     /// send; one already here isn't added twice. The pictures' names among them are in the words
     /// already.
     pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+        self.attach_as(paths, Vec::new(), cx);
+    }
+
+    /// The same, each under the name its words already write it as (`names`), where it's free.
+    pub(crate) fn attach_as(&mut self, paths: impl IntoIterator<Item = PathBuf>, names: Vec<(PathBuf, String)>, cx: &mut Context<Self>) {
+        self.wanted.extend(names);
+        let mut added = Vec::new();
         for path in paths {
             if !path.is_dir() && !self.attached.contains(&path) {
-                self.attached.push(path);
+                self.attached.push(path.clone());
+                added.push(path);
             }
+        }
+        if !self.item_editor && !matches!(self.target, Target::Group { .. }) {
+            self.read_tiles(added, None, cx);
         }
         cx.notify();
     }
 
-    /// Files and pictures you just attached (picked, dropped, pasted): each picture's name ("[Image
-    /// 2]") written where you're writing, as 0.7 did, so you and the agent can say which you mean.
+    /// Files and pictures you just attached (picked, dropped, pasted): each one's name ("[crash.log]")
+    /// written where you're writing, as its box names it, so you and the agent can say which you
+    /// mean (#5269; 0.7 named only pictures, "[Image 2]").
     /// One from another app's data (a picture dragged from Notes) is copied into this app's own
     /// folder at once, while you hand it over: read later, by the box, macOS would say Kuvo is
     /// accessing another app's data.
@@ -1987,23 +2060,16 @@ impl Composer {
             into => into,
         };
         if let Writing::Reply(_) = into {
-            let before = self.pictures();
             let Some(reply) = self.reply.as_mut() else { return };
-            let mut names = Vec::new();
+            let mut added = Vec::new();
             for path in paths {
                 if path.is_dir() || reply.attached.contains(&path) || self.attached.contains(&path) {
                     continue;
                 }
-                if is_picture(&path) {
-                    names.push(image_names::name(before + names.len() + 1));
-                }
-                reply.attached.push(path);
+                reply.attached.push(path.clone());
+                added.push(path);
             }
-            if !names.is_empty() {
-                let field = reply.field.clone();
-                self.named_pictures.set(self.pictures());
-                field.update(cx, |field, cx| field.write(&names.join(" "), cx));
-            }
+            self.read_tiles(added, Some(into), cx);
             cx.notify();
             return;
         }
@@ -2030,28 +2096,17 @@ impl Composer {
             cx.notify();
             return;
         }
-        let mut names = Vec::new();
+        let mut added = Vec::new();
         for path in paths {
             if path.is_dir() || self.attached.contains(&path) {
                 continue;
             }
             self.attached.push(path.clone());
-            if is_picture(&path) {
-                let number = self.message_pictures();
-                // (A reply being written names its pictures after the message's: a number up.)
-                if let Some(field) = self.reply.as_ref().map(|reply| reply.field.clone()) {
-                    let words = image_names::inserting(number, field.read(cx).text());
-                    field.update(cx, |field, cx| field.rewrite(words, cx));
-                }
-                names.push(image_names::name(number));
-            }
+            added.push(path);
         }
         // (Not into a "!" command, which is the shell's.)
-        if !names.is_empty() && !self.text(cx).starts_with('!') {
-            let words = names.join(" ");
-            self.named_pictures.set(self.pictures());
-            self.field.update(cx, |field, cx| field.write(&words, cx));
-        }
+        let into = (!self.text(cx).starts_with('!')).then_some(Writing::Message);
+        self.read_tiles(added, into, cx);
         cx.notify();
     }
 
@@ -2116,7 +2171,7 @@ impl Composer {
             Target::Group { .. } => "Reply…".to_owned(),
             _ => "Reply to the agent…".to_owned(),
         };
-        let atoms = self.picture_atoms();
+        let atoms = names::name_atoms(self.names.clone());
         let field = cx.new(|cx| {
             let field = TextField::new(cx).multi_line(1, 6).bare().submits_on_enter(true).placeholder(to);
             let mut field = if takes_files { field.takes_files() } else { field };
@@ -2128,7 +2183,7 @@ impl Composer {
             TextFieldEvent::Cancel => this.cancel_reply(cx),
             TextFieldEvent::Changed => cx.notify(),
         });
-        let removed = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_pictures(&removed.0, cx));
+        let removed = cx.subscribe(&field, |this: &mut Composer, _, removed: &AtomsRemoved, cx| this.forget_named(&removed.0, cx));
         self.replies += 1;
         let id = self.replies;
         let pasted = cx.subscribe(&field, move |this: &mut Composer, _, pasted: &Pasted, cx| this.paste_into(Writing::Reply(id), pasted.clone(), cx));
@@ -2163,14 +2218,14 @@ impl Composer {
 
     /// The reply let go, and what was attached to it.
     pub fn cancel_reply(&mut self, cx: &mut Context<Self>) {
-        // (Its pictures are numbered last: none named elsewhere moves.)
         if self.reply.take().is_some() {
+            self.sync_names();
             cx.notify();
         }
     }
 
     /// What you're replying to, in order, each with your reply.
-    pub fn quotes(&self, _cx: &App) -> Vec<Quote> {
+    pub fn quotes(&self) -> Vec<Quote> {
         self.quotes.clone()
     }
 
@@ -2186,8 +2241,12 @@ impl Composer {
             return;
         }
         let quote = self.quotes.remove(at);
-        let named: Vec<usize> = image_names::find(&quote.response).into_iter().map(|(_, number)| number).collect();
-        self.forget_pictures(&named, cx);
+        for name in self.names_in(&quote.response) {
+            if let Some(path) = self.references.iter().find(|(_, each)| *each == name).map(|(path, _)| path.clone()) {
+                self.attached.retain(|each| *each != path);
+                self.unname(&name, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2239,7 +2298,8 @@ impl Composer {
     pub fn reply_box(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reply = self.reply.as_ref()?;
         let c = cx.theme().colors.clone();
-        let strip = attachment_strip(&reply.attached, &self.client, reply.field.focus_handle(cx), |this: &mut Composer, at, cx| this.detach_from_reply(at, cx), cx);
+        let client = self.preview_client();
+        let strip = tiles::strip(&reply.attached.clone(), &self.previews, &client, reply.field.focus_handle(cx), |this: &mut Composer, at, cx| this.detach_from_reply(at, cx), cx);
         let written = !reply.field.read(cx).text().trim().is_empty() || !reply.attached.is_empty();
         let takes_files = !matches!(self.target, Target::Group { .. });
         Some(
@@ -2272,71 +2332,15 @@ impl Composer {
         )
     }
 
-    // MARK: Pictures named in the words
-
-    /// How many pictures go with the message (not counting a reply being written).
-    fn message_pictures(&self) -> usize {
-        self.attached.iter().filter(|path| is_picture(path)).count()
-    }
-
-    /// Every picture named so far: the message's, then the reply's being written.
-    fn pictures(&self) -> usize {
-        self.message_pictures() + self.reply_attached().iter().filter(|path| is_picture(path)).count()
-    }
-
-    /// The pictures' names in a field, drawn as chips while they name a picture here.
-    fn picture_atoms(&self) -> FindAtoms {
-        picture_atoms(self.named_pictures.clone())
-    }
-
-    /// Pictures `numbers` taken out of the words (a chip's Backspace, a quote taken off): each
-    /// let go, and the later ones' names a number down.
-    fn forget_pictures(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
-        let mut numbers = numbers.to_vec();
-        numbers.sort_unstable();
-        numbers.dedup();
-        for number in numbers.into_iter().rev() {
-            let in_message: Vec<usize> = self.attached.iter().enumerate().filter(|(_, path)| is_picture(path)).map(|(at, _)| at).collect();
-            if let Some(&at) = number.checked_sub(1).and_then(|ix| in_message.get(ix)) {
-                self.attached.remove(at);
-            } else if let Some(reply) = self.reply.as_mut() {
-                let in_reply: Vec<usize> = reply.attached.iter().enumerate().filter(|(_, path)| is_picture(path)).map(|(at, _)| at).collect();
-                match number.checked_sub(in_message.len() + 1).and_then(|ix| in_reply.get(ix)) {
-                    Some(&at) => drop(reply.attached.remove(at)),
-                    None => continue,
-                }
-            } else {
-                continue;
-            }
-            self.renumber(number, cx);
-        }
-        cx.notify();
-    }
-
-    /// Picture `number` gone: its names out of the words (the field's, the reply's, the quotes'),
-    /// the later ones a number down. The caret stays where it was.
-    fn renumber(&mut self, number: usize, cx: &mut Context<Self>) {
-        for field in std::iter::once(self.field.clone()).chain(self.reply.as_ref().map(|reply| reply.field.clone())) {
-            let (now, words) = { let text = field.read(cx).text(); (text.to_owned(), image_names::removing(number, text)) };
-            if words != now {
-                field.update(cx, |field, cx| field.rewrite(words, cx));
-            }
-        }
-        for quote in &mut self.quotes {
-            quote.response = image_names::removing(number, &quote.response);
-        }
-    }
-
-    /// Takes a file off the reply being written (its ×), and a picture's name with it.
+    /// Takes a file off the reply being written (its ×), and its name with it.
     fn detach_from_reply(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(reply) = self.reply.as_mut() else { return };
         if at >= reply.attached.len() {
             return;
         }
-        let number = is_picture(&reply.attached[at]).then(|| self.attached.iter().filter(|path| is_picture(path)).count() + reply.attached[..=at].iter().filter(|path| is_picture(path)).count());
-        reply.attached.remove(at);
-        if let Some(number) = number {
-            self.renumber(number, cx);
+        let path = reply.attached.remove(at);
+        if let Some(name) = self.reference(&path).map(str::to_owned) {
+            self.unname(&name, cx);
         }
         cx.notify();
     }
@@ -2348,7 +2352,7 @@ impl Composer {
         self.attach_named_into(Writing::Reply(id), paths, cx);
     }
 
-    /// Takes a file off the message, and a picture's name with it (the later ones a number down).
+    /// Takes a file off the message (its ×), and its name with it.
     pub fn detach(&mut self, at: usize, cx: &mut Context<Self>) {
         if self.item_editor {
             let Some(index) = self.item_keys.iter().position(|key| *key == at) else { return };
@@ -2365,10 +2369,9 @@ impl Composer {
             return;
         }
         if at < self.attached.len() {
-            let number = is_picture(&self.attached[at]).then(|| self.attached[..=at].iter().filter(|each| is_picture(each)).count());
-            self.attached.remove(at);
-            if let Some(number) = number {
-                self.renumber(number, cx);
+            let path = self.attached.remove(at);
+            if let Some(name) = self.reference(&path).map(str::to_owned) {
+                self.unname(&name, cx);
             }
             cx.notify();
         }
@@ -2387,9 +2390,10 @@ impl Composer {
         }));
     }
 
-    /// What's attached, above the field (`attachment_strip`).
+    /// What's attached, over the field: a tile each (`tiles::strip`).
     fn attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        attachment_strip(&self.attached, &self.client, self.focus_handle(cx), |this: &mut Composer, at, cx| this.detach(at, cx), cx)
+        let client = self.preview_client();
+        tiles::strip(&self.attached, &self.previews, &client, self.focus_handle(cx), |this: &mut Composer, at, cx| this.detach(at, cx), cx)
     }
 
     /// The mention being typed, if one is, and what the box suggests for it: read as it changes.
@@ -2714,18 +2718,8 @@ impl Composer {
     pub fn chip_words(&self, name: String) -> crate::model_picker::ChipWords {
         let model = self.model().filter(|_| !self.needs_model());
         let effort = model.as_ref().and_then(|model| model.variant.as_deref()).filter(|_| !self.efforts().is_empty()).map(effort_title);
-        let holding = self.approval().filter(|shown| shown.parent.is_none()).and_then(|shown| shown.holding().map(|why| SharedString::from(format!("{} asks first for now. {}", shown.title_of(&shown.approval), why.why))));
-        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding }
-    }
-
-    /// A subagent's mode, said beside its model: it works with its conversation's, changed there.
-    /// (Everyone else's is picked in the model picker's permissions, #975.)
-    fn mode_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shown = self.approval()?;
-        if shown.parent.is_some() {
-            return Some(self.said_chip("mode-chip", shown.title_of(&shown.approval).to_owned(), Some(approval_icon(&shown.approval)), "A subagent works with the approval of the conversation that started it. Change it there.", cx));
-        }
-        None
+        // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
+        crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None }
     }
 
     /// "Local ⌄" or "Worktree ⌄", for a new conversation in a project: whether it works in the
@@ -2765,8 +2759,9 @@ impl Composer {
         )
     }
 
-    /// Full Access, the first time it's picked on this computer: asked here, in the composer.
-    fn full_access_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Full Access, the first time it's picked on this computer: asked over the box, or over what
+    /// takes its place (an ask), where the row's mode chip still picks it.
+    pub fn full_access_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.confirming_full_access {
             return None;
         }
@@ -2812,14 +2807,6 @@ enum Writing {
     Reply(u64),
 }
 
-/// The pictures' names in a field (`[Image 1]`), drawn as "Image 1" chips while they name one of
-/// the `named` pictures attached.
-fn picture_atoms(named: Rc<std::cell::Cell<usize>>) -> FindAtoms {
-    Rc::new(move |text: &str| {
-        image_names::find(text).into_iter().filter(|(_, number)| (1..=named.get()).contains(number)).map(|(range, number)| Atom { range, shown: image_names::shown(number), key: number }).collect()
-    })
-}
-
 /// A quote over a composer's field: a reply mark, its words on one line, "With reply" where it
 /// has one, and × (`remove`). The conversation's composer and a side chat's draw theirs so.
 pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply: bool, remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static, cx: &Context<V>) -> AnyElement {
@@ -2846,108 +2833,10 @@ pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply:
         .into_any_element()
 }
 
-/// The paperclip: the system's file picker, for files to attach.
+/// The +: the system's file picker, for files to attach (on the row under the box).
 pub fn attach_button() -> Button {
-    Button::icon_only("attach", IconName::Paperclip, "Attach Files").ghost().size(ButtonSize::Small)
+    Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small)
 }
-
-/// What's attached, above a composer's field: pictures as thumbnails (clicking opens the Stage
-/// viewer), other files as chips, each with × (`detach`). The conversation's composer and the side
-/// chat's draw theirs so.
-pub fn attachment_strip<V: 'static>(attached: &[PathBuf], client: &BoxClient, return_focus: FocusHandle, detach: impl Fn(&mut V, usize, &mut Context<V>) + Clone + 'static, cx: &mut Context<V>) -> Option<AnyElement> {
-    if attached.is_empty() {
-        return None;
-    }
-    let c = cx.theme().colors.clone();
-    let picture_paths: Vec<PathBuf> = attached.iter().filter(|p| is_picture(p)).cloned().collect();
-    let items = attached.iter().enumerate().map(|(at, path)| {
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let detach = detach.clone();
-        let remove = cx.listener(move |this: &mut V, _: &gpui::ClickEvent, _, cx| {
-            cx.stop_propagation();
-            detach(this, at, cx);
-        });
-        if is_picture(path) {
-            let pic_index = picture_paths.iter().position(|p| p == path).unwrap_or(0);
-            let gallery_paths = picture_paths.clone();
-            let (client, return_focus) = (client.clone(), return_focus.clone());
-            let open_viewer = cx.listener(move |_: &mut V, _: &gpui::ClickEvent, window, cx| {
-                let items: Vec<crate::image_viewer::ViewerItem> = gallery_paths
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let title = p
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "Attachment".into());
-                        let load_path = p.clone();
-                        let load_client = client.clone();
-                        crate::image_viewer::ViewerItem {
-                            id: format!("attachment-{i}-{}", p.display()),
-                            name: title,
-                            caption: None,
-                            source_tag: "Attachment".into(),
-                            local_path: Some(p.clone()),
-                            read: crate::pictures::Read::Reading,
-                            loader: Some(std::sync::Arc::new(move || {
-                                crate::pictures::read(
-                                    &load_client,
-                                    &kuvo_box::pictures::Source::Local(load_path.clone()),
-                                )
-                            })),
-                        }
-                    })
-                    .collect();
-                crate::image_viewer::open(
-                    crate::image_viewer::OpenRequest {
-                        items,
-                        active: pic_index,
-                        return_focus: Some(return_focus.clone()),
-                        on_change: None,
-                    },
-                    window,
-                    cx,
-                );
-            });
-            let selector = format!("attached-picture-{at}");
-            div()
-                .id(("attached", at))
-                .debug_selector(move || selector)
-                .relative()
-                .size(px(52.))
-                .flex_none()
-                .rounded(radius::NAV)
-                .overflow_hidden()
-                .border_1()
-                .border_color(c.border)
-                .bg(c.sunken)
-                .cursor_pointer()
-                .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(name.clone()).build(cx))
-                .on_click(open_viewer)
-                .child(img(path.clone()).size_full().rounded(radius::NAV - px(1.)).object_fit(ObjectFit::Cover).with_fallback(|| Icon::new(IconName::Image).size(IconSize::Card).into_any_element()))
-                .child(
-                    div()
-                        .id(("detach", at))
-                        .absolute()
-                        .top(px(3.))
-                        .right(px(3.))
-                        .rounded(radius::PILL)
-                        .bg(c.elevated)
-                        .border_1()
-                        .border_color(c.border)
-                        .cursor_pointer()
-                        .on_click(remove)
-                        .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Remove").build(cx))
-                        .child(Icon::new(IconName::Close).size(IconSize::Nav).color(c.text_muted)),
-                )
-                .into_any_element()
-        } else {
-            Chip::new(("attached", at), name).icon(IconName::File).on_remove(move |window, cx| remove(&gpui::ClickEvent::default(), window, cx)).into_any_element()
-        }
-    });
-    Some(div().debug_selector(|| "attachments".into()).flex().flex_wrap().items_center().gap(space::S1_5).children(items).into_any_element())
-}
-
 
 /// A mode's icon, as the Mac's menu shows it (a hand, a pencil, a shield, a bolt).
 /// What a read says of a conversation's model.
@@ -3105,7 +2994,9 @@ impl Composer {
     }
 }
 
-/// A composer's card: the conversation's, and a side chat's in the side panel.
+/// The box you write in (#5269): the conversation's, a side chat's, and the card a sent message
+/// is edited in. It holds what you write and what goes with it (quotes, attachments), Send at its
+/// right; every other control is on the row under it ([`row`]).
 pub fn card(cx: &App) -> gpui::Div {
     let theme = cx.theme();
     let c = &theme.colors;
@@ -3114,7 +3005,7 @@ pub fn card(cx: &App) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(space::S2)
-        .p(space::S3)
+        .p(space::S2)
         .pl(space::S4)
         .rounded(radius::CARD)
         .bg(c.surface)
@@ -3123,14 +3014,73 @@ pub fn card(cx: &App) -> gpui::Div {
         .shadow(theme.card_shadow())
 }
 
-/// Where its field goes in the card.
+/// Where its field goes in the box.
 pub fn field_room(field: impl IntoElement) -> gpui::Div {
     div().pt(space::S1).pr(space::S1).child(field)
 }
 
-/// The row of its controls under the field, Send at the end.
-pub fn controls() -> gpui::Div {
-    div().flex().items_center().gap(space::S1).ml(-space::S2).min_w_0()
+/// The field's line in the box: the field, then what sends it (Send, or Stop, or Save, with the
+/// other ways to send), at the foot of its last line.
+pub fn field_line(field: impl IntoElement, send: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
+    div()
+        .debug_selector(|| "composer-field-line".into())
+        .flex()
+        .items_end()
+        .gap(space::S1)
+        .child(div().flex_1().min_w_0().py(px(6.)).child(field))
+        .child(div().flex_none().flex().items_center().gap(space::S1).children(send))
+}
+
+/// How tall the row under the box is, with the gap over it: what floats over a transcript's foot
+/// covers it, so no message shows through behind it.
+pub const ROW: gpui::Pixels = px(36.);
+
+/// The row under the box: what goes with the message and where it starts on the left (+, a
+/// group's faces, Runs on, Local or Worktree), what works on it on the right (the model and its
+/// effort, the mode), and the status slot last, under Send. Nothing moves as a run starts or ends.
+pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, status: AnyElement) -> gpui::Div {
+    div()
+        .debug_selector(|| "composer-row".into())
+        .w_full()
+        .h(ROW - px(4.))
+        .mt(px(4.))
+        .pl(px(6.))
+        .pr(px(2.))
+        .flex()
+        .items_center()
+        .gap(space::S1)
+        .child(div().flex().flex_none().items_center().gap(space::S1).children(left))
+        .child(div().flex_1().min_w(space::S2))
+        .child(div().flex().flex_shrink(1.).min_w_0().items_center().justify_end().gap(px(2.)).children(right))
+        .child(status)
+}
+
+/// The status slot, 32 px wide whatever it shows (#5269): a spinner while the agent works; idle, a
+/// ring of how full the conversation's context is (its words on hover); else nothing.
+pub fn status_slot(working: bool, context: Option<ContextSize>, cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let slot = div().id("composer-status").debug_selector(|| "composer-status".into()).flex_none().w(px(32.)).h(px(28.)).flex().items_center().justify_center();
+    if working {
+        return slot.child(kuvo_ui::small::spinner("composer-working", IconSize::Medium, c.text_muted)).tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Working").build(cx)).into_any_element();
+    }
+    let Some(context) = context.filter(|context| context.window.is_some_and(|window| window > 0)) else { return slot.into_any_element() };
+    let window = context.window.unwrap_or(1) as f32;
+    let share = context.used as f32 / window;
+    let near = crate::work_bars::context_near(&context);
+    let mut words = format!("{} of {}", short_tokens(context.used), short_tokens(context.window.unwrap_or_default()));
+    if let Some(at) = context.summarize_at {
+        words.push_str(&format!(" · summarizes at {}", short_tokens(at)));
+    }
+    let selector = format!("composer-context-{}", (share * 100.).round() as u32);
+    slot.child(
+        div()
+            .debug_selector(move || selector)
+            .relative()
+            .size(px(16.))
+            .child(kuvo_ui::small::ring(px(16.), px(2.), share, if near { c.warning } else { c.text_muted }, c.text.opacity(0.12))),
+    )
+    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
+    .into_any_element()
 }
 
 impl Render for Composer {
@@ -3163,8 +3113,8 @@ impl Render for Composer {
                 self.field.update(cx, |field, _| field.set_placeholder(wanted));
             }
         }
-        // (What's named in the words is what's attached: their names are chips up to it.)
-        self.named_pictures.set(self.pictures());
+        // (What's named in the words is what's attached: their names are chips while it is.)
+        self.sync_names();
         if std::mem::take(&mut self.focus_field) {
             window.focus(&self.field.focus_handle(cx), cx);
         }
@@ -3189,43 +3139,26 @@ impl Render for Composer {
                 .pill()
                 .when(steers, |button| button.tooltip("Send: the agent reads it at its next step (Return). ⌘Return queues it for after this run."))
                 .disabled(empty || self.sending || self.client.gate().is_held())
-                .loading(self.sending)
                 .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                 .into_any_element()
         };
         // The other ways to send while the agent works, beside Send (none while editing: Save).
         let choices = (self.running && !empty && self.editing.is_none() && matches!(self.target, Target::Session { .. })).then(|| self.send_choices(cx));
-        // (A warning is the warnings standard's row, `Notice`; anything else a quiet line.)
-        let note = self.note.clone().map(|note| {
-            let row = div().px(space::S2).pt(space::S2);
-            if note.warning {
-                row.child(kuvo_ui::notice::Notice::said("composer-note", kuvo_ui::notice::Tone::Warning, note.text))
-            } else {
-                row.text_ui(TypeSize::Caption).text_color(c.text_muted).child(note.text)
-            }
-        });
         // The list's keys while it shows, and while a mention's suggestions are on their way.
         let waiting = self.mention_pending && !group && mention_query(&text).is_some();
         let context = if offers.is_empty() && !waiting { CONTEXT.to_owned() } else { format!("{CONTEXT} {LIST}") };
-        let card = card(cx)
-            .when(!offers.is_empty(), |d| d.child(self.offers_list(&offers, cx)))
-            .children(self.full_access_question(cx))
-            .children(self.quote_cards(cx))
+        let input = card(cx)
             .children(self.editing_strip(cx))
+            .children(self.quote_cards(cx))
             .children(self.attachments(cx))
-            .child(field_room(self.field.clone()))
-            .child(
-                controls()
-                    .when(!group, |d| d.child(attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))))
-                    .when(group, |d| d.children(self.member_faces(cx)))
-                    .children(self.model_chip(cx))
-                    .children(self.mode_chip(cx))
-                    .children(self.runs_on_chip(cx))
-                    .children(self.worktree_chip(cx))
-                    .child(div().flex_1())
-                    .children(choices)
-                    .child(send),
-            );
+            .child(field_line(self.field.clone(), choices.into_iter().chain([send])));
+        // Alone (a new conversation's), it says its own notices over itself; in a conversation,
+        // its conversation says them with its own, in one slot (#5103).
+        let notices = (!self.docked).then(|| kuvo_ui::NoticeSlot::new("composer-notices", self.notices())).filter(|slot| !slot.is_empty());
+        // (The mention list floats over the box, which doesn't grow while you type "@".)
+        let list = (!offers.is_empty()).then(|| div().absolute().left_0().right_0().bottom(gpui::relative(1.)).pb(space::S1_5).child(self.offers_list(&offers, cx)));
+        let row = self.row(window, cx);
+        let _ = c;
         div()
             .id("composer")
             .key_context(context.as_str())
@@ -3247,9 +3180,148 @@ impl Render for Composer {
             .w_full()
             .flex()
             .flex_col()
-            .child(div().debug_selector(|| "composer-card".into()).child(card))
-            .children(note)
+            .children(notices.map(|slot| div().w_full().pb(space::S2).child(slot)))
+            .children(self.full_access_question(cx).map(|question| div().w_full().pb(space::S2).child(question)))
+            .child(div().debug_selector(|| "composer-card".into()).relative().child(input).children(list))
+            .child(row)
             .into_any_element()
+    }
+}
+
+impl Composer {
+    /// The row under the box ([`row`]), as this composer has it: drawn by itself, or by its
+    /// conversation under what takes the box's place (an agent's question, a subagent that takes
+    /// no messages), so the row stays.
+    pub fn row(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let group = matches!(self.target, Target::Group { .. });
+        let mut left: Vec<AnyElement> = Vec::new();
+        if group {
+            left.extend(self.member_faces(cx));
+        } else {
+            left.push(div().debug_selector(|| "composer-attach".into()).child(attach_button().disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element());
+        }
+        left.extend(self.runs_on_chip(cx));
+        left.extend(self.worktree_chip(cx));
+        let right: Vec<AnyElement> = self.model_chip(cx).into_iter().chain(self.mode_chip(cx)).collect();
+        let working = self.running || (self.sending && !matches!(self.target, Target::Session { .. }));
+        let context = (!group).then_some(self.context).flatten();
+        row(left, right, status_slot(working, context, cx)).into_any_element()
+    }
+
+    /// Says its notices with its conversation's, in one slot over the queue, instead of over
+    /// itself (#5103).
+    pub fn set_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.docked != docked {
+            self.docked = docked;
+            cx.notify();
+        }
+    }
+
+    /// Says a warning, and its computer not answering, as they'd come (shots).
+    #[cfg(feature = "stand-in")]
+    pub fn say(&mut self, warning: Option<&str>, away: Option<&str>, cx: &mut Context<Self>) {
+        self.note = warning.map(|text| Note { text: text.to_owned().into(), warning: true });
+        self.noted = self.text(cx);
+        self.away_line = away.map(str::to_owned);
+        self.quiet_line_changed(cx);
+    }
+
+    /// How full the conversation's context is, as its box says (the status slot's ring).
+    pub fn context(&self) -> Option<ContextSize> {
+        self.context
+    }
+
+    /// The context as given (tests and shots).
+    pub fn take_context(&mut self, context: Option<ContextSize>, cx: &mut Context<Self>) {
+        self.context = context;
+        cx.notify();
+    }
+
+    /// Reads how full the conversation's context is now, as its box says; where that fails, the
+    /// last known stays.
+    pub fn read_context(&mut self, cx: &mut Context<Self>) {
+        let Target::Session { id, place } = self.target.clone() else { return };
+        if !self.live {
+            return;
+        }
+        self.context_reads += 1;
+        let (read, client) = (self.context_reads, self.client.clone());
+        self.spawn(cx, move || client.session_context(&id, place), move |this, said, cx| {
+            if this.context_reads == read && let Ok(context) = said {
+                this.context = context;
+                cx.notify();
+            }
+        });
+    }
+
+    /// The mode, on the row (#5269): its icon and name, a dot where it asks first for now; it
+    /// opens the modes as its box words them. A subagent's is said, not picked.
+    fn mode_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = self.approval()?;
+        if shown.parent.is_some() {
+            return Some(self.said_chip("mode-chip", shown.title_of(&shown.approval).to_owned(), Some(approval_icon(&shown.approval)), "A subagent works with the approval of the conversation that started it. Change it there.", cx));
+        }
+        let c = cx.theme().colors.clone();
+        let held = self.client.gate().is_held();
+        let title = shown.title_of(&shown.approval).to_owned();
+        let holding = shown.holding().map(|why| format!("{title} asks first for now. {}", why.why));
+        let tip: SharedString = holding.clone().unwrap_or_else(|| format!("Permissions: {}", shown.detail_of(&shown.approval))).into();
+        let selector = format!("mode-chip-{title}");
+        let trigger = div()
+            .id("mode-chip")
+            .debug_selector(|| "mode-chip".into())
+            .relative()
+            .flex()
+            .flex_shrink(1.)
+            .min_w_0()
+            .items_center()
+            .gap(space::S1)
+            .h(px(24.))
+            .px(space::S2)
+            .rounded(radius::NAV)
+            .text_ui(TypeSize::Small)
+            .text_color(c.text)
+            .when(held, |d| d.opacity(0.5))
+            .when(!held, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+            .child(div().flex_none().child(Icon::new(approval_icon(&shown.approval)).size(IconSize::Nav).color(c.icon)))
+            .child(div().debug_selector(move || selector).min_w_0().truncate().child(title))
+            .children(holding.is_some().then(|| div().debug_selector(|| "mode-chip-holding".into()).absolute().top(px(3.)).left(px(16.)).size(px(6.)).rounded_full().bg(c.warning)));
+        if held {
+            return Some(trigger.into_any_element());
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            PopoverMenu::new("mode-menu", trigger, move |_, cx| {
+                let this = this.clone();
+                let shown = this.upgrade().and_then(|this| this.read(cx).approval());
+                cx.new(|cx| {
+                    let mut menu = Menu::new(cx).width(px(320.));
+                    let Some(shown) = shown else { return menu };
+                    let modes: Vec<Approval> = if shown.options.is_empty() { Approval::ALL.to_vec() } else { shown.options.iter().map(|choice| choice.approval.clone()).collect() };
+                    for approval in modes {
+                        let refused = shown.choice(&approval).and_then(|choice| choice.unavailable.as_ref()).filter(|why| why.reason != "fullAccessOff").map(|why| why.why.clone());
+                        let detail = refused.clone().unwrap_or_else(|| shown.detail_of(&approval).to_owned());
+                        let pick = this.clone();
+                        let picked = approval.clone();
+                        menu = menu.entry(
+                            MenuEntry::new(shown.title_of(&approval).to_owned())
+                                .icon(approval_icon(&approval))
+                                .detail(detail)
+                                .checked(approval == shown.approval)
+                                .disabled(refused.is_some())
+                                .on_select(move |_, cx| {
+                                    pick.update(cx, |this, cx| this.pick_approval(picked.clone(), cx)).ok();
+                                }),
+                        );
+                    }
+                    menu
+                })
+            })
+            .above()
+            .centered()
+            .into_any_element(),
+        )
     }
 }
 
