@@ -189,6 +189,7 @@ mod notice_and_peer_tests {
             reconcile_account_trails(
                 &mut agreed,
                 &mut BTreeMap::from([(key.clone(), candidates.clone())]),
+                START + hour * 60 * MIN,
             );
         }
         let now = START + 6 * 60 * MIN;
@@ -202,6 +203,7 @@ mod notice_and_peer_tests {
                 key.clone(),
                 vec![Trail::new(weekly(START + 4 * 60 * MIN, 0.42)).unwrap()],
             )]),
+            now,
         );
         assert_eq!(agreed[&key].current.read, now);
         assert_eq!(
@@ -221,6 +223,105 @@ mod notice_and_peer_tests {
             kept.groups["account"][&key].card_prediction(now),
             Some(CardPrediction::Lasts)
         );
+    }
+    // A holder can return after a rollback with a real, already accepted reading.
+    // The receiving computer must not pin its stale account-wide snapshot.
+    #[tokio::test]
+    async fn freshest_confirmed_codex_reading_wins_across_two_computers() {
+        let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut services = Vec::new();
+        for (i, home) in homes.iter().enumerate() {
+            let key = format!("fixture-{i}");
+            let setup = kuvo_setup::SetupRuntime::prepare(home.path(), key.clone(), false, None)
+                .await
+                .unwrap()
+                .start(None)
+                .unwrap();
+            services.push(Service::new(
+                home.path().to_owned(),
+                settings::Service::new(home.path().to_owned(), setup.handle()),
+                Default::default(),
+                key.clone(),
+                key,
+            ));
+        }
+        let [old, fresh] = services.as_slice() else {
+            unreachable!()
+        };
+        let at = START + 24 * 60 * MIN;
+        let mut codex = account();
+        codex.service = Provider::Codex;
+        codex.provider = "codex-cli".into();
+        let old_window = weekly(at - 24 * 60 * MIN, 0.);
+        let new_window = Window {
+            resets_at: Some(START + WEEK + 60 * MIN),
+            ..weekly(at, 0.18)
+        };
+        old.observe(codex.clone(), vec![old_window], at - 24 * 60 * MIN)
+            .unwrap();
+        fresh.observe(codex, vec![new_window.clone()], at).unwrap();
+        old.peer_roster(
+            &BTreeMap::from([("fixture-1".into(), "Fresh".into())]),
+            None,
+            at,
+        );
+        fresh.peer_roster(
+            &BTreeMap::from([("fixture-0".into(), "Old".into())]),
+            None,
+            at,
+        );
+        // Seed the persisted shared snapshot before the other computer speaks.
+        assert_eq!(old.answer(at)["data"]["rows"][0]["windows"][0]["used"], 0.);
+        // The returning computer may also have an older cached snapshot on this receiver.
+        let prior = old.peer_snapshot(None, at).wire();
+        old.take_peer(
+            "fixture-1",
+            "Fresh",
+            Reading::from(&prior, at, None).unwrap(),
+            at,
+        );
+        for (receiver, sender, key, name) in [
+            (old, fresh, "fixture-1", "Fresh"),
+            (fresh, old, "fixture-0", "Old"),
+        ] {
+            // Older readers use the same account/window envelope; no new wire field is needed.
+            let wire = sender.peer_snapshot(None, at).wire();
+            receiver.take_peer(key, name, Reading::from(&wire, at, None).unwrap(), at);
+            let answer = receiver.answer(at);
+            let row = &answer["data"]["rows"][0];
+            assert_eq!(row["windows"][0]["used"], 0.18, "{row}");
+            assert_eq!(row["windows"][0]["read"], at);
+            assert_eq!(row["windows"][0]["resetsAt"], new_window.resets_at.unwrap());
+            assert!((row["card"]["left"].as_f64().unwrap() - 0.82).abs() < 1e-9);
+            assert_eq!(row["usage"]["meters"][0]["value"], "18%");
+        }
+    }
+    #[test]
+    fn a_stale_same_window_correction_rearms_the_next_limit_warning() {
+        let milestone = Milestone::UnderTenPercent;
+        let toggles = BTreeSet::from([milestone]);
+        let mut previous = Trail::new(weekly(START, 0.8)).unwrap();
+        assert_eq!(
+            previous.observe(weekly(START + MIN, 0.99), &toggles),
+            Some(vec![milestone])
+        );
+        let at = START + 60 * MIN;
+        let candidate = Trail::new(weekly(at, 0.18)).unwrap();
+        let key = candidate.current.limit_key();
+        let mut agreed = BTreeMap::from([(key.clone(), previous)]);
+        reconcile_account_trails(
+            &mut agreed,
+            &mut BTreeMap::from([(key.clone(), vec![candidate])]),
+            at,
+        );
+        let current = agreed.get_mut(&key).unwrap();
+        assert_eq!(current.current.used, 0.18);
+        assert_eq!(current.occurrence(milestone), 1);
+        assert_eq!(
+            current.observe(weekly(at + MIN, 0.95), &toggles),
+            Some(vec![milestone])
+        );
+        assert_eq!(current.occurrence(milestone), 2);
     }
     /// This computer's own Codex sign-in, with no name, is also held on another computer as an
     /// account added there ("Earlier sign-in"): the circle keeps this computer's name for it.
@@ -385,6 +486,7 @@ mod notice_and_peer_tests {
                 reconcile_account_trails(
                     &mut agreed,
                     &mut BTreeMap::from([(key.clone(), candidates.clone())]),
+                    at + 300 * MIN,
                 );
                 assert_eq!(
                     agreed[&key].current.used, 0.41,
