@@ -81,6 +81,13 @@ for (const name of ["GET kuvo/work", "GET kuvo/work/background/:session", "GET k
   }
 }
 
+// The Rust box's send result describes the delivery for the conversation card. Use the
+// same shape as kuvo_protocol's build; the frozen reference may omit it.
+const sendResult = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/send-result-shape.json", import.meta.url)));
+const toolAnswers = shapes.routes.find(route => route.route === "POST kuvo/agent-tools").answers;
+toolAnswers[200].object["sendResult?"] = sendResult;
+toolAnswers[503] = { object: { retryToolCall: "bool", message: "string", "sendResult?": sendResult } };
+
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.

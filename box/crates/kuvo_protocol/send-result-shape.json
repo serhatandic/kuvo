@@ -1,0 +1,7 @@
+{
+  "object": {
+    "outcome": { "oneOf": [{ "literal": "refused" }, { "literal": "sent" }, { "literal": "failed" }] },
+    "target": "string",
+    "words": "string"
+  }
+}

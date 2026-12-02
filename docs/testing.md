@@ -171,6 +171,8 @@ cd gpui && ../scripts/cargo-locked.sh test -p kuvo_box --test two_computers
 Build the TypeScript inputs with `scripts/build-built.sh` and the Rust binary with
 `scripts/cargo-box.sh build -p kuvo-box`. Use Node 24. For a TypeScript bundle the adapter runs
 Bun. Set `KUVO_CONFORMANCE_BUN` to the engine or Bun executable if needed.
+The TypeScript Claude stand-in also needs the locked test dependencies (`bun install --frozen-lockfile`
+in `box/` with the pinned Bun); `build-built.sh` alone installs only production dependencies.
 
 ```sh
 KUVO_BOX_BIN=box/dist/kuvo-link.js node --test protocol/conformance
