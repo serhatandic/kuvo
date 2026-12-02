@@ -34,10 +34,11 @@
 #   SIGN_IDENTITY   the identity your copy is signed with (default "Apple Development", as
 #                   codesign finds it in your keychain: name one by its SHA-1 when there are two)
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
+#   BUILD_HOME      absolute path to developer files (default ~/.kuvo-code-build, as in rust-release.sh)
 #   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
 #                   scripts/build-desktop-app.sh takes them; every pack it carries goes in the feed.
 #                   Unset, they're the folders built for the version, where both are there:
-#                   ~/.kuvo-code/tmp/rust-release/<VERSION>/programs (rust-program-<target>/…, as
+#                   ~/.kuvo-code-build/rust-release/<VERSION>/programs (rust-program-<target>/…, as
 #                   the release workflow keeps them) and …/bridge (the TypeScript bridge's signed
 #                   boxes.json and its pack). From 0.8 a build carrying no Rust release is refused:
 #                   it would put every computer that takes it back on the TypeScript box.
@@ -71,10 +72,12 @@ if [ -n "$TEST" ]; then
     APP_ID=run.kuvo.code.privatefeedtest
     IDENTITY="${SIGN_IDENTITY:--}"
     KEEP="${PRIVATE_FEED_KEEP:-1}"
-    RUST_RELEASES="$TEST/rust-release"
+    BUILD_HOME="$TEST"
+    RUST_RELEASES="$BUILD_HOME/rust-release"
 else
     ROOT="$HOME/Library/Application Support/KuvoPrivateFeed"
-    RUST_RELEASES="$HOME/.kuvo-code/tmp/rust-release"
+    BUILD_HOME="${BUILD_HOME:-$HOME/.kuvo-code-build}"
+    RUST_RELEASES="$BUILD_HOME/rust-release"
     KEYCHAIN=""
     AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
     APP_ID=run.kuvo.code
@@ -84,6 +87,7 @@ FEED_DIR="$ROOT/feed"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'private-feed: %s\n' "$*" >&2; exit 1; }
+case "$BUILD_HOME" in /*) ;; *) die "BUILD_HOME must be an absolute path." ;; esac
 
 # The feed's update key: an Ed25519 key's 32-byte seed, in base64, as Sparkle's sign_update reads
 # one. Only in the keychain; its public half is worked out from it when it's needed.
@@ -301,8 +305,10 @@ process.stdout.write(version);
         die "$VERSION carries no Rust release: every computer taking it would go back to the TypeScript box. Put its programs in $RUST_RELEASES/$VERSION/programs (rust-program-<target>/…) and the TypeScript bridge in $RUST_RELEASES/$VERSION/bridge, or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
     fi
 
-    temporary=${TMPDIR:-/tmp}
-    work=$(mktemp -d "${temporary%/}/kuvo-private-feed.XXXXXXXX")
+    mkdir -p "$BUILD_HOME"
+    work=$(mktemp -d "$BUILD_HOME/.private-feed.XXXXXXXX")
+    mkdir "$work/tmp"
+    export TMPDIR="$work/tmp"
     PUBLIC=$(public_key)
     say "Building Kuvo $VERSION ($APP_ID) reading $url."
     # The box releases' key, as every signed build reads it (never on a command line): without
@@ -392,8 +398,8 @@ dry_run() {
     . scripts/real-app-guard.sh
     ID=run.kuvo.code.privatefeedtest
     real_app_guard scripts/private-feed.sh "$ID"
-    temporary=${TMPDIR:-/tmp}
-    test_dir=$(mktemp -d "${temporary%/}/kuvo-private-feed-test.XXXXXXXX")
+    mkdir -p "$BUILD_HOME"
+    test_dir=$(mktemp -d "$BUILD_HOME/.private-feed-test.XXXXXXXX")
     test_dir=$(cd "$test_dir" && pwd -P)
     SERVER="" APP_PID=""
     finish() {
@@ -409,6 +415,8 @@ dry_run() {
     }
     trap finish EXIT
     trap 'exit 130' INT TERM HUP
+    mkdir "$test_dir/tmp"
+    export TMPDIR="$test_dir/tmp"
     run() { env PRIVATE_FEED_TEST="$test_dir" PORT="$PORT" "$SELF" "$@"; }
 
     # A keychain of its own (never on the search list), unlocked for the test.
