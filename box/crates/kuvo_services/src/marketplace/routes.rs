@@ -738,14 +738,19 @@ impl MarketplaceService {
             } else { None };
             return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
         }
-        let Some(parsed) = skill_trash_entry(id) else { return no(400, "That isn’t an entry in Recently Deleted."); };
-        let away = self.skills.trash_dir.join(id);
-        if !std::fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return (404, json!({})); }
-        let back = self.skills.skills_dir.join(&parsed.folder);
-        if back.exists() { return no(409, &format!("There’s a skill called {} now. Delete it first to restore this one.", parsed.folder)); }
-        match std::fs::create_dir_all(&self.skills.skills_dir).and_then(|()| std::fs::rename(&away, &back)) {
-            Ok(()) => (200, json!({})),
-            Err(e) => no(502, &e.to_string()),
+        // Nor beside one the agents find by its name in another tool's folder, which it would hide.
+        if let Some(entry) = skill_trash_entry(id) {
+            let (builtins, _, folders) = self.discover_skills().await;
+            let mine = self.skills.skills_dir.join(&entry.folder);
+            let elsewhere = folders.iter().find(|f| f.id == entry.folder && f.folder != mine).map(|f| f.folder.join("SKILL.md").to_string_lossy().into_owned())
+                .or_else(|| builtins.iter().any(|b| b.skill.id == entry.folder).then(|| format!("/builtin/{}/SKILL.md", entry.folder)));
+            if let Some(file) = elsewhere {
+                return no(409, &format!("There’s a skill called {} {}, so this one can’t be restored under that name.", entry.folder, self.skills.skill_place(Some(&file))));
+            }
+        }
+        match self.skills.restore_trashed(id).await {
+            Ok(_) => (200, json!({})),
+            Err((status, body)) => (status.as_u16(), body),
         }
     }
 }

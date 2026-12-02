@@ -262,7 +262,26 @@ impl SkillStore {
         }).collect()
     }
 
-    fn skill_place(&self, file: Option<&str>) -> String {
+    /// A folder skill from Recently Deleted (`id`, its entry) put back under its name: never over
+    /// one by that name now, nor beside one the engine finds elsewhere by it, which it would hide
+    /// (the one put away, which the engine can list a moment longer, doesn't count).
+    pub async fn restore_trashed(&self, id: &str) -> Result<String, (StatusCode, Value)> {
+        let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
+        let away = self.trash_dir.join(id);
+        if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err((StatusCode::NOT_FOUND, json!({}))); }
+        let name = parsed.folder;
+        let back = self.skills_dir.join(&name);
+        if back.exists() { return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
+        let prefix = format!("{}{}", self.skills_dir.display(), std::path::MAIN_SEPARATOR);
+        if let Some(other) = self.engine_skills().await.into_iter().find(|e| e.id == name && !e.path.as_deref().is_some_and(|p| p.starts_with(&prefix))) {
+            return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(other.path.as_deref()))));
+        }
+        fs::create_dir_all(&self.skills_dir).and_then(|()| fs::rename(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        Ok(name)
+    }
+
+    /// Where a skill's file is, in words: "built in", "in ~/.claude/skills", or elsewhere.
+    pub fn skill_place(&self, file: Option<&str>) -> String {
         let Some(f) = file.filter(|s| !s.is_empty()) else { return "elsewhere".into() };
         if f.starts_with("/builtin/") { return "built in".into(); }
         let dir = Path::new(f).parent().and_then(Path::parent).unwrap_or_else(|| Path::new(f));
@@ -379,19 +398,13 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
         async move {
             s.clear_skill_trash(now_secs());
             let id = decode_param(raw.as_deref())?;
-            let Some(parsed) = skill_trash_entry(&id) else { return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
-            if s.trash_record_path(&id).exists() { return Err(Refusal::new(StatusCode::CONFLICT, "Restore this setup-wide skill in Marketplace.")); }
-            let away = s.trash_dir.join(&id);
-            if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
-            let name = parsed.folder;
-            let back = s.skills_dir.join(&name);
-            if back.exists() { return Err(Refusal::new(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
-            let prefix = format!("{}{}", s.skills_dir.display(), std::path::MAIN_SEPARATOR);
-            if let Some(other) = s.engine_skills().await.into_iter().find(|e| e.id == name && !e.path.as_deref().is_some_and(|p| p.starts_with(&prefix))) {
-                return Err(Refusal::new(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", s.skill_place(other.path.as_deref()))));
-            }
-            fs::create_dir_all(&s.skills_dir).and_then(|()| fs::rename(&away, &back)).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if skill_trash_entry(&id).is_some() && s.trash_record_path(&id).exists() { return Err(Refusal::new(StatusCode::CONFLICT, "Restore this setup-wide skill in Marketplace.")); }
+            let name = s.restore_trashed(&id).await.map_err(|(status, body)| Refusal::json(status, body))?;
             Ok(RouteReply::json::<200>(post_kuvo_skill_trash_id_restore::Status200 { name }))
         }
     });
+}
+
+fn refused(status: StatusCode, message: impl Into<String>) -> (StatusCode, Value) {
+    (status, json!({ "message": message.into() }))
 }
