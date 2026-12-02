@@ -85,12 +85,22 @@ pub async fn read(ctx: &Context) -> Value {
     let mut computer = group("computer", vec![meter]);
     computer["title"] = json!(title);
     computer["note"] = json!(format!("What Kuvo keeps on {where_}."));
-    let mut folder = json!({"id":"home-folder","title":"Kuvo’s folder","line":crate::config::shown_root(&ctx.settings.home),"kind":"status"});
-    if let Some(bytes) = sizes.as_ref().and_then(|s| s["home"].as_u64()) {
-        folder["value"] = json!(bytes);
-        folder["unit"] = unit(bytes);
-    }
-    let mut rows = vec![folder];
+    // (The app on this Mac shows each folder in Finder; elsewhere it's only named.)
+    let finder = kuvo_os::platform::ON_MAC && super::advanced::from_here(ctx);
+    let folder_row = |id: String, title: String, path: &std::path::Path, bytes: Option<u64>| {
+        let mut row = json!({"id":id,"title":title,"line":crate::config::shown_root(path),"kind":"status"});
+        if let Some(bytes) = bytes {
+            row["value"] = json!(bytes);
+            row["unit"] = unit(bytes);
+        }
+        if finder && let Some(opens) = super::advanced::address(path) {
+            row["kind"] = json!("actions");
+            row["actions"] = json!([{"id":"show","title":"Show in Finder","opens":opens}]);
+        }
+        row
+    };
+    let home_bytes = sizes.as_ref().and_then(|s| s["home"].as_u64());
+    let mut rows = vec![folder_row("home-folder".into(), "Kuvo’s folder".into(), &ctx.settings.home, home_bytes)];
     if let Some(sizes) = sizes {
         for (index, each) in sizes["outside"]
             .as_array()
@@ -100,7 +110,8 @@ pub async fn read(ctx: &Context) -> Value {
         {
             let n = each["trees"].as_u64().unwrap_or(0);
             let bytes = each["bytes"].as_u64().unwrap_or(0);
-            rows.push(json!({"id":format!("worktree-folder-{index}"),"title":format!("{n} {} in",if n == 1 {"worktree"} else {"worktrees"}),"line":each["path"],"kind":"status","value":bytes,"unit":unit(bytes)}));
+            let path = std::path::Path::new(each["path"].as_str().unwrap_or_default());
+            rows.push(folder_row(format!("worktree-folder-{index}"), format!("{n} {} in", if n == 1 { "worktree" } else { "worktrees" }), path, Some(bytes)));
         }
     }
     let mut folders = group("folders", rows);
