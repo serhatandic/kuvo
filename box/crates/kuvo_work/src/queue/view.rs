@@ -677,7 +677,8 @@ pub(super) fn summary(
         "created": item.created, "updated": item.updated,
     });
     if let Some(number) = item.number {
-        row["number"] = json!(number);
+        // (A whole number, as one: a client reads `1`, not `1.0`.)
+        row["number"] = json!(number as u64);
     } else if item.source().is_none() {
         row["numberPending"] = true.into();
     }
@@ -686,7 +687,7 @@ pub(super) fn summary(
         row["numberAliases"] = json!(aliases);
     }
     if let Some(wanted) = item.saved.get("wanted").and_then(positive_integer) {
-        row["wanted"] = json!(wanted);
+        row["wanted"] = json!(wanted as u64);
     }
     if let Some(assignee) = item.saved.get("assignee")
         && let (Some(kind @ ("bot" | "agent")), Some(id)) =

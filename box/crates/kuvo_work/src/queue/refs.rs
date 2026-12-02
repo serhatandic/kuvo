@@ -205,7 +205,7 @@ pub(super) fn relations(item: &Item, items: &[Item], far: &[Value]) -> Vec<Value
             if let Some(other) = live.iter().find(|other| other.id == target) {
                 let mut row = json!({"id":other.id,"title":other.title,"kind":kind});
                 if let Some(number) = other.number {
-                    row["number"] = json!(number);
+                    row["number"] = json!(number as u64);
                 }
                 return Some(row);
             }
