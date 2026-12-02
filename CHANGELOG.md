@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Linked Work Queue items move to In progress when their sessions start working, and to In review with a session note when they finish or stop, unless the item already has a different status. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
+
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100.
 - A conversation's outputs show from every one of your computers again, however many there are: each computer is asked for the page you see, instead of copying its whole list to the others (a computer with tens of thousands of outputs was never shown elsewhere). A computer that doesn't answer is named ("lokum didn’t answer, so its outputs aren’t included").
 - Outputs no longer fill up with what commands copied, checked out, merged or logged: more than 50 files made at once by a command, files that came with other people's commits, and logs and temporary files aren't outputs. Those already recorded are tidied away once, after the update.

@@ -60,6 +60,7 @@ pub(crate) enum ComputerRequest {
     Analytics { enabled: Option<bool>, noted: bool },
     /// Your instructions for every session, for all the setup's computers.
     Instructions { text: String },
+    QueueUse { enabled: bool },
 }
 
 impl ComputerRequest {
@@ -69,11 +70,15 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
             Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } | Self::Instructions { .. } => 20,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => 20,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
+        if let Self::QueueUse { enabled } = self {
+            let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"enabled": enabled}) }, grant: None };
+        }
         if let Self::Instructions { text } = self {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"text": text}) }, grant: None };
@@ -122,7 +127,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -150,7 +155,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } | Self::Instructions { .. } => false,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => false,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -491,7 +496,8 @@ impl Owner {
                 ComputerRequest::Unlink { .. }
                 | ComputerRequest::Rename { .. }
                 | ComputerRequest::Analytics { .. }
-                | ComputerRequest::Instructions { .. } => {
+                | ComputerRequest::Instructions { .. }
+                | ComputerRequest::QueueUse { .. } => {
                     unreachable!("the setup owner commits computer changes")
                 }
             };
@@ -611,7 +617,7 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions") && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse") && act.method == "PUT" && act.valid_id());
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -720,7 +726,12 @@ impl Owner {
     }
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
-        let done = if act.area == "instructions" {
+        let done = if act.area == "queueUse" {
+            let Some(enabled) = act.body["enabled"].as_bool() else {
+                return refused(400, "Say whether to use the Work Queue.");
+            };
+            self.keep_queue_use(enabled).await
+        } else if act.area == "instructions" {
             let Some(text) = act.body["text"].as_str() else {
                 return refused(400, "Send the instructions' text.");
             };

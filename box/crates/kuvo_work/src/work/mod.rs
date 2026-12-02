@@ -129,17 +129,24 @@ impl Work {
     /// answer, what's news, and what each conversation hears of the sessions it started (the work
     /// watcher).
     pub fn watch(&self) -> tokio::task::JoinHandle<()> {
-        struct Stops(Option<tokio::task::JoinHandle<()>>);
+        struct Stops(Vec<tokio::task::JoinHandle<()>>);
         impl Drop for Stops {
             fn drop(&mut self) {
-                self.0.take().inspect(tokio::task::JoinHandle::abort);
+                self.0.iter().for_each(tokio::task::JoinHandle::abort);
             }
         }
         let added = self.added.lock().expect("added").take();
-        let watcher = added.map(|added| watch::Watcher::new(self.clone()).start(added));
+        let mut watchers: Vec<_> = added.map(|added| watch::Watcher::new(self.clone()).start(added)).into_iter().collect();
+        if let Some(link) = self.links.get().cloned()
+            && let Some(events) = self.list.engine().agent_events()
+        {
+            let engine = self.list.engine().clone();
+            let sessions = self.sessions.clone();
+            watchers.push(tokio::spawn(follow_queue_turns(engine, sessions, link, events)));
+        }
         let (work, events) = (self.clone(), self.list.engine().agent_events());
         tokio::spawn(async move {
-            let _watcher = Stops(watcher);
+            let _watchers = Stops(watchers);
             let Some(mut events) = events else {
                 return std::future::pending().await;
             };
@@ -470,4 +477,72 @@ impl Work {
             }
         });
     }
+}
+
+/// The agents all publish these events from SessionRuns. A turn ending with
+/// another immediately behind it does not make the session idle.
+async fn follow_queue_turns(
+    engine: kuvo_engine::Engine,
+    sessions: LocalSessions,
+    link: crate::queue::StartLink,
+    mut events: kuvo_engine::AgentEvents,
+) {
+    let mut running = (*engine.running_sessions()).clone();
+    for session in &running {
+        queue_activity(&engine, &sessions, &link, session, true).await;
+    }
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(kuvo_engine::NotHeard::Missed) => {
+                // The running set lets us settle the starts we heard whose
+                // ends were missed, without guessing from a stale list.
+                let current = engine.running_sessions();
+                for session in running.difference(&current) {
+                    queue_activity(&engine, &sessions, &link, session, false).await;
+                }
+                for session in current.difference(&running) {
+                    queue_activity(&engine, &sessions, &link, session, true).await;
+                }
+                running = (*current).clone();
+                continue;
+            }
+            Err(kuvo_engine::NotHeard::Closed) => return,
+        };
+        match event.kind {
+            "session.execution.started" => {
+                running.insert(event.session.clone());
+                queue_activity(&engine, &sessions, &link, &event.session, true).await;
+            }
+            "session.idle" => {
+                if running.remove(&event.session) {
+                    queue_activity(&engine, &sessions, &link, &event.session, false).await;
+                }
+            }
+            "session.deleted" => { running.remove(&event.session); }
+            _ => {}
+        }
+    }
+}
+
+async fn queue_activity(
+    engine: &kuvo_engine::Engine,
+    sessions: &LocalSessions,
+    link: &crate::queue::StartLink,
+    session: &str,
+    working: bool,
+) {
+    // The session list already knows most titles. Avoid asking for its model
+    // catalog on every start; a freshly created session may not be listed yet.
+    let catalog = sessions.catalog();
+    let title = if let Some(title) = catalog.title(session) {
+        title.to_owned()
+    } else if !working && let Some(source) = engine.agent_source() {
+        source.session(session).await.ok().flatten()
+            .and_then(|header| header.get("title").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| session.to_owned())
+    } else {
+        session.to_owned()
+    };
+    link.session_activity(session, &title, working).await;
 }

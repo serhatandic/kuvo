@@ -5,7 +5,8 @@ use super::*;
 /// instructions for every session.
 pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
-const SETUP_VALUES: [&str; 2] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS];
+pub const SETUP_QUEUE_USE: &str = "queueUse";
+const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
 
 #[derive(Clone)]
 pub struct View {
