@@ -325,7 +325,10 @@ async fn listed_change(listed: &mut Option<Listed>, activity: bool) -> bool {
     let Some(listed) = listed else { return std::future::pending().await; };
     tokio::select! {
         changed = listed.sessions.changed_beyond_moments() => changed,
-        changed = listed.peers.changed(), if activity => changed.is_ok(),
+        changed = listed.peers.changed(), if activity => {
+            timer_fires::fired(Timer::WakeBackgroundForPeers);
+            changed.is_ok()
+        }
     }
 }
 

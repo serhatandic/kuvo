@@ -44,6 +44,47 @@ pub struct View {
 }
 
 impl View {
+    /// Whether nothing in it was replaced since `before` was published: each part is shared until
+    /// it changes, so the same parts mean the same view. (Every field is named: one added later
+    /// can't be left out.)
+    pub(super) fn unchanged_since(&self, before: &Self) -> bool {
+        fn same<T: ?Sized>(now: &Arc<T>, then: &Arc<T>) -> bool { Arc::ptr_eq(now, then) }
+        fn same_maybe<T: ?Sized>(now: &Option<Arc<T>>, then: &Option<Arc<T>>) -> bool {
+            match (now, then) {
+                (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        fn same_each<K: Eq, T>(now: &BTreeMap<K, Arc<T>>, then: &BTreeMap<K, Arc<T>>) -> bool {
+            now.len() == then.len()
+                && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
+        }
+        let Self {
+            roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives,
+            archive_copies, notices, move_notices, move_waiting, activities, relay_connected, bridge,
+            update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
+            backup_receiver, served, endpoint, system, versions, legacy_macs, reaching,
+        } = self;
+        same(roster, &before.roster) && same(local, &before.local)
+            && same(queue_waiting, &before.queue_waiting)
+            && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
+            && same(announced, &before.announced) && same_each(lists, &before.lists)
+            && same_each(notice_copies, &before.notice_copies)
+            && same_maybe(local_archives, &before.local_archives)
+            && same_each(archive_copies, &before.archive_copies) && same(notices, &before.notices)
+            && same(move_notices, &before.move_notices) && same(move_waiting, &before.move_waiting)
+            && same_each(activities, &before.activities) && *relay_connected == before.relay_connected
+            && same_maybe(bridge, &before.bridge) && same(update, &before.update)
+            && *work_calls == before.work_calls && *transfers == before.transfers
+            && *agent_moves == before.agent_moves && *submission_recovery == before.submission_recovery
+            && *conversation_search == before.conversation_search
+            && *backup_receiver == before.backup_receiver && same(served, &before.served)
+            && same_maybe(endpoint, &before.endpoint) && same_maybe(system, &before.system)
+            && *versions == before.versions && same(legacy_macs, &before.legacy_macs)
+            && same(reaching, &before.reaching)
+    }
+
     /// The Kuvo version this computer runs, as Computers lists it.
     pub fn running_version(&self) -> Option<&str> {
         self.local_running_version()
@@ -337,6 +378,29 @@ impl View {
                 announcement.and_then(|said| said.heard), announcement.and_then(Announcement::release), now,
             )
         }).min()
+    }
+
+    /// The next instant what's shown of the other computers can change with nothing heard: a
+    /// standing, a conversation's activity, or a Connect that's over. The view is told again only
+    /// when it changes, so a follower that shows any of these wakes for this too.
+    pub fn next_shown_change(&self, now: Millis) -> Option<Millis> {
+        let connecting = self.reaching.values()
+            .map(|at| at.saturating_add(crate::manage::TRY_FOR))
+            .filter(|at| *at > now);
+        // (Notices and Archived judge a computer by their own copy's age.)
+        let copies = self.roster.members.iter().flat_map(|peer| {
+            let key = encode(&peer.key);
+            let release = self.announced.get(&key).and_then(Announcement::release);
+            let seen = [self.notice_copies.get(&peer.key).map(|copy| copy.seen),
+                self.archive_copies.get(&peer.key).map(|copy| copy.seen)];
+            seen.into_iter().flatten()
+                .filter_map(move |seen| self.reach.next_standing_change(&key, Some(seen), None, release, now))
+        });
+        self.next_standing_change(now).into_iter()
+            .chain(self.next_activity_change(now))
+            .chain(connecting)
+            .chain(copies)
+            .min()
     }
 
     pub fn owner_of(&self, scope: RecordScope, id: &str, now: Millis) -> Option<Owner> {
