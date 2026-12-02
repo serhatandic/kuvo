@@ -16,7 +16,7 @@ use std::{
 use kuvo_keeper::crontab;
 use kuvo_keeper::{
     Release,
-    manifest::{SignedRelease, UPDATE_KEY, local_target},
+    manifest::{SignedRelease, local_target, update_keys},
     staging,
 };
 use kuvo_move::install::{self, Verdict};
@@ -138,7 +138,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     let key = scratch
         .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
         .flatten();
-    let key = key.as_deref().unwrap_or(UPDATE_KEY);
+    let key = update_keys(key.as_deref());
     let marker = install.join(JOURNAL);
     let judgement = install::judge(&home, None, PLATFORM, None)?;
     let pending = Attempt::read(&marker)?.is_some() && judgement.verdict != Verdict::Waits;
@@ -148,7 +148,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         judgement.verdict
     };
     if verb == InstallVerb::Status {
-        staging::check_install_media(&home, source, key)?;
+        staging::check_install_media(&home, source, &key)?;
         let suggested = if pending {
             Some(install::Verb::New)
         } else {
@@ -183,7 +183,7 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Ok(code);
     }
     let envelope = staging::read_release(&source.join("boxes.json"), staging::MAX_ENVELOPE)?;
-    let signed = SignedRelease::verify(&envelope, &[key])?;
+    let signed = SignedRelease::verify(&envelope, &key)?;
     if !signed.launches_rust() {
         return Err(io::Error::other("The selected release does not start Rust.").into());
     }

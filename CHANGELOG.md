@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo can recover its update signing key through an update signed with a separate offline key.
+
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
 - Agent usage follows the fresh reading on another computer instead of keeping an old weekly percentage; after a limit resets, its old percentage no longer shows as current.
 - Questions answered by you or a bot leave Notifications on every computer, and the notification count matches the list.
