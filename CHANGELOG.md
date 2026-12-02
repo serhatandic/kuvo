@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
 - The conversation's Activity lists a command only once it has run for a moment and keeps it a moment after it ends, so quick commands no longer flicker in and out. Outputs shows a row of recent pictures as wide as the card and no longer ends with notes about other computers; Wake-ups & Watches line up with their headings, a session's Stop sits inside its row, and each session shows its agent's mark from the start, without spinners.
+- What's New shows no icons beside its highlights, waits until your computer has switched to a new release before showing it, and isn't shown again for a release whose highlights are the same as the last. An attachment in the composer sits as far from the box's left edge as from its top.
 
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100. After the update, each computer's own older items, with their attachments and conversation links, go to the main once and keep their numbers (a computer that's off sends its items when it's back), so the Work Queue is one list on every computer; handing an item to a conversation on another computer, and changing an item kept on another one, work like any other change. A conversation moves between computers without its items, which stay on the main; one with items on a computer that hasn't updated yet moves once that computer has.
 - Files in the side panel show Markdown as a document, pictures as pictures, CSV and TSV as tables, and JSON indented. Switch to raw source when you need it; previews refresh while open and say when a file is too large to show in full.
@@ -223,13 +224,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 #### Your computers
 
-- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer. <!-- icon: computer -->
+- **One window for all your computers**: Sessions, bots and projects from every computer show together, each row naming its computer.
 - **Updates move together**: Every computer gets ready, then all switch at once, and one that was off catches up by itself.
 - **Add a computer over SSH**: A Linux machine, an Intel Mac or a Windows PC joins from this one, even when it runs another system.
 
 #### Conversations
 
-- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice. <!-- icon: message -->
+- **Messages while the agent works**: What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.
 - **Pictures at their own shape**: Pictures shown in a conversation are drawn as large as it allows, with nothing around them.
 
 #### Work Queue

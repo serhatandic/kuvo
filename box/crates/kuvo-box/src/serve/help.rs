@@ -141,9 +141,20 @@ fn feedback(version: &str, systems: &[System]) -> String {
     format!("{REPOSITORY}/issues/new?template=feedback.yml&environment={}", utf8_percent_encode(&environment, NON_ALPHANUMERIC))
 }
 
+/// The release What's New was last shown (or taken as seen) for, and a print of its highlights.
 #[derive(Serialize, Deserialize)]
 struct Seen {
     seen: String,
+    /// What its highlights said ([`notes_print`]): a release that says the same again isn't shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
+}
+
+/// What a release's highlights say, in one string to compare: the same words, the same print.
+fn notes_print(highlights: &[Highlight]) -> String {
+    use sha2::Digest as _;
+    let words: Vec<(&Option<String>, &str)> = highlights.iter().map(|each| (&each.title, each.body.as_str())).collect();
+    sha2::Sha256::digest(serde_json::to_vec(&words).unwrap_or_default()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// How this computer's Kuvo came to the version it runs, for a home with no What's New record.
@@ -168,24 +179,48 @@ fn arrival(home: &Home, started_ms: u64) -> io::Result<Arrival> {
     Ok(if earlier { Arrival::Updated } else { Arrival::FirstRun })
 }
 
-/// Whether What's New is due for `version`: once after an update. A fresh install with no
-/// record yet takes this version as seen; a build that isn't a release never shows it.
-fn due(file: &Path, version: Option<&str>, arrival: impl FnOnce() -> io::Result<Arrival>) -> io::Result<bool> {
+/// Whether What's New is due for `version`, whose highlights print as `notes`: once after an
+/// update, unless they say what the release last shown said (it's then taken as seen). A fresh
+/// install with no record yet takes this version as seen; a build that isn't a release never
+/// shows it.
+fn due(file: &Path, version: Option<&str>, notes: &str, arrival: impl FnOnce() -> io::Result<Arrival>) -> io::Result<bool> {
     let Some(version) = version else { return Ok(false) };
     match files::read(file)? {
-        Some(bytes) => Ok(serde_json::from_slice::<Seen>(&bytes).map_err(io::Error::other)?.seen != version),
+        Some(bytes) => {
+            let seen = serde_json::from_slice::<Seen>(&bytes).map_err(io::Error::other)?;
+            if seen.seen == version {
+                Ok(false)
+            } else if seen.notes.as_deref() == Some(notes) {
+                mark_seen(file, version, notes)?;
+                Ok(false)
+            } else {
+                Ok(true)
+            }
+        }
         None => match arrival()? {
             Arrival::Updated => Ok(true),
             Arrival::FirstRun => {
-                mark_seen(file, version)?;
+                mark_seen(file, version, notes)?;
                 Ok(false)
             }
         },
     }
 }
 
-fn mark_seen(file: &Path, version: &str) -> io::Result<()> {
-    files::write_atomic(file, &serde_json::to_vec(&Seen { seen: version.to_owned() })?)
+/// Whether What's New is due now for `version`, the release `home` runs: as [`due`] says, and
+/// never while this computer waits to switch to a newer release with the others. The app may be
+/// that release already; once the switch is made, What's New shows it, with its own notes.
+fn due_now(home: &Home, version: Option<&str>, notes: &str, arrival: impl FnOnce() -> io::Result<Arrival>) -> io::Result<bool> {
+    if let Some(version) = version
+        && kuvo_keeper::update_status::switch_waiting(home, version)?.is_some()
+    {
+        return Ok(false);
+    }
+    due(&home.settings().join(SEEN), version, notes, arrival)
+}
+
+fn mark_seen(file: &Path, version: &str, notes: &str) -> io::Result<()> {
+    files::write_atomic(file, &serde_json::to_vec(&Seen { seen: version.to_owned(), notes: Some(notes.to_owned()) })?)
 }
 
 #[derive(Clone)]
@@ -211,7 +246,7 @@ impl Help {
 
     fn answer(&self) -> serde_json::Value {
         let version = self.version();
-        let show = due(&self.seen_file(), version.as_deref(), || arrival(&self.home, self.started_ms)).unwrap_or_else(|error| {
+        let show = due_now(&self.home, version.as_deref(), &notes_print(&highlights(NOTES)), || arrival(&self.home, self.started_ms)).unwrap_or_else(|error| {
             eprintln!("What's New can't tell whether it was shown: {error}");
             false
         });
@@ -256,7 +291,7 @@ pub fn register(home: &Path, peers: Reader, routes: &mut Registry) -> io::Result
             let given: Given = serde_json::from_slice(&call.request.body)
                 .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "Say which version What's New was shown for."))?;
             if help.version().is_some_and(|version| version == given.version) {
-                mark_seen(&help.seen_file(), &given.version).map_err(internal)?;
+                mark_seen(&help.seen_file(), &given.version, &notes_print(&highlights(NOTES))).map_err(internal)?;
             }
             serde_json::from_value(help.answer()).map(RouteReply::json::<200>).map_err(internal)
         }
@@ -336,14 +371,60 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join(SEEN);
         let fresh = || Ok(Arrival::FirstRun);
-        assert!(!due(&file, Some("0.8.0"), fresh).unwrap(), "a first run");
-        assert!(!due(&file, Some("0.8.0"), fresh).unwrap(), "the same version again");
-        assert!(due(&file, Some("0.8.1"), fresh).unwrap(), "after an update");
-        assert!(due(&file, Some("0.8.1"), fresh).unwrap(), "until it's shown");
-        mark_seen(&file, "0.8.1").unwrap();
-        assert!(!due(&file, Some("0.8.1"), fresh).unwrap(), "shown once");
-        assert!(!due(&folder.path().join("other.json"), None, fresh).unwrap(), "a build that isn't a release");
+        assert!(!due(&file, Some("0.8.0"), NOTES_A, fresh).unwrap(), "a first run");
+        assert!(!due(&file, Some("0.8.0"), NOTES_A, fresh).unwrap(), "the same version again");
+        assert!(due(&file, Some("0.8.1"), NOTES_B, fresh).unwrap(), "after an update");
+        assert!(due(&file, Some("0.8.1"), NOTES_B, fresh).unwrap(), "until it's shown");
+        mark_seen(&file, "0.8.1", NOTES_B).unwrap();
+        assert!(!due(&file, Some("0.8.1"), NOTES_B, fresh).unwrap(), "shown once");
+        assert!(!due(&folder.path().join("other.json"), None, NOTES_A, fresh).unwrap(), "a build that isn't a release");
         assert!(!folder.path().join("other.json").exists());
+    }
+
+    const NOTES_A: &str = "notes-a";
+    const NOTES_B: &str = "notes-b";
+
+    /// A release whose highlights say what those last shown said isn't shown again (#5384): it's
+    /// taken as seen, and the next with new words shows.
+    #[test]
+    fn what_s_new_skips_a_release_whose_highlights_are_the_last_shown() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(SEEN);
+        let updated = || Ok(Arrival::Updated);
+        let section = |words: &str| format!("## Unreleased\n\n### Highlights\n\n- **One window**: {words}\n");
+        let (same, new) = (notes_print(&highlights(&section("all of them."))), notes_print(&highlights(&section("every one of them."))));
+        assert_ne!(same, new);
+        mark_seen(&file, "0.8.0-beta.55", &same).unwrap();
+        assert!(!due(&file, Some("0.8.0-beta.56"), &same, updated).unwrap(), "the same highlights");
+        assert!(!due(&file, Some("0.8.0-beta.56"), &same, updated).unwrap(), "taken as seen");
+        assert!(due(&file, Some("0.8.0-beta.57"), &new, updated).unwrap(), "new highlights show");
+        // A record from before prints: shown as before.
+        std::fs::write(&file, r#"{"seen":"0.8.0-beta.54"}"#).unwrap();
+        assert!(due(&file, Some("0.8.0-beta.55"), &same, updated).unwrap());
+    }
+
+    /// The app came as beta.56 while this computer's Kuvo still ran beta.55, its switch prepared
+    /// and waiting: What's New showed beta.55's notes in a beta.56 app (#5384). It waits for the
+    /// switch, then shows the release switched to.
+    #[test]
+    fn what_s_new_waits_while_a_switch_to_a_newer_release_waits() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("run")).unwrap();
+        std::fs::create_dir_all(folder.path().join("box")).unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        let updated = || Ok(Arrival::Updated);
+        mark_seen(&home.settings().join(SEEN), "0.8.0-beta.54", NOTES_A).unwrap();
+        let ready = |version: &str| {
+            std::fs::write(home.run().join("fleet-ready.json"), json!({ "version": version, "sha256": "ab" }).to_string()).unwrap();
+        };
+
+        ready("0.8.0-beta.56");
+        assert!(!due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "beta.56 waits to switch");
+        // Switched: beta.56 runs, its ready mark stays behind, and What's New shows beta.56.
+        assert!(due_now(&home, Some("0.8.0-beta.56"), NOTES_B, updated).unwrap(), "after the switch");
+        // An older ready mark doesn't hold it either.
+        ready("0.8.0-beta.54");
+        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "nothing newer waits");
     }
 
     #[test]
@@ -356,7 +437,7 @@ mod tests {
             Home::new(folder).unwrap()
         };
         let started = 2_000;
-        let shows = |home: &Home| due(&file(home), Some("0.8.0"), || arrival(home, started)).unwrap();
+        let shows = |home: &Home| due(&file(home), Some("0.8.0"), NOTES_A, || arrival(home, started)).unwrap();
 
         let fresh = home("fresh");
         assert_eq!(arrival(&fresh, started).unwrap(), Arrival::FirstRun);
@@ -369,7 +450,7 @@ mod tests {
         std::fs::write(beta.run().join("welcomed.json"), r#"{"formatVersion":1,"at":1000}"#).unwrap();
         assert!(shows(&beta), "an earlier beta's home");
         assert!(shows(&beta), "until it's shown");
-        mark_seen(&file(&beta), "0.8.0").unwrap();
+        mark_seen(&file(&beta), "0.8.0", NOTES_A).unwrap();
         assert!(!shows(&beta), "shown once");
 
         let moved = home("moved");
