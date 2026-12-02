@@ -452,6 +452,15 @@ pub(super) fn validate_period(
     }
     Ok(())
 }
+/// Insights couldn't be read here (its index can't be opened, say): said in plain words, with
+/// what went wrong kept in the log.
+pub(super) fn unavailable(error: impl std::fmt::Display) -> Refusal {
+    eprintln!("Insights couldn't be read: {error}");
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Insights is unavailable on this computer.",
+    )
+}
 pub(super) async fn read_view(
     service: Service,
     view: View,
@@ -477,7 +486,7 @@ pub(super) async fn read_view(
     tokio::task::spawn_blocking(move || {
         service
             .view(params, view)
-            .map_err(|e| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("Insights: {e}")))
+            .map_err(unavailable)
     })
     .await
     .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
