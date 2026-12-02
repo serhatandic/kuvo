@@ -6,6 +6,7 @@ marketplace.integrations
 notices.retained
 outputs.pages
 projects.remove
+projects.remove.remote
 sessions.read.project
 sign-in.forward
 work-queue.lifecycle

@@ -477,33 +477,13 @@ pub async fn run(
         .await,
     );
     work_queue.serve_library(library_artifacts.library());
-    let library_reader = library_artifacts.clone();
-    let memory_reads = memory.serve(move |from, read| {
-        let owner = read_owner.clone();
-        let queues = queue_reads.clone();
-        let engine = search_engine.clone();
-        let library_reader = library_reader.clone();
-        async move {
-            match read.area.as_deref() {
-                Some("ownership") if queues.serves_ownership(&read) => queues.answer(read).await,
-                Some("ownership") => owner.answer(read).await,
-                Some("search") => super::setup_search::answer(engine, read).await,
-                Some("library") => library_reader.answer_library_read(read).await,
-                Some("outputs") => library_reader.answer_outputs_read(from, read).await,
-                _ => queues.answer(read).await,
-            }
-        }
-    });
     engine.register_setup_search(
         Arc::new(super::setup_search::SetupSearch {
             peers: peers.reader(),
-            reads: memory,
+            reads: memory.clone(),
         }),
         &mut routes,
     );
-    if memory_reads.is_some() {
-        peers.advertise_conversation_search().await?;
-    }
     let setup_routes = setup.handle().with_peers(peers.reader());
     // Outside a setup, a released beta.1 Mac that enrolled this machine can be let go here.
     let setup_routes = if managed {
@@ -543,15 +523,37 @@ pub async fn run(
     kuvo_work::session_mentions::register(
         &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
-    let project_computer = peers.reader();
-    kuvo_services::git::register(
+    let project_removal = kuvo_services::git::register(
         &mut routes,
         home.to_owned(),
         kind == ComputerKind::Mac,
         engine.clone(),
         account.clone(),
-        move || project_computer.view().roster.local().name,
+        peers.reader(),
+        memory.clone(),
     );
+    let library_reader = library_artifacts.clone();
+    let memory_reads = memory.serve(move |from, read| {
+        let project_removal = project_removal.clone();
+        let owner = read_owner.clone();
+        let queues = queue_reads.clone();
+        let engine = search_engine.clone();
+        let library_reader = library_reader.clone();
+        async move {
+            match read.area.as_deref() {
+                Some("ownership") if queues.serves_ownership(&read) => queues.answer(read).await,
+                Some("ownership") => owner.answer(read).await,
+                Some("search") => super::setup_search::answer(engine, read).await,
+                Some("library") => library_reader.answer_library_read(read).await,
+                Some("projects") => project_removal.answer(read).await,
+                Some("outputs") => library_reader.answer_outputs_read(from, read).await,
+                _ => queues.answer(read).await,
+            }
+        }
+    });
+    if memory_reads.is_some() {
+        peers.advertise_conversation_search().await?;
+    }
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
