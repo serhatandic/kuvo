@@ -63,10 +63,7 @@ fn a_destination_cannot_change_a_committed_decision_after_restart() {
             generation: Some(2),
             hash: Some("H".repeat(43)),
         },
-        payloads: Some(Payloads {
-            sessions: vec![],
-            queue: vec![],
-        }),
+        payloads: Some(Payloads::new(vec![])),
     };
     let sessions = ["ses_saved".into()];
     Receipts::open(&run)

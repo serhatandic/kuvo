@@ -33,7 +33,7 @@ use tokio::{
 use super::{
     Journal, Kind, Role, Stage, archive, background, forward_evidence, handoff, journals, left,
     listing,
-    manifest::{Lane, Manifest, Origin, QueueFile},
+    manifest::{Lane, Manifest, Origin},
     move_id,
     receipt::{self, Bundle, Decided, Decision, Payloads, Receipts},
     session_files, session_notes,
@@ -41,7 +41,6 @@ use super::{
         BundleSize, Flight, IncomingBundle, MAX_BUNDLE_BYTES, OutgoingBundle, PART_BYTES, Receiving,
     },
     wake_folder,
-    work_queue::{QueuePlacement, QueueSnapshot, WorkQueueTransfer},
 };
 use crate::{
     directory::ComputerKey,
@@ -133,7 +132,6 @@ pub(crate) fn start(
     engine: Engine,
     ownership: ownership::Handle,
     waiting: watch::Sender<Arc<BTreeSet<String>>>,
-    work_queue: Option<Arc<dyn WorkQueueTransfer>>,
 ) -> io::Result<(Handle, JoinHandle<()>)> {
     let events = relay
         .subscribe()
@@ -164,7 +162,6 @@ pub(crate) fn start(
         heard: HashMap::new(),
         looking_since: Instant::now(),
         waiting,
-        work_queue,
         asked_trash: HashMap::new(),
     };
     Ok((
@@ -175,7 +172,6 @@ pub(crate) fn start(
 
 struct Sending {
     manifest: Manifest,
-    queue: Option<QueueSnapshot>,
     bundle: OutgoingBundle,
     flight: Flight,
     since: Instant,
@@ -215,7 +211,6 @@ struct Driver {
     looking_since: Instant,
     waiting: watch::Sender<Arc<BTreeSet<String>>>,
     asked_trash: HashMap<String, Instant>,
-    work_queue: Option<Arc<dyn WorkQueueTransfer>>,
 }
 
 impl Driver {
@@ -1310,7 +1305,7 @@ impl Driver {
             session_notes: notes,
             extra: Default::default(),
         };
-        self.stage_manifest(view, row, manifest, carried, wake, setup, can_take_evidence)
+        self.stage_manifest(row, manifest, carried, wake, setup, can_take_evidence)
             .await
     }
 
@@ -1352,13 +1347,12 @@ impl Driver {
                     .iter()
                     .any(|feature| feature == "data.forward-evidence")
             });
-        self.stage_manifest(view, row, manifest, None, None, setup, can_take_evidence)
+        self.stage_manifest(row, manifest, None, None, setup, can_take_evidence)
             .await
     }
 
     async fn stage_manifest(
         &mut self,
-        view: &View,
         row: &mut Journal,
         mut manifest: Manifest,
         carried: Option<PathBuf>,
@@ -1375,15 +1369,12 @@ impl Driver {
         let id = row.id.clone();
         let move_name = row.display_name().to_owned();
         let sessions = row.sessions.clone();
-        let owners = queue_owners(row);
-        let work_queue = self.work_queue.clone();
-        let own = view.roster.here.as_ref().map(|key| encode(key));
+        let owners = decision_owners(row);
         let run = self.reader.run.clone();
         let mut evidence_index = std::mem::take(&mut self.forward_evidence);
         let (index, packed) = tokio::task::spawn_blocking(move || {
             let result = (|| {
                 let stage = directory.join("sending-files");
-                let queue_stage = stage.join("queue-bytes");
                 let path = directory.join("bundle.tgz");
                 files::remove_tree_synced(&stage)?;
                 let mut queues = manifest.queues.take().unwrap_or_default();
@@ -1399,23 +1390,8 @@ impl Driver {
                         &stage,
                         MAX_BUNDLE_BYTES,
                     )?;
-                    let used = payloads.iter()
-                        .map(|file| file.proof.size)
-                        .fold(0u64, u64::saturating_add);
-                    let queue = work_queue.as_ref()
-                        .map(|port| port.stage(
-                            &owners, own.as_deref(), &queue_stage,
-                            MAX_BUNDLE_BYTES.saturating_sub(used),
-                        ))
-                        .transpose()?
-                        .flatten()
-                        .map(|queue| {
-                            manifest.work_queue = Some(queue.carried);
-                            queue.snapshot
-                        });
-                    let records = queue.as_ref().map_or(&[][..], |queue| queue.records.as_slice());
                     manifest.forward_evidence =
-                        evidence_index.pack(&run, setup.as_deref(), &owners, records)?;
+                        evidence_index.pack(&run, setup.as_deref(), &owners)?;
                     if manifest.forward_evidence.is_some() && !can_take_evidence {
                         return Err(io::Error::other(
                             "Update the destination computer before moving these forwarded decisions.",
@@ -1423,9 +1399,7 @@ impl Driver {
                     }
                     manifest.queues = (!queues.is_empty()).then_some(queues);
                     manifest.session_files = Some(payloads);
-                    let staged = queue.as_ref()
-                        .map(|queue| (queue_stage.as_path(), queue.files.as_slice()));
-                    archive::write_chat(&path, &manifest, Some(&stage), wake.as_deref(), staged, carried.as_deref())
+                    archive::write_chat(&path, &manifest, Some(&stage), wake.as_deref(), carried.as_deref())
                         .map_err(|error| match error {
                             archive::Error::TooLarge => io::ErrorKind::FileTooLarge.into(),
                             archive::Error::Archive(error) => {
@@ -1434,20 +1408,19 @@ impl Driver {
                                 } else {io::Error::other(archive::Error::Archive(error))}
                             }
                             other => io::Error::other(other),
-                        })?;
-                    Ok::<_, io::Error>(queue)
+                        })
                 })();
                 let cleaned = files::remove_tree_synced(&stage);
-                let queue = packed?;
+                packed?;
                 cleaned?;
                 let (size, hash) = BundleSize::measure(&path)?;
-                Ok::<_, io::Error>((manifest, queue, path, size, hash))
+                Ok::<_, io::Error>((manifest, path, size, hash))
             })();
             (evidence_index, result)
         })
         .await?;
         self.forward_evidence = index;
-        let (manifest, queue, path, size, hash) = packed.map_err(|error| {
+        let (manifest, path, size, hash) = packed.map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 io::Error::new(error.kind(), too_large(row.display_name()))
             } else {
@@ -1459,7 +1432,6 @@ impl Driver {
         let now = Instant::now();
         let sender = Sending {
             manifest,
-            queue,
             bundle: OutgoingBundle::open(&path, bytes.clone())?,
             flight: Flight::new(&bytes),
             since: now,
@@ -1474,11 +1446,7 @@ impl Driver {
             .session_files
             .as_ref()
             .is_some_and(|files| !files.is_empty());
-        row.verify_payloads = sender
-            .queue
-            .as_ref()
-            .is_some_and(|queue| !queue.files.is_empty())
-            || session_files;
+        row.verify_payloads = session_files;
         if session_files {
             row.extra.insert("typedAttachmentPaths".into(), true.into());
         } else {
@@ -1597,36 +1565,13 @@ impl Driver {
                 .map_err(io::Error::other)?
                 .setup
         };
-        let owners = queue_owners(row);
-        let queue_changed = if let Some(port) = self.work_queue.clone() {
-            let owners = owners.clone();
-            let own = view.roster.here.as_ref().map(|key| encode(key));
-            tokio::task::spawn_blocking(move || port.source_fingerprint(&owners, own.as_deref()))
-                .await
-                .map_err(io::Error::other)??
-                .as_deref()
-                != sending
-                    .queue
-                    .as_ref()
-                    .map(|queue| queue.fingerprint.as_str())
-        } else {
-            false
-        };
-        if queue_changed
-            || changed_conversation
+        if changed_conversation
             || without_clocks(&queues)? != without_clocks(&before)?
             || !group
                 && session_notes::pack(self.run_dir(), &row.sessions)?
                     != sending.manifest.session_notes
-            || self.forward_evidence.pack(
-                &self.reader.run,
-                setup.as_deref(),
-                &owners,
-                sending
-                    .queue
-                    .as_ref()
-                    .map_or(&[][..], |queue| queue.records.as_slice()),
-            )? != sending.manifest.forward_evidence
+            || self.forward_evidence.pack(&self.reader.run, setup.as_deref(), &decision_owners(row))?
+                != sending.manifest.forward_evidence
         {
             if row.bundle.generation.unwrap_or_default() >= 3 {
                 return Err(io::Error::other(format!(
@@ -1652,17 +1597,6 @@ impl Driver {
                 .as_deref()
                 .unwrap_or_default(),
         )?;
-        if let Some(queue) = sending
-            .queue
-            .as_ref()
-            .filter(|queue| !queue.files.is_empty())
-        {
-            let port = self.work_queue.clone().ok_or_else(no_work_queue)?;
-            let files = queue.files.clone();
-            tokio::task::spawn_blocking(move || port.verify(&files))
-                .await
-                .map_err(io::Error::other)??;
-        }
         row.stage = Stage::Switching;
         row.extra
             .insert("switchSince".into(), self.reader.now().into());
@@ -1796,12 +1730,6 @@ impl Driver {
             if !port.release(&row.thing, None).await? && port.inspect(&row.thing).await?.is_some() {
                 return Err(io::Error::other("The group could not be released."));
             }
-            if let Some(queue) = self.work_queue.clone() {
-                let owners = queue_owners(row);
-                tokio::task::spawn_blocking(move || queue.retire(&owners))
-                    .await
-                    .map_err(io::Error::other)??;
-            }
             return Ok(());
         }
         let session = self.target(row.lane).await.map_err(io::Error::other)?;
@@ -1835,12 +1763,6 @@ impl Driver {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
         session_notes::discard(self.run_dir(), &row.sessions, None)?;
-        if let Some(port) = self.work_queue.clone() {
-            let owners = row.sessions.clone();
-            tokio::task::spawn_blocking(move || port.retire(&owners))
-                .await
-                .map_err(io::Error::other)??;
-        }
         left::keep(self.run_dir(), row, &backup, self.reader.now())
     }
 
@@ -2458,7 +2380,8 @@ impl Driver {
                 .as_deref()
                 .is_some_and(|folder| folder != row.thing)
             || manifest.lane.is_some() != row.lane
-            || (manifest.work_queue.is_some() && self.work_queue.is_none())
+            // An older computer sent its Work Queue items too: refused, so it keeps them.
+            || manifest.work_queue.is_some()
         {
             return Err(io::Error::other("What came isn’t a move."));
         }
@@ -2512,29 +2435,12 @@ impl Driver {
             .folder
             .as_deref()
             .map(|folder| (folder, staged_wake.as_path()));
-        let queue_staged = self.staged(&row.id).join("received-queue");
-        let queue_received = if let Some(carried) = manifest.work_queue.as_ref() {
-            let port = self.work_queue.as_ref().ok_or_else(no_work_queue)?;
-            Some((
-                queue_staged.as_path(),
-                port.expected_files(carried, &sessions, row.verify_payloads)?,
-            ))
-        } else {
-            None
-        };
         let carried = manifest
             .lane
             .as_ref()
             .map(|_| self.staged(&row.id).join("received-carry"));
-        let queue_files = archive::unpack_chat_files(
-            bundle,
-            &staged_files,
-            &payloads,
-            wake,
-            queue_received,
-            carried.as_deref(),
-        )
-        .map_err(io::Error::other)?;
+        archive::unpack_chat_files(bundle, &staged_files, &payloads, wake, carried.as_deref())
+            .map_err(io::Error::other)?;
         let mut queues = manifest.queues.take().unwrap_or_default();
         let mut records = if let Some(path) = &carried {
             carry_records(path, &sessions)?
@@ -2561,10 +2467,7 @@ impl Driver {
         if !payloads.is_empty() {
             row.extra.insert("typedAttachmentPaths".into(), true.into());
         }
-        row.payloads = Some(Payloads {
-            sessions: payloads,
-            queue: queue_files,
-        });
+        row.payloads = Some(Payloads::new(payloads));
         if let Some(was) = manifest.was {
             row.extra.insert("was".into(), serde_json::to_value(was)?);
         }
@@ -2653,16 +2556,11 @@ impl Driver {
         if let Some(notes) = manifest.session_notes {
             session_notes::place(self.run_dir(), &row.sessions, notes, &receipt)?;
         }
-        self.place_work_queue(
-            row,
-            manifest.work_queue,
-            manifest.forward_evidence,
-            &queue_staged,
-        )
+        self.place_evidence(row, manifest.forward_evidence)
     }
 
     /// A group has no conversation exports or native files to install. Its
-    /// held record and Work Queue travel through the same verified bundle.
+    /// held record travels in the verified bundle's manifest.
     async fn place_group(
         &self,
         row: &mut Journal,
@@ -2677,6 +2575,8 @@ impl Driver {
             || manifest.lane.is_some()
             || manifest.session_notes.is_some()
             || manifest.decided.is_some()
+            // An older computer sent its Work Queue items too: refused, so it keeps them.
+            || manifest.work_queue.is_some()
             || manifest
                 .queues
                 .as_ref()
@@ -2717,27 +2617,10 @@ impl Driver {
                 "The group chat is on this computer already.",
             ));
         }
-        let owners = queue_owners(row);
         let stage = self.staged(&row.id).join("received-files");
-        let queue_stage = self.staged(&row.id).join("received-queue");
-        let received = if let Some(queue) = manifest.work_queue.as_ref() {
-            Some((
-                queue_stage.as_path(),
-                self.work_queue
-                    .as_ref()
-                    .ok_or_else(no_work_queue)?
-                    .expected_files(queue, &owners, row.verify_payloads)?,
-            ))
-        } else {
-            None
-        };
-        let files = archive::unpack_chat_files(bundle, &stage, &[], None, received, None)
-            .map_err(io::Error::other)?;
+        archive::unpack_chat_files(bundle, &stage, &[], None, None).map_err(io::Error::other)?;
         row.extra.insert("importingGroup".into(), true.into());
-        row.payloads = Some(Payloads {
-            sessions: vec![],
-            queue: files,
-        });
+        row.payloads = Some(Payloads::new(vec![]));
         row.save(self.run_dir())?;
         let receipt = row.import_receipt()?;
         port.import(
@@ -2750,60 +2633,26 @@ impl Driver {
         .await?;
         row.extra.insert("placed".into(), true.into());
         row.save(self.run_dir())?;
-        self.place_work_queue(
-            row,
-            manifest.work_queue,
-            manifest.forward_evidence,
-            &queue_stage,
-        )
+        self.place_evidence(row, manifest.forward_evidence)
     }
 
-    fn place_work_queue(
+    fn place_evidence(
         &self,
-        row: &mut Journal,
-        carried_queue: Option<Value>,
-        carried_evidence: Option<std::collections::BTreeMap<String, Value>>,
-        queue_staged: &Path,
+        row: &Journal,
+        carried: Option<std::collections::BTreeMap<String, Value>>,
     ) -> io::Result<()> {
-        let mut queue_records = Vec::new();
-        if let Some(queue) = carried_queue {
-            let port = self.work_queue.as_ref().ok_or_else(no_work_queue)?;
-            let files = row.payloads.as_ref().expect("move payloads").queue.clone();
-            let owners = queue_owners(row);
-            let movement = row.id.clone();
-            port.install(
-                queue,
-                &owners,
-                queue_staged,
-                &files,
-                &movement,
-                &mut |placement| {
-                    queue_records = placement.records();
-                    row.extra
-                        .insert("queuePlacement".into(), serde_json::to_value(placement)?);
-                    row.save(self.run_dir())
-                },
-            )?;
-        }
-        if let Some(evidence) = carried_evidence {
-            let setup = if row.kind == Some(Kind::Group) {
-                self.ownership.setup_id()
-            } else {
-                self.ownership
-                    .scope(root_of(row), None)
-                    .map_err(io::Error::other)?
-                    .setup
-            };
-            let owners = queue_owners(row);
-            forward_evidence::place(
-                self.run_dir(),
-                setup.as_deref(),
-                &owners,
-                &queue_records,
-                evidence,
-            )?;
-        }
-        Ok(())
+        let Some(evidence) = carried else {
+            return Ok(());
+        };
+        let setup = if row.kind == Some(Kind::Group) {
+            self.ownership.setup_id()
+        } else {
+            self.ownership
+                .scope(root_of(row), None)
+                .map_err(io::Error::other)?
+                .setup
+        };
+        forward_evidence::place(self.run_dir(), setup.as_deref(), &decision_owners(row), evidence)
     }
 
     async fn took(&self, view: &View, key: ComputerKey, row: &Journal) {
@@ -2811,7 +2660,6 @@ impl Driver {
             let home = self.run_dir().parent().expect("resident has a home");
             if session_files::validate(&row.id, &row.sessions, &payloads.sessions)
                 .and_then(|()| session_files::verify(home, &payloads.sessions))
-                .and_then(|()| self.verify_queue_files(&payloads.queue))
                 .is_err()
             {
                 self.tell(
@@ -2869,7 +2717,6 @@ impl Driver {
                 let home = self.run_dir().parent().expect("resident has a home");
                 session_files::validate(&row.id, &row.sessions, &payloads.sessions)?;
                 session_files::verify(home, &payloads.sessions)?;
-                self.verify_queue_files(&payloads.queue)?;
             }
             if row.kind == Some(Kind::Group) {
                 handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
@@ -2910,7 +2757,6 @@ impl Driver {
             }
             handoff::commit_destination(self.run_dir(), row)?;
         }
-        self.finish_queue(row, false)?;
         handoff::remove_completed(self.run_dir(), row)?;
         self.retire_memory(&row.id);
         self.answer_decision(view, key, row).await?;
@@ -3021,7 +2867,6 @@ impl Driver {
     }
 
     async fn clear_copy(&self, row: &Journal) -> io::Result<()> {
-        self.finish_queue(row, true)?;
         if row.kind == Some(Kind::Group) {
             let port = self.group_port()?;
             if row.extra.get("importingGroup") == Some(&Value::Bool(true)) {
@@ -3083,30 +2928,6 @@ impl Driver {
             }
         }
         wake_folder::discard(self.run_dir(), row)
-    }
-
-    fn verify_queue_files(&self, files: &[QueueFile]) -> io::Result<()> {
-        if files.is_empty() {
-            return Ok(());
-        }
-        self.work_queue
-            .as_ref()
-            .ok_or_else(no_work_queue)?
-            .verify(files)
-    }
-
-    fn finish_queue(&self, row: &Journal, roll_back: bool) -> io::Result<()> {
-        let Some(saved) = row.extra.get("queuePlacement") else {
-            return Ok(());
-        };
-        let placement: QueuePlacement = serde_json::from_value(saved.clone())?;
-        let payloads = row.payloads.as_ref().ok_or_else(no_work_queue)?;
-        self.work_queue.as_ref().ok_or_else(no_work_queue)?.finish(
-            &row.id,
-            &placement,
-            &payloads.queue,
-            roll_back,
-        )
     }
 
     async fn answer_decision(
@@ -3334,10 +3155,6 @@ fn tree(exports: &[Value], root: &str) -> io::Result<Vec<String>> {
         return Err(invalid());
     }
     Ok(sessions)
-}
-
-fn no_work_queue() -> io::Error {
-    io::Error::other("The session’s Work Queue could not be prepared for the move.")
 }
 
 fn without_clocks(queues: &std::collections::BTreeMap<String, Value>) -> io::Result<Value> {
@@ -3892,7 +3709,9 @@ fn carry_records(folder: &Path, ids: &[String]) -> io::Result<Vec<Value>> {
     Ok(records)
 }
 
-fn queue_owners(row: &Journal) -> Vec<String> {
+/// The records a move's forwarded decisions belong to: a group chat's own
+/// id, or a conversation's sessions.
+fn decision_owners(row: &Journal) -> Vec<String> {
     if row.kind == Some(Kind::Group) {
         vec![row.thing.clone()]
     } else {
