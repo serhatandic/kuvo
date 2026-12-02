@@ -301,14 +301,21 @@ impl Connection {
                     || hosts == "~/.ssh/known_hosts ~/.ssh/known_hosts2";
                 if !is_default {
                     let mut options = vec!["StrictHostKeyChecking=yes".into()];
-                    let own_command = self.known().is_file()
-                        && setting("knownhostscommand")
-                            .is_none_or(|command| command.eq_ignore_ascii_case("none"));
+                    let user_command = setting("knownhostscommand")
+                        .filter(|command| !command.eq_ignore_ascii_case("none") && !command.is_empty());
+                    let own_command = self.known().is_file();
                     if own_command {
-                        options.push(format!(
+                        let mut command = format!(
                             "KnownHostsCommand={} ssh-known-hosts",
                             quote(&std::env::current_exe()?)
-                        ));
+                        );
+                        if let Some(user_command) = user_command {
+                            // OpenSSH parses and expands the original arguments itself.
+                            // Keep its command after our reader's mode, not in a shell.
+                            command.push(' ');
+                            command.push_str(user_command);
+                        }
+                        options.push(command);
                     }
                     let mut spawn = self.command(program, options);
                     if own_command {
@@ -605,6 +612,7 @@ done
 [ "$given" = "$HOME/.ssh/config" ] || exit 255
 if [ "$config" = yes ]; then
   printf 'userknownhostsfile %s/my host keys\nglobalknownhostsfile %s/global host keys\n' "$HOME/.ssh" "$HOME/.ssh"
+  if [ "$1" = combined ]; then printf 'knownhostscommand /usr/bin/printf "configured key"\n'; fi
   exit 0
 fi
 [ "$strict" = yes ] && [ "$override" = no ] || exit 255
@@ -614,11 +622,14 @@ case "$1" in
   private)
     case "$command" in *' ssh-known-hosts') ;; *) exit 255 ;; esac
     grep -qxF 'private ssh-ed25519 fixture' "$KUVO_HOME/ssh/known_hosts" ;;
+  combined)
+    case "$command" in *' ssh-known-hosts /usr/bin/printf "configured key"') ;; *) exit 255 ;; esac
+    grep -qxF 'private ssh-ed25519 fixture' "$KUVO_HOME/ssh/known_hosts" ;;
   *) exit 255 ;;
 esac
 "#).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        for destination in ["custom", "global", "private", "unknown"] {
+        for destination in ["custom", "global", "private", "combined", "unknown"] {
             let connection = Connection {
                 program: Executable::Native(program.clone()),
                 env: [

@@ -63,7 +63,12 @@ pub struct Roster {
 
 impl Roster {
     pub fn members_by_name(&self) -> Vec<&Member> {
-        let mut peers: Vec<_> = self.members.iter().collect();
+        // A list is keyed by computer identity, not by the number of roster
+        // entries received while its setup is being restored.
+        let mut seen = BTreeSet::new();
+        let mut peers: Vec<_> = self.members.iter()
+            .filter(|peer| Some(peer.key) != self.here && seen.insert(peer.key))
+            .collect();
         peers.sort_by(|a, b| {
             a.name
                 .to_lowercase()
@@ -909,6 +914,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_computer_list_has_one_row_per_identity_even_if_its_roster_repeats_it() {
+        let member = |key, name: &str| Member {
+            id: None, key: [key; 32], name: name.into(), address: None,
+            kind: ComputerKind::Mac,
+        };
+        let roster = Roster {
+            here: Some([1; 32]), name: "Studio".into(), main: Some([1; 32]),
+            members: vec![member(1, "Studio"), member(2, "Lab"), member(2, "Lab"), member(3, "Lab")],
+        };
+        assert_eq!(roster.members_by_name().iter().map(|peer| peer.key).collect::<Vec<_>>(),
+            vec![[2; 32], [3; 32]]);
+    }
 
     #[test]
     fn a_told_agent_keeps_a_bots_look_job_and_where_its_deleted_bots_go() {

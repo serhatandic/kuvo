@@ -26,3 +26,21 @@ fn openssh_can_read_only_the_confirmed_host_keys_in_the_named_home() {
     assert_eq!(result.stdout, confirmed);
     assert_eq!(std::fs::read(known).unwrap(), confirmed);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_configured_known_hosts_command_runs_with_its_original_arguments() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let known = home.join("ssh/known_hosts");
+    std::fs::create_dir_all(known.parent().unwrap()).unwrap();
+    std::fs::write(&known, b"private ssh-ed25519 fixture\n").unwrap();
+    let output = support::box_command(&home)
+        .args(["ssh-known-hosts", "/usr/bin/printf", "%s\n", "custom ssh-ed25519 fixture"])
+        .output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"private ssh-ed25519 fixture\ncustom ssh-ed25519 fixture\n");
+    let failed = support::box_command(&home).args(["ssh-known-hosts", "/usr/bin/false"])
+        .output().unwrap();
+    assert!(!failed.status.success());
+}

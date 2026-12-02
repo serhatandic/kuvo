@@ -3548,6 +3548,8 @@ Buffer.from = function (value, encoding, ...args) {
         }, "the summary must count the updated and offline computers");
         assert.deepEqual([waiting.shown, waiting.title, waiting.detail],
           [true, `${version} · 2 of 3 up to date`, "Away updates when it’s back."]);
+        assert.deepEqual(waiting.waiting.computers, ["Away"]);
+        assert.equal(waiting.waiting.still - waiting.waiting.since, 60_000);
       }
     }
     t.diagnostic(`online member confirmed ${Math.round(performance.now() - released)} ms after its download resumed`);

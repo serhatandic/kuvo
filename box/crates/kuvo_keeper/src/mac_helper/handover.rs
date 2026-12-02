@@ -90,6 +90,7 @@ pub(super) fn status(home: &Home) -> io::Result<serde_json::Value> {
 pub struct Renewal {
     seal: String,
     selected: PathBuf,
+    updating: PathBuf,
 }
 
 impl Renewal {
@@ -105,11 +106,12 @@ impl Renewal {
 
     fn from_bundle(running: &Path, selected: PathBuf) -> Option<Self> {
         let (seal, _) = bundle_build(running).ok()??;
-        Some(Self { seal, selected })
+        let updating = selected.parent()?.parent()?.join("run/.updating");
+        Some(Self { seal, selected, updating })
     }
 
     pub fn replacing(&self) -> bool {
-        bundle_build(&self.selected)
+        !self.updating.exists() && bundle_build(&self.selected)
             .ok()
             .flatten()
             .is_some_and(|(seal, _)| self.seal != seal)
@@ -480,5 +482,7 @@ mod tests {
         assert!(!renewal.replacing());
         fs::write(new.join("Contents/Info.plist"), b"new build").unwrap();
         assert!(renewal.replacing());
+        fs::create_dir_all(folder.path().join("run/.updating")).unwrap();
+        assert!(!renewal.replacing(), "a temporary selection must not be mistaken for renewal");
     }
 }

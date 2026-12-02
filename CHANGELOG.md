@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Updates preserve agents when Kuvo Helper renews, keep prepared computers ready, and show computers that are away as waiting. Older OpenCode conversations appear without waiting for a database migration, agent holders work in long home paths, and SSH respects configured known-hosts files.
+
 - Editing a sent message resolves newly typed agent names, keeps pasted text and attachment types, and allows an attachment without words. A conversation on an unreachable computer no longer offers Edit, and marking a bot seen includes the answer that just finished.
 
 - Linked Work Queue items move to In progress when their sessions start working, and to In review with a session note when they finish or stop, unless the item already has a different status. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
