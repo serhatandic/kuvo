@@ -1,0 +1,79 @@
+//! The composer where a conversation is read (a session's, a bot's, a group chat's), written once
+//! for all of them (#5230): its transcript, which you select in and copy from, and the composer
+//! floating over its foot, the transcript scrolling under it. Over the composer, top to bottom:
+//! the one notice slot (#5103), what's asked (a question, a group's pause), the queue; then the
+//! box and its row.
+
+use gpui::{AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, px};
+use kuvo_ui::chat_list::ChatListState;
+use kuvo_ui::menu::{ContextMenuArea, Menu};
+use kuvo_ui::selection::{self, SelectionArea, SelectionState};
+use kuvo_ui::{NoticeSlot, Said, theme::space};
+
+use crate::entries::COLUMN;
+
+/// The composer and what's over it, floating over the foot of the transcript: `notices` in the one
+/// slot, then `over` (each across the column), then `composer` (the composer, or what takes its
+/// place with its row under it). `id` names the stack, whose wheel is its own (its text, its
+/// queue), never the transcript's behind it.
+pub fn dock(id: &'static str, list: &ChatListState, notices: Vec<Said>, over: Vec<AnyElement>, composer: AnyElement, cx: &App) -> AnyElement {
+    let slot = (!notices.is_empty()).then(|| div().w_full().max_w(px(COLUMN)).pb(space::S2).child(NoticeSlot::new("conversation-notices", notices)));
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .px(space::S6)
+        .pb(space::S5)
+        .child(list.floating())
+        // (The row under the box is on the page's ground too: nothing shows through behind it.)
+        .child(kuvo_ui::chat_list::composer_floor(space::S5 + super::ROW, cx))
+        .child(
+            div()
+                .id(id)
+                .occlude()
+                .w_full()
+                .max_w(px(COLUMN))
+                .flex()
+                .flex_col()
+                .items_center()
+                .children(slot)
+                .children(over.into_iter().map(|each| div().w_full().max_w(px(COLUMN)).child(each)))
+                .child(div().w_full().max_w(px(COLUMN)).child(composer)),
+        )
+        .into_any_element()
+}
+
+/// A view whose transcript is selected in and copied from.
+pub trait Transcript: Render + Sized {
+    fn selection(&self) -> &SelectionState;
+    fn copy(&mut self, action: &selection::Copy, window: &mut Window, cx: &mut Context<Self>);
+    fn select_all(&mut self, action: &selection::SelectAll, window: &mut Window, cx: &mut Context<Self>);
+    fn menu(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Menu>;
+}
+
+/// The transcript: one selection over all its rows (drag, double and triple click, shift-click,
+/// ⌘A and ⌘C, a right-click's Copy), Escape letting a finished selection go. `list` is its rows;
+/// `scroll` moves them as a drag nears an edge.
+pub fn transcript<V: Transcript>(menu_id: &'static str, selection: &SelectionState, focus: &FocusHandle, list: impl IntoElement, scroll: impl Fn(gpui::Pixels) + 'static, cx: &mut Context<V>) -> AnyElement {
+    let area = SelectionArea::new(selection.clone(), focus.clone(), list).on_scroll(move |by, _, _| scroll(by));
+    let view = cx.entity();
+    div()
+        .key_context(selection::CONTEXT)
+        .track_focus(focus)
+        .on_action(cx.listener(V::copy))
+        .on_action(cx.listener(V::select_all))
+        .on_key_down(cx.listener(|this: &mut V, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" && this.selection().is_finished() {
+                this.selection().clear();
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }))
+        .size_full()
+        .child(ContextMenuArea::new(menu_id, area, move |window, cx| V::menu(&view, window, cx)).fill())
+        .into_any_element()
+}

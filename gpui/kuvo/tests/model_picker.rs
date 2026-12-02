@@ -170,20 +170,26 @@ fn hundreds_of_models_open_with_only_those_in_sight_drawn_and_any_is_found(cx: &
     assert_eq!(picked(&stand_in), vec![json!({ "providerID": "openrouter", "id": "model-596" })]);
 }
 
-/// The paperclip, the composer's picks and Send share one centre line (they were drawn at the
-/// row's top, Send in the middle).
+/// The box holds only what's written and Send (#5269); +, the model, the mode and the status slot
+/// share one centre line on the row under it, the status slot under Send.
 #[gpui::test]
-fn the_composers_bottom_row_is_on_one_line(cx: &mut TestAppContext) {
+fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_approvals(true, None);
     let (_, cx) = conversation(cx, stand_in.clone());
     cx.simulate_input("hello");
     cx.run_until_parked();
-    let middle = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center().y;
-    let line = middle(cx, "attach");
-    for each in ["model-chip", "send"] {
-        assert!((middle(cx, each) - line).abs() < px(0.5), "{each} is off the paperclip's line");
+    let at = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    let (card, send) = (at(cx, "composer-card"), at(cx, "send"));
+    assert!(send.left() >= card.left() && send.right() <= card.right() && send.bottom() <= card.bottom(), "Send is in the box");
+    let line = at(cx, "attach").center().y;
+    assert!(line > card.bottom(), "the row is under the box");
+    for each in ["model-chip", "mode-chip", "composer-status"] {
+        assert!((at(cx, each).center().y - line).abs() < px(0.5), "{each} is off the row's line");
+        assert!(at(cx, each).top() >= card.bottom(), "{each} is out of the box");
     }
+    let status = at(cx, "composer-status");
+    assert!((status.center().x - send.center().x).abs() < px(8.), "the status slot is under Send: {status:?} / {send:?}");
 }
 
 /// How long it takes, with hundreds of models (not an assertion: a machine's speed varies, so it's

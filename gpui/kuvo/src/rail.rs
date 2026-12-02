@@ -8,8 +8,8 @@ use kuvo_ui::anchor::{Placement, Popover};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, LineCap, MouseButton, ParentElement, PathBuilder, PathStyle, Pixels, Render, SharedString,
-    StatefulInteractiveElement, StrokeOptions, Styled, Task, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::areas::{Account, BotState, Waiting, Card, CardAction, CardInsight, CardLine, CardResets, CardTone, CardWord, Level, RailItem, UsageSnapshot};
 use kuvo_box::error::Offered;
@@ -920,44 +920,7 @@ fn account_key(account: &Account) -> String {
 
 /// Paints a ring: a faint track, and an arc from the top, clockwise, for `share` (0 to 1).
 fn arcs(size: Pixels, stroke: Pixels, share: f32, color: Hsla, track: Hsla) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let r = (size - stroke) / 2.;
-            let center = point(bounds.origin.x + size / 2., bounds.origin.y + size / 2.);
-            let style = || PathStyle::Stroke(StrokeOptions { line_width: f32::from(stroke), line_cap: LineCap::Round, ..Default::default() });
-            let top = point(center.x, center.y - r);
-            let bottom = point(center.x, center.y + r);
-            let mut full = PathBuilder::stroke(stroke).with_style(style());
-            full.move_to(top);
-            full.arc_to(point(r, r), px(0.), false, true, bottom);
-            full.arc_to(point(r, r), px(0.), false, true, top);
-            if let Ok(path) = full.build() {
-                window.paint_path(path, track);
-            }
-            let share = share.clamp(0., 1.);
-            if share <= 0.005 {
-                return;
-            }
-            let mut arc = PathBuilder::stroke(stroke).with_style(style());
-            arc.move_to(top);
-            if share >= 0.995 {
-                arc.arc_to(point(r, r), px(0.), false, true, bottom);
-                arc.arc_to(point(r, r), px(0.), false, true, top);
-            } else {
-                let angle = share * std::f32::consts::TAU;
-                let end = point(center.x + r * angle.sin(), center.y - r * angle.cos());
-                arc.arc_to(point(r, r), px(0.), share > 0.5, true, end);
-            }
-            if let Ok(path) = arc.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size(size)
+    kuvo_ui::small::ring(size, stroke, share, color, track)
 }
 
 /// What resting on a ring shows: the account, its plan, and what's left of each window with when
