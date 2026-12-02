@@ -135,6 +135,11 @@ pub struct Library {
     pub empty: bool,
     /// A computer whose first copy is still arriving: listed as receiving, none of its items yet.
     pub receiving: Option<String>,
+    /// Items whose file was deleted, with no copy kept.
+    pub deleted: HashSet<String>,
+    /// Answers as a box from before the Library kept its own copies: no `missing`, `originalPath`
+    /// or `stored`, and a deleted file only not `there`.
+    pub older: bool,
     /// Those following it, by their query.
     pub followers: HashMap<u64, (String, Sender<String>)>,
 }
@@ -153,9 +158,10 @@ fn shown_name(name: &str) -> &str {
     name.strip_suffix(".html").unwrap_or(name)
 }
 
-fn item(row: &Row, now: f64) -> Value {
+fn item(row: &Row, now: f64, library: &Library) -> Value {
     let (id, name, bot, here, ago, motif, _) = *row;
     let kind = kind_of(name);
+    let deleted = library.deleted.contains(id);
     let computer = if here { json!({ "key": "key_here", "name": "MacBook Pro", "here": true }) } else { json!({ "key": "key_studio", "name": "Mac Studio" }) };
     let mut item = json!({
         "id": id, "name": shown_name(name), "kind": kind,
@@ -164,11 +170,20 @@ fn item(row: &Row, now: f64) -> Value {
         "path": format!("/Users/sample/Library Items/{name}"),
         "session": format!("ses_{}", bot.map_or("yours", |bot| bot.trim_start_matches("bot_"))),
         "message": format!("msg_{id}"),
-        "at": (now - ago * 60_000.) / 1000., "there": true, "thumbnail": motif != Motif::None,
+        "at": (now - ago * 60_000.) / 1000., "there": !deleted, "thumbnail": motif != Motif::None && !deleted,
         "computer": computer,
     });
     if let Some(bot) = bot {
         item["bot"] = json!(bot);
+    }
+    // (A newer box keeps its own copy of each picture, and says where it came from.)
+    if !library.older {
+        item["missing"] = json!(deleted);
+        if kind == "image" && !deleted {
+            item["originalPath"] = item["path"].clone();
+            item["path"] = json!(format!("/Users/sample/.kuvo-code/library/images/{id}.png"));
+            item["stored"] = json!(true);
+        }
     }
     item
 }
@@ -193,7 +208,7 @@ impl Library {
                 let said = format!("{}\n{bot}\n{}", row.1, if row.3 { "MacBook Pro" } else { "Mac Studio" }).to_lowercase();
                 words.iter().all(|word| said.contains(word))
             })
-            .map(|row| item(row, now))
+            .map(|row| item(row, now, self))
             .collect();
         let mut computers = vec![json!({ "key": "key_here", "name": "MacBook Pro", "here": true, "state": "here" })];
         if !self.empty {
@@ -220,12 +235,13 @@ impl Library {
         let id = parts.next()?;
         let row = ROWS.iter().find(|row| row.0 == id && !self.empty)?;
         match (method, parts.next()) {
-            ("GET", None) => json(200, item(row, now)),
+            ("GET", None) => json(200, item(row, now, self)),
+            ("GET", Some("thumbnail" | "file")) if self.deleted.contains(id) => json(410, json!({ "message": "This file was deleted" })),
             ("GET", Some("thumbnail")) => thumbnail(row).map(|bytes| (200, "image/png", bytes)).or_else(|| json(404, json!({ "message": "There's no thumbnail of it." }))),
             ("GET", Some("file")) => Some((200, "application/octet-stream", thumbnail(row).unwrap_or_else(|| b"sample".to_vec()))),
             ("POST", Some("hide")) => {
                 self.hidden.insert(id.to_owned());
-                let mut value = item(row, now);
+                let mut value = item(row, now, self);
                 value["hidden"] = json!(now / 1000.);
                 json(200, value)
             }
