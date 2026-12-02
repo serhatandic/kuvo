@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
+
 - Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
 
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
