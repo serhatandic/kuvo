@@ -37,7 +37,8 @@ use crate::{
     tool_relay::ToolRelay,
 };
 
-use worker::CURSOR_SDK;
+pub use worker::CURSOR_SDK as SDK_VERSION;
+use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 
 const EFFORT_PARAMS: [&str; 3] = ["effort", "reasoning", "reasoning_effort"];
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(15);
@@ -212,7 +213,9 @@ impl Shared {
         );
         let dir = packages
             .ensure(
-                "cursor",
+                // Keep the previous SDK's native helpers available for a running
+                // worker and for a rollback to the previous box release.
+                &format!("cursor-{CURSOR_SDK}"),
                 &[Package {
                     name: "@cursor/sdk".into(),
                     version: CURSOR_SDK.into(),
@@ -567,7 +570,10 @@ impl Adoption for Cursor {
     fn accepts(&self, record: &Record, turns: &BTreeMap<String, TurnNote>) -> bool {
         record.kind == HoldKind::JsonRpc
             && record.meta.get("kind").and_then(Value::as_str) == Some("cursor")
-            && record.meta.get("sdk").and_then(Value::as_str) == Some(CURSOR_SDK)
+            && matches!(
+                record.meta.get("sdk").and_then(Value::as_str),
+                Some(CURSOR_SDK | PREVIOUS_CURSOR_SDK)
+            )
             && record.meta.get("provider").and_then(Value::as_str) == Some(&self.shared.provider)
             && holder_session(record).is_some_and(|s| {
                 (turns.is_empty() && record.exited.is_none())
@@ -593,8 +599,10 @@ impl Adoption for Cursor {
                     "This conversation already has a Cursor holder.",
                 ));
             }
-            let outdated =
-                store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
+            // The predecessor uses the same sidecar line protocol; finish
+            // its current turn, then let a new worker load this release's SDK.
+            let outdated = record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)
+                || store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
             t.held.insert(
                 session.into(),
                 thread::Recovery::new(controller, note, record.meta, outdated),

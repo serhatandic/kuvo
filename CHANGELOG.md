@@ -6,6 +6,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Cursor uses its newer SDK, keeps streaming shell output, and finishes a running conversation before moving it to the new SDK.
+
+- Updated the Outlook and Microsoft 365, Todoist, Other Calendars and Chrome DevTools integrations. Todoist keeps your existing API token.
+
+- New setups use the link.kuvo.run relay; existing setups keep their saved relay address.
+
+- The built-in browser updates to Chrome for Testing 158, with the latest available security fixes and refreshed Linux libraries.
+
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.
 
