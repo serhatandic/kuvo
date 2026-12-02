@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace lists catalog integrations, added web integrations and local commands together, with an Added filter and the computer each command runs on. A link or command can be pasted to add an integration.
+
 - When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.

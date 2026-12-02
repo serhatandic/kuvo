@@ -34,6 +34,37 @@ pub const MARKETPLACE_SERVER_PREFIX: &str = "marketplace-";
 const CALLBACK_PATH: &str = "/marketplace/oauth/callback";
 const MAX_RELAY_BODY: usize = 4 * 1024 * 1024;
 
+pub fn has_authorization(app: &InstalledApp) -> bool {
+    app.headers.keys().any(|name| name.eq_ignore_ascii_case("authorization"))
+}
+
+fn resolve_env(value: &str, home: &std::path::Path) -> String {
+    let mut result = String::new();
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once("{env:") {
+        result.push_str(before);
+        let Some((name, tail)) = after.split_once('}') else {
+            result.push_str("{env:");
+            result.push_str(after);
+            return result;
+        };
+        result.push_str(&crate::config::box_env(home, name).unwrap_or_default());
+        rest = tail;
+    }
+    result.push_str(rest);
+    result
+}
+
+fn app_headers(app: &InstalledApp, home: &std::path::Path) -> Result<HeaderMap, ConnectionError> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in &app.headers {
+        let name = http::HeaderName::from_bytes(name.as_bytes()).map_err(|_| ConnectionError::new(400, "Invalid HTTP header."))?;
+        let value = HeaderValue::from_str(&resolve_env(value, home)).map_err(|_| ConnectionError::new(400, "Invalid HTTP header value."))?;
+        headers.insert(name, value);
+    }
+    Ok(headers)
+}
+
 pub fn server_name(id: &str) -> String { format!("{MARKETPLACE_SERVER_PREFIX}{id}") }
 pub fn credentials_name(app: &InstalledApp) -> String {
     format!("Marketplace · {} · {}", app.id, &sha256_hex(app.url.as_bytes())[..16])
@@ -217,6 +248,22 @@ impl Connections {
         Err(ConnectionError::new(502, "The service didn’t provide a sign-in page."))
     }
 
+    /// Probe only the MCP initialize exchange; no sign-in for open or explicitly keyed endpoints.
+    pub async fn asks_sign_in(&self, app: &InstalledApp) -> Result<bool, ConnectionError> {
+        if has_authorization(app) { return Ok(false); }
+        let headers = app_headers(app, &self.config.home)?;
+        let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
+            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"Kuvo Code","version":"1"}
+        }});
+        let response = self.https_fetch(self.client.post(&app.url).headers(headers).header("accept", "application/json, text/event-stream")
+            .json(&init), &app.url).await.map_err(|_| ConnectionError::new(502, "The integration couldn't be reached. Try again."))?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Ok(true),
+            status if status.is_success() => Ok(false),
+            _ => Err(ConnectionError::new(502, "The integration couldn't be checked. Try again.")),
+        }
+    }
+
     pub async fn start_sign_in(&self, app: &InstalledApp) -> Result<Value, ConnectionError> {
         if self.connection_state(app) == "locked" { return Err(ConnectionError::new(423, "Unlock this computer’s vault before signing in.")); }
         let port = self.relay_port().ok_or_else(|| ConnectionError::new(503, "The Marketplace connection service is starting. Try again in a moment."))?;
@@ -226,7 +273,7 @@ impl Connections {
             if map.len() >= 20 { return Err(ConnectionError::new(409, "Finish or cancel a sign-in before starting another.")); }
         }
         let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Kuvo Code", "version": "1" } } });
-        let challenge = self.https_fetch(self.client.post(&app.url).header("accept", "application/json, text/event-stream").header("content-type", "application/json").json(&init), &app.url).await?;
+        let challenge = self.https_fetch(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?).header("accept", "application/json, text/event-stream").header("content-type", "application/json").json(&init), &app.url).await?;
         let (prm, offered) = parse_www_auth(challenge.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
         let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { offered };
         drop(challenge);
@@ -349,9 +396,11 @@ impl Connections {
         let mut wanted = Map::new();
         for app in apps {
             if app.auth == "open" {
-                wanted.insert(server_name(&app.id), json!({ "type": "remote", "url": app.url, "oauth": false, "codemode": false }));
+                let mut entry = json!({ "type": "remote", "url": app.url, "oauth": false, "codemode": app.codemode.unwrap_or(false) });
+                if !app.headers.is_empty() { entry["headers"] = json!(app.headers); }
+                wanted.insert(server_name(&app.id), entry);
             } else if let Some(rel) = &current && self.connection_state(app) == "ready" {
-                wanted.insert(server_name(&app.id), json!({ "type": "remote", "oauth": false, "codemode": false, "url": format!("http://127.0.0.1:{}/marketplace/mcp/{}", rel.port, app.id), "headers": { "Authorization": format!("Bearer {}", app_key(&rel.key, app)) } }));
+                wanted.insert(server_name(&app.id), json!({ "type": "remote", "oauth": false, "codemode": app.codemode.unwrap_or(false), "url": format!("http://127.0.0.1:{}/marketplace/mcp/{}", rel.port, app.id), "headers": { "Authorization": format!("Bearer {}", app_key(&rel.key, app)) } }));
             }
         }
         let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) { (None, None) => true, (Some(x), Some(y)) => sorted_json(x) == sorted_json(y), _ => false };
@@ -452,7 +501,9 @@ impl Connections {
         }
         let method = req.method().clone();
         if !matches!(method, Method::GET | Method::POST | Method::DELETE) { return empty_status(StatusCode::METHOD_NOT_ALLOWED); }
-        let mut fwd = HeaderMap::new();
+        let Ok(mut fwd) = app_headers(&app, &self.config.home) else {
+            return plain(StatusCode::BAD_REQUEST, "An integration header is invalid.");
+        };
         for n in ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"] {
             if let Some(v) = req.headers().get(n) { fwd.insert(n, v.clone()); }
         }
