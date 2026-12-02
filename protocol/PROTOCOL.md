@@ -985,7 +985,11 @@ What a client must know that the routes don't say.
   comes. An answer with `asOf` is the last one kept for that query: ask again shortly. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
-  `usr_you`) on its owner's box; every box shows every other's. The statuses are fixed (open:
+  `usr_you`). New items and changes to them are kept by the setup's main (#5340): every other box
+  keeps a read copy and makes each write there, so lists and reads work with the main away; a write
+  made while it's away is shown at once with `waitingFor` (the main's name) and made there once it's
+  back. Items kept by a box from before then stay on it until they're moved; every box shows every
+  other's. The statuses are fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
   `canceled`), set by you or an agent, never worked out from activity. The box decides what may be
   done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, from blocks
