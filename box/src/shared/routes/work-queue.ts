@@ -79,7 +79,8 @@ export const QUEUE_ITEM = object({
   "overdue?": bool,
   "can?": CAN,
   "progress?": PROGRESS,
-  sessions: list(object({ session: string, title: string, working: bool })),
+  /** The conversations at work on it; `computer`, the key of the one each is on (#5340). */
+  sessions: list(object({ session: string, title: string, working: bool, "computer?": string })),
   noteCount: number,
   "lastNote?": NOTE,
   fileCount: number,
@@ -98,6 +99,9 @@ export const QUEUE_ITEM = object({
   updated: STAMP,
   "doneAt?": number,
   "removed?": STAMP,
+  /** A change made on the box asked waits for the main computer (by name), away now: it's made
+   * there once it's back (#5340). */
+  "waitingFor?": string,
 });
 
 /** An item whole. One on another of your computers says `told`: false, read whole there (its box
@@ -124,7 +128,9 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
 /** A view's counts (`counts=1`), of the items it lists (those a search left): how many are open,
  * of each status, priority and label (by its id, every one of the view's), from each outside source
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
-export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number });
+export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number,
+  /** When each Needs you item on the box asked last changed (ms), all of them: what a badge counts. */
+  "needsYouAt?": list(number) });
 
 /** An owner's view; with `counts=1`, its counts too (of all of it, however far it lists); with `q`,
  * only what the words are in. With `rows=n` each status (and Deleted, `removed`) lists its first

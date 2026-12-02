@@ -878,12 +878,18 @@ mod tests {
 }
 
 /// The newest local item stamp is a cutoff in the queue computer's clock, not this Mac's.
-pub fn queue_watermark(items: &[kuvo_box::work_queue::Item]) -> f64 {
-    items.iter().filter(|item| item.computer.is_none()).map(|item| item.updated.at).fold(0.0, f64::max)
+pub fn queue_watermark(items: &[kuvo_box::work_queue::Item], needs_you: Option<&[i64]>) -> f64 {
+    let listed = items.iter().filter(|item| item.computer.is_none()).map(|item| item.updated.at).fold(0.0, f64::max);
+    needs_you.into_iter().flatten().map(|at| *at as f64).fold(listed, f64::max)
 }
 
-/// No status-entry stamp is supplied by the box; updated is the closest available time.
-pub fn queue_badge(items: &[kuvo_box::work_queue::Item], opened: Option<f64>) -> usize {
+/// No status-entry stamp is supplied by the box; updated is the closest available time. Counted
+/// from every Needs you item the box has (`needs_you`, its counts) where it says them, else from the
+/// items listed.
+pub fn queue_badge(items: &[kuvo_box::work_queue::Item], needs_you: Option<&[i64]>, opened: Option<f64>) -> usize {
+    if let Some(all) = needs_you {
+        return all.iter().filter(|at| opened.is_none_or(|opened| **at as f64 > opened)).count();
+    }
     items.iter().filter(|item| item.computer.is_none() && item.status == "needs-you" && opened.is_none_or(|at| item.updated.at > at)).count()
 }
 
@@ -899,19 +905,32 @@ mod queue_badge_tests {
             {"id":"a", "status":"needs-you", "updated":{"at":10}},
             {"id":"b", "status":"needs-you", "updated":{"at":20}}
         ])).unwrap();
-        assert_eq!(queue_watermark(&items), 20.);
-        assert_eq!(queue_watermark(&[]), 0.);
+        assert_eq!(queue_watermark(&items, None), 20.);
+        assert_eq!(queue_watermark(&[], None), 0.);
         let before = items.clone();
-        assert_eq!(queue_badge(&items, None), 2);
-        store.change(Change::QueueOpened("one".into(), queue_watermark(&items), queue_badge(&items, None)));
+        assert_eq!(queue_badge(&items, None, None), 2);
+        store.change(Change::QueueOpened("one".into(), queue_watermark(&items, None), queue_badge(&items, None, None)));
         let restarted = Store::read(Some(path.clone()));
         let opened = restarted.now().queue_last_opened.get("one").copied();
-        assert_eq!(queue_badge(&items, opened), 0);
+        assert_eq!(queue_badge(&items, None, opened), 0);
         assert_eq!(items, before);
-        assert_eq!(queue_badge(&items, restarted.now().queue_last_opened.get("two").copied()), 2);
+        assert_eq!(queue_badge(&items, None, restarted.now().queue_last_opened.get("two").copied()), 2);
         items[0].updated.at = 21.;
-        assert_eq!(queue_badge(&items, opened), 1);
+        assert_eq!(queue_badge(&items, None, opened), 1);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Past the 100 a lane lists, the badge counts every Needs you item the box has (#5340).
+    #[test]
+    fn the_badge_counts_every_needs_you_item_the_box_counted_not_only_those_listed() {
+        let listed: Vec<kuvo_box::work_queue::Item> = serde_json::from_value(serde_json::json!(
+            (0..100).map(|at| serde_json::json!({"id":format!("i{at}"),"status":"needs-you","updated":{"at":at}})).collect::<Vec<_>>()
+        )).unwrap();
+        let all: Vec<i64> = (0..250).collect();
+        assert_eq!(queue_badge(&listed, None, None), 100);
+        assert_eq!(queue_badge(&listed, Some(&all), None), 250);
+        assert_eq!(queue_watermark(&listed, Some(&all)), 249.);
+        assert_eq!(queue_badge(&listed, Some(&all), Some(199.)), 50);
     }
 }
 

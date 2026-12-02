@@ -125,6 +125,8 @@ impl Pages {
             .members
             .iter()
             .map(|member| member.key)
+            // (The main's items are in this computer's copy: it isn't asked for them.)
+            .filter(|key| crate::queue::copies::files::read_mark(&self.store).is_none_or(|mark| mark.main != encode(key)))
             .filter(|key| query.asks(&encode(key)))
             .filter(|key| self.transport.standing(*key, FEATURE) == Standing::Ready)
             .collect();
