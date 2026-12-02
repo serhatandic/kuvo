@@ -26,6 +26,9 @@ pub struct Queue {
     /// Whether the app on its computer shows the Work Queue, as it last said
     /// (`work-queue.preferences`): agents there use it only when asked while it's hidden.
     pub visible: Option<bool>,
+    /// Whether sessions work from the Work Queue (`useWorkQueue`, on unless turned off); none: a
+    /// box from before it kept that, which doesn't say it.
+    pub use_work_queue: Option<bool>,
     /// What it says a new item starts as (a status and a priority), where a test says otherwise
     /// than Todo and Normal.
     pub starts: Option<(String, String)>,
@@ -154,12 +157,12 @@ impl Filters {
 impl Queue {
     /// A box with no items yet, and no labels: none is built in.
     pub fn none() -> Queue {
-        Queue { next_number: 1, next_label: 1, ..Queue::default() }
+        Queue { next_number: 1, next_label: 1, use_work_queue: Some(true), ..Queue::default() }
     }
 
     /// The sample queue, as it'd be at `now`.
     pub fn sample(now: f64) -> Queue {
-        let mut queue = Queue { next_number: 263, next_label: 1, ..Queue::default() };
+        let mut queue = Queue { next_number: 263, next_label: 1, use_work_queue: Some(true), ..Queue::default() };
         queue.labels = vec![
             json!({ "id": "lbl_bug", "name": "Bug", "color": "coral" }),
             json!({ "id": "lbl_design", "name": "Design", "color": "violet" }),
@@ -419,16 +422,31 @@ impl Queue {
             ("PATCH", ["items", id]) => self.change(id, body, now),
             ("POST", ["items", id, "restore"]) => self.restore(id, now),
             ("DELETE", ["items", id]) => self.delete(id, now),
-            ("GET", ["preferences"]) => (200, json!({ "visible": self.visible.unwrap_or(true) })),
-            ("PATCH", ["preferences"]) => match body.get("visible").and_then(Value::as_bool) {
-                Some(visible) => {
-                    self.visible = Some(visible);
-                    (200, json!({ "visible": visible }))
+            ("GET", ["preferences"]) => (200, self.preferences()),
+            ("PATCH", ["preferences"]) => {
+                let (visible, using) = (body.get("visible").and_then(Value::as_bool), body.get("useWorkQueue").and_then(Value::as_bool));
+                if visible.is_none() && (using.is_none() || self.use_work_queue.is_none()) {
+                    return Some((400, json!({ "message": "Say whether it shows (visible)." })));
                 }
-                None => (400, json!({ "message": "Say whether it shows (visible)." })),
-            },
+                if visible.is_some() {
+                    self.visible = visible;
+                }
+                if using.is_some() {
+                    self.use_work_queue = using;
+                }
+                (200, self.preferences())
+            }
             _ => (404, json!({ "message": "Not found." })),
         })
+    }
+
+    /// Its choices as `kuvo/work-queue/preferences` answers them.
+    fn preferences(&self) -> Value {
+        let mut said = json!({ "visible": self.visible.unwrap_or(true) });
+        if let Some(using) = self.use_work_queue {
+            said["useWorkQueue"] = json!(using);
+        }
+        said
     }
 
     fn find(&self, id: &str) -> Option<&Value> {

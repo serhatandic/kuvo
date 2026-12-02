@@ -354,6 +354,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-editing", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-after", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // One of yours with only a picture, the pointer on it: its time and Edit (#5342).
+    Screen { slug: "edit-sent-files", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's answer before its last tool calls and its closing line, both replies, with its
     // finished thinking and steps done (#5250, #5166).
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -3701,6 +3703,13 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
+                if screen.slug == "edit-sent-files" {
+                    stand_in.put_file("/Users/sam/Projects/website/shots/checkout-dark.png", encode_png(checkout_desktop_image(true)));
+                    let files = serde_json::json!([{ "type": "file", "mime": "image/png", "filename": "checkout-dark.png", "url": "file:///Users/sam/Projects/website/shots/checkout-dark.png" }]);
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_d9", "time": { "created": NOW - 2. * 60_000. }, "text": "", "files": files, "canEdit": true }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_d10", "time": { "created": NOW - 2. * 60_000. + 1000., "completed": NOW - 90_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "The checkout's dark mode keeps the light card behind the total; I'll give it the dark surface." }] }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_d10i", "time": { "created": NOW - 90_000. }, "outcome": "succeeded" }));
+                }
             }
             if screen.slug == "warn-stopped-turn" {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
@@ -4992,6 +5001,24 @@ fn main() -> anyhow::Result<()> {
             }
             // Edit under your second message, the pointer on it (its tooltip shown); or the message
             // open in its card, edited.
+            // The pointer on your message with only a file, so its actions show.
+            if screen.slug == "edit-sent-files" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                for _ in 0..2 {
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        // (Its bubble has no words to find: the pointer goes just over the answer
+                        // under it, at the column's right.)
+                        let answer = spot_of(workspace.read(cx), "The checkout's dark", false, cx);
+                        let position = answer + gpui::point(px(600.), px(-50.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+            }
             if matches!(screen.slug, "edit-sent-hover" | "edit-sent-editing") {
                 use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
                 // (Drawn first, so where its rows are is known.)
