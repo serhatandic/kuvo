@@ -710,6 +710,8 @@ const SCREENS: &[Screen] = &[
     // Settings (#5111): each topic and tab.
     Screen { slug: "settings1129-general", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_general) },
     Screen { slug: "settings1129-appearance", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
+    // (#5268) The light theme's menu open, Paper pointed at: the whole window tried in it.
+    Screen { slug: "themes1202-trying", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
     Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },
     Screen { slug: "settings1129-keyboard", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_keyboard) },
     Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
@@ -3476,11 +3478,17 @@ fn main() -> anyhow::Result<()> {
         // The app's updater, made up: a release that updates itself, last checked two hours ago.
         kuvo::updates::Updates::install(std::rc::Rc::new(kuvo::updates::stand_in::StandIn::new("0.8.0", Some(NOW - 2.0 * 3_600_000.0))), None, cx);
     });
+    // Each screen in light and dark, or, with SHOTS_THEMES (`paper,dusk`), in each theme named
+    // (`screens-<screen>-<theme>.png`).
+    let themes: Vec<(Appearance, Option<&'static str>)> = match std::env::var("SHOTS_THEMES") {
+        Ok(ids) => ids.split(',').map(|id| kuvo_ui::theme::built_in(id.trim()).map(|theme| (theme.appearance, Some(theme.id))).ok_or_else(|| anyhow::anyhow!("SHOTS_THEMES: no theme {id:?}"))).collect::<anyhow::Result<_>>()?,
+        Err(_) => vec![(Appearance::Light, None), (Appearance::Dark, None)],
+    };
     for screen in SCREENS {
         if !only.is_empty() && !only.iter().any(|slug| slug == screen.slug) {
             continue;
         }
-        for appearance in [Appearance::Light, Appearance::Dark] {
+        for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
@@ -3506,6 +3514,8 @@ fn main() -> anyhow::Result<()> {
                 };
                 change(Change::SidebarWidth(width), cx);
             });
+            // (After your settings are read: the theme named, for light and dark.)
+            cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
@@ -4722,6 +4732,8 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(196.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
+                // Appearance › Light theme: its menu (#5268).
+                "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 _ => None,
             } {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
@@ -4730,6 +4742,16 @@ fn main() -> anyhow::Result<()> {
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
                 })?;
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            // Paper pointed at in the light theme's menu: the whole window tried in it (#5268).
+            if screen.slug == "themes1202-trying" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gpui::point(px(1010.), px(336.)), pressed_button: None, modifiers: Modifiers::default(),
+                })))?;
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
@@ -4937,7 +4959,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
+            let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, cx| {
@@ -4949,6 +4971,8 @@ fn main() -> anyhow::Result<()> {
             cx.run_until_parked();
         }
     }
+    // (The screens after these are drawn in Kuvo Light and Dark.)
+    cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks::default(), cx));
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;

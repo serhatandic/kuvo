@@ -204,8 +204,7 @@ fn the_theme_picked_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext
     let (_workspace, cx) = open(cx, &path);
     click(cx, "rail-settings");
     click(cx, "setting-appearance");
-    click(cx, "row-theme-menu");
-    click(cx, "menu-item-Dark");
+    click(cx, "row-theme-segment-1");
     assert!(cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).appearance.is_dark()));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::Dark));
     // ⌘⇧L is kept too.
@@ -234,19 +233,17 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
     click(cx, "setting-appearance");
     // Nothing picked yet: System, the default.
     let view = settings(&workspace, cx);
-    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("System"));
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
     cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
     assert!(dark(cx));
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(!dark(cx));
     // Dark picked: the Mac turning light leaves it dark.
-    click(cx, "row-theme-menu");
-    click(cx, "menu-item-Dark");
+    click(cx, "row-theme-segment-1");
     cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
     assert!(dark(cx));
     // System picked again: as the Mac is now (the test platform's light), and following it.
-    click(cx, "row-theme-menu");
-    click(cx, "menu-item-System");
+    click(cx, "row-theme-segment-2");
     assert!(!dark(cx));
     assert_eq!(next_run(&path).appearance.theme, Some(yours::Theme::System));
     cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
@@ -257,6 +254,120 @@ fn system_follows_the_macs_light_and_dark_as_it_changes_and_a_pick_stops_it(cx: 
         assert_eq!(yours::appearance(Appearance::Dark, cx), Appearance::Dark);
         assert_eq!(yours::appearance(Appearance::Light, cx), Appearance::Light);
     });
+}
+
+/// The theme every window is drawn in now.
+fn theme_id(cx: &mut VisualTestContext) -> &'static str {
+    cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).id)
+}
+
+fn point_at(cx: &mut VisualTestContext, selector: &str) {
+    let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (workspace, cx) = open(cx, &path);
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    let view = settings(&workspace, cx);
+    let shown_in = |row: &str, cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.row_shown(row));
+    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Kuvo Light"));
+    assert_eq!(shown_in("row-dark-theme", cx).as_deref(), Some("Kuvo Dark"));
+    click(cx, "row-theme-segment-0");
+    click(cx, "row-light-theme-menu");
+    click(cx, "menu-item-Paper");
+    assert_eq!(theme_id(cx), "paper");
+    assert_eq!(shown_in("row-light-theme", cx).as_deref(), Some("Paper"));
+    // A dark theme picked while the app is light turns it dark, in the one picked.
+    click(cx, "row-dark-theme-menu");
+    click(cx, "menu-item-Dusk");
+    assert_eq!(theme_id(cx), "dusk");
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Dark"));
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((&kept["appearance"]["theme"], &kept["appearance"]["lightTheme"], &kept["appearance"]["darkTheme"]), (&json!("dark"), &json!("paper"), &json!("dusk")));
+    // ⌘⇧L turns it light, in Paper, not Kuvo Light.
+    cx.simulate_keystrokes("cmd-shift-l");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "paper");
+    // The next run opens in what was kept: as `main.rs` opens, your settings read before any
+    // theme is (a fresh app has none), then the window's theme, on a Mac in dark mode.
+    cx.update(|_, cx| {
+        cx.remove_global::<kuvo_ui::ThemePicks>();
+        cx.remove_global::<Theme>();
+        yours::init(Some(path.clone()), cx);
+        Theme::init(yours::appearance(Appearance::Dark, cx), cx);
+    });
+    assert_eq!(theme_id(cx), "paper");
+    cx.simulate_keystrokes("cmd-shift-l");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "dusk");
+}
+
+#[gpui::test]
+fn following_the_system_switches_between_the_themes_picked_for_light_and_dark(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (workspace, cx) = open(cx, &path);
+    cx.update(|window, _| yours::follow_system(window));
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    // (Follow System: nothing picked yet.)
+    assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.row_shown("row-theme")).as_deref(), Some("Follow System"));
+    click(cx, "row-light-theme-menu");
+    click(cx, "menu-item-High Contrast Light");
+    click(cx, "row-dark-theme-menu");
+    click(cx, "menu-item-High Contrast Dark");
+    // Following the system (the test platform's light): a dark theme picked waits for the dark.
+    assert_eq!(theme_id(cx), "high-contrast-light");
+    assert!(next_run(&path).appearance.follows_system());
+    cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
+    assert_eq!(theme_id(cx), "high-contrast-dark");
+    cx.update(|_, cx| yours::system_changed(Appearance::Light, cx));
+    assert_eq!(theme_id(cx), "high-contrast-light");
+    cx.update(|_, cx| yours::system_changed(Appearance::Dark, cx));
+    assert_eq!(theme_id(cx), "high-contrast-dark");
+}
+
+#[gpui::test]
+fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (workspace, cx) = open(cx, &path);
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-theme-segment-0");
+    let view = settings(&workspace, cx);
+    // The theme every window draws from is the one pointed at; nothing is kept.
+    click(cx, "row-light-theme-menu");
+    point_at(cx, "menu-item-Paper");
+    assert_eq!(theme_id(cx), "paper");
+    point_at(cx, "menu-item-High Contrast Light");
+    assert_eq!(theme_id(cx), "high-contrast-light");
+    assert_eq!(next_run(&path).appearance.light_theme, None);
+    // Esc puts back the one picked.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "kuvo-light");
+    assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-light-theme")).as_deref(), Some("Kuvo Light"));
+    // The keys try them too, and Return picks.
+    click(cx, "row-light-theme-menu");
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "paper");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "paper");
+    assert_eq!(next_run(&path).appearance.light_theme.as_deref(), Some("paper"));
+    // A dark one tried from light shows; closing puts back the light one picked.
+    click(cx, "row-dark-theme-menu");
+    point_at(cx, "menu-item-Dusk");
+    assert_eq!(theme_id(cx), "dusk");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "paper");
+    assert_eq!(next_run(&path).appearance.dark_theme, None);
 }
 
 #[gpui::test]
