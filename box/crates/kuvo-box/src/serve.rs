@@ -348,7 +348,7 @@ pub async fn run(
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
         agent_turns = Some((runs, accounts.feed().clone()));
         engine
@@ -974,6 +974,7 @@ pub async fn run(
             move || limits.computer_services()
         }, computers_changes)),
     );
+    peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
     let info_home = home.to_path_buf();

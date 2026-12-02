@@ -6,6 +6,7 @@ pub(super) struct Received {
     pub(super) refresh: Option<ComputerKey>,
     /// This peer's bot names changed, potentially changing our at-work announcements.
     pub(super) bot_names_changed: bool,
+    pub(super) bell_changed: bool,
     pub(super) ask: bool,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
@@ -209,6 +210,9 @@ pub(super) async fn publish_round(
     let activity_digest: [u8; 32] =
         Sha256::digest(serde_json::to_vec(&activity).expect("activity serializes")).into();
     let notice = serde_json::to_value(view.notices(now)).expect("notice history serializes");
+    let mut marks = (*view.bell_marks).clone();
+    marks.expire(now);
+    let bell = json!({ "marks": marks });
     let owns_here = |record: &(RecordScope, String)| {
         !view.local.ownership.frozen.contains(&record.1)
             && view
@@ -449,6 +453,21 @@ pub(super) async fn publish_round(
                 previous,
             )
             .await;
+        }
+        // Keep the old noticeCopy shape valid for older computers.
+        if known.supports("notices.retained") {
+            publish_copy(
+                relay,
+                &host,
+                Publication {
+                    field: "noticeMarks",
+                    content: bell.clone(),
+                    now,
+                    forced,
+                    spacing: 0,
+                },
+                previous,
+            ).await;
         }
     }
 }
