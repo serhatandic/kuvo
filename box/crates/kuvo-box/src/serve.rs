@@ -170,6 +170,7 @@ pub async fn run(
         Arc::new(system_clock),
         bridge,
         &served,
+        resident_agents.is_some(),
     )
     .await?;
     let authority = setup.handle();
@@ -320,6 +321,7 @@ pub async fn run(
             },
             usage::Turns::start(limits.clone(), accounts.clone()),
         );
+        peers.follow_notice_asks(runs.notice_requests()).await?;
         agent_handover = Some((runs.clone(), runtime.clone()));
         if analytics.is_some() {
             analytics::watch_stalls(runs.changes());

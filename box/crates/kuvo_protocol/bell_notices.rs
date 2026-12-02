@@ -1,5 +1,6 @@
 //! Setup-wide bell acknowledgement and dismissal. The old updater DELETE only marks seen.
-use super::{Answers, Route};
+use super::{Answers, Route, shape};
+use shape::{Compound, Shape};
 use std::error::Error;
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -9,5 +10,22 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         .extend(serde_json::from_str::<Vec<Route>>(include_str!(
             "bell-notices-shapes.json"
         ))?);
+    // The merged notice route remains readable by older clients; they ignore these
+    // additive counts. The frozen TypeScript reference does not supply them.
+    let route = answers
+        .routes
+        .iter_mut()
+        .find(|route| route.route == "GET kuvo/setup/notices/events")
+        .ok_or("The merged notices route is missing")?;
+    let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else {
+        return Err("The merged notices answer is no longer an object".into());
+    };
+    for name in ["bellCount", "unseenCount"] {
+        fields.0.to_mut().push(shape::Field {
+            name: name.into(),
+            optional: true,
+            shape: serde_json::from_str(r#""number""#)?,
+        });
+    }
     Ok(())
 }

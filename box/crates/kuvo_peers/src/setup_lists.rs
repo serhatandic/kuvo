@@ -161,6 +161,7 @@ enum Change {
     Local(Arc<Local>, oneshot::Sender<()>),
     QueueWaiting(Arc<lists::QueueWaiting>),
     RefreshNotices,
+    FollowAsks(kuvo_agents::session_runs::NoticeRequests, oneshot::Sender<()>),
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
     Dispatch(kuvo_server::Dispatcher),
@@ -265,7 +266,7 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[]).await
+        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[], false).await
     }
 
     /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
@@ -279,6 +280,7 @@ impl ResidentPeers {
         clock: Clock,
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
+        wait_for_notice_asks: bool,
     ) -> io::Result<Self> {
         kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
@@ -289,6 +291,7 @@ impl ResidentPeers {
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
         resident.view.served = served.into();
+        resident.view.awaiting_live_requests = wait_for_notice_asks;
         let (publish, views) = watch::channel(Arc::new(resident.view.clone()));
         let (sent_agents, agent_mail) = watch::channel(AgentMail::new());
         let (changes, change_rx) = mpsc::channel(16);
@@ -469,6 +472,15 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::RefreshNotices).await;
     }
 
+    /// Use the native resident's current asks, not a history of answered events.
+    /// On return the first view already filters local answered/cancelled questions.
+    pub async fn follow_notice_asks(&self, asks: kuvo_agents::session_runs::NoticeRequests) -> io::Result<()> {
+        let unavailable = || io::Error::new(io::ErrorKind::NotConnected, "The notice list is not running.");
+        let (done, updated) = oneshot::channel();
+        self.changes.send(Change::FollowAsks(asks, done)).await.map_err(|_| unavailable())?;
+        updated.await.map_err(|_| unavailable())
+    }
+
     pub fn register_bell(&self, registry: &mut kuvo_server::Registry) {
         use kuvo_protocol::routes::{
             post_kuvo_setup_notices_seen as seen,
@@ -586,6 +598,8 @@ impl Resident {
             announced: Arc::new(read_announced(&run)),
             notices: Arc::new(notices::load(&run, telling)),
             bell_marks: Arc::new(bell_marks),
+            live_requests: None,
+            awaiting_live_requests: false,
             move_notices: Arc::new(crate::moves::Notices::load(&run)),
             move_waiting: Arc::default(),
             relay_connected: false,
@@ -650,6 +664,7 @@ impl Resident {
         }
         let mut pending_trust = None;
         let mut setup_rosters = None;
+        let mut notice_asks = None;
         loop {
             let mut beat = false;
             let expiry = self
@@ -713,6 +728,17 @@ impl Resident {
                             hand_over(&publish, &self.view);
                         }
                         let _ = done.send(result.map(|_| ()));
+                        continue;
+                    }
+                    Some(Change::FollowAsks(mut asks, done)) => {
+                        self.view.live_requests = Some(Arc::new(notices::LiveRequests(asks.snapshot())));
+                        self.view.awaiting_live_requests = false;
+                        notice_asks = Some(asks);
+                        if let Some(publisher) = &mut publisher {
+                            publisher.request(self.view.clone(), clock(), Refresh::None);
+                        }
+                        hand_over(&publish, &self.view);
+                        let _ = done.send(());
                         continue;
                     }
                     Some(Change::RefreshNotices) => {
@@ -788,6 +814,16 @@ impl Resident {
                     },
                     None => return,
                 },
+                requests = notice_asks_changed(&mut notice_asks) => {
+                    if let Some(requests) = requests {
+                        if self.view.live_requests.as_deref() != Some(&requests) {
+                            self.view.live_requests = Some(Arc::new(requests));
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                        }
+                    }
+                }
                 roster = setup_roster_changed(&mut setup_rosters) => {
                     if let Some(roster) = roster {
                         self.view.roster = roster;
@@ -1198,6 +1234,18 @@ async fn grants_changed(devices: &mut Option<Devices>) {
         return;
     }
     std::future::pending().await
+}
+
+async fn notice_asks_changed(asks: &mut Option<kuvo_agents::session_runs::NoticeRequests>) -> Option<notices::LiveRequests> {
+    let Some(receiver) = asks.as_mut() else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *asks = None;
+        // The resident that owned those requests has gone.
+        return Some(notices::LiveRequests::default());
+    }
+    Some(notices::LiveRequests(receiver.snapshot()))
 }
 
 async fn setup_roster_changed(

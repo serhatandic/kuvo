@@ -584,6 +584,101 @@ test("a remote answer step names the computer that answered", { timeout: 120000,
   }
 });
 
+test("a starting bot's remote answer clears only its question from the bell on both computers", { timeout: 120000, skip }, async t => {
+  const { bench } = await import("./bench.mjs");
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  const bot = path.join(studio.home, "bots", "bot_foreman");
+  const directory = path.join(bot, "workspace");
+  fs.mkdirSync(directory, { recursive: true });
+  studio.agents.seed("ses_lead", { directory, title: "Foreman" });
+  write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id: "bot_foreman", name: "Foreman", model: { providerID: "grok-cli", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+  for (const [file, value] of [["directory", directory], ["session", "ses_lead"], ["via", "bridge"], ["MEMORY.md", ""]]) write(path.join(bot, file), value);
+  const record = await studio.start().ready(), ask = studio.connect(record);
+  const setup = await ask("GET", "kuvo/setup");
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "Studio never claimed its lease.");
+  const joined = await lab.join(invite.json.code); assert.equal(joined.code, 0, joined.log);
+  for (const id of ["ses_child", "ses_other"]) {
+    lab.agents.seed(id, { directory: lab.home, title: id, metadata: { kuvo: {
+      startedBy: "ses_lead", by: { bot: "bot_foreman", name: "Foreman" }, line: ["ses_lead"], depth: 1,
+    } } });
+  }
+  write(path.join(lab.home, "run", "work", "homes.json"), JSON.stringify({ ses_lead: { key: setup.json.you.key, at: Date.now() } }));
+  // An unrelated retained update must survive the answer.
+  write(path.join(lab.home, "agents", "update-notices.json"), JSON.stringify({
+    versions: { codex: "1.0.0" },
+    notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex", kind: "available",
+      version: "2.0.0", from: "1.0.0", at: Date.now(), provider: "codex-cli", updates: true }],
+  }));
+  const labResident = lab.start(), labRecord = await labResident.ready(), there = lab.connect(labRecord);
+  const streams = await Promise.all([record, labRecord].map(r => openLine(r, "", "kuvo/setup/notices/events", headers, 60000)));
+  for (const stream of streams) t.after(() => stream.close());
+  const frames = streams.map(stream => stream.frames());
+  const next = async (frame, predicate) => {
+    for (;;) {
+      const change = await frame.next();
+      assert.equal(change.done, false, "Notice line ended before the expected state.");
+      if (predicate(change.value)) return change.value;
+    }
+  };
+  const requests = [];
+  for (const [id, question] of [["ses_child", "Which color?"], ["ses_other", "Which shape?"]]) {
+    const prompt = "Ask " + id;
+    lab.agents.script(prompt, [{ ask: ["_x.ai/ask_user_question", {
+      toolCallId: "q", questions: [{ id: "choice", question, options: [{ label: "Red" }, { label: "Blue" }] }],
+    }] }]);
+    const sent = await there("POST", `kuvo/agents/api/session/${id}/prompt`, { id: "msg_" + id, text: prompt }, headers);
+    assert.equal(sent.status, 200, sent.text);
+    requests.push(await until(async () => (await there("GET", `kuvo/sessions/${id}/asks`)).json?.asks?.[0], id + " never asked."));
+  }
+  const [first, second] = requests;
+  const has = (frame, id) => frame.notices.some(row => row.notice.data?.request === id);
+  const update = frame => frame.notices.some(row => row.notice.data?.notice === "codex-available-2.0.0");
+  const before = await Promise.all(frames.map(frame => next(frame, data => has(data, first.id) && has(data, second.id) && update(data))));
+  const rowId = before[0].notices.find(row => row.notice.data?.request === first.id).id;
+  const marked = await ask("POST", "kuvo/setup/notices/seen", { ids: [rowId] }, headers);
+  assert.equal(marked.status, 200, marked.text);
+  const seen = await Promise.all(frames.map(frame => next(frame, data => data.notices.some(row => row.id === rowId && row.notice.data?.seen === "1"))));
+  await until(async () => (await ask("POST", "kuvo/agent-tools", { name: "list_sessions", session: "ses_lead", arguments: {} })).json?.text?.includes("ses_child"), "The remote child was never listed.", 60000);
+  const args = { session: "ses_child", ask: first.id, answer: "Blue", reason: "Chosen" };
+  await studio.agents.holdTurn("ses_lead", { name: "answer_ask", args });
+  const answered = await ask("POST", "kuvo/agent-tools", { name: "answer_ask", session: "ses_lead", arguments: args });
+  assert.equal(answered.status, 200, answered.text);
+  assert.equal(answered.json.isError, false, answered.text);
+  await studio.agents.finishTurn("ses_lead");
+  await until(async () => !(await there("GET", "kuvo/sessions/ses_child/asks")).json?.asks?.length, "Child still waits.");
+  // Check the owner's current feed first; the old code retains this question even after reply.
+  await until(async () => !has((await there("GET", "kuvo/notices", undefined, headers)).json, first.id),
+    "The answered question remained in its owner's bell.", 5000, 100);
+  const after = await Promise.all(frames.map(frame => next(frame, data => !has(data, first.id) && has(data, second.id) && update(data))));
+  const count = frame => frame.notices.filter(row => row.notice.data?.bell !== "0").length;
+  for (const frame of [...before, ...seen, ...after]) {
+    assert.equal(frame.bellCount, count(frame), JSON.stringify(frame));
+    assert.equal(frame.unseenCount, frame.notices.filter(row => row.notice.data?.bell !== "0" && row.notice.data?.seen !== "1").length);
+  }
+  for (const frame of seen) {
+    assert.equal(frame.bellCount, 3);
+    assert.equal(frame.unseenCount, 2);
+  }
+  for (const frame of after) assert.equal(frame.bellCount, 2); // the other question and update
+
+  // Answer the second question as the user, rather than the lead. Same lifetime, same feed.
+  const form = (await there("GET", "kuvo/agents/api/session/ses_other/form", undefined, headers)).json.data[0];
+  const reply = await there("POST", `kuvo/agents/api/session/ses_other/form/${encodeURIComponent(form.id)}/reply`, { answer: { [form.fields[0].key]: form.fields[0].options[0].value } }, headers);
+  assert.equal(reply.status, 200, reply.text);
+  const ended = await Promise.all(frames.map(frame => next(frame, data => !has(data, second.id) && update(data))));
+  for (const frame of ended) assert.equal(frame.bellCount, count(frame));
+  for (const stream of streams) stream.close();
+  // The old question's history is still on disk; restarting the owner cannot revive it.
+  await labResident.stop();
+  const restarted = lab.connect(await lab.start().ready());
+  const history = (await restarted("GET", "kuvo/notices", undefined, headers)).json;
+  assert.ok(!has(history, first.id) && !has(history, second.id));
+  assert.ok(update(history));
+});
+
 test("an answer step resolves a session name", { timeout: 90000, skip }, async t => {
   const {bench}=await import("./bench.mjs");
   const {computer}=await bench(t,{agents:true});

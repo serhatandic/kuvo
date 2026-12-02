@@ -852,6 +852,11 @@ previous one. A compatible engine stays running across the release switch.
   The older DELETE `kuvo/agents/api/kuvo/updates/notices/<data.notice>` on the owner
   only marks the update seen. On older boxes, that DELETE removed the notice.
   `telling: false` means that box sends no new system notifications until it runs.
+- The owner filters session question/permission notices against its live requests (by
+  `data.requestSession` or `data.session`, and `data.request`). An answer or cancellation
+  removes the matching notice from its next publication, regardless of who answered.
+  `bellCount` counts the merged rows with `data.bell != "0"`; `unseenCount` counts those
+  without `data.seen: "1"`. Use the former for the header and the latter for the dot.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 

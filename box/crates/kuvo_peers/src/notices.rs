@@ -19,6 +19,32 @@ pub type Notice = GetKuvoNoticesStatus200NoticesItem;
 pub type History = get_kuvo_notices::Status200;
 pub const FEATURE: &str = "line.merged-notices";
 
+/// The resident's live ask book is authoritative, including answers sent by a
+/// starting bot, cancelled asks, and restored turns. The notice's display
+/// conversation may differ from the actual requester (a native child).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveRequests(pub(crate) BTreeMap<String, BTreeSet<String>>);
+
+impl LiveRequests {
+    fn keeps(&self, entry: &Notice) -> bool {
+        if !matches!(entry.notice.category.as_str(), "permission" | "question") {
+            return true;
+        }
+        let Some(data) = entry.notice.data.as_ref() else {
+            return true;
+        };
+        let Some(request) = data.get("request") else {
+            return true;
+        };
+        let Some(session) = data.get("requestSession").or_else(|| data.get("session")) else {
+            return true;
+        };
+        self.0
+            .get(session)
+            .is_some_and(|requests| requests.contains(request))
+    }
+}
+
 /// Bell decisions are monotonic per globally named notice: dismissal wins over seen.
 /// Exchanging the joined state with each notice copy handles offline computers,
 /// simultaneous clicks, and a restart without replaying a command.
@@ -250,9 +276,17 @@ fn recent(entry: &Notice, now: Millis) -> bool {
 }
 
 impl View {
+    fn keeps_local_ask(&self, entry: &Notice) -> bool {
+        self.live_requests
+            .as_ref()
+            .is_none_or(|live| live.keeps(entry))
+    }
+
     pub fn notices(&self, now: Millis) -> History {
         let mut history = (*self.notices).clone();
-        history.notices.retain(|entry| recent(entry, now));
+        history
+            .notices
+            .retain(|entry| recent(entry, now) && self.keeps_local_ask(entry));
         let computer = self.roster.local();
         history.notices = history
             .notices
@@ -308,6 +342,7 @@ impl View {
             telling: self.notices.telling,
             last_seen: None,
         };
+        let local_id = here.computer.id.clone();
         let peers = self.roster.members.iter().filter_map(|peer| {
             let copy = self.notice_copies.get(&peer.key)?;
             let key = encode(&peer.key);
@@ -326,10 +361,11 @@ impl View {
         let mut origins = vec![];
         let mut notices = vec![];
         for (origin, copy) in std::iter::once((here, self.notices.as_ref())).chain(peers) {
+            let local = origin.computer.id == local_id;
             notices.extend(
                 copy.notices
                     .iter()
-                    .filter(|entry| recent(entry, now))
+                    .filter(|entry| recent(entry, now) && (!local || self.keeps_local_ask(entry)))
                     .cloned()
                     .map(destination)
                     .map(|entry| with_computer(entry, &origin.computer))
@@ -353,7 +389,22 @@ impl View {
                 .then(a.computer.id.cmp(&b.computer.id))
                 .then(a.id.cmp(&b.id))
         });
+        let bell_count = notices.iter().filter(|entry| in_bell(entry)).count();
+        let unseen_count = notices
+            .iter()
+            .filter(|entry| {
+                in_bell(entry)
+                    && entry
+                        .notice
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("seen"))
+                        .is_none_or(|seen| seen != "1")
+            })
+            .count();
         get_kuvo_setup_notices_events::Status200 {
+            bell_count: Some(Number::from(bell_count)),
+            unseen_count: Some(Number::from(unseen_count)),
             pending_computers: Some(
                 self.pending(FEATURE, |key| self.notice_copies.contains_key(key)),
             ),
