@@ -296,7 +296,7 @@ impl Writer {
         let mut incoming = relay.as_ref().and_then(RelayHandle::subscribe);
         let edits = Arc::new(offline::Routes(self.clone()));
         let review = Arc::new(self.clone());
-        let link = session_links::StartLink(self.clone());
+        let link = session_links::StartLink::new(self.clone());
         let archives = self.archives.clone();
         let archive_forward = Arc::new(self.forward.clone());
         let session_write_forward = Arc::new(self.forward.clone());

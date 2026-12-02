@@ -688,6 +688,9 @@ pub struct FleetLine {
     /// Where it's `warning`, the few words a narrow place shows.
     #[serde(default)]
     pub short: Option<String>,
+    /// The few words of every row, at the right of a list of the computers; none from a box before.
+    #[serde(default)]
+    pub brief: Option<String>,
     /// How far along its way it is, as the box says: `getting-ready`, `ready`, `switching`,
     /// `done` or `off` (none where `tone` says it: it can't update). None from a box from before.
     #[serde(default)]
@@ -719,11 +722,29 @@ pub struct FleetUpdateSummary {
     pub shown: Option<bool>,
     pub title: Option<String>,
     pub detail: Option<String>,
+    /// The quiet line a list of the computers draws under `title` (where it's a warning, how the
+    /// rest stand); none from a box before.
+    #[serde(default)]
+    pub note: Option<String>,
     pub warning: Option<bool>,
+    /// The rest up to date, it waits on computers that are off, and from when it shows as waiting,
+    /// still; none from a box before it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub waiting: Option<FleetWaiting>,
     /// Where the setup's update is, as the box says: `getting-ready`, `ready`, `switching`,
     /// `waiting` (the rest up to date, some off) or `done`. None from a box from before.
     #[serde(default)]
     pub phase: Option<String>,
+}
+
+/// The setup's update waiting on computers that are off, as the box says it (ms).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FleetWaiting {
+    #[serde(default)]
+    pub computers: Vec<String>,
+    pub since: i64,
+    /// From this moment it shows as waiting, still, not at work.
+    pub still: i64,
 }
 
 /// Your computers, the answering box first.
@@ -909,7 +930,7 @@ pub struct Account {
 }
 
 /// A piece of a card's line, as the box words it: its text, then the moment `at` written in this
-/// computer's time (`as`: `time` or `date`), in its tone.
+/// computer's time (`as`: `time`, `date`, or `in`: how long from now), in its tone.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CardWord {
     #[serde(default)]
@@ -952,6 +973,29 @@ pub struct CardLine {
     /// Its reading is old (over 30 minutes, the box's word): drawn muted, never in its tone.
     #[serde(default)]
     pub stale: bool,
+    /// When it resets, written short for a row's last column; none where the box knows no reset.
+    #[serde(default, deserialize_with = "lenient")]
+    pub resets: Option<CardWord>,
+}
+
+/// A window that needs you, as the box says it at a card's foot: its account's row where it names
+/// one of several (`row`), its window, and the words.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardInsight {
+    #[serde(default)]
+    pub row: Option<String>,
+    #[serde(default)]
+    pub window: String,
+    #[serde(default, deserialize_with = "readable")]
+    pub words: Vec<CardWord>,
+}
+
+/// What a card offers to do about an account, in the box's words (`sign-in`: a client opens
+/// Accounts).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CardAction {
+    pub id: String,
+    pub label: String,
 }
 
 /// What asking before a reset is used says, in the box's words.
@@ -1002,6 +1046,14 @@ pub struct Card {
     pub in_use: bool,
     #[serde(default, deserialize_with = "lenient")]
     pub resets: Option<CardResets>,
+    /// What needs you, at most two, the most pressing first; empty where nothing does.
+    #[serde(default, deserialize_with = "readable")]
+    pub insights: Vec<CardInsight>,
+    /// Its row's tooltip, in the box's words; empty where there's none.
+    #[serde(default, deserialize_with = "readable")]
+    pub tip: Vec<CardWord>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub action: Option<CardAction>,
 }
 
 /// One account's mark in an agent's strip.
@@ -1016,6 +1068,9 @@ pub struct StripMark {
     pub tone: CardTone,
     #[serde(default, deserialize_with = "readable")]
     pub heading: Vec<CardWord>,
+    /// The window its closed row shows, as the box says.
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 /// One ring on the rail, as the box lays them out: an account's, or an agent's many accounts'.
@@ -1036,6 +1091,9 @@ pub struct RailItem {
     pub summary: Option<String>,
     #[serde(default, deserialize_with = "readable")]
     pub strip: Vec<StripMark>,
+    /// What needs you across its accounts, each named by its account: at most two.
+    #[serde(default, deserialize_with = "readable")]
+    pub insights: Vec<CardInsight>,
 }
 
 /// A computer an account is signed in on, as a row says it: `here`, the computer whose box answered.

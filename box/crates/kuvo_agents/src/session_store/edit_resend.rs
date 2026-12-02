@@ -3,7 +3,7 @@
 //! removed transcript. No native turn is started while that record exists.
 use super::snapshot_notes::notes;
 use super::{SessionStore, TRANSCRIPT, open_transcript, read_agent, write_messages};
-use crate::inbox::Input;
+use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -74,6 +74,52 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Check a blank replacement before interrupting a running turn. Its
+    /// original attachments and blocks may still make it a real message.
+    pub(crate) async fn check_edit_content(
+        &self,
+        id: &str,
+        message: &str,
+        input: &Input,
+    ) -> io::Result<()> {
+        if !empty(input) {
+            return Ok(());
+        }
+        if !input.files.is_empty() || input.metadata.is_some() {
+            return Err(empty_edit());
+        }
+        let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+        let message = message.to_owned();
+        let original = tokio::task::spawn_blocking(move || -> io::Result<Value> {
+            let db = folder.join(TRANSCRIPT);
+            if db.exists() {
+                let db =
+                    kuvo_store::sqlite::open_agent_index(&db, std::time::Duration::from_secs(1))
+                        .map_err(io::Error::other)?;
+                let body: String = db
+                    .query_row("SELECT body FROM message WHERE id=?1", [&message], |row| {
+                        row.get(0)
+                    })
+                    .map_err(io::Error::other)?;
+                Ok(serde_json::from_str(&body)?)
+            } else {
+                let bytes =
+                    files::read(&folder.join("messages.json"))?.ok_or(ErrorKind::NotFound)?;
+                let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
+                rows.into_iter()
+                    .find(|row| row["id"] == message)
+                    .ok_or(ErrorKind::NotFound.into())
+            }
+        })
+        .await??;
+        let mut replaced = input.clone();
+        carry_over(&original, &mut replaced, None);
+        if empty(&replaced) {
+            return Err(empty_edit());
+        }
+        Ok(())
+    }
+
     /// All work before the durable acceptance is reversible. The resident
     /// closes native threads before calling this, and wakes the new input only
     /// after the rollback record has been removed. An input with only new
@@ -84,8 +130,9 @@ impl SessionStore {
         &self,
         id: &str,
         message: &str,
-        mut input: Input,
+        input: Input,
         roster: Option<std::sync::Arc<crate::roster::Roster>>,
+        names: Option<&EditNameLookup>,
     ) -> io::Result<Input> {
         self.recover_edit(id).await?;
         let receipt = json!({"messageID":message,"input":input});
@@ -131,6 +178,7 @@ impl SessionStore {
         let cut = message.to_owned();
         let backup_paths = paths.clone();
         let backup_directory = directory.clone();
+        let names = names.cloned();
         let journal = self.mutate_existing_with(id, move |folder| {
             let db = folder.join(TRANSCRIPT);
             if !db.exists() { write_messages(folder, vec![])?; }
@@ -140,13 +188,15 @@ impl SessionStore {
                 .map(|row| -> io::Result<Value> { Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?) })
                 .collect::<io::Result<Vec<_>>>()?;
             if rows.is_empty() { return Err(ErrorKind::NotFound.into()); }
-            let original = rows[0].clone();
+            let mut input = input;
+            carry_over(&rows[0], &mut input, names.as_ref());
+            if empty(&input) { return Err(empty_edit()); }
             let backup = Rollback { directory: backup_directory, tree: now, paths: backup_paths, agent: read_agent(folder)?, rows };
             files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
-            Ok(original)
+            Ok(input)
         }).await;
-        match journal {
-            Ok(Some(original)) => carry_over(&original, &mut input),
+        let mut input = match journal {
+            Ok(Some(input)) => input,
             Ok(None) => return Err(ErrorKind::NotFound.into()),
             Err(error) => {
                 // No files have changed yet, even if publishing the journal
@@ -157,7 +207,7 @@ impl SessionStore {
                 }
                 return Err(error);
             }
-        }
+        };
         let session = id.to_owned();
         let result = async {
             self.snapshots.restore(&directory, before, &paths, mark.at).await?;
@@ -234,11 +284,17 @@ const OPENINGS: [&str; 5] = [
 /// where the same words are in the new ones; an agent no longer named with &
 /// is left out. Who it was from (another agent's letter) and a wake-up's card
 /// aren't kept: the new words are yours.
-fn carry_over(original: &Value, input: &mut Input) {
-    if !input.files.is_empty() || input.metadata.is_some() {
+fn carry_over(original: &Value, input: &mut Input, names: Option<&EditNameLookup>) {
+    // Explicit metadata is an already-composed prompt, not a promise to
+    // carry its old blocks over. The pasted field is of the new raw words.
+    let provided_pasted = input.other.remove("pasted");
+    if input.metadata.is_some() {
         return;
     }
-    let mut words = input.text.trim().to_owned();
+    let keep_files = input.files.is_empty();
+    let original = if keep_files { original } else { &Value::Null };
+    let raw_words = &input.text;
+    let mut words = raw_words.trim().to_owned();
     // (A block's opening in what was written isn't read as one, as a send escapes it.)
     for opening in OPENINGS {
         words = words.replace(&format!("{opening}\n"), &format!("{opening} \n"));
@@ -251,22 +307,46 @@ fn carry_over(original: &Value, input: &mut Input) {
     {
         kuvo.retain(|key, _| key == "parts");
     }
+    let old_parts = &original["metadata"]["kuvo"]["parts"];
+    let before = old_parts["words"].as_str().unwrap_or_default();
+    let mut tail = if old_parts.is_object() {
+        blocks_after(text, before).to_owned()
+    } else {
+        String::new()
+    };
+    let named = old_parts["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| {
+            let line = named_line(&tail, agent["session"].as_str()?)?;
+            Some((agent.clone(), line.to_owned()))
+        })
+        .collect::<Vec<_>>();
+    let resolved = names.map(|lookup| lookup(&words, &named));
+    let has_names = resolved
+        .as_ref()
+        .is_some_and(|(agents, _)| !agents.is_empty());
+    if provided_pasted.is_some() || has_names {
+        let metadata = metadata.get_or_insert_with(Map::new);
+        let kuvo = metadata.entry("kuvo").or_insert_with(|| json!({}));
+        if !kuvo.is_object() {
+            *kuvo = json!({});
+        }
+        if !kuvo["parts"].is_object() {
+            kuvo["parts"] = json!({});
+        }
+    }
     let parts = metadata
         .as_mut()
         .and_then(|metadata| metadata.get_mut("kuvo")?.get_mut("parts")?.as_object_mut());
-    let mut tail = String::new();
     if let Some(parts) = parts {
-        let before = parts
-            .get("words")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        tail = blocks_after(text, &before).to_owned();
-        let pasted = moved_pastes(parts.get("pasted"), &before, &words);
-        let (kept, dropped) = named_still(parts.get("agents"), &words);
-        if !dropped.is_empty() {
-            tail = without_named(&tail, &dropped);
-        }
+        let pasted = match provided_pasted {
+            Some(ref given) => Some(explicit_pastes(given, raw_words, &words)),
+            None => moved_pastes(parts.get("pasted"), before, &words),
+        };
+        let (kept, block) = resolved.unwrap_or_default();
+        tail = with_named(&tail, &block);
         parts.insert("words".into(), json!(words));
         parts.remove("mail");
         match pasted {
@@ -287,12 +367,104 @@ fn carry_over(original: &Value, input: &mut Input) {
         (false, false) => format!("{words}\n\n{tail}"),
     };
     input.metadata = metadata;
-    input.files = original["files"]
+    if keep_files {
+        input.files = original["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(sent_file)
+            .collect();
+    }
+}
+
+fn empty(input: &Input) -> bool {
+    input.text.trim().is_empty() && input.prompt_as_sent().files.is_empty()
+}
+
+fn empty_edit() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "Give the edited message.")
+}
+
+/// The explicitly supplied pasted spans, of the new words before trimming.
+/// If the client supplies these it describes all the pasted text now.
+fn explicit_pastes(given: &Value, raw: &str, words: &str) -> Vec<Value> {
+    if raw.trim() != words {
+        return Vec::new();
+    }
+    let lead = raw.len() - raw.trim_start().len();
+    let at = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|at| usize::try_from(at).ok())
+            .map(|at| at.saturating_sub(lead).min(words.len()))
+    };
+    let mut after = 0;
+    given
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(sent_file)
-        .collect();
+        .filter_map(|each| {
+            let (start, end) = (at(&each["start"])?, at(&each["end"])?);
+            if start < after
+                || start >= end
+                || !words.is_char_boundary(start)
+                || !words.is_char_boundary(end)
+            {
+                return None;
+            }
+            after = end;
+            Some(json!({"start":start,"end":end}))
+        })
+        .take(100)
+        .collect()
+}
+
+/// A complete leading block, starting at its opening line, through its
+/// closing line. Never search inside a later review comment or a file note.
+fn leading_block(tail: &str, opening: &str, closing: &str) -> Option<std::ops::Range<usize>> {
+    let start = tail.len() - tail.trim_start_matches(['\n', '\r', ' ']).len();
+    let body = tail[start..].strip_prefix(opening)?.strip_prefix('\n')?;
+    let end = body.match_indices(closing).find_map(|(at, _)| {
+        let after = &body[at + closing.len()..];
+        (body[..at].ends_with('\n') && (after.is_empty() || after.starts_with('\n')))
+            .then_some(start + opening.len() + 1 + at + closing.len())
+    })?;
+    Some(start..end)
+}
+
+fn after_widget(tail: &str) -> usize {
+    leading_block(tail, "<from-widget>", "</from-widget>").map_or(0, |span| span.end)
+}
+
+fn named_span(tail: &str) -> Option<std::ops::Range<usize>> {
+    let at = after_widget(tail);
+    let span = leading_block(&tail[at..], "<named-agents>", "</named-agents>")?;
+    Some(at + span.start..at + span.end)
+}
+
+/// An old line, only within the actual named block, for a previously selected
+/// address.
+fn named_line<'a>(tail: &'a str, session: &str) -> Option<&'a str> {
+    tail[named_span(tail)?]
+        .lines()
+        .find(|line| line.starts_with("- &") && line.contains(&format!("({session}):")))
+}
+
+/// Replace the old block or insert a new one in the ordinary send's order,
+/// after a widget answer and before review comments or attachments.
+fn with_named(tail: &str, block: &str) -> String {
+    let (before, after) = if let Some(span) = named_span(tail) {
+        (&tail[..span.start], &tail[span.end..])
+    } else if block.is_empty() {
+        return tail.to_owned();
+    } else {
+        tail.split_at(after_widget(tail))
+    };
+    [before.trim(), block, after.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The blocks a message's `text` has after its words, `words`: what follows
@@ -351,65 +523,8 @@ fn moved_pastes(given: Option<&Value>, before: &str, after: &str) -> Option<Vec<
     Some(moved)
 }
 
-/// The agents a message named that `words` still names with & (the whole
-/// name, in any case), and the sessions of those it doesn't.
-fn named_still(given: Option<&Value>, words: &str) -> (Vec<Value>, Vec<String>) {
-    let folded = words.to_lowercase();
-    let names = |name: &str| {
-        let mention = format!("&{}", name.to_lowercase());
-        folded.match_indices(&mention).any(|(at, _)| {
-            folded[at + mention.len()..]
-                .chars()
-                .next()
-                .is_none_or(|next| !(next.is_alphanumeric() || next == '_' || next == '-'))
-        })
-    };
-    let mut kept = Vec::new();
-    let mut dropped = Vec::new();
-    for agent in given.and_then(Value::as_array).into_iter().flatten() {
-        let name = agent["name"].as_str().unwrap_or_default();
-        if !name.is_empty() && names(name) {
-            kept.push(agent.clone());
-        } else if let Some(session) = agent["session"].as_str() {
-            dropped.push(session.to_owned());
-        }
-    }
-    (kept, dropped)
-}
-
-/// `tail` without the named agents' lines for `sessions`, and without their
-/// block once it names none.
-fn without_named(tail: &str, sessions: &[String]) -> String {
-    const OPENING: &str = "<named-agents>";
-    const CLOSING: &str = "</named-agents>";
-    let (Some(open), Some(close)) = (tail.find(OPENING), tail.find(CLOSING)) else {
-        return tail.to_owned();
-    };
-    if close < open {
-        return tail.to_owned();
-    }
-    let block = &tail[open..close + CLOSING.len()];
-    // (Each line is `- &Name (ses_…): …`.)
-    let lines: Vec<&str> = block
-        .split('\n')
-        .filter(|line| {
-            !(line.starts_with("- &")
-                && sessions
-                    .iter()
-                    .any(|session| line.contains(&format!("({session})"))))
-        })
-        .collect();
-    let before = tail[..open].trim_end_matches('\n');
-    let after = &tail[close + CLOSING.len()..];
-    if lines.iter().any(|line| line.starts_with("- &")) {
-        format!("{before}\n\n{}{after}", lines.join("\n"))
-    } else {
-        format!("{before}{after}")
-    }
-}
-
 /// A file as the message's row lists it (`{mime, name, source}`), as an input
-/// carries it again (`{uri, name}`): a file by its address, or one kept inline
+/// carries it again (`{uri, name, mime}`): a file by its address, or one kept inline
 /// as a `data:` address.
 fn sent_file(file: &Value) -> Option<Value> {
     let uri = match file["source"]["type"].as_str() {
@@ -422,6 +537,9 @@ fn sent_file(file: &Value) -> Option<Value> {
         _ => file["uri"].as_str()?.to_owned(),
     };
     let mut sent = json!({"uri": uri});
+    if let Some(mime) = file["mime"].as_str() {
+        sent["mime"] = json!(mime);
+    }
     if let Some(name) = file["name"].as_str() {
         sent["name"] = json!(name);
     }
@@ -435,7 +553,7 @@ mod carry_over_tests {
 
     fn edited(original: Value, words: &str) -> Input {
         let mut input = Input::new("msg_new".into(), words.into(), Vec::new(), Delivery::Steer);
-        carry_over(&original, &mut input);
+        carry_over(&original, &mut input, None);
         input
     }
 
@@ -466,8 +584,8 @@ mod carry_over_tests {
         assert_eq!(
             input.files,
             vec![
-                json!({"uri": "data:image/png;base64,AAAA", "name": "shot.png"}),
-                json!({"uri": "file:///kept/notes.txt", "name": "notes.txt"})
+                json!({"uri": "data:image/png;base64,AAAA", "name": "shot.png", "mime": "image/png"}),
+                json!({"uri": "file:///kept/notes.txt", "name": "notes.txt", "mime": "text/plain"})
             ]
         );
         assert_eq!(
@@ -513,24 +631,12 @@ mod carry_over_tests {
     }
 
     #[test]
-    fn an_agent_no_longer_named_goes_with_its_line_and_its_block() {
+    fn clearing_all_named_agents_keeps_the_phone_block() {
         let block = "<named-agents>\nAgents the user named with & in this message, by their address. Read one's conversation with read_conversation only when what the user asks needs what it knows or did, and write to it with send_message only to ask it something or hand it work; when the user only mentions one, do neither:\n- &Mira (ses_mira): bot, here\n- &Ada (ses_ada): session, here\n</named-agents>";
         let original = json!({
             "text": format!("Ask &Mira and &Ada\n\n{block}\n\n<from-phone>\nThe user sent this from Kuvo Code on their iPhone.\n</from-phone>"),
             "metadata": {"kuvo": {"parts": {"words": "Ask &Mira and &Ada", "agents": [{"name": "Mira", "session": "ses_mira"}, {"name": "Ada", "session": "ses_ada"}], "phone": true}}},
         });
-        let one = edited(original.clone(), "Ask &mira and &Adam");
-        assert_eq!(
-            parts(&one)["agents"],
-            json!([{"name": "Mira", "session": "ses_mira"}]),
-            "Mira still named; Adam isn't Ada"
-        );
-        assert!(
-            one.text.contains("- &Mira (ses_mira)") && !one.text.contains("ses_ada"),
-            "{}",
-            one.text
-        );
-        assert!(one.text.ends_with("</from-phone>"));
         let none = edited(original, "Ask nobody");
         assert!(parts(&none).get("agents").is_none());
         assert!(!none.text.contains("<named-agents>"), "{}", none.text);
@@ -563,7 +669,7 @@ mod carry_over_tests {
             vec![json!({"uri": "file:///b.png"})],
             Delivery::Steer,
         );
-        carry_over(&original, &mut input);
+        carry_over(&original, &mut input, None);
         assert_eq!(input.files, vec![json!({"uri": "file:///b.png"})]);
         assert_eq!(input.text, "New");
     }

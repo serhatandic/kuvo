@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { boxBinary, isolatedEnv, openLine, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, write } from "./adapter.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -3141,6 +3141,34 @@ test("a computer that predates moves is listed as needing an update and refuses 
   assert.equal(agentSessionIds(here)[0], id);
 });
 
+test("a computer still starting its move worker asks to try again, not update", {
+  timeout: 35000, skip: boxBinary().typescript && "Rust peer startup announcement",
+}, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("starting-move-source");
+  const { main, member, save } = seedPeerSetup(here.home, relay.url);
+  const id = "ses_startingMove", directory = path.join(here.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  here.agents.seed(id, { title: "Trip plans", directory });
+  save("run/peer-agents.json", { [member.key]: {
+    at: Date.now(), kind: "machine", list: [],
+    features: ["moves", "moves.check", "moves.two-computers", "moves.agents.starting"],
+  } });
+  const peer = relay.device(Buffer.alloc(32, 52));
+  t.after(() => peer.leave());
+  const source = await here.start().ready();
+  await until(() => relay.has(Buffer.from(main.address, "base64url")), "The source did not join the relay");
+  const message = `${member.name} is still getting ready to move conversations. Try again shortly.`;
+  const places = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
+  assert.deepEqual(places.json.places.find(place => place.key === member.key), {
+    key: member.key, name: member.name, kind: "machine", ok: false, why: message, note: "Still starting",
+  });
+  const refused = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+  assert.equal(refused.status, 503, refused.text);
+  assert.deepEqual(refused.json, { message });
+  assert.deepEqual(agentSessionIds(here), [id]);
+});
+
 test("move choices say which delegated work and unanswered questions stay home", { timeout: 45000 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("stays-source"), there = await computer("stays-target");
@@ -4070,6 +4098,9 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
     + "\n" + restarted.log(), 15000);
   const after = await agentUsers(there, recipient);
   assert.deepEqual(after.map(row => row.id), [conversation[0].id]);
+  // The source hears the receipt as the letter is accepted; the restarted agent is handed it a moment later.
+  await until(() => there.agents.prompts().some(text => text.endsWith("Check the live build.")), () => "The accepted letter never reached the restarted agent: " + JSON.stringify(there.agents.prompts()), 15000);
+  await new Promise(resolve => setTimeout(resolve, 500)); // (and no second copy follows)
   assert.equal(there.agents.prompts().filter(text => text.endsWith("Check the live build.")).length, 1);
 });
 
@@ -5091,7 +5122,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   destination.agents.script("Keep busy", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } } }, "hang"]);
   const sent = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: "msg_busy", words: "Keep busy", delivery: "steer" }, app);
   assert.equal(sent.status, 200, sent.text);
-  await until(() => destination.agents.prompts().includes("Keep busy"), "The destination agent did not start.", 20000);
+  await until(() => destination.agents.prompts().includes(firstTold("Keep busy")), "The destination agent did not start.", 20000);
   for (const message of ["msg_A", "msg_B"]) {
     const queued = await request(to, "POST", `kuvo/sessions/${id}/send`, { id: message, words: message, delivery: "queue" }, app);
     assert.equal(queued.status, 200, queued.text);

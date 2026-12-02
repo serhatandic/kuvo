@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 const MINUTE: u64 = 60_000;
+const DAY: u64 = 24 * 60 * MINUTE;
 const CURRENT: u64 = crate::usage::readings::FRESH_WINDOW_MS;
+/// An agent's accounts share one ring from this many: two are one ring with a row each.
+const GROUP_FROM: usize = 2;
+/// The foot of a card names at most this many windows that need you.
+const INSIGHTS_MOST: usize = 2;
 #[cfg(test)]
 #[path = "limits_view_tests.rs"]
 mod tests;
@@ -78,6 +83,31 @@ struct Line {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     stale: bool,
     words: Vec<Word>,
+    /// When it resets, written short for a row's last column (`resets_word`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets: Option<Word>,
+}
+/// A window that needs you, said at a card's foot: used up, or on pace to run out before it resets.
+#[derive(Serialize)]
+struct Insight {
+    window: String,
+    words: Vec<Word>,
+    /// How pressing it is (`Urgency`), for the foot's order.
+    #[serde(skip)]
+    urgency: Urgency,
+}
+/// How pressing what needs you is: used up before running out, then the soonest (its moment).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Urgency {
+    UsedUp(u64),
+    RunsOut(u64),
+}
+/// What a card offers to do about an account: Sign In where its sign-in has expired (a client opens
+/// its Accounts).
+#[derive(Serialize)]
+struct Action {
+    id: &'static str,
+    label: &'static str,
 }
 #[derive(Serialize)]
 struct Confirm {
@@ -112,6 +142,36 @@ struct Card {
     in_use: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     resets: Option<Resets>,
+    /// What needs you, at most two windows, the most pressing first: used up, then the soonest to
+    /// run out. None where nothing does (and on a stale reading, which predicts nothing).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    insights: Vec<Insight>,
+    /// The window a closed row of this account shows: the first that needs you, else the one
+    /// closest to its limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<String>,
+    /// Its row's tooltip: the computers it's signed in on, the window it shows (or why none), and
+    /// when its numbers are from where they're old.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tip: Option<Vec<Word>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<Action>,
+}
+/// When a window resets, as a row's last column says it: within a day, how long until then
+/// ("2h 10m", `in`); within the week ahead, its day and time ("Sat 08:00", `time`); further, how
+/// many days ("12d", `in`). A client writes the moment in its own time.
+fn resets_word(at: u64, now: u64) -> Word {
+    let ahead = at.saturating_sub(now);
+    let format = if ahead < DAY || ahead >= 6 * DAY { "in" } else { "time" };
+    Word::time("", at, format, Some(WordTone::Muted), false)
+}
+/// How pressing a grouped ring's insight is, from its words as its account's card said them: used
+/// up first (said in danger), then the soonest.
+fn insight_rank(insight: &Value) -> (u8, u64) {
+    let words = insight["words"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let used_up = words.iter().any(|word| word["tone"] == "danger");
+    let at = words.iter().rev().find_map(|word| word["at"].as_u64()).unwrap_or(u64::MAX);
+    (u8::from(!used_up), at)
 }
 fn usage_title(window: &Window) -> String {
     if let Some(name) = window.name.as_ref().filter(|s| !s.is_empty()) {
@@ -478,6 +538,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         )
     });
     let mut lines = vec![];
+    let mut insights = vec![];
     let mut warning = false;
     let mut danger = false;
     if row["ended"] != true {
@@ -496,12 +557,40 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                         "Started over, not read since",
                         Some(WordTone::Muted),
                     )],
+                    resets: None,
                 });
                 continue;
             }
             let left = (1. - w.used).clamp(0., 1.);
             let percent = format!("{}% left", (left * 100.).round());
-            let (left, tone, mut words) = match trail.card_prediction(now) {
+            let prediction = trail.card_prediction(now);
+            // (What needs you, for the foot: from a current reading only.)
+            match prediction.as_ref().filter(|_| !stale) {
+                Some(CardPrediction::UsedUp) => insights.push(Insight {
+                    window: w.id.clone(),
+                    urgency: Urgency::UsedUp(w.resets_at.unwrap_or(u64::MAX)),
+                    words: match w.resets_at {
+                        Some(at) => vec![
+                            Word::text(format!("{title} used up · "), Some(WordTone::Muted)),
+                            Word::time("back at ", at, "time", Some(WordTone::Danger), false),
+                        ],
+                        None => vec![
+                            Word::text(format!("{title} "), Some(WordTone::Muted)),
+                            Word::text("used up", Some(WordTone::Danger)),
+                        ],
+                    },
+                }),
+                Some(CardPrediction::RunsOut { at, .. }) => insights.push(Insight {
+                    window: w.id.clone(),
+                    urgency: Urgency::RunsOut(*at),
+                    words: vec![
+                        Word::text(format!("{title} runs out "), Some(WordTone::Muted)),
+                        Word::time("~", *at, "time", Some(WordTone::Warning), false),
+                    ],
+                }),
+                _ => {}
+            }
+            let (left, tone, mut words) = match prediction {
                 Some(CardPrediction::UsedUp) => {
                     danger = true;
                     (
@@ -579,9 +668,26 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
                 tone,
                 stale,
                 words,
+                resets: w.resets_at.map(|at| resets_word(at, now)),
             });
         }
     }
+    insights.sort_by_key(|insight| insight.urgency);
+    insights.truncate(INSIGHTS_MOST);
+    // (Else the closest to its limit, of the current readings where there are any.)
+    let closest = |current: bool| {
+        lines
+            .iter()
+            .filter(|line| !current || !line.stale)
+            .min_by(|a, b| a.left.total_cmp(&b.left))
+    };
+    let shown = insights
+        .first()
+        .and_then(|insight| lines.iter().find(|line| line.window == insight.window))
+        .or_else(|| closest(true))
+        .or_else(|| closest(false));
+    let shown_line = shown.map(|line| line.window.clone());
+    let shown_title = shown.map(|line| line.title.clone());
     let spans = row["windows"]
         .as_array()
         .into_iter()
@@ -646,6 +752,8 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     } else {
         Some("No limits reported.".into())
     };
+    let signed_out = problem.is_some_and(|p| !p.unknown && p.kind == ProblemKind::Expired);
+    let tip = tip(row, shown_title.or_else(|| note.clone()), as_of.as_deref());
     let in_use = entry.trails.values().any(|t| {
         t.current.source == Source::Turn
             && t.current.read > 0
@@ -669,8 +777,46 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         as_of,
         in_use,
         resets: resets(row),
+        insights,
+        line: shown_line,
+        tip,
+        action: signed_out.then_some(Action {
+            id: "sign-in",
+            label: "Sign In",
+        }),
     })
     .unwrap_or_default()
+}
+/// A row's tooltip: the computers the account is signed in on, then `shown` (the window its row
+/// shows, or why it shows none), then when its numbers are from where they're old.
+fn tip(row: &Value, shown: Option<String>, as_of: Option<&[Word]>) -> Option<Vec<Word>> {
+    let mut seen = BTreeSet::new();
+    let computers = row["boxes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["name"].as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && seen.insert(*name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut words: Vec<Word> = vec![];
+    for part in [computers, shown.unwrap_or_default()] {
+        if part.is_empty() {
+            continue;
+        }
+        if !words.is_empty() {
+            words.push(Word::sep());
+        }
+        words.push(Word::text(part, None));
+    }
+    if let Some(as_of) = as_of {
+        if !words.is_empty() {
+            words.push(Word::sep());
+        }
+        words.extend(as_of.iter().cloned());
+    }
+    (!words.is_empty()).then_some(words)
 }
 pub(super) fn named(rows: &mut [Value]) {
     let mut names = rows
@@ -782,9 +928,9 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
         let Some(members) = groups.get(key) else {
             continue;
         };
-        // Up to two accounts have their own rings; from three they share one, led by the account
-        // closest to its limit, with every account in its card's strip.
-        if members.len() < 3 {
+        // One account has its own ring; from two they share one, led by the account closest to its
+        // limit, with every account a row in its card (its strip).
+        if members.len() < GROUP_FROM {
             let mut item = json!({"key":key,"rows":[row["id"]],"ring":row["id"],"selected":row["id"],"title":row["card"]["title"]});
             if let Some(dot) = row["card"].get("dot") {
                 item["dot"] = dot.clone();
@@ -821,7 +967,32 @@ pub(super) fn rail(rows: &[Value]) -> Vec<Value> {
             .find(|m| m["rings"]["short"].is_object() || m["rings"]["long"].is_object())
             .unwrap_or(strip[0]);
         let fine = members.iter().filter(|m| tone(m) == Tone::Calm).count();
-        let mut item = json!({"key":key,"rows":strip.iter().map(|m|m["id"].clone()).collect::<Vec<_>>(),"ring":ring["id"],"selected":selected["id"],"title":base_title(row),"count":members.len(),"summary":format!("{fine} of {} fine",members.len()),"strip":strip.iter().map(|m|{let mut heading=vec![json!({"text":m["card"]["name"],"strong":true})];if in_use.is_some_and(|u|u["id"]==m["id"]){heading.push(json!({"text":" · ","tone":"faint"}));heading.push(json!({"text":"in use","tone":"muted"}));}let mut mark=json!({"row":m["id"],"name":m["card"]["name"],"tone":m["card"]["tone"],"heading":heading});if let Some(left)=m["card"].get("left"){mark["left"]=left.clone();}mark}).collect::<Vec<_>>()});
+        let mut item = json!({"key":key,"rows":strip.iter().map(|m|m["id"].clone()).collect::<Vec<_>>(),"ring":ring["id"],"selected":selected["id"],"title":base_title(row),"count":members.len(),"summary":format!("{fine} of {} fine",members.len()),"strip":strip.iter().map(|m|{let mut heading=vec![json!({"text":m["card"]["name"],"strong":true})];if in_use.is_some_and(|u|u["id"]==m["id"]){heading.push(json!({"text":" · ","tone":"faint"}));heading.push(json!({"text":"in use","tone":"muted"}));}let mut mark=json!({"row":m["id"],"name":m["card"]["name"],"tone":m["card"]["tone"],"heading":heading});if let Some(left)=m["card"].get("left"){mark["left"]=left.clone();}if let Some(line)=m["card"].get("line"){mark["line"]=line.clone();}mark}).collect::<Vec<_>>()});
+        // What needs you across them, each named by its account: at most two, the most pressing
+        // first.
+        let mut insights = strip
+            .iter()
+            .flat_map(|m| {
+                let name = m["card"]["name"].as_str().unwrap_or_default().to_owned();
+                m["card"]["insights"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |mut insight| {
+                        if let Some(words) = insight["words"].as_array_mut() {
+                            words.insert(0, json!({"text":format!("{name} · "),"tone":"muted"}));
+                        }
+                        insight["row"] = m["id"].clone();
+                        insight
+                    })
+            })
+            .collect::<Vec<_>>();
+        insights.sort_by_key(insight_rank);
+        insights.truncate(INSIGHTS_MOST);
+        if !insights.is_empty() {
+            item["insights"] = json!(insights);
+        }
         if members.iter().any(|m| m["card"]["dot"] == "danger") {
             item["dot"] = json!("danger");
         } else if members.iter().any(|m| m["card"]["dot"] == "warning") {
