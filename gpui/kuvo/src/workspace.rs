@@ -5117,7 +5117,8 @@ impl Render for Workspace {
                     }))
             })
             .on_action(cx.listener(|_, _: &ToggleAppearance, _, cx| {
-                let next = cx.theme().appearance.toggled();
+                // (From what's shown, not a theme being tried.)
+                let next = kuvo_ui::Theme::shown(cx).toggled();
                 crate::yours::set_theme(next, cx);
             }))
             // Escape closes the title bar's card that's open (it never holds the keyboard), before

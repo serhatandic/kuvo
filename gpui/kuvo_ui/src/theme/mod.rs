@@ -328,6 +328,12 @@ impl ThemePicks {
         }
     }
 
+    /// The built-in theme shown for `appearance`: the one picked, else (none, one this app doesn't
+    /// know, or one of the other appearance) its default.
+    pub fn theme_for(&self, appearance: Appearance) -> &'static BuiltIn {
+        self.of(appearance).and_then(palette::built_in).filter(|theme| theme.appearance == appearance).unwrap_or_else(|| palette::default_for(appearance))
+    }
+
     /// Picks the theme `id` for `appearance`.
     pub fn set(&mut self, appearance: Appearance, id: String) {
         match appearance {
@@ -355,10 +361,7 @@ impl Theme {
 
     /// The theme picked for `appearance` ([`ThemePicks`]), else its default.
     pub fn picked(appearance: Appearance, cx: &App) -> Self {
-        match cx.try_global::<ThemePicks>().and_then(|picks| picks.of(appearance)) {
-            Some(id) => Self::named(id, appearance),
-            None => Self::new(appearance),
-        }
+        Self::built_in(cx.try_global::<ThemePicks>().cloned().unwrap_or_default().theme_for(appearance))
     }
 
     fn built_in(theme: &BuiltIn) -> Self {

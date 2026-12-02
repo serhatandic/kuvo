@@ -323,7 +323,7 @@ pub fn dusk() -> Palette {
         border_strong: hex(0x414754),
         text: hex(0xE3E6EC),
         text_muted: hex(0xA4ABB7),
-        text_faint: hex(0x7F8692),
+        text_faint: hex(0x7D8491),
         text_on_primary: hex(0x21252D),
         text_on_accent: hex(0xFFFFFF),
         icon: hex(0x8E96A3),
