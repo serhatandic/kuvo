@@ -172,6 +172,12 @@ pub fn header_shown(summary: Option<&FleetUpdateSummary>) -> bool {
     summary.and_then(|summary| summary.shown) == Some(true)
 }
 
+/// The update shows as waiting, still, at `now`: the box says it waits on computers that are off,
+/// from a moment that has come.
+pub fn waiting_still(summary: &FleetUpdateSummary, now: f64) -> bool {
+    summary.waiting.as_ref().is_some_and(|waiting| now >= waiting.still as f64)
+}
+
 pub fn summary_words(summary: &FleetUpdateSummary) -> String {
     summary.title.clone().unwrap_or_default()
 }

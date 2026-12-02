@@ -469,3 +469,24 @@ fn a_box_before_the_few_words_shows_each_rows_line_and_no_quiet_line_under_a_war
     click(cx, "fleet-chip");
     assert!(shown(cx, "fleet-why-key_stand_in") && !shown(cx, "fleet-card-detail"));
 }
+
+/// Waiting on a computer that's off: the header's spinner while the box says it's at work, then,
+/// from the box's moment, a still clock instead, with the box's words as its tooltip.
+#[gpui::test]
+fn waiting_on_a_computer_thats_off_turns_the_spinner_still(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(4);
+    stand_in.fleet_waiting(NOW - 30_000., NOW + 30_000.);
+    let (home, cx) = open(cx, stand_in.clone());
+    assert!(shown(cx, "fleet-chip-spinner") && !shown(cx, "fleet-chip-waiting"), "not yet: the box's moment hasn't come");
+
+    stand_in.fleet_waiting(NOW - 90_000., NOW - 30_000.);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-waiting") && !shown(cx, "fleet-chip-spinner"), "a still mark once it has");
+    let chip = bounds(cx, "fleet-chip").expect("the update button");
+    cx.simulate_mouse_move(chip.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, "tooltip-beta.44 · 3 of 4 up to date"), "the box's words on resting there");
+}
