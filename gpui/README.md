@@ -49,7 +49,24 @@ KUVO_WIN_HOST=kuvo@build-pc KUVO_WIN_KEY=path/to/key \
   scripts/build-desktop-pc.sh --commit HEAD --box-release /path/to/linux-media linux-x64
 ```
 
-The same script accepts `windows-x64` and `windows-arm64`. Linux ARM64 is not yet set up.
+The same script accepts `windows-x64`, `windows-arm64` and `linux-arm64`.
+The ARM64 Linux build cross-compiles in the same Ubuntu 22.04 build distro with GCC,
+ARM64 multiarch development libraries and the Rust `aarch64-unknown-linux-gnu` target.
+On first use it installs missing packages with passwordless sudo in that distro only.
+Its carried release must contain the `aarch64-unknown-linux-musl` box pack and, for
+Rust releases, the matching executable ARM64 `kuvo-install-bin` bootstrap.
+The provisioning script keeps an architecture-filtered APT sources list in
+`~/.kuvo-code/desktop-build/arm64-apt.list`; use that list for subsequent APT maintenance
+after enabling ARM64 (the ordinary amd64-only mirrors otherwise try to serve ARM64 indices):
+```sh
+sudo apt-get -o Dir::Etc::sourcelist="$HOME/.kuvo-code/desktop-build/arm64-apt.list" \
+  -o Dir::Etc::sourceparts=- update
+```
+The build logs the ELF header, dynamic dependencies and their resolution under QEMU
+against Ubuntu 22.04 ARM64 libraries. Ubuntu 24.04 compatibility and the full
+`--selftest` (which installs and starts the box and needs a desktop keyring)
+must still be checked on the ARM64 VM: direct QEMU user-mode execution does not
+emulate the shell and other subprocesses launched by the installer.
 Where a signed pack is not available yet, `--binary-only --version 0.8.0` returns just the app
 program instead of a package (it cannot set up a fresh computer on its own).
 The source and generated routes come from the named commit, not the working tree. The PC keeps
