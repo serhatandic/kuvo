@@ -708,6 +708,26 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   });
 });
 
+test("Marketplace never edits a folder skill that came from GitHub", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("SkillEdit");
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  const folder = path.join(box.home, "config", "opencode", "skills", "notes");
+  mkdirSync(folder, { recursive: true });
+  const text = "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n";
+  writeFileSync(path.join(folder, "SKILL.md"), text);
+  writeFileSync(path.join(folder, ".kuvo-source.json"), JSON.stringify({ repository: "someone/skills", path: "notes" }));
+  const ready = await box.start().ready();
+  const app = { "x-kuvo-from": "app" };
+  const read = await request(ready, "GET", "kuvo/marketplace/skills/notes", undefined, app);
+  assert.equal(read.status, 200, read.text);
+  const edited = await request(ready, "PATCH", "kuvo/marketplace/skills/notes", { was: read.json.revision, description: "Other", instructions: "Other words." }, app);
+  assert.equal(edited.status, 409, edited.text);
+  assert.equal(edited.json.message, "notes came from GitHub, so it isn’t edited here.");
+  assert.equal(readFileSync(path.join(folder, "SKILL.md"), "utf8"), text);
+});
+
 test("Remove from Library hides an item on the computer that keeps it", { timeout: 60000 }, async t => {
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio"), lab = await computer("Lab");
