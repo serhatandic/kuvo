@@ -458,7 +458,7 @@ impl Notifier {
                     let read = cx
                         .background_executor()
                         .spawn(async move {
-                            asking.0.sign_in_accounts().map(|accounts| {
+                            asking.0.sign_in_agent_accounts().map(|accounts| {
                                 let entry = accounts.agents.into_iter().find(|entry| entry.integration.id == asking.1);
                                 entry.map(|entry| (entry.program_update(), entry.program_version().map(str::to_owned))).unwrap_or_default()
                             })

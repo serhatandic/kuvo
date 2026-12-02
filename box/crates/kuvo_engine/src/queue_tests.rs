@@ -1,7 +1,7 @@
 //! The queue's buttons (Resume, Send Now, Steer, Reorder) while this computer's coding agents
 //! can't find the conversation yet: still starting, or too busy to answer in time. The client is
 //! told so, and to try again, never that the conversation doesn't exist (#5228). Real routes and
-//! queue store in a scratch home; the coding agents are a stand-in, and the clock is paused.
+//! queue store in a scratch home and stand-in coding agents. Deadline cases wait for the clock.
 
 use std::{sync::Arc, time::Duration};
 
@@ -81,4 +81,96 @@ async fn a_queue_button_pressed_before_the_coding_agents_have_started_says_so() 
     for (path, body) in buttons() {
         assert_eq!(post(&dispatcher, &path, body).await, (StatusCode::SERVICE_UNAVAILABLE, starting.clone()), "{path}");
     }
+}
+
+/// A stand-in that records each accepted prompt, and does not run the resident reset watcher:
+/// this exercises the message-delivery path when a reset is already due but the watcher hasn't
+/// acquired the conversation's turn lock yet.
+#[derive(Default)]
+struct Accepts(std::sync::Mutex<Vec<String>>);
+
+impl AgentSessionSource for Accepts {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async move {
+            Ok(Some(json!({
+                "id": id, "metadata": {"kuvo":{"startedBy":"ses_lead"}},
+                "model":{"providerID":"stand-in","id":"one"}
+            }).as_object().unwrap().clone()))
+        })
+    }
+
+    fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
+        Box::pin(async { Ok(Some(vec![])) })
+    }
+
+    fn put_in_line<'a>(&'a self, _: &'a str, prompt: crate::AgentLinePrompt) -> AgentCall<'a, ()> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(prompt.id);
+            Ok(())
+        })
+    }
+
+    fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.0.lock().unwrap().iter().any(|item| item == id)) })
+    }
+}
+
+#[tokio::test]
+async fn limit_reset_a_letter_releases_a_due_stop_before_the_watcher_in_waiting_order() {
+    use super::{QueueEvent, react};
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let at = crate::disk::now();
+    let reset = at + 5_000;
+    let stop = engine.queues.limits.classify(&json!({
+        "type":"limit","message":"Usage limit reached.",
+        "limit":{"scope":"provider","resetsAt":reset}
+    }), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    let letter = |id: &str| LetterPrompt {
+        id: id.into(), immediate: LetterText {text: id.into(), metadata: None},
+        when_queued: None, from: "Lead".into(), words: id.into(), timing: LetterTiming::Now,
+    };
+    let before = engine.deliver_letter(SESSION, letter("msg_first")).await.ok().expect("first letter");
+    assert!(matches!(before, LetterDelivery::Queued(ref reason) if reason.contains("It resets at") && reason.contains("waits for the reset")));
+    assert!(agents.0.lock().unwrap().is_empty());
+    // The real clock crosses the advertised reset; the watcher's absence makes the race deterministic.
+    tokio::time::sleep(Duration::from_millis(reset.saturating_sub(crate::disk::now()) + 1)).await;
+    let second = engine.deliver_letter(SESSION, letter("msg_second")).await.ok().expect("second letter");
+    assert!(matches!(second, LetterDelivery::Queued(_)));
+    assert_eq!(*agents.0.lock().unwrap(), ["msg_first"]);
+    assert!(!engine.queues.get(SESSION).await.unwrap().is_paused());
+    react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+    assert_eq!(*agents.0.lock().unwrap(), ["msg_first", "msg_second"]);
+}
+
+#[tokio::test]
+async fn limit_reset_an_explicit_user_pause_is_not_reopened_by_a_letter() {
+    use super::{QueueEvent, react};
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let at = crate::disk::now();
+    let stop = engine.queues.limits.classify(&json!({
+        "type":"limit","message":"Usage limit reached.",
+        "limit":{"scope":"provider","resetsAt":at}
+    }), at).unwrap();
+    react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
+    assert!(engine.pause_for_user(SESSION, true).await.is_ok());
+    let letter = LetterPrompt {
+        id: "msg_afterPause".into(), immediate: LetterText {text: "Hello".into(), metadata: None},
+        when_queued: None, from: "Lead".into(), words: "Hello".into(), timing: LetterTiming::Now,
+    };
+    let delivery = engine.deliver_letter(SESSION, letter).await.ok().expect("letter");
+    assert!(matches!(delivery, LetterDelivery::Queued(ref reason) if reason.contains("user paused")));
+    assert!(agents.0.lock().unwrap().is_empty());
+    assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
 }

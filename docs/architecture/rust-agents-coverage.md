@@ -1351,6 +1351,25 @@ boxes.
 | A turn under way goes on through an update on the server, outside the agents' holders | The box making way leaves its turns under way in `run/agents/opencode/turns.json` (`opencode/carried.rs`, reported through `Adoption::carried_turns`); the next takes each up on the same server: what OpenCode has of it so far (its message rows) is told again from its start and written over the earlier box's rows, then heard on from its event stream; what it was asking (`/permission`, `/form`) is asked again, the same asks. One the next box doesn't go on with is interrupted there. `agents-opencode-updates` (Rust to Rust): mid-command, and waiting on its ask. |
 | Bots on OpenCode's models still get engine conversations | They move to the agent with existing conversations in 4.7d, which rewrites the four `bots` cases that make one on the pinned OpenCode. |
 
+### API-key provider lifecycle
+
+- The frozen reference's `box/test/sign-in.test.ts` (account facts, sign-in actions) and
+  `box/test/models-offered.test.ts` / `box/bridge-tests/session-models.test.js` (picker and
+  readiness) map to the sign-in vectors, `settings`, `engine-models` and
+  `agents-opencode-models` cases above. `agents-opencode-providers` adds the whole lifecycle
+  through the same public routes on both boxes: a scratch models.dev catalog of 300 unseen
+  providers, adding a fake key for one, picking its model, sending a conversation to the pinned
+  OpenCode server with a loopback model that requires that key, and disconnecting.
+- Rust also tests the next picker read without credential events, an earlier picker read
+  completing after a change, a successful disconnect with a refused catalog read, a connected
+  provider still loading, and a confirmed empty catalog (including after the server stops and
+  with non-model integrations connected). The frozen reference treats every empty catalog as
+  unknown and relies on credential events to invalidate prior reads; the Rust-only regression
+  cases deliberately differ. The complete provider flow remains shared.
+- OpenCode's key endpoint owns the credential in its SQLite store; this work does not move it
+  into the vault. The case verifies the key is not returned in the catalog or copied into Kuvo's
+  settings/model cache. No external key or account is used.
+
 ### Differential runs
 
 - **Seed against real.** On a temp home holding a copy of this Mac's OpenCode database, the

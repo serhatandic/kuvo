@@ -482,12 +482,12 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
     }
     if action == "try-again" {
         let name = name.ok_or_else(no_action)?;
-        // (Asked of OpenCode's one server, started for it where it isn't running.)
+        // The failed status came from a running OpenCode. If it parked meanwhile,
+        // don't wake it just to reconnect: the next OpenCode conversation will connect.
         let engine = crate::integrations::routes::EngineClient::new(Some(ctx.settings.engine.clone()));
-        let Some(target) = engine.started() else {
-            return Err(refused(StatusCode::SERVICE_UNAVAILABLE, format!("OpenCode isn’t set up on {} yet.", known.where_)));
-        };
-        engine.reconnect_everywhere(&target, name).await;
+        if let Some(target) = engine.target().await {
+            engine.reconnect_everywhere(&target, name).await;
+        }
         return Ok(());
     }
     if (id == "servers" && action == "add") || name.is_some() && action == "edit" {

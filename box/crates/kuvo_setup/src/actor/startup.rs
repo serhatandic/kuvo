@@ -159,6 +159,7 @@ impl PreparedSetup {
             rosters,
             exports: vec![],
             parts: Parts::default(),
+            installer_work_parts: Default::default(),
             manifests: VecDeque::new(),
             pending_tips: VecDeque::new(),
             pending_handover: None,

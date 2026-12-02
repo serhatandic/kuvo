@@ -32,7 +32,7 @@ use crate::bots::{BotsEvent, BotsView, There};
 use crate::computers::{ComputersEvent, ComputersView};
 use crate::groups::{GroupsEvent, GroupsView};
 use crate::moves::RemoteSource;
-use crate::queue::marks::{label_dot, status_mark};
+use crate::queue::marks::label_dot;
 use crate::queue::{Act as QueueAct, QueueEvent, QueueView};
 use crate::settings::{AddMachine, OpenMarketplace, Opened, Pick, SettingsView};
 use crate::time;
@@ -819,12 +819,14 @@ impl AreaView {
                     if !listed && kind != "group" && !bots.pending_computers.is_empty() { None } else { Some(listed) }
                 }
             },
-            (Area::Queue, "item" | "status" | "label") => match &self.queue {
+            // (A status was a sidebar row before its chips: one picked then, kept from an earlier
+            // launch, is dropped, back to All Items.)
+            (Area::Queue, "status") => Some(false),
+            (Area::Queue, "item" | "label") => match &self.queue {
                 Reading::NotYet => None,
                 Reading::Failed(_) => Some(true),
                 Reading::Ready(said) => Some(match kind {
                     "item" => said.items.iter().chain(&said.removed).any(|item| item.id == id),
-                    "status" => said.statuses.iter().any(|status| status.id == id),
                     _ => said.labels.iter().any(|label| label.id == id),
                 }),
             },
@@ -918,7 +920,6 @@ impl AreaView {
             "edit-group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| format!("Edit {}", group.name))),
             _ if key == "add" => Some("Add a Machine".into()),
             "group" => ready(&self.bots).and_then(|bots| bots.groups.iter().find(|group| group.id == id).map(|group| group.name.clone())),
-            "status" => ready(&self.queue).and_then(|queue| queue.statuses.iter().find(|status| status.id == id).map(|status| status.name.clone())),
             "label" => ready(&self.queue).and_then(|queue| queue.labels.iter().find(|label| label.id == id).map(|label| label.name.clone())),
             "computer" => ready(&self.computers).and_then(|computers| computers.iter().find(|computer| computer.key == id).map(|computer| computer.name.clone())),
             "item" => ready(&self.queue).and_then(|queue| queue.items.iter().chain(&queue.removed).find(|item| item.id == id).map(|item| item.title.clone())),
@@ -1365,7 +1366,10 @@ impl AreaView {
             Reading::Failed(why) => return vec![quiet(&format!("The Work Queue couldn’t be read: {why}"), false, cx)],
             Reading::Ready(queue) => queue,
         };
-        // The counts are the box's (`counts`, across your computers): none is counted here.
+        // The counts are the box's (`counts`, across your computers): none is counted here. Each says
+        // what it counts, the open items of the whole queue and of each label, whatever narrows
+        // the list; an older box that doesn't count them gets none, never another count in their
+        // place.
         let counts = &queue.counts;
         let faint_on = |selected: bool| {
             if selected {
@@ -1374,30 +1378,16 @@ impl AreaView {
                 c.text_faint
             }
         };
-        let count = |n: usize, selected: bool| div().text_role(TextRole::Meta).text_color(faint_on(selected)).child(n.to_string());
+        let open = |selector: String, n: Option<usize>, selected: bool| {
+            div().children(n.map(|n| div().debug_selector(move || format!("{selector}-open-{n}")).text_role(TextRole::Meta).text_color(faint_on(selected)).child(format!("{n} open"))))
+        };
         let mut rows = Vec::new();
-        let open = counts.open;
         let all_selected = self.selected.is_none();
-        let all = NavRow::new("queue-all", "All Items").icon(kuvo_ui::IconName::Queue).trailing(div().debug_selector(move || format!("queue-open-{open}")).text_role(TextRole::Meta).text_color(faint_on(all_selected)).child(format!("{open} open"))).selected(all_selected).on_click(cx.listener(|this, _, _, cx| {
+        let all = NavRow::new("queue-all", "All Items").icon(kuvo_ui::IconName::Queue).trailing(open("queue-all".into(), counts.open_total, all_selected)).selected(all_selected).on_click(cx.listener(|this, _, _, cx| {
             this.select(None, cx);
             cx.emit(Picked);
         }));
         rows.push(div().debug_selector(|| "queue-all".into()).pb(space::S0_5).child(all).into_any_element());
-        // Where items stand: the box's statuses, in its order, each with its count.
-        rows.push(SectionHeader::new("statuses", "Status").into_any_element());
-        for status in &queue.statuses {
-            let key = format!("status:{}", status.id);
-            let selector = format!("status-{}", status.id);
-            let counted = counts.statuses.get(&status.id).copied().unwrap_or(0);
-            let count_selector = format!("status-{}-count-{counted}", status.id);
-            let selected = self.is_selected(&key);
-            let row = NavRow::new(SharedString::from(selector.clone()), status.name.clone())
-                .leading(status_mark(&status.id, cx))
-                .trailing(div().debug_selector(move || count_selector).child(count(counted, selected)))
-                .selected(selected)
-                .on_click(self.row_click(key, cx));
-            rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
-        }
         // Labels are the box's, and all yours: made from here, and each changed or removed from
         // its own menu (a right-click), through the box's route.
         let page = self.queue_page.clone();
@@ -1413,12 +1403,11 @@ impl AreaView {
         for label in &queue.labels {
             let key = format!("label:{}", label.id);
             let selector = format!("label-{}", label.id);
-            let counted = counts.labels.get(&label.id).copied().unwrap_or(0);
-            let count_selector = format!("label-{}-count-{counted}", label.id);
+            let counted = counts.labels_open.as_ref().map(|open| open.get(&label.id).copied().unwrap_or(0));
             let selected = self.is_selected(&key);
             let row = NavRow::new(SharedString::from(selector.clone()), label.name.clone())
                 .leading(div().flex().items_center().justify_center().size(px(16.)).child(label_dot(&label.color)))
-                .trailing(div().debug_selector(move || count_selector).child(count(counted, selected)))
+                .trailing(open(selector.clone(), counted, selected))
                 .selected(selected)
                 .on_click(self.row_click(key, cx));
             // Its menu: from a ••• that shows under the pointer, and from a right-click.

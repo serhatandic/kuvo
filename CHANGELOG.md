@@ -9,8 +9,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
 
 - What’s New is shown once per release across your computers, rather than once on each computer.
+- Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
+- The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.
+- OpenCode stays stopped on computers that don’t use it, and frees its memory a few minutes after its last conversation becomes idle.
+
+- Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
+- Agent usage follows the fresh reading on another computer instead of keeping an old weekly percentage; after a limit resets, its old percentage no longer shows as current.
+- Questions answered by you or a bot leave Notifications on every computer, and the notification count matches the list.
+
+- Coding-agent update notices stay available after you open the bell, and seeing or clearing them is shared across your computers.
+- The browser in the side panel stays connected when a page takes a while to load, and reconnects automatically after a brief connection loss.
+- Remove Project can archive a project’s conversations and optionally delete its source folder on any of your computers. If that computer is away, Kuvo asks you to try again when it is back.
+- Conversations stopped at a usage limit carry on with their waiting messages when the plan resets, and no longer say they're limited after the reset time.
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
+- The Work Queue is simpler to read: labels are places in the sidebar, each with its open items counted, and statuses are chips over the list that you can combine with a label (several at once, closed ones too). The page header and the row of tabs are gone, the title names the label you're in once, and a line over the list says how many items match. Deleted items are in the ⋯ menu (Show Deleted).
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
 

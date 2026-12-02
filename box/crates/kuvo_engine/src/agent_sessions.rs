@@ -7,6 +7,24 @@ use std::{collections::BTreeSet, future::Future, io, pin::Pin, sync::Arc};
 use serde_json::{Map, Value};
 use tokio::sync::{broadcast, watch};
 
+/// Saved account/model and the last turn's end, without discovering models or starting an agent.
+pub struct PlanLimitContext {
+    pub provider: String,
+    pub model: String,
+    pub ended_at: Option<u64>,
+}
+
+impl PlanLimitContext {
+    pub fn from_header(header: &Map<String, Value>) -> Option<Self> {
+        let model = header.get("model")?;
+        Some(Self {
+            provider: model["providerID"].as_str()?.to_owned(),
+            model: model["id"].as_str()?.to_owned(),
+            ended_at: header.get("time").and_then(|time| time["idle"].as_u64()),
+        })
+    }
+}
+
 pub struct AgentSessionRow {
     pub header: Map<String, Value>,
     pub running: bool,
@@ -269,6 +287,13 @@ pub trait AgentSessionSource: Send + Sync {
     /// don't keep it.
     fn session<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// The saved plan context for a stopped queue. Implementations should not discover models.
+    fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<PlanLimitContext>> {
+        Box::pin(async move {
+            Ok(self.session(id).await?.as_ref().and_then(PlanLimitContext::from_header))
+        })
     }
 
     /// Whether this conversation's agent allows it to work in another project here.

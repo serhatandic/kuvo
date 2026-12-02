@@ -2,6 +2,7 @@
 
 pub mod activity_card;
 mod actor;
+pub mod marketplace_data;
 pub mod backup;
 mod checkpoint;
 mod cleanup;
@@ -89,6 +90,7 @@ pub use actor::{
 };
 pub use actor::analytics::{SetupAnalytics, Shared as SharedAnalytics};
 pub use discovery::locate;
+pub use installer::carried::JoinedWork;
 pub use model::{Receipt, SharedKind};
 
 /// Relay used when a new setup has no saved relay.
