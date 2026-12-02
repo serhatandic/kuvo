@@ -80,10 +80,9 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
         let mut observer = handle.subscribe().expect("active relay subscription");
         let value = json!({"at":42,"agents":{"list":[]}});
         let mail = Envelope(value.as_object().unwrap().clone());
-        for (key, marker) in [([51; 32], 0), (PEER_KEY, 1)] {
+        for (key, address) in [([51; 32], [0; 16]), (PEER_KEY, PEER_ADDRESS)] {
             let bytes = mail.seal(&key, &public(RUST_KEY)).unwrap();
-            // A peer's known key remains valid when its advertised relay address changes.
-            test.send(frames::relay_send(&[marker; 16], &bytes)).await;
+            test.send(frames::relay_send(&address, &bytes)).await;
         }
         let Some(Event::Mail {
             from,
@@ -93,7 +92,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
         else {
             panic!("known sender's mail")
         };
-        assert_eq!((from, key, &envelope), ([1; 16], public(PEER_KEY), &mail));
+        assert_eq!((from, key, &envelope), (PEER_ADDRESS, public(PEER_KEY), &mail));
         let observed = observer.recv().await.expect("same authenticated event");
         let RelayEvent::Mail {
             from,
@@ -103,7 +102,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
         else {
             panic!("observer must receive the authenticated peer's mail first");
         };
-        assert_eq!((*from, *key, envelope), ([1; 16], public(PEER_KEY), &mail));
+        assert_eq!((*from, *key, envelope), (PEER_ADDRESS, public(PEER_KEY), &mail));
         handle
             .sender
             .mail(
@@ -130,6 +129,64 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
     })
     .await
     .unwrap();
+}
+
+// A flood from addresses not on the roster cannot enter the ordinary mail path,
+// even if a packet was originally sealed by a roster member. The known sender
+// following the flood still delivers normally.
+#[tokio::test]
+async fn unknown_sender_mail_is_dropped_before_roster_authentication() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (mut relay, mut test) = TestRelay::connect_with(|config| {
+            for marker in 80..144 {
+                config.peers.push(Host { key: public([marker; 32]), address: [marker; 16] });
+            }
+        }).await;
+        let mail = Envelope(json!({"at":42,"agents":{"list":[]}}).as_object().unwrap().clone());
+        let sealed = mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap();
+        for marker in 1..32 {
+            test.receive([marker; 16], Kind::Mail, 0, &[marker; 64]).await;
+            test.send(frames::relay_send(&[marker; 16], &sealed)).await;
+        }
+        test.send(frames::relay_send(&PEER_ADDRESS, &sealed)).await;
+        let Some(Event::Mail { from, key, envelope }) = relay.events.recv().await else {
+            panic!("known sender's mail")
+        };
+        assert_eq!((from, key, envelope), (PEER_ADDRESS, public(PEER_KEY), mail));
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_mac_can_enroll_before_its_address_is_known_and_its_mail_stops_after_unlink() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut relay, mut test) = TestRelay::connect_with(|config| {
+            config.peers.clear();
+            config.legacy_enrollers.push(public(PEER_KEY));
+        }).await;
+        let mail = Envelope(json!({"at":42,"agents":{"list":[]}}).as_object().unwrap().clone());
+        let sealed = mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap();
+        for _ in 0..2 {
+            test.send(frames::relay_send(&PEER_ADDRESS, &sealed)).await;
+            let Some(Event::Mail { from, key, envelope }) = relay.events.recv().await else {
+                panic!("legacy enroller's mail")
+            };
+            assert_eq!((from, key, envelope), (PEER_ADDRESS, public(PEER_KEY), mail.clone()));
+        }
+
+        // Replacing the direct enrollment with the accepted roster removes the old key.
+        let next_key = [53; 32];
+        let next_address = [53; 16];
+        relay.sender.trust_legacy(HashMap::new(), vec![Host {
+            key: public(next_key),
+            address: next_address,
+        }], vec![]).await.unwrap();
+        test.send(frames::relay_send(&PEER_ADDRESS, &sealed)).await;
+        test.send(frames::relay_send(&next_address, &mail.seal(&next_key, &public(RUST_KEY)).unwrap())).await;
+        let Some(Event::Mail { from, key, envelope }) = relay.events.recv().await else {
+            panic!("new roster's mail")
+        };
+        assert_eq!((from, key, envelope), (next_address, public(next_key), mail));
+    }).await.unwrap();
 }
 
 #[tokio::test]
