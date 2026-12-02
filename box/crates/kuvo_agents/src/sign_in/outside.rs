@@ -16,13 +16,17 @@ use crate::{account_check::AccountStatus, feed::Feed, roster::Entry, roster::Ros
 const SETTLE: Duration = Duration::from_millis(300);
 
 /// Follows every account on `roster` until the agents stop.
-pub(crate) async fn follow(mut roster: watch::Receiver<Arc<Roster>>, feed: Feed) {
+pub(crate) async fn follow(
+    mut roster: watch::Receiver<Arc<Roster>>,
+    feed: Feed,
+    auto: crate::custom_auto::Store,
+) {
     loop {
         let mut accounts = JoinSet::new();
         for entry in roster.borrow_and_update().all() {
             let files = entry.agent.sign_in_files();
             if !files.is_empty() {
-                accounts.spawn(account(entry.clone(), files, feed.clone()));
+                accounts.spawn(account(entry.clone(), files, feed.clone(), auto.clone()));
             }
         }
         if roster.changed().await.is_err() {
@@ -53,14 +57,24 @@ impl Seen {
     }
 }
 
-async fn account(entry: Entry, files: Vec<std::path::PathBuf>, feed: Feed) {
+async fn account(
+    entry: Entry,
+    files: Vec<std::path::PathBuf>,
+    feed: Feed,
+    auto: crate::custom_auto::Store,
+) {
     let mut watched = FileSet::new(WatchHub::default());
     watched.set_files(files);
-    let mut seen = entry.status(false).await.ok().and_then(Seen::of);
+    let provider = entry.account.provider();
+    let initial = entry.status(false).await.ok();
+    auto.observe_sign_in(&provider, initial.clone(), false, &feed)
+        .await;
+    let mut seen = initial.and_then(Seen::of);
     loop {
         watched.changed().await;
         timer_fires::sleep(Timer::AgentSignInSettle, SETTLE).await;
-        let Some(now) = entry.status(true).await.ok().and_then(Seen::of) else {
+        let status = entry.status(true).await.ok();
+        let Some(now) = status.clone().and_then(Seen::of) else {
             continue;
         };
         if seen.as_ref() == Some(&now) {
@@ -69,8 +83,12 @@ async fn account(entry: Entry, files: Vec<std::path::PathBuf>, feed: Feed) {
         seen = Some(now);
         entry.credentials_changed().await;
         if let Err(error) = entry.agent.sign_in_changed().await {
-            eprintln!("Kuvo could not move {} to its new sign-in: {error}", entry.account.provider());
+            eprintln!(
+                "Kuvo could not move {} to its new sign-in: {error}",
+                entry.account.provider()
+            );
         }
-        feed.account_changed(&entry.account.provider());
+        auto.observe_sign_in(&provider, status, false, &feed).await;
+        feed.account_changed(&provider);
     }
 }

@@ -456,7 +456,7 @@ pub(crate) fn register_start(
                 let entry = view.announced.get(&key);
                 let shown = plain_name(&peer.name);
                 let name = if !shown.is_empty() { &shown } else if peer.kind == crate::session::ComputerKind::Mac { "Mac" } else { "Machine" };
-                let why = if let Some(project)=&project {Some((project.clone(),if project==super::driver::GROUP_UNREAD{"Can’t be read now"}else if group{"Moving already"}else{"Works in a project"}))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
+                let why = if let Some(project)=&project {Some((project.words(),project.note()))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
                     else if let Some(odd)=&folder_refusal {Some((odd.why(&what),odd.note()))}
                     else if starting_moves(&view, &key, accepted, lane) {
