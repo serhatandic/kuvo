@@ -1849,3 +1849,119 @@ test("a starter's letter after a usage reset starts work and the list is no long
   await until(() => here.agents.prompts().some(p => p.includes("After the limit.")), "The starter's letter never arrived.");
   assert.equal((await queue()).paused, false);
 });
+
+test("durability: a committed queue revision wins over an interrupted compatibility copy", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_queueRevision";
+  const id = "msg_queueRevision";
+  const { here } = await onAgents(t, "durable-queue-revision", [session], { start: false });
+  const run = path.join(here.home, "run");
+  write(path.join(run, "queues.json"), JSON.stringify({ [session]: {
+    paused: true, held: [id], waiting: [{ id, text: "New", revision: 1, payloadRevision: 1, at: 1 }],
+  } }));
+  write(path.join(run, "waiting", id + ".json"), JSON.stringify({ id, text: "Old", delivery: "queue" }));
+  write(path.join(run, "waiting", id + ".1.json"), JSON.stringify({ id, text: "New", delivery: "queue" }));
+  const record = await here.start().ready();
+  const base = `kuvo/sessions/${session}/queue/${id}`;
+  const opened = await request(record, "GET", base + "/edit", undefined, desktop);
+  assert.equal(opened.status, 200, opened.text);
+  assert.equal(opened.json.revision, 1);
+  assert.equal((await request(record, "POST", base + "/now", undefined, desktop)).status, 200);
+  await until(() => here.agents.prompts().includes(firstTold("New")), "The committed revision did not go.", 15000);
+  assert.equal(here.agents.prompts().includes(firstTold("Old")), false);
+});
+
+test("durability: an uncertain native handoff is shown and only an explicit Send Now retries it", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_uncertainSteer";
+  const id = "msg_uncertainSteer";
+  const { here } = await onAgents(t, "durable-uncertain-steer", [session], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text: "Unconfirmed", delivery: "steer", sendNow: true, steerReceipt: {
+      provider: "grok-cli", receipt: {thread:"", turn:"", message:id}, unconfirmed: true,
+    } }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  const items = await queueItems(record, session);
+  assert.match(items.find(item => item.id === id)?.deliveryLine ?? "", /not confirmed/i);
+  assert.deepEqual(here.agents.prompts(), []);
+  const sent = await request(record, "POST", route + "/" + id + "/now", undefined, desktop);
+  assert.equal(sent.status, 200, sent.text);
+  await until(() => here.agents.prompts().includes(firstTold("Unconfirmed")), "The explicit retry did not go.", 15000);
+  assert.equal(here.agents.prompts().length, 1);
+});
+
+test("durability: a saved Send Now intent is taken after restart without another request", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_savedNow";
+  const id = "msg_savedNow";
+  const { here } = await onAgents(t, "durable-send-now", [session], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text: "Send now", delivery: "steer", sendNow: true }],
+  }));
+  const record = await here.start().ready();
+  await until(() => here.agents.prompts().includes(firstTold("Send now")), "The saved intent did not go.", 15000);
+  assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
+});
+
+test("durability: the committed hold wins over the agent's stale selection marker after restart", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_committedHold";
+  const id = "msg_committedHold";
+  const { here } = await onAgents(t, "durable-queue-hold", [session], { start: false });
+  write(path.join(here.home, "run", "queues.json"), JSON.stringify({
+    [session]: { paused: true, userPaused: true, held: [id] },
+  }));
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text: "Hold me", delivery: "steer", held: true }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  const items = await queueItems(record, session);
+  assert.equal(items.find(item => item.id === id)?.held, true);
+  assert.deepEqual(here.agents.prompts(), []);
+  assert.equal((await request(record, "POST", route + "/" + id + "/now", undefined, desktop)).status, 200);
+  await until(() => here.agents.prompts().includes(firstTold("Hold me")), "The held item did not go on request.", 15000);
+  assert.equal(here.agents.prompts().length, 1);
+});
+
+test("durability: a Send Now staged in the transcript but not handed to its adapter goes after restart", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_stagedSend";
+  const id = "msg_stagedSend";
+  const text = "Staged before adapter";
+  const { here } = await onAgents(t, "durable-staged-send", [[session, {
+    messages: [{ id, type: "user", text }],
+  }]], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", sendNow: true, held: true, startState: "preparing" }],
+  }));
+  const record = await here.start().ready();
+  await until(() => here.agents.prompts().some(prompt => prompt.includes(text)), "The staged send was mistaken for a delivered message.", 15000);
+  assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
+});
+
+test("durability: when a native steer already appears in the transcript its uncertain line retires", {
+  skip: boxBinary().typescript, timeout: 45000,
+}, async t => {
+  const session = "ses_settledSteer";
+  const id = "msg_settledSteer";
+  const text = "Already taken";
+  const { here } = await onAgents(t, "durable-settled-steer", [[session, {
+    messages: [{ id, type: "user", text }, {type:"idle", outcome:"succeeded"}],
+  }]], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", sendNow: true, steerReceipt: {
+      provider:"grok-cli", receipt:{thread:"",turn:"",message:id}, unconfirmed:true,
+    } }],
+  }));
+  const record = await here.start().ready();
+  await until(async () => !(await queueItems(record, session))?.some(item => item.id === id), "The recorded steer stayed unconfirmed.", 15000);
+  assert.deepEqual(here.agents.prompts(), []);
+});

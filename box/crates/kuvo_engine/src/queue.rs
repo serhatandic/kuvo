@@ -113,6 +113,11 @@ struct Waiting {
     /// How many times it was edited while it waited here.
     #[serde(default, skip_serializing_if = "is_zero")]
     revision: u32,
+    /// The immutable payload selected by this committed revision. Older queues use the unversioned file.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "payloadRevision")]
+    payload_revision: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
+    send_now: bool,
 }
 
 fn is_zero(revision: &u32) -> bool {
@@ -132,6 +137,8 @@ pub(crate) struct Prompt {
     pub id: String,
     pub text: String,
     pub delivery: Delivery,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "sendNow")]
+    pub send_now: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,6 +151,10 @@ pub(crate) struct Inbox {
     delivery: Delivery,
     #[serde(default)]
     revision: u32,
+    #[serde(default)]
+    unconfirmed: bool,
+    #[serde(rename = "sendNow", default)]
+    send_now: bool,
     #[serde(rename = "type")]
     kind: Option<String>,
     text: Option<String>,
@@ -239,6 +250,10 @@ impl QueueStore {
             .collect()
     }
 
+    pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
+        self.put(session, Queue::release).await.map(drop)
+    }
+
     pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, Option<u64>>> {
         let now = disk::now();
         Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
@@ -259,11 +274,7 @@ impl QueueStore {
         self.verify_waiting(&prior).await?;
         self.put(session, |state| *state = Queue::default()).await?;
         for row in prior.waiting {
-            match tokio::fs::remove_file(self.waiting_file(&row.id)?).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            self.remove_payloads(&row.id).await?;
         }
         Ok(())
     }
@@ -296,6 +307,9 @@ impl QueueStore {
         let path = self.run.join("queues.json");
         if before.as_ref() == index.get(session) {
             disk::seal(path).await?;
+            if let Some(agents) = self.agents.get() {
+                agents.hold_line(session, result.held.clone(), !result.waiting.is_empty()).await?;
+            }
             return Ok(result);
         }
         let store = self.clone();
@@ -304,22 +318,21 @@ impl QueueStore {
         let old_limit = before.as_ref().and_then(|queue| queue.limit_stop.as_ref());
         let limit_changed = old_limit != result.limit_stop.as_ref()
             || old_limit.is_some() && before.as_ref().is_some_and(|queue| queue.paused != result.paused);
-        tokio::task::spawn_blocking(move || {
-            let _edit = edit_guard;
+        let edit_guard = tokio::task::spawn_blocking(move || {
             disk::write(&path, &index)?;
             store.notify();
             if limit_changed {
                 store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
-            Ok::<_, io::Error>(())
+            Ok::<_, io::Error>(edit_guard)
         })
         .await??;
-        // (A coding agent's line keeps what's held, as the engine's inbox does.)
+        // The agent consults this canonical index on selection. Its old mirror is only a
+        // compatibility projection; settle it before reporting success.
         if held_changed && let Some(agents) = self.agents.get() {
-            let _ = agents
-                .hold_line(session, result.held.clone(), !result.waiting.is_empty())
-                .await;
+            agents.hold_line(session, result.held.clone(), !result.waiting.is_empty()).await?;
         }
+        drop(edit_guard);
         Ok(result)
     }
 
@@ -341,39 +354,99 @@ impl QueueStore {
         Ok(self.run.join("waiting").join(format!("{id}.json")))
     }
 
-    async fn waiting_prompt(&self, id: &str) -> io::Result<Option<Prompt>> {
-        let stored = disk::read::<Value>(&self.waiting_file(id)?).await?;
+    fn payload_file(&self, id: &str, revision: Option<u32>) -> io::Result<PathBuf> {
+        let legacy = self.waiting_file(id)?;
+        Ok(match revision {
+            Some(revision) => legacy.with_file_name(format!("{id}.{revision}.json")),
+            None => legacy,
+        })
+    }
+
+    async fn waiting_prompt(&self, row: &Waiting) -> io::Result<Option<Prompt>> {
+        if row.payload_revision.is_some_and(|revision| revision != row.revision) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The waiting message revision does not match its payload"));
+        }
+        let prompt = self.read_payload(&row.id, row.payload_revision).await?;
+        if row.payload_revision.is_some() && prompt.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The committed waiting message payload is missing"));
+        }
+        Ok(prompt)
+    }
+
+    async fn read_payload(&self, id: &str, revision: Option<u32>) -> io::Result<Option<Prompt>> {
+        let stored = disk::read::<Value>(&self.payload_file(id, revision)?).await?;
         stored
             .map(|value| {
                 format::check_version("Waiting message", value.get("formatVersion"), 0, 1)
                     .map_err(io::Error::other)?;
-                serde_json::from_value(value).map_err(io::Error::from)
+                let prompt: Prompt = serde_json::from_value(value)?;
+                if prompt.id != id {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "The waiting message payload has the wrong ID"));
+                }
+                Ok(prompt)
             })
             .transpose()
     }
 
     async fn verify_waiting(&self, queue: &Queue) -> io::Result<()> {
         for item in &queue.waiting {
-            if self.waiting_prompt(&item.id).await?.is_none() {
+            if self.waiting_prompt(item).await?.is_none() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Waiting message {} has no saved prompt", item.id)));
             }
         }
         Ok(())
     }
 
-    pub(crate) async fn seal_waiting(&self, id: &str) -> io::Result<()> {
-        if self.waiting_prompt(id).await?.is_none() {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Waiting message has no saved prompt"));
+    pub(crate) async fn seal_waiting(&self, session: &str, id: &str) -> io::Result<()> {
+        let queue = self.get(session).await?;
+        let row = queue.waiting.iter().find(|row| row.id == id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Waiting message is missing"))?;
+        let prompt = self.waiting_prompt(row).await?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "Waiting message has no saved prompt")
+        })?;
+        disk::seal(self.payload_file(id, row.payload_revision)?).await?;
+        disk::seal(self.run.join("queues.json")).await?;
+        if row.payload_revision.is_some() {
+            self.project_waiting(&prompt).await?;
         }
-        disk::seal(self.waiting_file(id)?).await?;
-        disk::seal(self.run.join("queues.json")).await
+        Ok(())
     }
 
     async fn save_waiting(&self, prompt: &Prompt) -> io::Result<()> {
-        self.waiting_prompt(&prompt.id).await?;
+        self.save_payload(prompt, None).await
+    }
+
+    /// The unversioned file is an older reader's projection, not a second
+    /// authority. It can be rebuilt even if its previous publication failed.
+    async fn project_waiting(&self, prompt: &Prompt) -> io::Result<()> {
         let mut value = serde_json::to_value(prompt)?;
         value["formatVersion"] = json!(1);
         disk::durable(self.waiting_file(&prompt.id)?, value).await
+    }
+
+    async fn save_payload(&self, prompt: &Prompt, revision: Option<u32>) -> io::Result<()> {
+        self.read_payload(&prompt.id, revision).await?;
+        let mut value = serde_json::to_value(prompt)?;
+        value["formatVersion"] = json!(1);
+        disk::durable(self.payload_file(&prompt.id, revision)?, value).await
+    }
+
+    async fn remove_payloads(&self, id: &str) -> io::Result<()> {
+        let legacy = self.waiting_file(id)?;
+        let prefix = format!("{id}.");
+        tokio::task::spawn_blocking(move || {
+            kuvo_store::files::remove_file_synced(&legacy)?;
+            let directory = legacy.parent().expect("waiting folder");
+            for entry in kuvo_store::files::list_checked(directory)? {
+                if entry.to_str().is_some_and(|name| {
+                    name.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".json"))
+                        .is_some_and(|revision| revision.parse::<u32>().is_ok())
+                }) {
+                    kuvo_store::files::remove_file_synced(&directory.join(entry))?;
+                }
+            }
+            Ok(())
+        }).await?
     }
 
     pub(crate) async fn keep(
@@ -385,6 +458,10 @@ impl QueueStore {
         before: Option<(&str, &[Inbox])>,
     ) -> io::Result<bool> {
         let current = self.get(session).await?;
+        if current.contains(&prompt.id) {
+            self.seal_waiting(session, &prompt.id).await?;
+            return Ok(true);
+        }
         let arriving = current.arriving(&prompt.id);
         if !current.paused
             && !current
@@ -408,6 +485,7 @@ impl QueueStore {
         let mut prompt = prompt.clone();
         if arriving {
             prompt.delivery = Delivery::Queue;
+            prompt.send_now = false;
         }
         self.save_waiting(&prompt).await?;
         let waiting = Waiting {
@@ -417,6 +495,8 @@ impl QueueStore {
             at: disk::now(),
             from,
             revision: 0,
+            payload_revision: None,
+            send_now: false,
         };
         self.put(session, |state| {
             state.waiting.retain(|row| row.id != prompt.id);
@@ -452,8 +532,8 @@ impl QueueStore {
                 state.handoffs.clear(id);
             })
             .await?;
-        if let Ok(path) = self.waiting_file(id) {
-            tokio::task::spawn_blocking(move || kuvo_store::files::remove_file_synced(&path)).await??;
+        if send::valid_id(id) {
+            self.remove_payloads(id).await?;
         }
         Ok(state)
     }
@@ -529,6 +609,7 @@ impl Queue {
     }
 
     fn keep_held(&mut self, mut moved: Vec<String>, inbox: &[Inbox]) {
+        self.cancel_send_now();
         let waiting = &self.waiting;
         let present = |id: &str| {
             waiting.iter().any(|row| row.id == id)
@@ -559,7 +640,12 @@ impl Queue {
     pub(crate) fn shown(&self, home: &Path) -> Value {
         let mut value = json!({ "paused": self.paused, "held": self.held });
         if !self.waiting.is_empty() {
-            value["waiting"] = json!(self.waiting);
+            value["waiting"] = json!(self.waiting.iter().map(|row| {
+                let mut shown = row.clone();
+                shown.payload_revision = None;
+                shown.send_now = false;
+                shown
+            }).collect::<Vec<_>>());
         }
         if self.paused {
             if let Some(line) = self.limit_line(home) {
@@ -665,6 +751,12 @@ impl Queue {
         self.waiting.push(item);
     }
 
+    fn cancel_send_now(&mut self) {
+        for row in &mut self.waiting {
+            row.send_now = false;
+        }
+    }
+
     fn release(&mut self) {
         self.paused = false;
         let now = disk::now();
@@ -715,7 +807,7 @@ async fn with_items(
         if let Some(waiting) = queue.waiting.iter().find(|row| row.id == id) {
             let payload = engine
                 .queues
-                .waiting_prompt(id)
+                .waiting_prompt(waiting)
                 .await
                 .map_err(save_failed)?;
             let delivery = payload
@@ -751,6 +843,11 @@ async fn with_items(
                 "from": from, "on": "engine", "delivery": item.delivery, "held": held });
             if item.revision > 0 {
                 row["revision"] = json!(item.revision);
+            }
+            if item.unconfirmed {
+                row["held"] = json!(true);
+                row["deliveryLine"] = json!("Delivery not confirmed. Send Now to retry.");
+                shown["deliveryLine"] = json!("A message's delivery is not confirmed. Send Now to retry it.");
             }
             let files = attached(engine, id, item.text().unwrap_or_default(), &words, item.files(), item.metadata()).await;
             if let Some(kept) = listed(files) {
@@ -839,19 +936,12 @@ pub(crate) async fn inbox(
 }
 
 pub(crate) async fn reached(
-    engine: &Engine,
+    _engine: &Engine,
     target: Target<'_>,
     session: &str,
     id: &str,
 ) -> Result<bool, api::Error> {
-    if inbox(engine, target, session)
-        .await?
-        .iter()
-        .any(|item| item.id == id)
-    {
-        return Ok(true);
-    }
-    transcript_has(engine, target, session, id).await
+    target.confirm(session, id).await
 }
 
 async fn transcript_has(
@@ -1007,6 +1097,7 @@ async fn holding(
                 .put(session, |queue| {
                     let expires = disk::now() + ARRIVING_FOR;
                     queue.paused = true;
+                    queue.cancel_send_now();
                     queue.user_paused = Some(true);
                     queue.limit_stop = None;
                     queue
@@ -1065,6 +1156,7 @@ async fn hold_admitted(
                     .extend(given.iter().map(|id| (id.clone(), expires)));
                 if how == Hold::UserStop {
                     queue.paused = true;
+                    queue.cancel_send_now();
                     queue.user_paused = Some(true);
                     queue.limit_stop = None;
                 }
@@ -1116,6 +1208,8 @@ async fn hold_admitted(
 pub(crate) enum Advance {
     Steer,
     Now,
+    /// Only a direct command from a client may retry an unconfirmed adapter handoff.
+    RetryNow,
     AfterTurn,
 }
 
@@ -1139,6 +1233,11 @@ pub(crate) async fn advance(
             if how == Advance::AfterTurn && queue.paused { return; }
             queue.held.retain(|held| held != id);
             queue.came_held.retain(|held| held != id);
+            if matches!(how, Advance::Now | Advance::RetryNow) {
+                if let Some(row) = queue.waiting.iter_mut().find(|row| row.id == id) {
+                    row.send_now = true;
+                }
+            }
         })
         .await
         .map_err(save_failed)?;
@@ -1154,13 +1253,6 @@ pub(crate) async fn advance(
                 .await
                 .map_err(save_failed)?;
         }
-        if running && how == Advance::Now {
-            match target.0.advance_line(session, id, true).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(save_failed(error)),
-            }
-        }
         return Ok(true);
     }
     if saved_removal(engine, session, id)
@@ -1171,12 +1263,15 @@ pub(crate) async fn advance(
         return Ok(false);
     }
     let inbox = inbox(engine, target, session).await.map_err(queue_failed)?;
-    if !inbox.iter().any(|item| item.id == id && item.is_message()) {
+    let Some(item) = inbox.iter().find(|item| item.id == id && item.is_message()) else {
+        return Ok(false);
+    };
+    if item.unconfirmed && how != Advance::RetryNow {
         return Ok(false);
     }
-    let now = how == Advance::Now || !running;
+    let now = matches!(how, Advance::Now | Advance::RetryNow) || !running;
     // (With nothing running, what's steered starts now.)
-    match target.0.advance_line(session, id, now).await {
+    match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(save_failed(error)),
@@ -1289,6 +1384,11 @@ pub(crate) async fn pack_move(
             .await
             .map_err(MoveEngineError::Storage)?;
         let entries = inbox(engine, target, session).await?;
+        if entries.iter().any(|entry| entry.unconfirmed || entry.send_now)
+            || state.waiting.iter().any(|row| row.send_now)
+        {
+            return Err(MoveEngineError::WaitingQueue);
+        }
         if !state.paused && !entries.is_empty() {
             return Err(MoveEngineError::WaitingQueue);
         }
@@ -1311,7 +1411,7 @@ pub(crate) async fn pack_move(
             let carried = if let Some(shown) = state.waiting.iter().find(|row| row.id == id) {
                 let mut message = engine
                     .queues
-                    .waiting_prompt(id)
+                    .waiting_prompt(shown)
                     .await
                     .map_err(|error| MoveEngineError::UnreadableQueue(Some(error)))?
                     .ok_or(MoveEngineError::UnreadableQueue(None))?;
@@ -1319,6 +1419,9 @@ pub(crate) async fn pack_move(
                     .await
                     .map_err(|error| MoveEngineError::UnreadableQueue(Some(error)))?;
                 let mut shown = shown.clone();
+                shown.payload_revision = None;
+                shown.send_now = false;
+                message.send_now = false;
                 shown.files = file_names(&message.files);
                 CarriedWaiting { shown, message }
             } else {
@@ -1343,11 +1446,14 @@ pub(crate) async fn pack_move(
                         files: file_names(&files),
                         at: disk::now(),
                         revision: 0,
+                        payload_revision: None,
+                        send_now: false,
                     },
                     message: Prompt {
                         id: String::new(),
                         text: entry.text().ok_or(MoveEngineError::WaitingQueue)?.into(),
                         delivery: Delivery::Queue,
+                        send_now: false,
                         files,
                         metadata: entry.metadata().cloned(),
                     },
@@ -1408,7 +1514,10 @@ pub(crate) async fn place_move(
             }
             ids.insert(carried.shown.id.clone());
             portable_files(&carried.message.files)?;
-            engine.queues.waiting_prompt(&carried.shown.id).await?;
+            engine.queues.read_payload(&carried.shown.id, None).await?;
+            carried.shown.payload_revision = None;
+            carried.shown.send_now = false;
+            carried.message.send_now = false;
         }
         if row
             .held
@@ -1449,15 +1558,14 @@ pub(crate) async fn place_move(
 pub(crate) async fn forget_moved(engine: &Engine, session: &str) -> io::Result<()> {
     let state = engine.queues.get(session).await?;
     for entry in &state.waiting {
-        engine.queues.waiting_prompt(&entry.id).await?;
+        engine.queues.waiting_prompt(entry).await?;
     }
     engine
         .queues
         .put(session, |queue| *queue = Queue::default())
         .await?;
     for entry in state.waiting {
-        let path = engine.queues.waiting_file(&entry.id)?;
-        tokio::task::spawn_blocking(move || kuvo_store::files::remove_file_synced(&path)).await??;
+        engine.queues.remove_payloads(&entry.id).await?;
     }
     Ok(())
 }
@@ -1711,7 +1819,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<now::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
-        async move { advance_reply(&engine, call, Advance::Now).await }
+        async move { advance_reply(&engine, call, Advance::RetryNow).await }
     });
     let local = engine.clone();
     routes.register::<steer::Spec, _, _>(Access::Any, move |call| {
@@ -1808,7 +1916,7 @@ where
                 .shown(&engine.home),
         )
     };
-    let shown = if how == Advance::Now {
+    let shown = if matches!(how, Advance::Now | Advance::RetryNow) {
         // The caller's deadline cannot cancel a native POST whose acceptance
         // is still being checked. The task owns its turn through settlement.
         let sending = tokio::spawn(work);
@@ -2063,7 +2171,7 @@ async fn remove_reply(
             }
             let prompt = engine
                 .queues
-                .waiting_prompt(&id)
+                .waiting_prompt(waiting)
                 .await
                 .map_err(save_failed)?
                 .ok_or_else(not_waiting)?;
@@ -2328,6 +2436,7 @@ impl Engine {
         let put = self.queues.put(session, |queue| {
             if !if_limited || queue.limit_stop.is_some() {
                 queue.paused = true;
+                queue.cancel_send_now();
                 queue.user_paused = Some(true);
                 queue.limit_stop = None;
             }
@@ -2545,6 +2654,29 @@ async fn scan_agents(engine: &Engine) {
         return;
     };
     for (session, state) in index {
+        if state.waiting.iter().any(|row| row.payload_revision.is_some()) {
+            let _turn = engine.turn(&session).await;
+            if let Ok(current) = engine.queues.get(&session).await {
+                for row in current.waiting.iter().filter(|row| row.payload_revision.is_some()) {
+                    if let Err(error) = engine.queues.seal_waiting(&session, &row.id).await {
+                        eprintln!("Kuvo could not reconcile waiting message {}: {error}", row.id);
+                    }
+                }
+            }
+        }
+        if let Some(row) = state.waiting.iter().find(|row| row.send_now)
+            && let Some(place) = Place::passive(engine, &session).await
+        {
+            let _turn = engine.turn(&session).await;
+            if let Ok(_admitted) = crate::session_move::admit(engine, &session, None).await
+                && engine.queues.get(&session).await.is_ok_and(|queue| queue.waiting.iter().any(|item| item.id == row.id && item.send_now))
+            {
+                if advance(engine, place.target(), &session, &row.id, Advance::Now).await.is_err() {
+                    eprintln!("Kuvo could not recover Send Now in {session}");
+                }
+            }
+            continue;
+        }
         if state.paused
             || state.limit_stop.is_some()
             || state.waiting.is_empty()

@@ -215,7 +215,6 @@ struct Conversation {
     step_waiting: bool,
     step_seen_while_starting: bool,
     /// Native steers whose confirmed refusal should use Send Now's fallback.
-    immediate: BTreeSet<String>,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
     auto_resume: Option<AutoCheckpoint>,
@@ -650,6 +649,7 @@ impl SessionRuns {
             delivery,
             into,
             now: false,
+            retry: false,
             reply,
         })
         .await
@@ -657,12 +657,17 @@ impl SessionRuns {
 
     /// Shared queue delivery: native steering, or interrupt/resume for Send Now.
     pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<()> {
+        self.advance_line_retry(session, id, now, now).await
+    }
+
+    pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<()> {
         self.line(|reply| line::Request::SetDelivery {
             session,
             id,
             delivery: Delivery::Steer,
             into: true,
             now,
+            retry,
             reply,
         })
         .await
@@ -1520,9 +1525,10 @@ impl Service {
             && let Some(id) = selected
         {
             let written = self.store.has_message(&session, &id).await.unwrap_or(false);
-            if written {
+            let line = self.store.line(&session).await;
+            if written && let Ok(Some(line)) = line
+                && !line.iter().any(|input| input.id == id && input.start_state.is_some()) {
                 // (Its row was written as its turn failed to start: it's in its conversation.)
-                let line = self.store.line(&session).await.ok().flatten().unwrap_or_default();
                 let row = line.iter().find(|input| input.id == id).map_or(Value::Null, |input| input.row());
                 let _ = self.leave_line(&session, &id, row, None).await;
             } else {
@@ -2152,11 +2158,18 @@ impl Service {
         // received the prompt, so the repository capture is still before it.
         // Settle the before mark before telling the user row's editability.
         let snapshots = self.capture_snapshot(session, input, &directory).await;
+        let immediate_start = if matches!(input.kind, TurnKind::Prompt(_)) {
+            self.store.line(session).await?.is_some_and(|line| line.iter().any(|waiting| {
+                waiting.id == input.id && waiting.start_state == Some(crate::inbox::StartState::Preparing)
+            }))
+        } else {
+            false
+        };
         match input.kind {
-            TurnKind::Prompt(_) | TurnKind::Compact => {
-                self.leave_line(session, &input.id, row, None).await?;
+            TurnKind::Prompt(_) | TurnKind::Compact if !immediate_start => {
+                self.leave_line(session, &input.id, row.clone(), None).await?;
             }
-            TurnKind::AgentStarted => self.delivered(session, &input.id, row).await,
+            TurnKind::AgentStarted => self.delivered(session, &input.id, row.clone()).await,
             _ => {}
         }
         if auto.is_some() {
@@ -2169,7 +2182,7 @@ impl Service {
         for notice in notices {
             writer.notice(notice).await?;
         }
-        let writer = writer.with_snapshots(snapshots.clone());
+        let mut writer = writer.with_snapshots(snapshots.clone());
         let id = input.id.clone();
         let compacting = matches!(input.kind, TurnKind::Compact);
         // Stop on a command it waits on stops the turn, as Stop does.
@@ -2210,6 +2223,27 @@ impl Service {
                 }
             }
         };
+        if immediate_start {
+            let wanted = id.clone();
+            let marked = self.store.edit_line(session, move |line| {
+                if let Some(waiting) = line.find_mut(&wanted) {
+                    waiting.start_state = Some(crate::inbox::StartState::Handing);
+                    (true, true)
+                } else {
+                    (false, false)
+                }
+            }).await?;
+            if marked != Some(true) {
+                return Err(io::Error::other("Send Now intent is missing"));
+            }
+            let (service, session, id) = (self.clone(), session.to_owned(), id.clone());
+            writer = writer.on_accepted_start(Arc::new(move || {
+                let (service, session, id, row) = (service.clone(), session.clone(), id.clone(), row.clone());
+                Box::pin(async move {
+                    service.leave_line(&session, &id, row, None).await.map(drop)
+                })
+            }));
+        }
         let turn = RunningTurn::launch(
             attempt,
             writer,
