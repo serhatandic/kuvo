@@ -327,7 +327,12 @@ impl WorkBars {
         }
     }
 
+    /// Reads what runs for it once, where it isn't followed: a followed list is its box's, kept
+    /// by it (a command listed a second after it ended), and a single read would undo that.
     fn read_background(&mut self, cx: &mut Context<Self>) {
+        if self._background_follow.is_some() {
+            return;
+        }
         self.background_reads += 1;
         let read = self.background_reads;
         let (client, session) = (self.client.clone(), self.session.clone());
@@ -1018,12 +1023,13 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// Held loading, as it shows until every section has been read.
+    /// `session`'s row drawn as if pointed at, its stop shown.
     pub fn point_at_session(&mut self, session: &str, cx: &mut Context<Self>) {
         self.pointed = Some(session.to_owned());
         cx.notify();
     }
 
+    /// Held loading, as it shows until every section has been read.
     pub fn hold_loading(&mut self, cx: &mut Context<Self>) {
         self.held_loading = true;
         cx.notify();
@@ -1120,8 +1126,7 @@ pub struct ActivityCard {
     /// Held loading, to show how it looks (shots).
     #[cfg(feature = "stand-in")]
     held_loading: bool,
-    /// A session's row drawn as if pointed at (shots).
-    #[cfg(feature = "stand-in")]
+    /// The session row the pointer is on: only it has its stop, so no hidden stop takes focus.
     pointed: Option<String>,
 }
 
@@ -1290,7 +1295,6 @@ impl ActivityCard {
             _conversation: None,
             #[cfg(feature = "stand-in")]
             held_loading: false,
-            #[cfg(feature = "stand-in")]
             pointed: None,
         };
         // (Its conversation's pictures, drawn again as they change, while the column is there.)
@@ -2314,14 +2318,23 @@ impl ActivityCard {
         if let Some((status, color)) = status {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
         }
-        let group: SharedString = format!("activity-session-{id}-group").into();
         let hover = c.hover;
-        #[cfg(feature = "stand-in")]
         let pointed = self.pointed.as_deref() == Some(id.as_str());
-        #[cfg(not(feature = "stand-in"))]
-        let pointed = false;
+        let hovered = id.clone();
         // (One hover background for the row and its stop.)
-        div().group(group.clone()).w_full().min_w_0().h(px(30.)).flex().items_center().rounded(radius::NAV).hover(move |d| d.bg(hover)).when(pointed, |d| d.bg(hover))
+        let line = format!("activity-session-{id}-hover");
+        div().id(SharedString::from(line.clone())).debug_selector(move || line).w_full().min_w_0().h(px(30.)).flex().items_center().rounded(radius::NAV).hover(move |d| d.bg(hover)).when(pointed, |d| d.bg(hover))
+            .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                let was = this.pointed.clone();
+                if *on {
+                    this.pointed = Some(hovered.clone());
+                } else if this.pointed.as_deref() == Some(hovered.as_str()) {
+                    this.pointed = None;
+                }
+                if this.pointed != was {
+                    cx.notify();
+                }
+            }))
             .child(
                 unlit_row(row, cx)
                 .flex_1()
@@ -2329,13 +2342,11 @@ impl ActivityCard {
                     this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
                 })),
             )
-            // (Its stop opens a slot at the row's end as you point at the row, its title giving way;
-            // closed otherwise, so the rows' details end on one line.)
-            .children((active && local).then(|| {
+            // (Its stop is at the row's end while you point at the row, its title giving way; there's
+            // none otherwise, so the rows' details end on one line.)
+            .children((active && local && pointed).then(|| {
                 let selector = format!("activity-session-stop-{stop}");
-                div().debug_selector(move || selector).flex().flex_none().items_center().w(px(0.)).h_full().overflow_hidden()
-                    .group_hover(group, |d| d.w(ButtonSize::Small.height() + space::S1))
-                    .when(pointed, |d| d.w(ButtonSize::Small.height() + space::S1))
+                div().debug_selector(move || selector).flex().flex_none().items_center().pr(space::S1)
                     .child(
                         Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
                         .size(ButtonSize::Small).disabled(bars.stopping_all || bars.stopping.contains(&stop))

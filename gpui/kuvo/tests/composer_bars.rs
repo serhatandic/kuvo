@@ -1241,3 +1241,31 @@ fn activity_sessions_show_their_box_provider_marks_from_the_first_paint(cx: &mut
     let asked = stand_in.seen_at("GET", "kuvo/sessions/models");
     assert!(!asked.iter().any(|seen| seen.path.contains("ses_w")), "no second read for the marks: {:?}", asked.iter().map(|seen| &seen.path).collect::<Vec<_>>());
 }
+
+/// A session's Stop is at its row's end only while you point at the row, inside the row, and
+/// stops that session; no other row has one, so none is focused unseen (#5380).
+#[gpui::test]
+fn a_sessions_stop_shows_on_the_row_you_point_at_and_stops_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rows = json!([
+        { "session": "ses_w0", "title": "Check the signup forms", "state": "working", "provider": "claude-code" },
+        { "session": "ses_w1", "title": "Run the browser tests", "state": "working", "provider": "codex-cli" },
+    ]);
+    stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [], "activity": { "working": 2, "asking": 0, "sessions": rows } }), &[]);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "activity-stop-ses_w0") && !shown(cx, "activity-stop-ses_w1"), "no stop until you point at a row");
+
+    let row = bounds(cx, "activity-session-ses_w0").expect("its row");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    let stop = bounds(cx, "activity-stop-ses_w0").expect("its stop, as you point at it");
+    assert!(!shown(cx, "activity-stop-ses_w1"), "only the row pointed at");
+    let line = bounds(cx, "activity-session-ses_w0-hover").unwrap();
+    assert!(stop.right() <= line.right() && stop.top() >= line.top() && stop.bottom() <= line.bottom(), "inside its row: {stop:?} in {line:?}");
+    assert!((stop.center().y - line.center().y).abs() < px(1.), "centred on it");
+
+    cx.simulate_click(stop.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_w0/stop").len(), 1);
+}
