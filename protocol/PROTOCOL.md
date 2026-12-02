@@ -546,14 +546,19 @@ ordinary authenticated connection (including through the relay).
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from
-the retained snapshots (also present in delivered user message events). The client sends
+the retained snapshots (also present in delivered user message events). A saved
+conversation page returned with `away` always has `canEdit: false`. The client sends
 `POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
-`{messageID, id, text, files?}` (the original message ID and a new prompt ID,
+`{messageID, id, text, files?, pasted?}` (the original message ID and a new prompt ID,
 using the ordinary prompt's text and attachment format). With no `files` (or an
 empty list) and no `metadata`, `text` is only the new words: the owner keeps the
 rest of the original (its files, its blocks after the words and its parts; a
-pasted part stays marked where its words still are, an `&` agent no longer
-named goes; who a letter was from and a wake-up's card don't stay).
+pasted part stays marked where its words still are unless the client gives
+the complete new `pasted` list, by UTF-8 byte offsets in `text`; newly named
+`&` agents are resolved as in a send and agents no longer named go; who a
+letter was from and a wake-up's card don't stay). Kept files retain their
+stored MIME type. Empty words are allowed with remaining files or blocks;
+a wholly empty replacement is refused.
 The receipt is the request as sent. The owner validates
 the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
