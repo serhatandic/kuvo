@@ -87,8 +87,8 @@ pub struct Launch {
     pub env: Environment,
 }
 
-/// Where the computer's servers come from: the engine reads them, renews
-/// their sign-ins and connects them again.
+/// Where the computer's servers come from: the host reads them with the
+/// box's sign-ins, refreshes those and connects them again.
 pub trait ServerHost: Send + Sync + 'static {
     /// The servers for a conversation's `directory` as the host has them,
     /// read `fresh` (your sign-ins renewed where they ran out) or as it last
@@ -97,10 +97,16 @@ pub trait ServerHost: Send + Sync + 'static {
         async { ComputerServers::default() }.boxed()
     }
 
-    /// Connect it again: the host renews your sign-in if it can, or finds it
-    /// needs one (and says so where you sign in).
+    /// Connect it again: the host refreshes your sign-in if it can, or finds
+    /// it needs one (and says so where you sign in).
     fn reconnect<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
         async {}.boxed()
+    }
+
+    /// Whether `name`, as last read for `directory`, is one the box signs in to (its sign-in, not
+    /// its settings, gives its token).
+    fn signs_in(&self, _directory: &Path, _name: &str) -> bool {
+        false
     }
 }
 
@@ -326,6 +332,18 @@ impl ToolRelay {
                 }
             })
             .collect())
+    }
+
+    /// The servers the box signs in to, as OpenCode's one server reaches them through the relay
+    /// (with the engine's key), so it uses the box's sign-ins rather than signing in itself. Read
+    /// for `directory`, the computer's own settings.
+    pub async fn engine_servers(&self, directory: &Path) -> io::Result<Vec<RelayedServer>> {
+        let mut found = self.0.host.servers(directory, false).await;
+        found.servers.retain(|server| self.0.host.signs_in(directory, &server.name));
+        let mut names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
+        names.sort_unstable();
+        found.key = names.join(" ");
+        self.relayed_servers(super::ENGINE_SESSION, 0, directory, &found, false).await
     }
 
     /// What tells the servers an agent is given now from those it was

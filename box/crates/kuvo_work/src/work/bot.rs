@@ -69,7 +69,7 @@ impl Work {
         }
         let here =
             BotHere::read(&self.bots, bot).ok_or((404, "There's no such bot here.".to_owned()))?;
-        let record = self.sessions.latest_record().unwrap_or_default();
+        let catalog = self.sessions.catalog();
         let activity =
             self.peers
                 .view()
@@ -80,9 +80,19 @@ impl Work {
                 .find(|row| row["session"] == id)
                 .map(|row| row["state"].clone())
         };
-        let rows = &record["sessions"];
-        let mut ids: Vec<&str> = list(&record["workByBot"][bot])
-            .filter_map(Value::as_str)
+        // (Only the bot's work's rows, as the list keeps them.)
+        let rows = Value::Object(
+            catalog
+                .work_by_bot(bot)
+                .iter()
+                .filter_map(|id| Some((id.clone(), catalog.row(id)?.record())))
+                .collect(),
+        );
+        let rows = &rows;
+        let mut ids: Vec<&str> = catalog
+            .work_by_bot(bot)
+            .iter()
+            .map(String::as_str)
             .filter(|id| *id != here.session && rows[*id].is_object())
             .collect();
         ids.sort_by(|a, b| {
@@ -129,7 +139,7 @@ impl Work {
                 id,
                 facts,
                 work,
-                record["projects"][project]["name"].as_str(),
+                catalog.project_name(project),
             );
             row["state"] = match &state {
                 Some(state) => state.clone(),
@@ -150,9 +160,9 @@ impl Work {
         {
             let mut row = row.clone();
             row["folder"] = json!(
-                rows[row["session"].as_str().unwrap_or_default()]["facts"]["directory"]
-                    .as_str()
-                    .unwrap_or_default()
+                catalog
+                    .row(row["session"].as_str().unwrap_or_default())
+                    .map_or("", |listed| listed.directory())
             );
             for (key, value) in [
                 ("startedBy", json!("")),

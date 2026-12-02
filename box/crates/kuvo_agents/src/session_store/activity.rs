@@ -21,8 +21,7 @@ pub(super) fn lacks(header: &SessionHeader) -> bool {
 
 pub(super) fn fill(folder: &Path, mut header: SessionHeader) -> SessionHeader {
     if lacks(&header)
-        && let Some(time) = header
-            .fields
+        && let Some(time) = std::sync::Arc::make_mut(&mut header.fields)
             .get_mut("time")
             .and_then(serde_json::Value::as_object_mut)
     {

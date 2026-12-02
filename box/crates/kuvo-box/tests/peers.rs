@@ -120,6 +120,12 @@ async fn start(home: &Path) -> (Child, Value) {
     start_with(home, &[]).await
 }
 
+async fn start_with_trash(home: &Path, trash: Option<&Path>) -> (Child, Value) {
+    let trash = trash.map(|trash| trash.to_str().expect("a test folder in plain words"));
+    let env: Vec<_> = trash.map(|trash| ("KUVO_CHANGES_TRASH", trash)).into_iter().collect();
+    start_with(home, &env).await
+}
+
 /// As `start`, with `env` set for the box too.
 async fn start_with(home: &Path, env: &[(&str, &str)]) -> (Child, Value) {
     let marker = home.join(kuvo_store::layout::FILE);
@@ -1302,123 +1308,183 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
     write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
 }
 
+/// What a computer shaped like the Mini spent (`busy_computer_measured`).
+#[cfg(unix)]
+struct Spent {
+    /// Processor time (s) over 5 quiet seconds, over 10 seconds of mail, and for 20 header changes.
+    quiet: f64,
+    talking: f64,
+    working: f64,
+    /// Processor time (s) of one header change, beyond what it spends quiet meanwhile.
+    per_change: f64,
+    /// Memory (MB) at most.
+    peak: u64,
+}
+
+/// A computer with `conversations` conversations and a thousand-item queue, the app following a
+/// conversation and the list, measured quiet, while its other computer talks, and while three of
+/// its conversations' headers are written again (four a second, twenty times).
+#[cfg(unix)]
+async fn busy_computer_measured(conversations: usize) -> Spent {
+    let home = tempfile::tempdir().unwrap();
+    let listener = relay_socket().await;
+    let url = relay_url(&listener);
+    fixture(home.path(), &url, 1, Some(2));
+    busy_computer(home.path(), conversations, 1000);
+    outputs_journal(home.path(), 50_000);
+    let _relay = run_relay(listener);
+    let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
+    let pid = resident.id().unwrap();
+    let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let watching = tokio::spawn({
+        let peak = peak.clone();
+        async move {
+            loop {
+                // (Off this test's one thread: asking the system takes a while.)
+                let now = tokio::task::spawn_blocking(move || memory_megabytes(pid)).await.unwrap();
+                peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+                time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    });
+    let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+    let at = system_clock();
+    let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+    // (What a busy computer says as its agents work: its own list, again and again. It's on this
+    // computer's version: it takes this computer's lists as their changes, each acknowledged.)
+    let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
+        {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
+    ], "features": [
+        "line.setup-lists", "bots.peer-activity", kuvo_peers::setup_lists::LIST_DELTA_FEATURE,
+        "library", "line.merged-library", "line.merged-outputs", "data.library-change-copy",
+        kuvo_peers::WORK_QUEUE_SNAPSHOTS,
+    ]}}));
+    let acknowledging = tokio::spawn({
+        let (sender, mut events) = (peer.sender.clone(), std::mem::replace(&mut peer.events, mpsc::channel(1).1));
+        async move {
+            let mut parts = kuvo_peers::parts::Parts::default();
+            while let Some(event) = events.recv().await {
+                let Event::Mail { envelope, .. } = event else { continue };
+                for field in ["setupLists", "setupListsDelta"] {
+                    let Some(value) = envelope.0.get(field) else { continue };
+                    let whole = match value.get("part") {
+                        Some(part) => parts
+                            .add(serde_json::from_value::<kuvo_peers::parts::Part>(part.clone()).unwrap())
+                            .map(|body| serde_json::from_slice::<Value>(&body).unwrap()),
+                        None => Some(value.clone()),
+                    };
+                    if let Some(at) = whole.and_then(|whole| whole["at"].as_i64()) {
+                        let _ = sender.mail(host(1), Envelope(json!({"setupListsAck": at}).as_object().unwrap().clone())).await;
+                    }
+                }
+            }
+        }
+    });
+    peer.sender.mail(host(1), announce(at)).await.unwrap();
+    peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
+    // The app: a conversation open, and the list.
+    let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
+    assert_eq!(status, 200);
+    next_line(&mut open).await;
+    let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+    assert_eq!(status, 200);
+    next_line(&mut list).await;
+    // (Settled: the first look at everything, the first copies told.)
+    time::sleep(Duration::from_secs(15)).await;
+    let quiet = cpu_seconds(pid);
+    time::sleep(Duration::from_secs(5)).await;
+    let quiet = cpu_seconds(pid) - quiet;
+    // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
+    // view isn't told again, and the conversation open in the app doesn't wake for it. It
+    // woke for every one (#5276).
+    let before = counted(home.path(), pid).await;
+    let unchanged = cpu_seconds(pid);
+    for _ in 0..50 {
+        peer.sender.mail(host(1), announce(at)).await.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    time::sleep(Duration::from_secs(1)).await;
+    let unchanged = cpu_seconds(pid) - unchanged;
+    if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
+        let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
+        // (The minute's beat is still told, and may fall in these seconds, as may a change of
+        // this computer's own lists, handed over at once.)
+        let (beats, handed) = (more("peers.copy-heartbeat"), more("peers.view-handed"));
+        eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats, {handed} hand-overs; {unchanged:.2}s of processor time",
+            more("peers.view-told"), more("agents.background-peers-wake"));
+        assert!(more("peers.view-told") <= beats, "the view is told only when it changed");
+        assert!(more("agents.background-peers-wake") <= beats + handed, "the open conversation sleeps through it");
+    }
+    // Ten mails a second for ten seconds, each the other computer's own list again with a
+    // conversation's new title: nothing this computer has changes.
+    eprintln!("mail to {pid} from now");
+    let talking = cpu_seconds(pid);
+    for n in 1..=100 {
+        peer.sender.mail(host(1), announce(at + n)).await.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    let talking = cpu_seconds(pid) - talking;
+    // Three conversations at work, their headers written again as their agents go on (four a
+    // second): each time the list changes, and all that follows it looks again.
+    eprintln!("work on {pid} from now");
+    let began = std::time::Instant::now();
+    let working = cpu_seconds(pid);
+    for turn in 0..20 {
+        let n = 2 + turn % 3;
+        write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
+            "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
+            "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
+        }));
+        time::sleep(Duration::from_millis(250)).await;
+    }
+    // (All the work the changes made, however long it takes: quiet again.)
+    let mut last = cpu_seconds(pid);
+    loop {
+        time::sleep(Duration::from_secs(1)).await;
+        let now = cpu_seconds(pid);
+        if now - last < 0.1 {
+            break;
+        }
+        last = now;
+    }
+    let working = cpu_seconds(pid) - working;
+    let per_change = (working - quiet / 5.0 * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
+    watching.abort();
+    acknowledging.abort();
+    let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work ({:.1} ms a change); at most {peak} MB",
+        per_change * 1000.0,
+    );
+    drop((open, list, resident));
+    Spent { quiet, talking, working, per_change, peak }
+}
+
 /// A computer shaped like the Mini, with the app following a conversation and the list, stays
 /// near quiet while its other computer talks and its agents work. Each change in its list ran the
 /// Work Queue's round (its thousand items read again five times), listed every conversation's
 /// files several times, and built the whole list again for every view of it: 2.7 cores on the
-/// Mini (#5165). Its memory stays bounded meanwhile (#5234).
+/// Mini (#5165). Its memory stays bounded meanwhile (#5234). And a conversation's header written
+/// costs what it costs with a tenth of the conversations: each change made the whole list again,
+/// every row of it, and every reader read all of it again (#5263).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
-    time::timeout(Duration::from_secs(300), async {
-        let home = tempfile::tempdir().unwrap();
-        let listener = relay_socket().await;
-        let url = relay_url(&listener);
-        fixture(home.path(), &url, 1, Some(2));
-        busy_computer(home.path(), 2000, 1000);
-        outputs_journal(home.path(), 50_000);
-        let _relay = run_relay(listener);
-        let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
-        let pid = resident.id().unwrap();
-        let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let watching = tokio::spawn({
-            let peak = peak.clone();
-            async move {
-                loop {
-                    // (Off this test's one thread: asking the system takes a while.)
-                    let now = tokio::task::spawn_blocking(move || memory_megabytes(pid)).await.unwrap();
-                    peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
-                    time::sleep(Duration::from_millis(200)).await;
-                }
-            }
-        });
-        let peer = connecting_client(&url, 2, vec![host(1)]).await;
-        let at = system_clock();
-        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
-        // (What a busy computer says as its agents work: its own list, again and again.)
-        let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
-            {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
-        ], "features": [
-            "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
-            "data.library-change-copy", kuvo_peers::WORK_QUEUE_SNAPSHOTS,
-        ]}}));
-        peer.sender.mail(host(1), announce(at)).await.unwrap();
-        peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
-        // The app: a conversation open, and the list.
-        let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
-        assert_eq!(status, 200);
-        next_line(&mut open).await;
-        let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
-        assert_eq!(status, 200);
-        next_line(&mut list).await;
-        // (Settled: the first look at everything, the first copies told.)
-        time::sleep(Duration::from_secs(15)).await;
-        let quiet = cpu_seconds(pid);
-        time::sleep(Duration::from_secs(5)).await;
-        let quiet = cpu_seconds(pid) - quiet;
-        // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
-        // view isn't told again, and the conversation open in the app doesn't wake for it. It
-        // woke for every one (#5276).
-        let before = counted(home.path(), pid).await;
-        let unchanged = cpu_seconds(pid);
-        for _ in 0..50 {
-            peer.sender.mail(host(1), announce(at)).await.unwrap();
-            time::sleep(Duration::from_millis(100)).await;
-        }
-        time::sleep(Duration::from_secs(1)).await;
-        let unchanged = cpu_seconds(pid) - unchanged;
-        if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
-            let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
-            // (The minute's beat is still told, and may fall in these seconds, as may a change of
-            // this computer's own lists, handed over at once.)
-            let (beats, handed) = (more("peers.copy-heartbeat"), more("peers.view-handed"));
-            eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats, {handed} hand-overs; {unchanged:.2}s of processor time",
-                more("peers.view-told"), more("agents.background-peers-wake"));
-            assert!(more("peers.view-told") <= beats, "the view is told only when it changed");
-            assert!(more("agents.background-peers-wake") <= beats + handed, "the open conversation sleeps through it");
-        }
-        // Ten mails a second for ten seconds, each the other computer's own list again with a
-        // conversation's new title: nothing this computer has changes.
-        eprintln!("mail to {pid} from now");
-        let talking = cpu_seconds(pid);
-        for n in 1..=100 {
-            peer.sender.mail(host(1), announce(at + n)).await.unwrap();
-            time::sleep(Duration::from_millis(100)).await;
-        }
-        let talking = cpu_seconds(pid) - talking;
-        // Three conversations at work, their headers written again as their agents go on (four a
-        // second): each time the list changes, and all that follows it looks again.
-        eprintln!("work on {pid} from now");
-        let working = cpu_seconds(pid);
-        for turn in 0..20 {
-            let n = 2 + turn % 3;
-            write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
-                "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
-                "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
-            }));
-            time::sleep(Duration::from_millis(250)).await;
-        }
-        // (All the work the changes made, however long it takes: quiet again.)
-        let mut last = cpu_seconds(pid);
-        loop {
-            time::sleep(Duration::from_secs(1)).await;
-            let now = cpu_seconds(pid);
-            if now - last < 0.1 {
-                break;
-            }
-            last = now;
-        }
-        let working = cpu_seconds(pid) - working;
-        watching.abort();
-        let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
-        eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work; at most {peak} MB");
+    time::timeout(Duration::from_secs(600), async {
+        let few = busy_computer_measured(200).await;
+        let Spent { quiet, talking, working, per_change, peak } = busy_computer_measured(2000).await;
         assert!(quiet < 1.0, "{quiet:.2}s of processor time over 5 quiet seconds");
         // (In a debug build, as tests run: 1.1s and 11s now; 2.7s and 30s before #5165's fixes,
         // whose release build took 23s, as much as the Mini's 2.7 cores.)
         assert!(talking < 2.0, "{talking:.2}s of processor time over 10 seconds of mail");
         assert!(working < 18.0, "{working:.2}s of processor time for 20 changes at work");
         assert!(peak < 400, "{peak} MB of memory at most");
-        drop((open, list));
+        assert!(
+            per_change < few.per_change * 2.0 + 0.02,
+            "a header change took {:.1} ms of processor time with 2,000 conversations, {:.1} ms with 200",
+            per_change * 1000.0,
+            few.per_change * 1000.0,
+        );
     })
     .await
     .expect("the computer started and was measured");
@@ -3095,4 +3161,313 @@ async fn setup_list_mail_changes_only_one_row_and_repairs_a_missing_base() {
         assert!(legacy["at"].as_i64() > recovered["at"].as_i64());
         assert_eq!(legacy["sessions"].as_array().unwrap().len(), 2000);
     }).await.expect("the list changed and the recipient resynced");
+}
+
+/// Removing a project uses the folders kept on the resident. The preview does not change
+/// anything; keeping its files is the default, and only the explicitly named source may be trashed.
+#[tokio::test]
+async fn remove_project_keeps_files_unless_its_source_is_explicitly_confirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("box-home");
+    fixture(&home, "", 1, None);
+    let keep = root.path().join("keep project");
+    let extra = root.path().join("other folder");
+    let delete = root.path().join("delete project");
+    let trash = root.path().join("trash");
+    let owner = root.path().join("another project");
+    let shared = root.path().join("shared folder");
+    let linked = root.path().join("linked project");
+    let tree = root.path().join("external checkout");
+    for folder in [&keep, &extra, &delete, &owner, &shared, &linked, &tree] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("source.txt"), b"project files").unwrap();
+    }
+    write(
+        &home,
+        "box/projects.json",
+        json!({"version":1,"projects":[
+            {"directory":owner,"folders":[shared]},
+            {"directory":keep,"folders":[extra,delete,shared]},
+            {"directory":delete,"folders":[]},
+            {"directory":linked,"folders":[]}
+        ]}),
+    );
+    // The owning repository's metadata references an external linked checkout.
+    let git = linked.join(".git");
+    let registration = git.join("worktrees/external");
+    for folder in [git.join("objects"), git.join("refs"), registration.clone()] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(
+        registration.join("gitdir"),
+        format!("{}\n", tree.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(
+        tree.join(".git"),
+        format!("gitdir: {}\n", registration.display()),
+    )
+    .unwrap();
+    for (id, folder) in [
+        ("ses_project", &keep),
+        ("ses_extra", &extra),
+        ("ses_delete", &delete),
+        ("ses_shared", &shared),
+    ] {
+        write(
+            &home,
+            &format!("agents/sessions/{id}/session.json"),
+            json!({
+                "id":id,"title":"Fixture","location":{"directory":folder},"time":{"created":1700000000000u64}
+            }),
+        );
+        write(
+            &home,
+            &format!("agents/sessions/{id}/messages.json"),
+            json!([
+                {"type":"assistant","id":"msg_fixture","time":{"created":1700000000000u64,"completed":1700000000001u64}}
+            ]),
+        );
+    }
+    let (mut resident, record) = start_with_trash(&home, Some(&trash)).await;
+    let path = |route: &str, folder: &Path| {
+        format!(
+            "{route}?directory={}",
+            percent_encoding::utf8_percent_encode(
+                folder.to_str().unwrap(),
+                percent_encoding::NON_ALPHANUMERIC
+            )
+        )
+    };
+    let (status, before) = request(
+        &record,
+        "GET",
+        &path("kuvo/projects/remove", &keep),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(
+        before["confirm"]["body"],
+        format!(
+            "Its sessions are archived. The folder {} on Computer 1 and its files stay on disk.",
+            keep.display()
+        )
+    );
+    assert_eq!(before["deleteFolder"]["directory"], json!(keep));
+    assert_eq!(before["deleteFolder"]["can"], true);
+    assert_eq!(
+        read(&home, "box/projects.json")["projects"][1]["removed"],
+        Value::Null
+    );
+    // While a source-folder move holds the non-stale project writer guard,
+    // a concurrent project edit must refuse instead of re-adding it after the move.
+    let writer = kuvo_store::locks::try_file_lock(&home.join("run/.projects-edit.lock")).unwrap();
+    let (status, refused) = request(
+        &record,
+        "PUT",
+        &path("kuvo/projects", &keep),
+        Some(json!({"name":"Concurrent edit"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 503, "{refused}");
+    assert_eq!(
+        refused["message"],
+        "The project list is being changed. Try again in a moment."
+    );
+    assert_eq!(
+        read(&home, "box/projects.json")["projects"][1]["name"],
+        Value::Null
+    );
+    drop(writer);
+    let (status, removed) =
+        request(&record, "DELETE", &path("kuvo/projects", &keep), None, true).await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed["archived"], 2);
+    let mut sessions = removed["sessions"].as_array().unwrap().clone();
+    sessions.sort_by_key(|id| id.as_str().unwrap().to_owned());
+    assert_eq!(sessions, vec![json!("ses_extra"), json!("ses_project")]);
+    for id in ["ses_project", "ses_extra"] {
+        let header = read(&home, &format!("agents/sessions/{id}/session.json"));
+        assert_eq!(header["metadata"]["kuvo.archived"], true, "{header}");
+    }
+    for id in ["ses_delete", "ses_shared"] {
+        let header = read(&home, &format!("agents/sessions/{id}/session.json"));
+        assert_ne!(header["metadata"]["kuvo.archived"], true, "{header}");
+    }
+    for folder in [&keep, &extra] {
+        assert_eq!(
+            fs::read(folder.join("source.txt")).unwrap(),
+            b"project files"
+        );
+    }
+    // Removed projects' settings are intentionally kept. Their other folders no longer appear
+    // in the worktrees map, but a session restored by the user must still be archived on a retry.
+    let (status, restored) = request(
+        &record,
+        "POST",
+        "kuvo/sessions/ses_extra/archive",
+        Some(json!({"archived":false})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{restored}");
+    let (status, again) =
+        request(&record, "DELETE", &path("kuvo/projects", &keep), None, true).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["sessions"], json!(["ses_extra"]));
+    for id in ["ses_delete", "ses_shared"] {
+        let header = read(&home, &format!("agents/sessions/{id}/session.json"));
+        assert_ne!(header["metadata"]["kuvo.archived"], true, "{header}");
+    }
+    let (status, blocked) = request(
+        &record,
+        "GET",
+        &path("kuvo/projects/remove", &linked),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{blocked}");
+    assert_eq!(blocked["deleteFolder"]["can"], false);
+    assert!(
+        blocked["deleteFolder"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("linked Git worktrees")
+    );
+    let (status, refused) = request(
+        &record,
+        "DELETE",
+        &path("kuvo/projects", &linked),
+        Some(json!({"deleteFolder":linked})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(linked.exists());
+    assert!(tree.join(".git").exists());
+    let delete_path = path("kuvo/projects", &delete);
+    let (status, refused) = request(
+        &record,
+        "DELETE",
+        &delete_path,
+        Some(json!({"deleteFolder":extra})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 400, "{refused}");
+    assert!(delete.exists());
+    assert!(extra.exists());
+    let (status, checked) = request(
+        &record,
+        "GET",
+        &path("kuvo/projects/remove", &delete),
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked["deleteFolder"]["can"], true);
+    let (status, refused) = request(
+        &record,
+        "DELETE",
+        &delete_path,
+        Some(json!({"deleteFolder":delete})),
+        false,
+    )
+    .await;
+    assert_eq!(status, 403, "{refused}");
+    assert!(delete.exists());
+    let (status, removed) = request(
+        &record,
+        "DELETE",
+        &delete_path,
+        Some(json!({"deleteFolder":checked["deleteFolder"]["directory"]})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed["archived"], 1);
+    assert!(!delete.exists());
+    let entries = fs::read_dir(&trash)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        fs::read(entries[0].path().join("delete project/source.txt")).unwrap(),
+        b"project files"
+    );
+    let (status, listed) = request(&record, "GET", "kuvo/projects", None, true).await;
+    assert_eq!(status, 200);
+    for (folder, removed) in [
+        (&keep, true),
+        (&delete, true),
+        (&owner, false),
+        (&linked, false),
+    ] {
+        let project = listed["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["directory"] == json!(folder))
+            .unwrap();
+        assert_eq!(project["removed"] == true, removed, "{project}");
+    }
+    resident.kill().await.unwrap();
+}
+
+// The app's per-computer preference changes what the running box offers agents,
+// without removing their tools. A restart preserves the choice.
+#[tokio::test]
+async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let (mut box_process, record) = start(&home).await;
+    let preference = "kuvo/work-queue/preferences";
+    let tools = "kuvo/work-queue/tools";
+    assert_eq!(
+        request(&record, "GET", preference, None, true).await,
+        (200, json!({"visible":true}))
+    );
+    let (status, shown) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
+    assert!(shown["instructions"].as_str().unwrap().contains("Keep work items"));
+    let (status, info) = request(&record, "GET", "kuvo/info", None, true).await;
+    assert_eq!(status, 200);
+    assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":"false"})), true).await.0, 400);
+    let hidden = json!({"visible":false});
+    assert_eq!(
+        request(&record, "PATCH", preference, Some(hidden.clone()), true).await,
+        (200, hidden.clone())
+    );
+    let (status, offered) = request(&record, "GET", tools, None, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(offered["instructions"], " The user has hidden the Work Queue on this computer. Use it only when the user asks you to.");
+    let offered_tools = offered["tools"].as_array().unwrap();
+    assert_eq!(offered_tools.len(), shown["tools"].as_array().unwrap().len());
+    for tool in offered_tools {
+        assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
+    }
+    // An agent may read the tool catalog, but cannot change the app's preference.
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
+    box_process.kill().await.unwrap();
+
+    let (_box_process, record) = start(&home).await;
+    assert_eq!(request(&record, "GET", preference, None, true).await, (200, hidden));
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
+    let second = scratch.path().join("second");
+    let (_other_box, other) = start(&second).await;
+    assert_eq!(request(&other, "GET", preference, None, true).await, (200, json!({"visible":true})));
+
+    assert_eq!(
+        request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
+        (200, json!({"visible":true}))
+    );
+    assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
 }

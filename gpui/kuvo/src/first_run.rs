@@ -1419,7 +1419,7 @@ impl Render for FirstRun {
                 }
             }))
             .on_action(cx.listener(|_, _: &ToggleAppearance, _, cx| {
-                let next = cx.theme().appearance.toggled();
+                let next = kuvo_ui::Theme::shown(cx).toggled();
                 crate::yours::set_theme(next, cx);
             }))
     }

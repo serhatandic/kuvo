@@ -136,7 +136,8 @@ pub enum Access {
 }
 
 impl Access {
-    fn admits(self, caller: &Caller) -> bool {
+    /// Check the same authority for an optional action within a compatibility route.
+    pub fn admits(self, caller: &Caller) -> bool {
         match self {
             Self::Any => true,
             Self::Local => caller.local(),

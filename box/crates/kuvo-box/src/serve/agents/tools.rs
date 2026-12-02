@@ -1,6 +1,6 @@
 //! Kuvo Code's tools and the computer's MCP servers for the coding agents,
 //! through the box's tools relay: the servers in the settings for a
-//! conversation's folder (OpenCode only renews their sign-ins while it runs),
+//! conversation's folder (with the box's own sign-ins, `kuvo_agents::mcp_oauth`),
 //! Kuvo Code's own as the engine's settings start them. What an agent is given of them is its adapter's to ask
 //! (`ToolRelay::agent_tools` and `relayed_servers`).
 

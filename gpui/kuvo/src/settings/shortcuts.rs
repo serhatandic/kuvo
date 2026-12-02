@@ -97,6 +97,7 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "app_menu::Minimize" => ("App menu", "Minimize the window"),
         "composer::SendQueued" => ("Writing messages", "Queue for after the run"),
         "composer::ChooseModel" => ("Writing messages", "Choose model"),
+        "edit_sent::SendEdit" => ("Writing messages", "Send the edited message"),
         "model_picker::Next" => ("Choosing models", "Next model"),
         "model_picker::Previous" => ("Choosing models", "Previous model"),
         "model_picker::Pick" => ("Choosing models", "Choose model"),
@@ -184,6 +185,7 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
 pub fn description(context: &str) -> &'static str {
     if context.contains("MentionList") { "Choosing a suggestion" }
     else if context.contains("Composer") { "Writing a message" }
+    else if context.contains("EditSent") { "Editing a sent message" }
     else if context.contains("KuvoMenu") { "A menu" }
     else if context.contains("QueueReferences") { "Choosing an item reference" }
     else if context.contains("QueueEditor") { "Editing a Work Queue item" }

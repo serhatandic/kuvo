@@ -15,6 +15,16 @@ pub struct AgentSessionRow {
 pub type AgentSessionRead<'a> =
     Pin<Box<dyn Future<Output = io::Result<Vec<AgentSessionRow>>> + Send + 'a>>;
 
+/// A conversation as the session list reads it: its header shared, the same `Arc` for as long
+/// as it's unchanged, so the list makes again only the rows whose headers changed (#5263).
+pub struct AgentListedRow {
+    pub header: Arc<Map<String, Value>>,
+    pub running: bool,
+}
+
+pub type AgentListingRead<'a> =
+    Pin<Box<dyn Future<Output = io::Result<Vec<AgentListedRow>>> + Send + 'a>>;
+
 pub type AgentCall<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 
 /// A client's change to a conversation's header.
@@ -207,6 +217,19 @@ pub enum AgentAsk {
 pub trait AgentSessionSource: Send + Sync {
     fn inventory(&self) -> AgentSessionRead<'_>;
 
+    /// The inventory for the session list: the same rows, their headers shared rather than
+    /// copied (`AgentListedRow`).
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move {
+            Ok(self
+                .inventory()
+                .await?
+                .into_iter()
+                .map(|row| AgentListedRow { header: Arc::new(row.header), running: row.running })
+                .collect())
+        })
+    }
+
     /// A removal needs authoritative run state, including turns still in a holder.
     fn worktree_inventory(&self) -> AgentSessionRead<'_> { self.inventory() }
 
@@ -246,6 +269,21 @@ pub trait AgentSessionSource: Send + Sync {
     /// don't keep it.
     fn session<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Whether this conversation's agent allows it to work in another project here.
+    fn can_move_project(&self, _header: &Map<String, Value>) -> bool {
+        false
+    }
+
+    /// Move the saved conversation to a project here, without changing its ID or transcript.
+    fn move_project<'a>(
+        &'a self,
+        _id: &'a str,
+        _directory: &'a str,
+        _folders: Vec<String>,
+    ) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
     /// A move explicitly takes a legacy conversation into the resident store before packing it.

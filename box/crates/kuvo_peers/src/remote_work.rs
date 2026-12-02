@@ -506,14 +506,18 @@ pub fn routing_changed(before: &View, after: &View) -> bool {
             .map(|hint| (hint.session.clone(), hint.key.clone(), hint.at)).collect::<Vec<_>>();
         (peer.key, peer.address, peer.name.clone(), admitted_state(view, peer.key), features, moved)
     }).collect::<Vec<_>>();
-    let held = |view: &View| view.local.list.iter().flat_map(|list| &list.sessions)
-        .filter(|(_, row)| row.facts.away != Some(true)).map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    // (Compared in place: copying every conversation's id twice was most of a list change's
+    // cost here, #5263.)
+    fn held(view: &View) -> impl Iterator<Item = &String> {
+        view.local.list.iter().flat_map(|list| &list.sessions)
+            .filter(|(_, row)| row.facts.away != Some(true)).map(|(id, _)| id)
+    }
     before.relay_connected != after.relay_connected
         || before.roster.here != after.roster.here
         || before.roster.name != after.roster.name
         || members(before) != members(after)
         || before.local.created.keys().ne(after.local.created.keys())
-        || held(before) != held(after)
+        || held(before).ne(held(after))
         || !before.same_ownership_routes(after)
 }
 

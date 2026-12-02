@@ -318,3 +318,32 @@ mod tests {
         assert!(look(&projects).is_empty());
     }
 }
+
+/// Refuse to discard a source repository with linked checkouts, even idle or archived ones.
+/// An unreadable worktree inventory is not evidence that it is safe to remove the repository.
+/// A linked checkout itself belongs to Worktree removal, not this source-folder action.
+pub(super) fn check_source_worktrees(root: &Path) -> Result<(), &'static str> {
+    let git = root.join(".git");
+    match fs::symlink_metadata(&git) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
+        Ok(_) => {
+            return Err(
+                "This folder uses Git data kept elsewhere. Remove its worktree in Settings first.",
+            );
+        }
+        Err(_) => return Err("Couldn’t check the source folder’s Git worktrees."),
+    }
+    let trees = git.join("worktrees");
+    match fs::read_dir(trees) {
+        Ok(mut entries) => {
+            if entries.next().is_none() {
+                Ok(())
+            } else {
+                Err("This source folder has linked Git worktrees. Remove them in Settings first.")
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("Couldn’t check the source folder’s Git worktrees."),
+    }
+}

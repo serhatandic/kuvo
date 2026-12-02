@@ -3,12 +3,14 @@
 //! has worked a while there are thousands, most of them idle, and most without an activity stamp
 //! of their own, which only their transcript can tell. While the folder is watched, only the
 //! conversations the watch names (or this store wrote) are looked at again at all: each listing
-//! looked at every file of every one, several listings for each change (#5165).
+//! looked at every file of every one, several listings for each change (#5165). Nor is the folder
+//! read again then: the conversations kept are those it had, and those named since (#5263).
 
 use super::{SessionHeader, TRANSCRIPT, activity, read_header};
 use kuvo_os::watch::{Notice, Options, Subscription, WatchHub};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    io,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -83,9 +85,24 @@ impl Changes {
     }
 }
 
+/// The headers as last listed, by id, and the conversations whose files couldn't be stamped,
+/// which are read again at each listing.
+#[derive(Default)]
+struct Cache {
+    kept: BTreeMap<String, Kept>,
+    unkept: BTreeSet<String>,
+    /// Those whose header couldn't be read when last looked at: looked at again at the next
+    /// listing (one kept stays as it was meanwhile).
+    retry: BTreeSet<String>,
+    /// The listing as last handed out, while nothing in it has changed.
+    listing: Option<Arc<Vec<SessionHeader>>>,
+    /// Something was read again since the listing was made (`look`).
+    changed: bool,
+}
+
 #[derive(Default)]
 struct Inner {
-    kept: Mutex<HashMap<String, Kept>>,
+    kept: Mutex<Cache>,
     /// (Its own lock: taken briefly, never behind a listing.)
     changes: Mutex<Changes>,
 }
@@ -102,7 +119,13 @@ impl Listed {
         let Ok(watch) = WatchHub::default().subscribe(root, Options { recursive: true, create: false }).await else {
             return;
         };
-        self.0.changes.lock().expect("listed conversations").watch.get_or_insert(watch);
+        let mut changes = self.0.changes.lock().expect("listed conversations");
+        if changes.watch.is_none() {
+            changes.watch = Some(watch);
+            // (What changed before it watched, it can't tell: every conversation is looked at
+            // once more.)
+            changes.looked = None;
+        }
     }
 
     /// A conversation this store wrote: looked at again at the next listing.
@@ -110,44 +133,132 @@ impl Listed {
         self.0.changes.lock().expect("listed conversations").written.insert(id.to_owned());
     }
 
-    /// The headers in `root`'s conversation folders, by id. Each file's stamp is taken before it's
-    /// read, so a write while it's read is read again next time. While the folder is watched, a
-    /// conversation the watch didn't name is taken as it was (what another program wrote shows
-    /// once the watch tells of it).
-    pub(super) fn headers(&self, root: &Path, ids: Vec<String>) -> Vec<SessionHeader> {
-        let mut kept = self.0.kept.lock().expect("listed conversations");
+    /// The headers in `root`'s conversation folders, in order of their ids (`ids`: the folder's
+    /// conversations, read only when every one is to be looked at). Each file's stamp is taken
+    /// before it's read, so a write while it's read is read again next time. While the folder is
+    /// watched, a conversation the watch didn't name is taken as it was (what another program
+    /// wrote shows once the watch tells of it).
+    ///
+    /// `whole`: the folder is read even then, so that what was made or removed just now shows
+    /// whether or not the watch has told of it yet (for one-off readers; the session list follows
+    /// the watch).
+    pub(super) fn headers(
+        &self,
+        root: &Path,
+        ids: impl FnOnce() -> io::Result<Vec<String>>,
+        whole: bool,
+    ) -> io::Result<Arc<Vec<SessionHeader>>> {
+        let mut cache = self.0.kept.lock().expect("listed conversations");
         let changed = self.0.changes.lock().expect("listed conversations").take();
-        let mut next = HashMap::with_capacity(ids.len());
-        let mut headers = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(changed) = &changed
-                && !changed.contains(&id)
-                && let Some(old) = kept.remove(&id)
-            {
-                headers.push(old.header.clone());
-                next.insert(id, old);
-                continue;
+        let mut unkept = Vec::new();
+        // (A folder that couldn't be read: what the watch told of is looked at again next time.)
+        let ids = || {
+            ids().inspect_err(|_| self.0.changes.lock().expect("listed conversations").looked = None)
+        };
+        match changed {
+            None => {
+                let mut next = Cache::default();
+                let mut unchanged = cache.listing.is_some();
+                for id in ids()? {
+                    let old = cache.kept.remove(&id);
+                    unchanged &= old.is_some();
+                    if let Some(header) = look(root, &id, old, &mut next) {
+                        unkept.push(header);
+                    }
+                }
+                // (None read again, and none gone.)
+                unchanged &= !next.changed && cache.kept.is_empty();
+                next.listing = cache.listing.take().filter(|_| unchanged);
+                *cache = next;
             }
-            let folder = root.join(&id);
-            let header_file = stamp(&folder.join("session.json"));
-            if let (Some(header_file), Some(old)) = (header_file, kept.remove(&id))
-                && old.header_file == header_file
-                && old.transcript.is_none_or(|was| transcript(&folder) == Some(was))
-            {
-                headers.push(old.header.clone());
-                next.insert(id, old);
-                continue;
+            Some(named) => {
+                let mut again: BTreeSet<String> = named
+                    .into_iter()
+                    .filter(|id| super::valid_id(id))
+                    .chain(std::mem::take(&mut cache.unkept))
+                    .chain(std::mem::take(&mut cache.retry))
+                    .collect();
+                if whole {
+                    let here: BTreeSet<String> = ids()?.into_iter().collect();
+                    let gone: Vec<String> =
+                        cache.kept.keys().filter(|id| !here.contains(*id)).cloned().collect();
+                    if !gone.is_empty() {
+                        cache.listing = None;
+                    }
+                    for id in gone {
+                        cache.kept.remove(&id);
+                    }
+                    again.extend(here.into_iter().filter(|id| !cache.kept.contains_key(id)));
+                }
+                for id in again {
+                    let old = cache.kept.remove(&id);
+                    if let Some(header) = look(root, &id, old, &mut cache) {
+                        unkept.push(header);
+                    }
+                }
             }
-            let Ok(Some(header)) = read_header(&folder, &id) else { continue };
-            let told = activity::lacks(&header).then(|| transcript(&folder));
-            let header = activity::fill(&folder, header);
-            // (A file that couldn't be stamped is read again each time.)
-            if let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
-                next.insert(id, Kept { header_file, transcript: told.flatten(), header: header.clone() });
-            }
-            headers.push(header);
         }
-        *kept = next;
-        headers
+        cache.changed = false;
+        if unkept.is_empty()
+            && let Some(listing) = &cache.listing
+        {
+            return Ok(Arc::clone(listing));
+        }
+        let mut headers: Vec<SessionHeader> =
+            cache.kept.values().map(|kept| kept.header.clone()).collect();
+        if !unkept.is_empty() {
+            headers.extend(unkept);
+            headers.sort_by(|left, right| left.id().cmp(right.id()));
+        }
+        let headers = Arc::new(headers);
+        if cache.unkept.is_empty() {
+            cache.listing = Some(Arc::clone(&headers));
+        }
+        Ok(headers)
     }
+}
+
+/// Look at conversation `id` again, as `old` had it: kept in `cache` as it is now, or its header
+/// when its files couldn't be stamped (it's looked at again at each listing). Gone, it's left out.
+fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<SessionHeader> {
+    let folder = root.join(id);
+    let header_file = stamp(&folder.join("session.json"));
+    if let (Some(header_file), Some(was)) = (header_file, old.as_ref())
+        && was.header_file == header_file
+        && was.transcript.is_none_or(|was| transcript(&folder) == Some(was))
+    {
+        cache.kept.insert(id.to_owned(), old.expect("looked at"));
+        return None;
+    }
+    let header = match read_header(&folder, id) {
+        Ok(Some(header)) => header,
+        // (Not read just now: as it was, looked at again next time.)
+        Err(_) => {
+            cache.retry.insert(id.to_owned());
+            if let Some(old) = old {
+                cache.kept.insert(id.to_owned(), old);
+            }
+            return None;
+        }
+        // (Gone: if it was listed, the listing as it was handed out is no longer.)
+        Ok(None) => {
+            if old.is_some() {
+                cache.listing = None;
+                cache.changed = true;
+            }
+            return None;
+        }
+    };
+    // (Read again: the listing as it was handed out is no longer.)
+    cache.listing = None;
+    cache.changed = true;
+    let told = activity::lacks(&header).then(|| transcript(&folder));
+    let header = activity::fill(&folder, header);
+    // (A file that couldn't be stamped is read again each time.)
+    if let (Some(header_file), None | Some(Some(_))) = (header_file, told) {
+        cache.kept.insert(id.to_owned(), Kept { header_file, transcript: told.flatten(), header });
+        return None;
+    }
+    cache.unkept.insert(id.to_owned());
+    Some(header)
 }
