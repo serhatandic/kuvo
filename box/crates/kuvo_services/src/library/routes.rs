@@ -303,7 +303,12 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
 
 async fn build_merged_library(handle: &LibraryHandle, peers: Option<&dyn LibraryPeers>, filter: &Filter, query: &str) -> Option<Value> {
     let here = own_part(handle, peers, Some(filter));
-    let (known, pending) = match peers { Some(p) => p.merged_snapshot(filter, query).await, None => (Vec::new(), Vec::new()) };
+    let (known, pending) = match peers {
+        // (A search asks each computer for its matches, as it is now.)
+        Some(p) if filter.query.is_some() => p.search_peers(filter, query).await,
+        Some(p) => p.merged_snapshot(filter, query).await,
+        None => (Vec::new(), Vec::new()),
+    };
     let first_peer_copy = known.iter().any(|part| part.part.is_some());
     if pending.is_empty() && here.part.is_none() && !first_peer_copy { return None; }
     let mut parts = Vec::with_capacity(1 + known.len());

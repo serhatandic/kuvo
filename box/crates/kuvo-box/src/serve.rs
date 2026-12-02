@@ -473,7 +473,7 @@ pub async fn run(
     );
     work_queue.serve_library(library_artifacts.library());
     let library_reader = library_artifacts.clone();
-    let memory_reads = memory.serve(move |_, read| {
+    let memory_reads = memory.serve(move |from, read| {
         let owner = read_owner.clone();
         let queues = queue_reads.clone();
         let engine = search_engine.clone();
@@ -484,6 +484,7 @@ pub async fn run(
                 Some("ownership") => owner.answer(read).await,
                 Some("search") => super::setup_search::answer(engine, read).await,
                 Some("library") => library_reader.answer_library_read(read).await,
+                Some("outputs") => library_reader.answer_outputs_read(from, read).await,
                 _ => queues.answer(read).await,
             }
         }

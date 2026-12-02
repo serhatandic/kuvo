@@ -133,6 +133,8 @@ pub struct Library {
     pub hidden: HashSet<String>,
     /// Nothing handed over yet, on one computer.
     pub empty: bool,
+    /// A computer whose first copy is still arriving: listed as receiving, none of its items yet.
+    pub receiving: Option<String>,
     /// Those following it, by their query.
     pub followers: HashMap<u64, (String, Sender<String>)>,
 }
@@ -196,6 +198,9 @@ impl Library {
         let mut computers = vec![json!({ "key": "key_here", "name": "MacBook Pro", "here": true, "state": "here" })];
         if !self.empty {
             computers.push(json!({ "key": "key_studio", "name": "Mac Studio", "state": "there" }));
+        }
+        if let Some(name) = &self.receiving {
+            computers.push(json!({ "key": "key_receiving", "name": name, "state": "receiving", "message": format!("Still getting items from {name}…") }));
         }
         json!({
             "items": items, "more": false,

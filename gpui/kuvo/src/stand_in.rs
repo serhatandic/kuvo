@@ -118,6 +118,8 @@ struct State {
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
+    news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -205,6 +207,8 @@ struct State {
     bots: bots::Bots,
     wakes: HashMap<String, Value>,
     outputs: HashMap<String, Vec<Value>>,
+    /// How each computer answered for a conversation's outputs (`computers`), where set.
+    output_computers: HashMap<String, Value>,
     output_bytes: HashMap<String, Vec<u8>>,
     /// Its Work Queue.
     queue: queue::Queue,
@@ -866,6 +870,11 @@ impl StandIn {
         self.fleet_update(summary, rows);
     }
 
+    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
+    pub fn news_for(&self, version: &str) {
+        self.state().news_version = Some(version.to_owned());
+    }
+
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
     pub fn retry_refused(&self, words: &str) {
         self.state().areas.retry_refused = Some(words.to_owned());
@@ -1058,6 +1067,14 @@ impl StandIn {
             state.bots.add(id, name, json!({ "color": color, "shape": shape, "face": "calm" }), now);
         }
         state.sync_bots();
+    }
+
+    /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
+    pub fn library_receiving(&self, name: Option<&str>) {
+        let mut state = self.state();
+        state.library.receiving = name.map(str::to_owned);
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
     }
 
     /// The Marketplace's sample: nothing added yet, or a setup in use (a second computer too).
@@ -1266,6 +1283,14 @@ impl StandIn {
         let version = artifact["latest"]["n"].as_u64().expect("artifact version");
         state.output_bytes.insert(format!("kuvo/artifacts/{id}/versions/{version}"), bytes.to_vec());
         state.outputs.entry(session.to_owned()).or_default().push(artifact);
+        state.told(session, Followed::Outputs);
+    }
+
+    /// From now on `session`'s outputs say how each computer answered (`computers`, as a box words
+    /// it: one that didn't answer with its `message`).
+    pub fn set_output_computers(&self, session: &str, computers: Value) {
+        let mut state = self.state();
+        state.output_computers.insert(session.to_owned(), computers);
         state.told(session, Followed::Outputs);
     }
 
@@ -2193,11 +2218,20 @@ impl State {
         self.wakes.get(session).cloned().unwrap_or_else(|| json!({ "wakes": [], "watches": [], "paused": false }))
     }
 
+    /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
+    fn outputs_of(&self, session: &str) -> Value {
+        let mut page = json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null });
+        if let Some(computers) = self.output_computers.get(session) {
+            page["computers"] = computers.clone();
+        }
+        page
+    }
+
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
-            Followed::Outputs => json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null }),
+            Followed::Outputs => self.outputs_of(session),
             Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
             Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session), "deliveryLine": self.delivery_line(session) }),
         }
@@ -2601,7 +2635,7 @@ impl StandIn {
         // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
         if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
-            return answer(200, json!({ "artifacts": state.outputs.get(&session).cloned().unwrap_or_default(), "next": null }));
+            return answer(200, state.outputs_of(&session));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
@@ -2889,7 +2923,7 @@ impl StandIn {
                     "docs": "https://www.kuvo.run/code/docs/",
                     "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
                 },
-                "news": { "version": "0.8.0", "show": false, "highlights": [
+                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
                     { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
                     { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
                     { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },

@@ -26,7 +26,15 @@ const MOST_KEPT: usize = 8;
 pub struct PeerComputer { pub key: String, pub name: String, pub here: bool }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PartState { Here, There, Away(String), Older(String), Failed(String) }
+pub enum PartState {
+    Here,
+    There,
+    /// Its newest copy is still on its way here, in parts: what's listed of it is older.
+    Receiving(String),
+    Away(String),
+    Older(String),
+    Failed(String),
+}
 
 #[derive(Clone, Debug)]
 pub struct Asked {
@@ -75,6 +83,9 @@ pub fn last_seen_message(name: &str) -> String {
 }
 pub fn away_hidden_message(name: &str) -> String {
     format!("{name} isn’t answering now, so its part of the Library isn’t shown.")
+}
+pub fn receiving_message(name: &str) -> String {
+    format!("Still getting items from {name}…")
 }
 pub fn older_message(name: &str) -> String {
     format!("{name} needs a newer Kuvo Code to show its Library here.")
@@ -125,6 +136,7 @@ pub fn merged(parts: &[Asked]) -> Value {
         let (state, msg) = match &asked.state {
             PartState::Here => ("here", None),
             PartState::There => ("there", None),
+            PartState::Receiving(m) => ("receiving", Some(m.as_str())),
             PartState::Away(m) => ("away", Some(m.as_str())),
             PartState::Older(m) => ("older", Some(m.as_str())),
             PartState::Failed(m) => ("failed", Some(m.as_str())),
@@ -233,4 +245,10 @@ pub trait LibraryPeers: Send + Sync {
     fn next_change(&self, _query: &str) -> Option<std::time::Duration> { None }
     fn legacy_keys(&self) -> std::collections::BTreeSet<String> { Default::default() }
     fn ask_legacy<'a>(&'a self, query: &'a str) -> PeerFuture<'a, Vec<Asked>> { self.ask_peers(query) }
+    /// A search (`query` has words): each other computer that answers is asked for its matches
+    /// as they are now, not a copy of its Library; one away is listed from what it last told, and
+    /// named, as `merged_snapshot` lists it.
+    fn search_peers<'a>(&'a self, filter: &'a Filter, query: &'a str) -> PeerFuture<'a, (Vec<Asked>, Vec<PendingComputer>)> {
+        self.merged_snapshot(filter, query)
+    }
 }

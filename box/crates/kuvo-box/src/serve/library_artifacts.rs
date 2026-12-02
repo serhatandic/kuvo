@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,17 +20,18 @@ use kuvo_peers::{
 use kuvo_server::Registry;
 use kuvo_services::{
     artifacts::{
-        ArtifactHandle, ArtifactStore, OutputPeerCopy, OutputsFuture, OutputsPeers,
-        OutputsSnapshot, PeerOutputRow, PendingComputer, StoreOptions,
+        ArtifactHandle, ArtifactStore, AskedFuture, AskedOutputs, OUTPUTS_PAGE,
+        OUTPUTS_PAGES_FEATURE, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputRow, PeerOutputs,
+        PendingComputer, StoreOptions,
         folders::{BotFolders, wire_record},
-        local_output_copy,
+        outputs_page, page_of_rows,
         recorder::{Recorder, RecorderOptions, SessionDetails, SessionFuture, SessionSource},
     },
     library::{
         Asked, Filter, LibraryHandle, LibraryOptions, LibraryPeers, LibraryService, PartState,
         PeerComputer, ThumbnailPlatform, filter_peer_copy, is_part, keep_part, kept_part,
         library_for_peer,
-        peers::{away_hidden_message, last_seen_message, older_message, valid_peer_key},
+        peers::{away_hidden_message, last_seen_message, older_message, receiving_message, valid_peer_key},
     },
 };
 use kuvo_wire::{
@@ -45,10 +46,134 @@ use tokio::{
 
 const LIBRARY_FEATURE: &str = "library";
 const MERGED_LIBRARY_FEATURE: &str = "line.merged-library";
-const MERGED_OUTPUTS_FEATURE: &str = "line.merged-outputs";
 const CHANGES_FEATURE: &str = "data.library-change-copy";
 const LIBRARY_FILE: &str = "library-v1.json";
-const OUTPUTS_FILE: &str = "outputs-v1.json";
+/// Where an older computer's whole copy of its outputs is kept: computers now ask each other for
+/// the page they show (#5206), and one that does has its old copy removed. (Until every computer
+/// answers for its own outputs.)
+const OLD_OUTPUTS_FILE: &str = "outputs-v1.json";
+/// How long a copy partway in is said to be still coming after its last part came.
+const RECEIVING_FOR_MS: i64 = 30_000;
+/// How long another computer's first Library copy is said to be coming after it was asked for.
+const FIRST_COPY_FOR_MS: i64 = 120_000;
+/// How long after another computer didn't answer for its outputs it's asked again.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30);
+/// How often an open view of the outputs asks again, so the computers it asked keep telling it
+/// of changes (within `TOLD_FOR`).
+const RENEW_EVERY: Duration = Duration::from_secs(240);
+/// How long another computer's page of outputs is used again, if it said nothing changed.
+const PAGE_KEPT_FOR: Duration = Duration::from_secs(60);
+/// How long a computer that asked for this one's outputs is told when they change.
+const TOLD_FOR: Duration = Duration::from_secs(600);
+/// How often at most it's told.
+const TELL_EVERY: Duration = Duration::from_secs(2);
+
+/// What a computer knows of the others' outputs and Library copies as they come, shared by the
+/// routes that show them and the task that hears the other computers.
+#[derive(Default)]
+struct PeerNews {
+    /// Each other computer's pages as it last answered them (by what was asked): the count of
+    /// its changes then, and when.
+    pages: Mutex<HashMap<([u8; 32], String), (u64, tokio::time::Instant, OutputsPage)>>,
+    /// How many times each other computer said its outputs changed (or was reached again).
+    changed: Mutex<HashMap<[u8; 32], u64>>,
+    /// The conversations each other computer answered outputs for.
+    had: Mutex<HashSet<([u8; 32], String)>>,
+    /// The computers that asked for this one's outputs, and when last.
+    askers: Mutex<HashMap<[u8; 32], tokio::time::Instant>>,
+    /// The computers whose Library copy is partway in, and when its last part came (ms).
+    receiving: Mutex<HashMap<[u8; 32], i64>>,
+    /// The computers asked for their first Library copy, and when (ms).
+    copy_asked: Mutex<HashMap<[u8; 32], i64>>,
+    /// The computers that didn't answer for their outputs, and when.
+    unanswered: Mutex<HashMap<[u8; 32], tokio::time::Instant>>,
+    /// The older computers whose old copy of outputs was let go here.
+    cleared: Mutex<HashSet<[u8; 32]>>,
+    /// How many times any computer's Library came or its reach changed: a search asks again then.
+    library: std::sync::atomic::AtomicU64,
+}
+
+impl PeerNews {
+    fn changed(&self, key: [u8; 32]) -> u64 { self.changed.lock().unwrap().get(&key).copied().unwrap_or(0) }
+
+    /// `key`'s outputs changed (every computer's, without one).
+    fn bump(&self, key: Option<[u8; 32]>) {
+        let mut changed = self.changed.lock().unwrap();
+        match key {
+            Some(key) => *changed.entry(key).or_default() += 1,
+            None => changed.values_mut().for_each(|count| *count += 1),
+        }
+        drop(changed);
+        if key.is_none() { self.pages.lock().unwrap().clear(); }
+        let mut unanswered = self.unanswered.lock().unwrap();
+        match key {
+            Some(key) => { unanswered.remove(&key); }
+            None => unanswered.clear(),
+        }
+    }
+
+    fn library_came(&self) { self.library.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+
+    /// Whether `key` didn't answer lately: it isn't asked again (each view waiting on it) until
+    /// `ASK_AGAIN_AFTER`.
+    fn unanswered_lately(&self, key: [u8; 32]) -> bool {
+        self.unanswered.lock().unwrap().get(&key).is_some_and(|at| at.elapsed() < ASK_AGAIN_AFTER)
+    }
+
+    /// When the next computer that didn't answer is to be asked again.
+    fn next_ask_again(&self) -> Option<Duration> {
+        self.unanswered.lock().unwrap().values()
+            .map(|at| ASK_AGAIN_AFTER.saturating_sub(at.elapsed()))
+            .filter(|left| !left.is_zero())
+            .min()
+    }
+
+    fn kept(&self, key: [u8; 32], asked: &str) -> Option<OutputsPage> {
+        let changed = self.changed(key);
+        self.pages.lock().unwrap().get(&(key, asked.to_owned()))
+            .filter(|(at_change, at, _)| *at_change == changed && at.elapsed() < PAGE_KEPT_FOR)
+            .map(|(_, _, page)| page.clone())
+    }
+
+    fn keep(&self, key: [u8; 32], asked: String, changed: u64, page: &OutputsPage, sessions: Option<&[String]>) {
+        let mut pages = self.pages.lock().unwrap();
+        if pages.len() >= 256 { pages.clear(); }
+        pages.insert((key, asked), (changed, tokio::time::Instant::now(), page.clone()));
+        drop(pages);
+        let mut had = self.had.lock().unwrap();
+        if had.len() >= 10_000 { had.clear(); }
+        for session in page.artifacts.iter().flat_map(|row| &row.sessions) {
+            if sessions.is_some_and(|asked| asked.contains(session)) { had.insert((key, session.clone())); }
+        }
+    }
+
+    fn had(&self, key: [u8; 32], sessions: &HashSet<&str>) -> bool {
+        let had = self.had.lock().unwrap();
+        sessions.iter().any(|session| had.contains(&(key, (*session).to_owned())))
+    }
+
+    fn asked_by(&self, key: [u8; 32]) { self.askers.lock().unwrap().insert(key, tokio::time::Instant::now()); }
+
+    /// Who's to be told this computer's outputs changed: those that asked lately.
+    fn askers(&self) -> Vec<[u8; 32]> {
+        let mut askers = self.askers.lock().unwrap();
+        askers.retain(|_, at| at.elapsed() < TOLD_FOR);
+        askers.keys().copied().collect()
+    }
+
+    fn receiving(&self, key: [u8; 32], now: i64) -> bool {
+        self.receiving.lock().unwrap().get(&key).is_some_and(|at| now - at < RECEIVING_FOR_MS)
+    }
+
+    /// Whether `key`'s first Library copy was asked for lately (and so is still coming).
+    fn first_copy_coming(&self, key: [u8; 32], now: i64) -> bool {
+        self.copy_asked.lock().unwrap().get(&key).is_some_and(|at| now - at < FIRST_COPY_FOR_MS)
+    }
+}
+
+fn unanswered_message(name: &str) -> String { format!("{name} didn’t answer, so its outputs aren’t included.") }
+fn older_outputs_message(name: &str) -> String { format!("{name} needs a newer Kuvo Code to show its outputs here.") }
+fn unreadable_outputs_message(name: &str) -> String { format!("{name}’s outputs couldn’t be read. Try again in a moment.") }
 
 pub(super) struct ResidentLibraryArtifacts {
     library: LibraryHandle,
@@ -56,6 +181,8 @@ pub(super) struct ResidentLibraryArtifacts {
     tasks: Vec<JoinHandle<()>>,
     recorder: Recorder,
     agents: Arc<AgentsSource>,
+    artifacts: ArtifactHandle,
+    news: Arc<PeerNews>,
 }
 
 impl ResidentLibraryArtifacts {
@@ -114,18 +241,21 @@ impl ResidentLibraryArtifacts {
         }
         let artifact_handle = ArtifactHandle::Ready(store);
 
+        let news = Arc::new(PeerNews::default());
         let (peer_tx, peer_rx) = watch::channel(0u64);
         if let Some(relay) = relay {
             tasks.push(tokio::spawn(sync_peer_snapshots(
-                run_dir.clone(), peers.clone(), relay, artifact_handle.clone(), library_handle.clone(), peer_tx,
+                run_dir.clone(), peers.clone(), relay, artifact_handle.clone(), library_handle.clone(), peer_tx, news.clone(),
             )));
         }
-        let adapter = Arc::new(PeerAdapter { run: run_dir.clone(), peers, reads, forward, changes: peer_rx });
-        kuvo_services::artifacts::register(routes, artifact_handle, Some(adapter.clone()));
+        let adapter = Arc::new(PeerAdapter {
+            run: run_dir.clone(), peers, reads, forward, changes: peer_rx, news: news.clone(), searched: Mutex::default(),
+        });
+        kuvo_services::artifacts::register(routes, artifact_handle.clone(), Some(adapter.clone()));
         kuvo_services::library::register(routes, library_handle.clone(), Some(adapter));
         let agents = Arc::new(AgentsSource::new(engine));
         tasks.push(tokio::spawn(follow_agents(recorder.clone(), agents.clone())));
-        Self { library: library_handle, folders, tasks, recorder, agents }
+        Self { library: library_handle, folders, tasks, recorder, agents, artifacts: artifact_handle, news }
     }
 
     pub(super) fn library(&self) -> LibraryHandle { self.library.clone() }
@@ -147,6 +277,31 @@ impl ResidentLibraryArtifacts {
         Answer { status, value }
     }
 
+    /// Another computer asks for a page of this computer's outputs (`outputs`/`list`): filtered
+    /// and ordered here, as it shows them. It's told when they change, for a while.
+    pub(super) async fn answer_outputs_read(&self, from: [u8; 32], read: Read) -> Answer {
+        if read.item != "list" || read.kind != ReadKind::Record {
+            return Answer { status: 404, value: json!({ "message": "No such route." }) };
+        }
+        let ask = read.body.map(Value::Object).and_then(|body| serde_json::from_value::<OutputsAsk>(body).ok())
+            .filter(|ask| (1..=100).contains(&ask.computer.len())
+                && ask.sessions.as_ref().is_none_or(|sessions| (1..=1000).contains(&sessions.len()))
+                && ask.words.as_ref().is_none_or(|words| words.chars().count() <= 200)
+                && (ask.sessions.is_some() || ask.words.is_some()));
+        let Some(ask) = ask else {
+            return Answer { status: 400, value: json!({ "message": "Say whose outputs, or what to look for." }) };
+        };
+        let unreadable = || Answer { status: 503, value: json!({ "message": "This computer’s outputs can’t be read right now. Try again in a moment." }) };
+        let ArtifactHandle::Ready(store) = &self.artifacts else { return unreadable() };
+        if store.ensure_history().is_err() { return unreadable(); }
+        self.news.asked_by(from);
+        let store = store.clone();
+        match tokio::task::spawn_blocking(move || outputs_page(&store, &ask, OUTPUTS_PAGE)).await {
+            Ok(page) => Answer { status: 200, value: json!(page) },
+            Err(_) => unreadable(),
+        }
+    }
+
     pub(super) async fn stop(self) {
         if let Some(folders) = self.folders { folders.stop(); }
         for task in self.tasks { task.abort(); let _ = task.await; }
@@ -159,6 +314,9 @@ struct PeerAdapter {
     reads: MemoryReads,
     forward: kuvo_work::queue::LibraryForward,
     changes: watch::Receiver<u64>,
+    news: Arc<PeerNews>,
+    /// The other computers' answers to the last Library search, and the count of their news then.
+    searched: Mutex<Option<(u64, String, Vec<Asked>)>>,
 }
 
 impl PeerAdapter {
@@ -176,6 +334,12 @@ impl PeerAdapter {
         let view = self.peers.view();
         let now = self.peers.now();
         let mut next = view.next_standing_change(now);
+        // (A copy partway in that stopped coming is no longer said to be coming.)
+        let receiving = self.news.receiving.lock().unwrap().values().map(|at| at.saturating_add(RECEIVING_FOR_MS)).collect::<Vec<_>>();
+        let first = self.news.copy_asked.lock().unwrap().values().map(|at| at.saturating_add(FIRST_COPY_FOR_MS)).collect::<Vec<_>>();
+        for due in receiving.into_iter().chain(first) {
+            if due > now { next = Some(next.map_or(due, |old| old.min(due))); }
+        }
         if let Some(query) = query {
             for member in view.roster.members.iter().filter(|peer| !view.advertises(&peer.key, CHANGES_FEATURE)) {
                 let key = encode(&member.key);
@@ -216,47 +380,52 @@ impl PeerAdapter {
         }
         parents.into_iter().map(|(k, s)| (k, s.into_iter().collect())).collect()
     }
+    /// Each selected computer's part for `query`, asked of all of them at once.
     async fn ask_selected(&self, query: &str, selected: Option<&std::collections::BTreeSet<String>>) -> Vec<Asked> {
-            let (view, now, dir) = (self.peers.view(), self.peers.now(), self.peers_dir());
-            let mut out = Vec::new();
-            for member in &view.roster.members {
-                if selected.is_some_and(|keys| !keys.contains(&encode(&member.key))) { continue; }
+        let (view, now, dir) = (self.peers.view(), self.peers.now(), self.peers_dir());
+        let asks = view.roster.members.iter()
+            .filter(|member| selected.is_none_or(|keys| keys.contains(&encode(&member.key))))
+            .map(|member| {
                 let key_str = encode(&member.key);
                 let computer = PeerComputer { key: key_str.clone(), name: member.name.clone(), here: false };
-                if !view.advertises(&member.key, LIBRARY_FEATURE) {
-                    out.push(Asked { state: PartState::Older(older_message(&member.name)), computer, part: None, seen: None });
-                    continue;
-                }
-                if !view.relay_connected || view.standing(member.key, now).away() {
-                    out.push(asked_with_kept(computer, kept_part(&dir, &key_str, query), true, away_hidden_message(&member.name)));
-                    continue;
-                }
-                let read = Read {
-                    area: Some("library".into()),
-                    item: "list".into(),
-                    kind: ReadKind::Record,
-                    body: Some([("query".into(), Value::String(query.into()))].into_iter().collect()),
+                let ready = if !view.advertises(&member.key, LIBRARY_FEATURE) {
+                    Err(Asked { state: PartState::Older(older_message(&member.name)), computer: computer.clone(), part: None, seen: None })
+                } else if !view.relay_connected || view.standing(member.key, now).away() {
+                    Err(asked_with_kept(computer.clone(), kept_part(&dir, &key_str, query), true, away_hidden_message(&member.name)))
+                } else {
+                    Ok(())
                 };
-                match self.reads.request(member.key, read).await {
-                    Ok(ans) if ans.status == 200 && is_part(&ans.value) => {
-                        keep_part(&dir, &key_str, query, ans.value.clone(), now);
-                        out.push(Asked { computer, state: PartState::There, part: Some(ans.value), seen: None });
+                let (key, name, dir) = (member.key, member.name.clone(), &dir);
+                async move {
+                    if let Err(asked) = ready { return asked; }
+                    let read = Read {
+                        area: Some("library".into()),
+                        item: "list".into(),
+                        kind: ReadKind::Record,
+                        body: Some([("query".into(), Value::String(query.into()))].into_iter().collect()),
+                    };
+                    match self.reads.request(key, read).await {
+                        Ok(ans) if ans.status == 200 && is_part(&ans.value) => {
+                            keep_part(dir, &key_str, query, ans.value.clone(), now);
+                            Asked { computer, state: PartState::There, part: Some(ans.value), seen: None }
+                        }
+                        Ok(ans) if ans.status == 409 => {
+                            let msg = ans.value.get("message").and_then(Value::as_str)
+                                .map_or_else(|| older_message(&name), str::to_owned);
+                            Asked { computer, state: PartState::Older(msg), part: None, seen: None }
+                        }
+                        Ok(_) => asked_with_kept(
+                            computer,
+                            kept_part(dir, &key_str, query),
+                            false,
+                            format!("{name}’s Library couldn’t be read. Try again in a moment."),
+                        ),
+                        Err(err) => asked_with_kept(computer, kept_part(dir, &key_str, query), true, err.to_string()),
                     }
-                    Ok(ans) if ans.status == 409 => {
-                        let msg = ans.value.get("message").and_then(Value::as_str)
-                            .map_or_else(|| older_message(&member.name), str::to_owned);
-                        out.push(Asked { computer, state: PartState::Older(msg), part: None, seen: None });
-                    }
-                    Ok(_) => out.push(asked_with_kept(
-                        computer,
-                        kept_part(&dir, &key_str, query),
-                        false,
-                        format!("{}’s Library couldn’t be read. Try again in a moment.", member.name),
-                    )),
-                    Err(err) => out.push(asked_with_kept(computer, kept_part(&dir, &key_str, query), true, err.to_string())),
                 }
-            }
-            out
+            })
+            .collect::<Vec<_>>();
+        futures_util::future::join_all(asks).await
     }
 
 }
@@ -278,34 +447,91 @@ fn asked_with_kept(computer: PeerComputer, kept: Option<kuvo_services::library::
     }
 }
 
+impl PeerAdapter {
+    /// `key`'s page for `ask`, as it answers now (or answered lately, if it said nothing changed).
+    async fn ask_outputs(&self, key: [u8; 32], name: &str, ask: OutputsAsk) -> PeerOutputs {
+        let asked = serde_json::to_string(&ask).unwrap_or_default();
+        if let Some(page) = self.news.kept(key, &asked) { return PeerOutputs::There(page); }
+        if self.news.unanswered_lately(key) { return PeerOutputs::Away(unanswered_message(name)); }
+        let Ok(Value::Object(body)) = serde_json::to_value(&ask) else {
+            return PeerOutputs::Failed(unreadable_outputs_message(name));
+        };
+        let changed = self.news.changed(key);
+        let read = Read { area: Some("outputs".into()), item: "list".into(), kind: ReadKind::Record, body: Some(body) };
+        match self.reads.request(key, read).await {
+            Ok(answer) if answer.status == 200 => match serde_json::from_value::<OutputsPage>(answer.value) {
+                Ok(page) => {
+                    self.news.unanswered.lock().unwrap().remove(&key);
+                    self.news.keep(key, asked, changed, &page, ask.sessions.as_deref());
+                    PeerOutputs::There(page)
+                }
+                Err(_) => PeerOutputs::Failed(unreadable_outputs_message(name)),
+            },
+            Ok(answer) if answer.status == 409 => PeerOutputs::Older(
+                answer.value.get("message").and_then(Value::as_str).map_or_else(|| older_outputs_message(name), str::to_owned),
+            ),
+            Ok(_) => PeerOutputs::Failed(unreadable_outputs_message(name)),
+            Err(_) => {
+                self.news.unanswered.lock().unwrap().insert(key, tokio::time::Instant::now());
+                PeerOutputs::Away(unanswered_message(name))
+            }
+        }
+    }
+}
+
 impl OutputsPeers for PeerAdapter {
-    fn snapshot(&self) -> OutputsFuture<'_> {
+    fn local(&self) -> (String, String) {
+        let local = self.peers.view().roster.local();
+        (local.id, local.name)
+    }
+
+    fn children(&self) -> HashMap<String, Vec<String>> { self.peer_sessions_children() }
+
+    fn ask<'a>(&'a self, ask: &'a OutputsAsk) -> AskedFuture<'a> {
         Box::pin(async move {
             let (view, now) = (self.peers.view(), self.peers.now());
-            let local = view.roster.local();
-            let children = self.peer_sessions_children();
-            let (mut copies, mut have_copy) = (Vec::new(), HashSet::new());
-            for member in &view.roster.members {
-                let key_str = encode(&member.key);
-                let Some((seen, val)) = self.read_peer_snapshot(&key_str, OUTPUTS_FILE) else { continue };
-                let Ok(artifacts) = serde_json::from_value::<Vec<PeerOutputRow>>(val.get("artifacts").cloned().unwrap_or(json!([]))) else { continue };
-                have_copy.insert(member.key);
-                let standing = view.standing(member.key, now);
-                copies.push(OutputPeerCopy {
-                    computer_id: key_str,
-                    computer_name: member.name.clone(),
-                    away: standing.away(),
-                    last_seen: standing.last_seen().or(Some(seen)),
-                    artifacts,
-                });
-            }
-            let pending = view.pending(MERGED_OUTPUTS_FEATURE, |k| have_copy.contains(k))
-                .into_iter().map(|c| PendingComputer { id: c.id, name: c.name }).collect();
-            Some(OutputsSnapshot { local_id: local.id, local_name: local.name, children, peers: copies, pending })
+            let shown: HashSet<&str> = ask.sessions.iter().flatten().map(String::as_str).collect();
+            let asks = view.roster.members.iter().map(|member| {
+                let (key, id, name) = (member.key, encode(&member.key), member.name.clone());
+                // (A search is every computer's to answer; a conversation's outputs, those it is
+                // or was on.)
+                let named = ask.sessions.is_none()
+                    || view.peer_sessions(&key).into_iter().flatten().any(|row| shown.contains(row.id.as_str()))
+                    || self.news.had(key, &shown);
+                let asked = OutputsAsk { computer: id.clone(), ..ask.clone() };
+                let outputs = if !view.relay_connected || view.standing(key, now).away() || !view.advertises(&key, "info") {
+                    Err(PeerOutputs::Away(unanswered_message(&name)))
+                } else if !view.advertises(&key, OUTPUTS_PAGES_FEATURE) {
+                    // (An older computer still sends its whole copy: its page is made from it.)
+                    Err(match self.read_peer_snapshot(&id, OLD_OUTPUTS_FILE)
+                        .and_then(|(_, copy)| serde_json::from_value::<Vec<PeerOutputRow>>(copy.get("artifacts")?.clone()).ok())
+                    {
+                        Some(rows) => PeerOutputs::There(page_of_rows(rows, &asked, OUTPUTS_PAGE)),
+                        None => PeerOutputs::Older(older_outputs_message(&name)),
+                    })
+                } else {
+                    if self.news.cleared.lock().unwrap().insert(key) {
+                        let _ = fs::remove_file(self.peer_copy_path(&id, OLD_OUTPUTS_FILE));
+                    }
+                    Ok(asked)
+                };
+                async move {
+                    let outputs = match outputs {
+                        Ok(ask) => self.ask_outputs(key, &name, ask).await,
+                        Err(outputs) => outputs,
+                    };
+                    (named || matches!(outputs, PeerOutputs::There(_))).then_some(AskedOutputs { id, name, outputs })
+                }
+            }).collect::<Vec<_>>();
+            futures_util::future::join_all(asks).await.into_iter().flatten().collect()
         })
     }
 
-    fn next_change(&self) -> Option<Duration> { self.next_copy_change(None) }
+    fn next_change(&self) -> Option<Duration> {
+        // (An open view asks again before the computers it asked stop telling it of changes, and
+        // once one that didn't answer may be asked again.)
+        [self.next_copy_change(None), self.news.next_ask_again(), Some(RENEW_EVERY)].into_iter().flatten().min()
+    }
     fn changes(&self) -> watch::Receiver<u64> { self.changes.clone() }
 }
 
@@ -336,6 +562,38 @@ impl LibraryPeers for PeerAdapter {
 
     fn ask_peers<'a>(&'a self, query: &'a str) -> kuvo_services::library::peers::PeerFuture<'a, Vec<Asked>> {
         Box::pin(self.ask_selected(query, None))
+    }
+    fn search_peers<'a>(
+        &'a self,
+        filter: &'a Filter,
+        query: &'a str,
+    ) -> kuvo_services::library::peers::PeerFuture<'a, (Vec<Asked>, Vec<PendingComputer>)> {
+        Box::pin(async move {
+            let (known, pending) = self.merged_snapshot(filter, query).await;
+            // (Those that answer are asked for their matches now; one away stays as it last told.)
+            let live: std::collections::BTreeSet<String> = known.iter()
+                .filter(|part| matches!(part.state, PartState::There | PartState::Receiving(_)))
+                .map(|part| part.computer.key.clone()).collect();
+            if live.is_empty() { return (known, pending); }
+            // (Asked again only once a computer's Library or reach changed, or others are asked,
+            // not for each change here or in the lists of conversations.)
+            let news = self.news.library.load(std::sync::atomic::Ordering::Relaxed);
+            let asking = format!("{query}\n{}", live.iter().cloned().collect::<Vec<_>>().join(","));
+            let kept = self.searched.lock().unwrap().as_ref()
+                .filter(|(at, asked, _)| *at == news && *asked == asking)
+                .map(|(_, _, parts)| parts.clone());
+            let asked = match kept {
+                Some(parts) => parts,
+                None => {
+                    let parts = self.ask_selected(query, Some(&live)).await;
+                    *self.searched.lock().unwrap() = Some((news, asking, parts.clone()));
+                    parts
+                }
+            };
+            let mut parts: Vec<Asked> = known.into_iter().filter(|part| !live.contains(&part.computer.key)).collect();
+            parts.extend(asked.into_iter().filter(|part| live.contains(&part.computer.key)));
+            (parts, pending)
+        })
     }
     fn next_change(&self, query: &str) -> Option<Duration> { self.next_copy_change(Some(query)) }
     fn legacy_keys(&self) -> std::collections::BTreeSet<String> { self.legacy_recipients() }
@@ -385,10 +643,14 @@ impl LibraryPeers for PeerAdapter {
                 let seen = copy.as_ref().map(|(s, _)| *s).or_else(|| legacy.as_ref().map(|k| k.seen));
                 let aged = !view.advertises(&member.key, CHANGES_FEATURE) && seen.is_some_and(|s| now - s > 180_000);
                 let away = view.standing(member.key, now).away() || (seen.is_some() && (!view.relay_connected || aged));
+                let receiving = !away && self.news.receiving(member.key, now);
                 if copy.is_none() && legacy.is_none() {
                     if away {
                         known_keys.insert(member.key);
                         known.push(Asked { state: PartState::Away(away_hidden_message(&member.name)), computer, part: None, seen: None });
+                    } else if receiving || view.advertises(&member.key, MERGED_LIBRARY_FEATURE) && self.news.first_copy_coming(member.key, now) {
+                        // (Its first copy isn't here yet: nothing of it is listed, and that's said.)
+                        known.push(Asked { state: PartState::Receiving(receiving_message(&member.name)), computer, part: None, seen: None });
                     } else if !view.advertises(&member.key, MERGED_LIBRARY_FEATURE) && view.advertises(&member.key, "info") {
                         known_keys.insert(member.key);
                         known.push(Asked { state: PartState::Older(older_message(&member.name)), computer, part: None, seen: None });
@@ -402,7 +664,13 @@ impl LibraryPeers for PeerAdapter {
                 };
                 let Some(part) = part else { continue };
                 known_keys.insert(member.key);
-                let (state, out_seen) = if away { (PartState::Away(last_seen_message(&member.name)), seen) } else { (PartState::There, None) };
+                let (state, out_seen) = if away {
+                    (PartState::Away(last_seen_message(&member.name)), seen)
+                } else if receiving {
+                    (PartState::Receiving(receiving_message(&member.name)), None)
+                } else {
+                    (PartState::There, None)
+                };
                 known.push(Asked { computer, state, part: Some(part), seen: out_seen });
             }
             let pending = view.pending(MERGED_LIBRARY_FEATURE, |k| known_keys.contains(k))
@@ -419,6 +687,7 @@ async fn sync_peer_snapshots(
     artifacts: ArtifactHandle,
     library: LibraryHandle,
     notify: watch::Sender<u64>,
+    news: Arc<PeerNews>,
 ) {
     let Some(mut events) = relay.subscribe() else { return };
     let mut seq = 0u64;
@@ -427,8 +696,10 @@ async fn sync_peer_snapshots(
     let mut copies = Copies::new();
     // Copies on their way in parts, by computer and stream.
     let mut arriving = HashMap::<([u8; 32], &'static str), kuvo_peers::parts::Parts>::new();
+    let mut telling = Telling::default();
     loop {
-        let next = push_snapshot(&peers, &relay, &artifacts, &library, &mut copies).await;
+        let next = push_snapshot(&peers, &relay, &library, &mut copies, &news).await;
+        let next = [next, telling.tell(&peers, &relay, &news).await].into_iter().flatten().min();
 
         tokio::select! {
             res = events.recv() => match res {
@@ -441,22 +712,46 @@ async fn sync_peer_snapshots(
                         }
                         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
                         let mut updated = false;
-                        for (field, file) in [("libraryCopy", LIBRARY_FILE), ("outputCopy", OUTPUTS_FILE)] {
-                            if let Some(copy) = envelope.0.get(field).and_then(Value::as_object) {
-                                // (A copy too large for one mail comes in parts: kept until it's whole.)
-                                let whole = match copy.get("part") {
-                                    Some(part) => serde_json::from_value(part.clone()).ok()
-                                        .and_then(|part| arriving.entry((*key, field)).or_default().add(part))
-                                        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok()),
-                                    None => Some(copy.clone()),
-                                };
-                                let Some(mut doc) = whole else { continue };
+                        // (Another computer's outputs aren't copied here: it's asked for the page
+                        // shown, and says when they change. Only an older one still sends its
+                        // whole copy, kept as before until every computer answers for its own.)
+                        if envelope.0.contains_key("outputsChanged") {
+                            news.bump(Some(*key));
+                            updated = true;
+                        }
+                        let older = !peers.view().advertises(key, OUTPUTS_PAGES_FEATURE);
+                        let streams = [("libraryCopy", LIBRARY_FILE), ("outputCopy", OLD_OUTPUTS_FILE)];
+                        for (field, file) in streams.into_iter().filter(|(field, _)| *field == "libraryCopy" || older) {
+                            let Some(copy) = envelope.0.get(field).and_then(Value::as_object) else { continue };
+                            let library = field == "libraryCopy";
+                            // (A copy too large for one mail comes in parts: kept until it's whole,
+                            // and meanwhile a Library is said to be coming.)
+                            let whole = match copy.get("part") {
+                                Some(part) => {
+                                    let part = serde_json::from_value(part.clone()).ok();
+                                    let whole = part.and_then(|part| arriving.entry((*key, field)).or_default().add(part));
+                                    if whole.is_none() && library {
+                                        let before = news.receiving.lock().unwrap().insert(*key, now);
+                                        // (Said anew when an earlier copy stopped coming.)
+                                        if before.is_none_or(|at| now - at >= RECEIVING_FOR_MS) { updated = true; }
+                                    }
+                                    whole.and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+                                }
+                                None => Some(copy.clone()),
+                            };
+                            if let Some(mut doc) = whole {
+                                if library {
+                                    news.receiving.lock().unwrap().remove(key);
+                                    news.library_came();
+                                } else {
+                                    news.bump(Some(*key));
+                                }
                                 doc.insert("at".into(), Value::from(now));
                                 doc.insert("seen".into(), Value::from(now));
                                 if let Ok(bytes) = serde_json::to_vec(&Value::Object(doc)) {
                                     let _ = kuvo_store::files::write_secret(&run.join("peers").join(&key_str).join(file), &bytes);
-                                    updated = true;
                                 }
+                                updated = true;
                             }
                         }
                         if updated {
@@ -466,15 +761,21 @@ async fn sync_peer_snapshots(
                     }
                     RelayEvent::Connected(_) | RelayEvent::Disconnected(_) => {
                         copies.sent.clear(); copies.requested.clear(); copies.ready.clear();
+                        news.bump(None);
+                        news.library_came();
                     },
                     RelayEvent::Gone { address, replaced: true } => {
                         if let Some(member) = peers.view().roster.at_address(*address) {
+                            news.bump(Some(member.key));
+                            news.library_came();
                             copies.sent.retain(|(key, _), _| *key != member.key);
                             copies.requested.remove(&member.key); copies.ready.remove(&member.key);
                         }
                     }
                     RelayEvent::Unreachable(address) | RelayEvent::Gone { address, replaced: false } => {
                         if let Some(member) = peers.view().roster.at_address(*address) {
+                            news.bump(Some(member.key));
+                            news.library_came();
                             copies.sent.retain(|(key, _), _| *key != member.key);
                             copies.ready.remove(&member.key);
                             // The peer view will clear the request when it learns the peer is away.
@@ -485,7 +786,7 @@ async fn sync_peer_snapshots(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { copies.sent.clear(); copies.requested.clear(); copies.ready.clear(); copies.stale = true; }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            _ = recv_broadcast(&mut art_rx) => copies.stale = true,
+            _ = recv_broadcast(&mut art_rx) => { copies.stale = true; telling.changed = true; },
             _ = recv_broadcast(&mut lib_rx) => copies.stale = true,
             _ = copies.source_watches.changed() => {
                 if let LibraryHandle::Ready(service) = &library { service.clear_bot_descriptions(); }
@@ -520,14 +821,14 @@ fn rebuild_spacing(took: Duration) -> Duration {
     (took * 10).max(Duration::from_secs(1))
 }
 
-/// One stream of what this computer shares (its Library, its outputs), as built after a change:
-/// serialised and measured once. One too large for a mail goes in parts, as the TypeScript box
-/// sends it; one too large for that isn't shared.
+/// One stream of what this computer shares (its Library), as built after a change: serialised
+/// and measured once. One too large for a mail goes in parts, as the TypeScript box sends it;
+/// one too large for that isn't shared. (Its outputs aren't copied: other computers ask for the
+/// page they show, #5206.)
 struct Stream {
     field: &'static str,
-    /// The copy as written out: an object, without its clock. (Kept as text, not a tree of
-    /// values: tens of thousands of outputs made one of hundreds of megabytes, again for each
-    /// change, #5234. A stopgap: other computers are to ask for the outputs they show, #5206.)
+    /// The copy as written out: an object, without its clock. (Kept as text, not a tree of values,
+    /// #5234.)
     bytes: Vec<u8>,
     digest: [u8; 32],
     in_parts: bool,
@@ -604,18 +905,18 @@ impl Copies {
 
     /// The streams built again if they're due: only after a change, and then no sooner than
     /// `rebuild_spacing` allows. When they're due again while a change waits.
-    fn refresh(&mut self, artifacts: &ArtifactHandle, library: &LibraryHandle) -> Option<tokio::time::Instant> {
+    fn refresh(&mut self, library: &LibraryHandle) -> Option<tokio::time::Instant> {
         let now = tokio::time::Instant::now();
         let due = self.built.as_ref().map(|(_, at, took)| *at + rebuild_spacing(*took));
         if due.is_none_or(|at| self.stale && at <= now) {
-            let streams = self.build(artifacts, library);
+            let streams = self.build(library);
             self.built = Some((streams, now, now.elapsed()));
             self.stale = false;
         }
         self.stale.then_some(due).flatten()
     }
 
-    fn build(&mut self, artifacts: &ArtifactHandle, library: &LibraryHandle) -> Vec<Stream> {
+    fn build(&mut self, library: &LibraryHandle) -> Vec<Stream> {
         let mut prepared = Vec::new();
         if let LibraryHandle::Ready(service) = library && service.artifacts_ready() {
             let copy = service.peer_copy_json();
@@ -628,14 +929,6 @@ impl Copies {
             self.source_watches.set_files_at_roots(paths, roots);
             prepared.push(("libraryCopy", Stream::prepare("libraryCopy", &copy)));
         }
-        if let ArtifactHandle::Ready(store) = artifacts && store.ensure_history().is_ok() {
-            #[derive(serde::Serialize)]
-            struct Outputs {
-                artifacts: Vec<kuvo_services::artifacts::routes::PeerOutputRow>,
-            }
-            let outputs = Outputs { artifacts: local_output_copy(store, None) };
-            prepared.push(("outputCopy", Stream::prepare("outputCopy", &outputs)));
-        }
         prepared.into_iter().filter_map(|(field, prepared)| match prepared {
             Ok(stream) => { self.too_large.remove(field); Some(stream) }
             Err(size) => {
@@ -643,6 +936,34 @@ impl Copies {
                 None
             }
         }).collect()
+    }
+}
+
+/// Telling the computers that asked for this computer's outputs lately that they changed (the
+/// mail says only that; each asks again for what it shows), at most every `TELL_EVERY`.
+#[derive(Default)]
+struct Telling {
+    changed: bool,
+    last: Option<tokio::time::Instant>,
+}
+
+impl Telling {
+    /// Told if it's due; else when it will be.
+    async fn tell(&mut self, peers: &Reader, relay: &RelayHandle, news: &PeerNews) -> Option<tokio::time::Instant> {
+        if !self.changed { return None; }
+        let now = tokio::time::Instant::now();
+        if let Some(due) = self.last.map(|at| at + TELL_EVERY).filter(|due| *due > now) { return Some(due); }
+        self.changed = false;
+        let askers = news.askers();
+        if askers.is_empty() { return None; }
+        self.last = Some(now);
+        let view = peers.view();
+        for key in askers {
+            let Some(address) = view.roster.member(&key).and_then(|member| member.address) else { continue };
+            let mail = Envelope(Map::from_iter([("outputsChanged".into(), json!(true))]));
+            let _ = relay.sender.mail(Host { address, key }, mail).await;
+        }
+        None
     }
 }
 
@@ -659,8 +980,7 @@ async fn due(at: Option<tokio::time::Instant>) {
 /// recipient expects a periodic copy for its standing; only while such a peer is connected, or
 /// a change waits to be built, is there a timer at all.
 async fn push_snapshot(
-    peers: &Reader, relay: &RelayHandle, artifacts: &ArtifactHandle, library: &LibraryHandle,
-    copies: &mut Copies,
+    peers: &Reader, relay: &RelayHandle, library: &LibraryHandle, copies: &mut Copies, news: &PeerNews,
 ) -> Option<tokio::time::Instant> {
     let view = peers.view();
     let recipients = view.roster.members.iter().filter(|member| member.address.is_some() && !view.away(&member.key)).collect::<Vec<_>>();
@@ -680,6 +1000,8 @@ async fn push_snapshot(
             let payload = Map::from_iter([("ask".into(), json!("library-copy"))]);
             if relay.sender.mail(Host { address: member.address.expect("filtered"), key: member.key }, Envelope(payload)).await.is_ok() {
                 copies.requested.insert(member.key);
+                // (Until it comes, its first copy is said to be coming, for a while.)
+                news.copy_asked.lock().unwrap().insert(member.key, peers.now());
             }
         }
     }
@@ -693,7 +1015,7 @@ async fn push_snapshot(
         }
     }).collect::<Vec<_>>();
     if recipients.is_empty() { return None; }
-    let mut next = copies.refresh(artifacts, library);
+    let mut next = copies.refresh(library);
     let Copies { built, sent, .. } = copies;
     let streams = built.as_ref().map_or(&[][..], |(streams, _, _)| streams.as_slice());
     let now = tokio::time::Instant::now();

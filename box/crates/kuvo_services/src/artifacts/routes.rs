@@ -43,7 +43,7 @@ use super::{
     },
 };
 
-pub const FEATURES: &[&str] = &["artifacts", "line.merged-outputs"];
+pub const FEATURES: &[&str] = &["artifacts", "line.merged-outputs", OUTPUTS_PAGES_FEATURE];
 
 pub(crate) static ANY_SHAPE: Shape = Shape::Primitive(Primitive::Any);
 
@@ -70,14 +70,10 @@ pub(crate) use any_get_route;
 any_get_route!(GetArtifactsEvents, "kuvo/artifacts/events", "artifacts");
 any_get_route!(GetArtifactsTimelineEvents, "kuvo/artifacts/timeline/events", "artifacts");
 
-#[derive(Clone, Debug)]
-pub struct OutputPeerCopy {
-    pub computer_id: String,
-    pub computer_name: String,
-    pub away: bool,
-    pub last_seen: Option<i64>,
-    pub artifacts: Vec<PeerOutputRow>,
-}
+/// The feature of a computer that answers for its own outputs, a page at a time.
+pub const OUTPUTS_PAGES_FEATURE: &str = "outputs.pages";
+/// How many outputs a page lists.
+pub const OUTPUTS_PAGE: usize = 200;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct PeerOutputRow {
@@ -105,19 +101,60 @@ pub struct PeerOutputLatest {
 #[derive(Clone, Debug)]
 pub struct PendingComputer { pub id: String, pub name: String }
 
-#[derive(Clone, Debug)]
-pub struct OutputsSnapshot {
-    pub local_id: String,
-    pub local_name: String,
-    pub children: HashMap<String, Vec<String>>,
-    pub peers: Vec<OutputPeerCopy>,
-    pub pending: Vec<PendingComputer>,
+/// What a computer is asked for: a page of its own outputs, those of some conversations (a
+/// conversation and the ones it delegated to), with some words in their path, or both, after
+/// the last row of the page before. The page is filtered and ordered by the computer that has
+/// them; nothing is copied ahead.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct OutputsAsk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<OutputOrder>,
+    /// The id it is known by to the computer asking: its rows are ordered by it.
+    #[serde(rename = "as")]
+    pub computer: String,
 }
 
-pub type OutputsFuture<'a> = Pin<Box<dyn Future<Output = Option<OutputsSnapshot>> + Send + 'a>>;
+/// One computer's page: its first rows after `before`, in order, and whether it has more.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+pub struct OutputsPage {
+    pub artifacts: Vec<PeerOutputRow>,
+    pub more: bool,
+}
 
+/// How another computer answered for its outputs.
+#[derive(Clone, Debug)]
+pub enum PeerOutputs {
+    There(OutputsPage),
+    /// It's away, or didn't answer: the words say so.
+    Away(String),
+    /// Its Kuvo Code is too old to answer.
+    Older(String),
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct AskedOutputs {
+    pub id: String,
+    pub name: String,
+    pub outputs: PeerOutputs,
+}
+
+pub type AskedFuture<'a> = Pin<Box<dyn Future<Output = Vec<AskedOutputs>> + Send + 'a>>;
+
+/// The other computers, as the setup's outputs reach them.
 pub trait OutputsPeers: Send + Sync {
-    fn snapshot(&self) -> OutputsFuture<'_>;
+    /// This computer's id and name.
+    fn local(&self) -> (String, String);
+    /// The conversations each conversation delegated to, on every computer.
+    fn children(&self) -> HashMap<String, Vec<String>>;
+    /// Each other computer's page for `ask` (its `computer` set for each), and each that should
+    /// have answered and didn't. For a conversation's outputs, a computer is named only when the
+    /// conversation is or was on it.
+    fn ask<'a>(&'a self, ask: &'a OutputsAsk) -> AskedFuture<'a>;
     fn changes(&self) -> watch::Receiver<u64>;
     fn next_change(&self) -> Option<Duration> { None }
 }
@@ -487,9 +524,8 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
     registry.register::<get_kuvo_setup_outputs::Spec, _, _>(Access::Any, move |call| {
         let (h, p, query) = (h.clone(), p.clone(), parse_query(&call.request.path));
         async move {
-            let session = validate_session_query(&query)?;
-            let before = parse_outputs_before(query.get("before").map(String::as_str));
-            let state = build_setup_outputs(&h, p.as_deref(), &session, before.as_ref()).await
+            let shown = shown_outputs(&query)?;
+            let state = build_setup_outputs(&h, p.as_deref(), &shown).await
                 .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The outputs aren't ready yet."))?;
             Ok(RouteReply::json_as_kept::<200>(state))
         }
@@ -498,8 +534,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
     registry.register::<get_kuvo_setup_outputs_events::Spec, _, _>(Access::Any, move |call| {
         let (h, p, query, cancel) = (handle.clone(), peers.clone(), parse_query(&call.request.path), call.cancel.clone());
         async move {
-            let session = validate_session_query(&query)?;
-            let before = parse_outputs_before(query.get("before").map(String::as_str));
+            let shown = shown_outputs(&query)?;
             let local_rx = match &h { ArtifactHandle::Ready(store) => Some(store.subscribe()), _ => None };
             let peer_rx = p.as_ref().map(|peers| peers.changes());
             let deadlines = p.clone();
@@ -508,8 +543,8 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
                 peer_rx,
                 cancel,
                 move || {
-                    let (h, p, session, before) = (h.clone(), p.clone(), session.clone(), before.clone());
-                    async move { build_setup_outputs(&h, p.as_deref(), &session, before.as_ref()).await }
+                    let (h, p, shown) = (h.clone(), p.clone(), shown.clone());
+                    async move { build_setup_outputs(&h, p.as_deref(), &shown).await }
                 },
                 move || deadlines.as_deref().and_then(OutputsPeers::next_change),
                 |_| (Vec::new(), Vec::new()),
@@ -560,7 +595,11 @@ where
 }
 
 pub fn local_output_copy(store: &ArtifactStore, sessions: Option<&[String]>) -> Vec<PeerOutputRow> {
-    store.session_outputs(sessions).into_iter().map(|s| PeerOutputRow {
+    store.session_outputs(sessions).into_iter().map(row_of).collect()
+}
+
+fn row_of(s: Summary) -> PeerOutputRow {
+    PeerOutputRow {
         id: s.header.id,
         path: s.header.path,
         name: s.header.name,
@@ -575,10 +614,66 @@ pub fn local_output_copy(store: &ArtifactStore, sessions: Option<&[String]>) -> 
             reason: s.latest.reason.map(|r| serde_json::to_value(r).unwrap().as_str().unwrap().to_owned()),
         },
         sessions: s.header.where_.sessions,
-    }).collect()
+    }
 }
 
-type OutputOrder = (i64, f64, String, String);
+/// Where a row stands in the setup's outputs: pinned first, then the latest changed, then by
+/// its row id (`<computer>:<artifact>`) and computer.
+pub type OutputOrder = (i64, f64, String, String);
+
+fn order_of(row: &PeerOutputRow, computer: &str) -> OutputOrder {
+    (i64::from(row.pinned), row.updated.unwrap_or(0.0), format!("{computer}:{}", row.id), computer.to_owned())
+}
+
+/// Whether every one of `words` is in its path, in any case.
+fn has_words(row: &PeerOutputRow, words: &[String]) -> bool {
+    let path = row.path.to_lowercase();
+    words.iter().all(|word| path.contains(word.as_str()))
+}
+
+fn words_of(words: Option<&str>) -> Vec<String> {
+    words.map(|w| w.split_whitespace().map(str::to_lowercase).collect()).unwrap_or_default()
+}
+
+/// This computer's page for `ask`: its outputs filtered and ordered here, the first
+/// `limit` after `ask.before`, and whether there are more.
+pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> OutputsPage {
+    let words = words_of(ask.words.as_deref());
+    // (Read in the page's order from where the page before ended, only as far as it lists.)
+    let from = ask.before.as_ref().and_then(|before| {
+        let at = jiff::Timestamp::from_millisecond((before.1 * 1000.0).round() as i64).ok()?;
+        Some((before.0, super::store::stamp(at)))
+    });
+    let (mut rows, mut more) = (Vec::new(), false);
+    store.ordered_outputs(ask.sessions.as_deref(), &words, from.as_ref().map(|(pinned, at)| (*pinned, at.as_str())), |summary| {
+        let row = row_of(summary);
+        let after = ask.before.as_ref().is_none_or(|before| compare_output_order(&order_of(&row, &ask.computer), before).is_gt());
+        if !after || !has_words(&row, &words) { return true; }
+        if rows.len() == limit {
+            more = true;
+            return false;
+        }
+        rows.push(row);
+        true
+    });
+    OutputsPage { artifacts: rows, more }
+}
+
+/// A page for `ask` of rows a computer sent whole (an older computer's copy of its outputs, until
+/// every computer answers for its own): filtered and ordered here, as that computer would.
+pub fn page_of_rows(rows: Vec<PeerOutputRow>, ask: &OutputsAsk, limit: usize) -> OutputsPage {
+    let words = words_of(ask.words.as_deref());
+    let mut rows: Vec<(OutputOrder, PeerOutputRow)> = rows.into_iter()
+        .filter(|row| ask.sessions.as_ref().is_none_or(|sessions| row.sessions.iter().any(|s| sessions.contains(s))))
+        .filter(|row| has_words(row, &words))
+        .map(|row| (order_of(&row, &ask.computer), row))
+        .filter(|(order, _)| ask.before.as_ref().is_none_or(|before| compare_output_order(order, before).is_gt()))
+        .collect();
+    rows.sort_by(|(a, _), (b, _)| compare_output_order(a, b));
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    OutputsPage { artifacts: rows.into_iter().map(|(_, row)| row).collect(), more }
+}
 
 fn parse_outputs_before(raw: Option<&str>) -> Option<OutputOrder> {
     let bytes = URL_SAFE_NO_PAD.decode(raw?).ok()?;
@@ -591,70 +686,107 @@ fn compare_output_order(a: &OutputOrder, b: &OutputOrder) -> std::cmp::Ordering 
     b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| b.2.cmp(&a.2)).then_with(|| b.3.cmp(&a.3))
 }
 
-fn validate_session_query(query: &BTreeMap<String, String>) -> Result<String, Refusal> {
-    let session = query.get("session").map(String::as_str).unwrap_or("");
-    let valid = session.strip_prefix("ses_").is_some_and(|r| {
-        !r.is_empty() && r.len() <= 95 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    });
-    valid.then(|| session.to_owned()).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Choose a conversation."))
+/// What the setup's outputs are asked to show: a conversation's (`session`), those with some
+/// words in their path (`q`), or both; after `before`.
+#[derive(Clone, Debug)]
+struct ShownOutputs {
+    session: Option<String>,
+    words: Option<String>,
+    before: Option<OutputOrder>,
 }
 
-async fn build_setup_outputs(
-    handle: &ArtifactHandle,
-    peers: Option<&dyn OutputsPeers>,
-    root_session: &str,
-    before: Option<&OutputOrder>,
-) -> Option<Value> {
-    let snap = match peers { Some(p) => p.snapshot().await, None => None };
-    let mut sessions = HashSet::from([root_session.to_owned()]);
-    if let Some(snap) = &snap {
-        let mut queue = vec![root_session.to_owned()];
+fn shown_outputs(query: &BTreeMap<String, String>) -> Result<ShownOutputs, Refusal> {
+    let session = query.get("session").filter(|s| !s.is_empty());
+    let valid = |session: &String| session.strip_prefix("ses_").is_some_and(|r| {
+        !r.is_empty() && r.len() <= 95 && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    });
+    let words = query.get("q").map(|q| q.trim().chars().take(200).collect::<String>()).filter(|q| !q.is_empty());
+    if session.is_some_and(|s| !valid(s)) || session.is_none() && words.is_none() {
+        return Err(Refusal::new(StatusCode::BAD_REQUEST, "Choose a conversation."));
+    }
+    Ok(ShownOutputs {
+        session: session.cloned(),
+        words,
+        before: parse_outputs_before(query.get("before").map(String::as_str)),
+    })
+}
+
+/// The setup's outputs as asked: this computer's own, and each other computer's page, asked of
+/// it now (nothing is copied ahead). One that should have answered and didn't is named in
+/// `computers`, with words that say so; what's listed never stands for the whole when it isn't.
+async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn OutputsPeers>, shown: &ShownOutputs) -> Option<Value> {
+    let sessions = shown.session.as_ref().map(|root| {
+        let children = peers.map(OutputsPeers::children).unwrap_or_default();
+        let (mut sessions, mut queue) = (vec![root.clone()], vec![root.clone()]);
+        let mut seen = HashSet::from([root.clone()]);
         while let Some(s) = queue.pop() {
-            for child in snap.children.get(&s).into_iter().flatten() {
-                if sessions.insert(child.clone()) { queue.push(child.clone()); }
+            for child in children.get(&s).into_iter().flatten() {
+                if seen.insert(child.clone()) {
+                    sessions.push(child.clone());
+                    queue.push(child.clone());
+                }
             }
         }
-    }
-    let session_list: Vec<String> = sessions.iter().cloned().collect();
-    let here_rows = match handle { ArtifactHandle::Ready(store) if store.ensure_history().is_ok() => Some(local_output_copy(store, Some(&session_list))), _ => None };
-    let peer_copies = snap.as_ref().map_or(&[][..], |s| s.peers.as_slice());
-    let pending = snap.as_ref().map_or(&[][..], |s| s.pending.as_slice());
-    if here_rows.is_none() && peer_copies.is_empty() && pending.is_empty() { return None; }
-
-    let local_id = snap.as_ref().map_or("here", |s| s.local_id.as_str());
-    let local_name = snap.as_ref().map_or("this computer", |s| s.local_name.as_str());
-    let mut rows: Vec<(OutputOrder, Value)> = Vec::new();
-    let mut push_row = |row: &PeerOutputRow, comp_id: &str, comp_name: &str, here: bool, away: bool, last_seen: Option<i64>| {
-        let row_id = format!("{comp_id}:{}", row.id);
-        let ord: OutputOrder = (i64::from(row.pinned), row.updated.unwrap_or(0.0), row_id.clone(), comp_id.to_owned());
-        let mut computer = json!({ "id": comp_id, "name": comp_name });
-        if here { computer["here"] = json!(true); }
-        let mut val = json!({
-            "id": row_id, "artifactId": row.id, "path": row.path, "name": row.name,
-            "kind": row.kind, "type": row.mime, "gone": row.gone, "updated": row.updated,
-            "pinned": row.pinned, "latest": row.latest, "computer": computer, "away": away,
-        });
-        if away && let Some(seen) = last_seen { val["lastSeen"] = json!(seen); }
-        rows.push((ord, val));
-    };
-    for row in here_rows.iter().flatten() { push_row(row, local_id, local_name, true, false, None); }
-    for peer in peer_copies {
-        for row in peer.artifacts.iter().filter(|r| r.sessions.iter().any(|s| sessions.contains(s))) {
-            push_row(row, &peer.computer_id, &peer.computer_name, false, peer.away, peer.last_seen);
+        sessions
+    });
+    let (local_id, local_name) = peers.map_or_else(|| ("here".to_owned(), "this computer".to_owned()), OutputsPeers::local);
+    let ask = OutputsAsk { sessions, words: shown.words.clone(), before: shown.before.clone(), computer: local_id.clone() };
+    let here = match handle {
+        ArtifactHandle::Ready(store) if store.ensure_history().is_ok() => {
+            // (Off the runtime's threads: a search reads the whole record.)
+            let (store, local) = (store.clone(), ask.clone());
+            tokio::task::spawn_blocking(move || outputs_page(&store, &local, OUTPUTS_PAGE)).await.ok()
         }
+        _ => None,
+    };
+    let asked = match peers { Some(peers) => peers.ask(&ask).await, None => Vec::new() };
+    if here.is_none() && asked.is_empty() { return None; }
+
+    let mut rows: Vec<(OutputOrder, Value)> = Vec::new();
+    let mut more = false;
+    let mut computers = Vec::new();
+    let mut add_page = |page: &OutputsPage, id: &str, name: &str, here: bool| {
+        more |= page.more;
+        for row in &page.artifacts {
+            let mut computer = json!({ "id": id, "name": name });
+            if here { computer["here"] = json!(true); }
+            let ord = order_of(row, id);
+            rows.push((ord.clone(), json!({
+                "id": ord.2, "artifactId": row.id, "path": row.path, "name": row.name,
+                "kind": row.kind, "type": row.mime, "gone": row.gone, "updated": row.updated,
+                "pinned": row.pinned, "latest": row.latest, "computer": computer, "away": false,
+            })));
+        }
+    };
+    match &here {
+        Some(page) => {
+            add_page(page, &local_id, &local_name, true);
+            computers.push(json!({ "id": local_id, "name": local_name, "here": true, "state": "here" }));
+        }
+        None => computers.push(json!({ "id": local_id, "name": local_name, "here": true, "state": "failed",
+            "message": format!("{local_name}’s outputs couldn’t be read. Try again in a moment.") })),
     }
-    if let Some(before) = before {
-        rows.retain(|(ord, _)| compare_output_order(ord, before) == std::cmp::Ordering::Greater);
+    for peer in &asked {
+        let (state, message) = match &peer.outputs {
+            PeerOutputs::There(page) => { add_page(page, &peer.id, &peer.name, false); ("there", None) }
+            PeerOutputs::Away(message) => ("away", Some(message)),
+            PeerOutputs::Older(message) => ("older", Some(message)),
+            PeerOutputs::Failed(message) => ("failed", Some(message)),
+        };
+        let mut computer = json!({ "id": peer.id, "name": peer.name, "state": state });
+        if let Some(message) = message { computer["message"] = json!(message); }
+        computers.push(computer);
     }
     rows.sort_by(|(a, _), (b, _)| compare_output_order(a, b));
-    let has_more = rows.len() > 200;
-    rows.truncate(200);
+    // (Each computer gave its first page: past the first `OUTPUTS_PAGE` of them all, the next
+    // page asks each again from the last row shown.)
+    let has_more = more || rows.len() > OUTPUTS_PAGE;
+    rows.truncate(OUTPUTS_PAGE);
     let next = has_more.then(|| {
         rows.last().map(|(ord, _)| URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!([ord.0, ord.1, ord.2, ord.3])).unwrap()))
     }).flatten();
     let artifacts: Vec<Value> = rows.into_iter().map(|(_, v)| v).collect();
-    let pending_json: Vec<Value> = pending.iter().map(|c| json!({ "id": c.id, "name": c.name })).collect();
-    Some(json!({ "artifacts": artifacts, "next": next, "pendingComputers": pending_json }))
+    Some(json!({ "artifacts": artifacts, "next": next, "pendingComputers": [], "computers": computers }))
 }
 
 fn parse_limit(query: &BTreeMap<String, String>) -> usize {

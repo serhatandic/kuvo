@@ -20,7 +20,7 @@ use kuvo_services::{
         folders::wire_record,
         policy::DiskSpace,
         recorder::{Event, Recorder, RecorderOptions, SessionDetails, SessionFuture, SessionSource},
-        store::{Made, PinBy},
+        store::{Made, MadeWhere, PinBy},
         turnfiles::changed_since,
     },
     library::{
@@ -832,6 +832,7 @@ async fn bot_folders_and_turn_end_capture_command_files_excluding_scratch() {
         Timestamp::now().as_millisecond() - 60_000,
         |_| true,
         |_| true,
+        |_| true,
     )
     .await;
     assert_eq!(found, vec![ok_pdf]);
@@ -1122,4 +1123,345 @@ async fn a_long_running_outputs_journal_compacts_without_losing_versions() {
     fs::remove_file(root.join("index-v1.sqlite")).unwrap();
     let replayed = ArtifactStore::open(&root, options).unwrap();
     assert_eq!(replayed.get(&first.id).unwrap(), expected);
+}
+
+// What commands made: only useful files, never bulk (more than 50 at once), and in git only
+// the commits the turn made. Real: the store, the recorder, the bots' folders, git. Stand-in:
+// the coding agent's events.
+
+async fn until(what: &str, check: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !check() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn hear_one(recorder: &Recorder, sessions: &MemorySessions, event_type: &str, data: Value) {
+    recorder.heard(sessions, Event { event_type: event_type.into(), data, directory: None }).await;
+}
+
+async fn start_turn(recorder: &Recorder, sessions: &MemorySessions, session: &str, message: &str) {
+    hear_one(recorder, sessions, "session.execution.started", json!({ "sessionID": session })).await;
+    hear_one(recorder, sessions, "session.inbox.delivered", json!({ "sessionID": session, "inboxID": message })).await;
+}
+
+async fn end_turn(recorder: &Recorder, sessions: &MemorySessions, session: &str) {
+    hear_one(recorder, sessions, "session.execution.succeeded", json!({ "sessionID": session })).await;
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C").arg(folder)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1")
+        .output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn recorded(store: &ArtifactStore, path: &Path) -> Option<Vec<String>> {
+    store.at(&path.to_string_lossy()).map(|a| a.versions.last().unwrap().via.clone())
+}
+
+#[tokio::test]
+async fn a_bot_command_copying_a_folder_records_none_of_it_while_a_few_files_are_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bots = tmp.path().join("bots");
+    let sessions = MemorySessions::new("engine");
+    let ada = setup_bot(&bots, "bot_ada", "m\n", &sessions);
+    let ben = setup_bot(&bots, "bot_ben", "m\n", &sessions);
+    let store = ArtifactStore::open(
+        tmp.path().join("artifacts"),
+        StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() },
+    ).unwrap();
+    let (recorder, folders) = wire_record(store.clone(), Some(bots.clone()), Duration::from_secs(60), RecorderOptions::default());
+    let folders = folders.unwrap();
+    folders.start(None).await;
+
+    // Ada's command copies a folder of 60 screenshots into her notes; she notes it in her
+    // memory and writes a skill for it.
+    start_turn(&recorder, &sessions, "ses_bot_ada", "msg_copy").await;
+    let copied: Vec<PathBuf> = (0..60)
+        .map(|n| make_file(&ada.join(format!("workspace/notes/shots-archive/1/shot-{n}.png")), format!("png {n}").as_bytes()))
+        .collect();
+    fs::write(ada.join("MEMORY.md"), "m\nshots are archived\n").unwrap();
+    let skill = make_file(&ada.join("workspace/.opencode/skills/archive/SKILL.md"), b"# Archive\n");
+    end_turn(&recorder, &sessions, "ses_bot_ada").await;
+    assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
+    assert_eq!(recorded(&store, &ada.join("MEMORY.md")), Some(vec!["shell".to_owned()]));
+    assert_eq!(recorded(&store, &skill), Some(vec!["shell".to_owned()]));
+
+    // Ben's command makes three files and a log.
+    start_turn(&recorder, &sessions, "ses_bot_ben", "msg_report").await;
+    let made = [
+        make_file(&ben.join("workspace/report.md"), b"# Sales\n"),
+        make_file(&ben.join("workspace/chart.png"), b"png"),
+        make_file(&ben.join("workspace/data/weekly.csv"), b"week,sales\n"),
+    ];
+    let log = make_file(&ben.join("workspace/run.log"), b"ran\n");
+    end_turn(&recorder, &sessions, "ses_bot_ben").await;
+    for path in &made { assert_eq!(recorded(&store, path), Some(vec!["shell".to_owned()]), "{}", path.display()); }
+    assert_eq!(recorded(&store, &log), None);
+    folders.stop();
+}
+
+#[tokio::test]
+async fn a_rescan_judges_each_bots_files_apart_and_always_finds_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bots = tmp.path().join("bots");
+    let sessions = MemorySessions::new("engine");
+    let ada = setup_bot(&bots, "bot_ada", "m\n", &sessions);
+    let ben = setup_bot(&bots, "bot_ben", "m\n", &sessions);
+    let store = ArtifactStore::open(
+        tmp.path().join("artifacts"),
+        StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() },
+    ).unwrap();
+    let (_recorder, folders) = wire_record(store.clone(), Some(bots.clone()), Duration::from_secs(60), RecorderOptions::default());
+    let folders = folders.unwrap();
+    folders.start(None).await;
+
+    // While the watcher missed what happened: Ada copied 60 shots and edited her memory and a
+    // skill; Ben made two files and a group note.
+    let copied: Vec<PathBuf> = (0..60)
+        .map(|n| make_file(&ada.join(format!("workspace/archive/shot-{n}.png")), format!("png {n}").as_bytes()))
+        .collect();
+    fs::write(ada.join("MEMORY.md"), "m\nlearned\n").unwrap();
+    let skill = make_file(&ada.join("workspace/.opencode/skills/shots/SKILL.md"), b"# Shots\n");
+    let bens = [make_file(&ben.join("workspace/plan.md"), b"plan"), make_file(&ben.join("workspace/sheet.csv"), b"a,b\n")];
+    let note = make_file(&ben.join("groups/team.md"), b"notes\n");
+    folders.missed().await;
+    folders.flush(None).await;
+
+    assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
+    assert_eq!(store.at(&ada.join("MEMORY.md").to_string_lossy()).unwrap().versions.len(), 2);
+    for path in bens.iter().chain([&skill, &note]) {
+        assert_eq!(recorded(&store, path), Some(vec!["outside".to_owned()]), "{}", path.display());
+    }
+    folders.stop();
+}
+
+#[tokio::test]
+async fn a_burst_counts_only_files_no_tool_recorded_and_records_removed_outputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bots = tmp.path().join("bots");
+    let sessions = MemorySessions::new("engine");
+    let ada = setup_bot(&bots, "bot_ada", "m\n", &sessions);
+    let store = ArtifactStore::open(
+        tmp.path().join("artifacts"),
+        StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() },
+    ).unwrap();
+    let (_recorder, folders) = wire_record(store.clone(), Some(bots.clone()), Duration::from_secs(60), RecorderOptions::default());
+    let folders = folders.unwrap();
+    folders.start(None).await;
+    let strings = |paths: &[PathBuf]| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let by_ada = |via: &str| Made { via: via.into(), where_: MadeWhere { bot: Some("bot_ada".into()), ..Default::default() }, ..Default::default() };
+    let gone = |path: &PathBuf| store.at(&path.to_string_lossy()).is_some_and(|a| a.gone.is_some());
+
+    // Three outputs recorded earlier.
+    let earlier: Vec<PathBuf> = (0..3).map(|n| make_file(&ada.join(format!("workspace/out/old{n}.md")), format!("old {n}").as_bytes())).collect();
+    store.change_all(&strings(&earlier), by_ada("outside")).await;
+    // A command removes them and writes 55 pages; a tool recorded 10 of them as they were written.
+    for path in &earlier { fs::remove_file(path).unwrap(); }
+    let pages: Vec<PathBuf> = (0..55).map(|n| make_file(&ada.join(format!("workspace/pages/page{n}.md")), format!("page {n}").as_bytes())).collect();
+    for page in &pages[..10] { store.change(&page.to_string_lossy(), by_ada("write")).await.unwrap(); }
+    for path in earlier.iter().chain(&pages) { folders.changed(path.clone()); }
+    folders.flush(Some("bot_ada")).await;
+    assert!(earlier.iter().all(gone));
+    assert!(pages[..10].iter().all(|p| recorded(&store, p) == Some(vec!["write".to_owned()])));
+    assert!(pages[10..].iter().all(|p| recorded(&store, p) == Some(vec!["outside".to_owned()])));
+
+    // A copy of 60 files in the same burst as a recorded page's removal: the copy isn't
+    // recorded, the removal is.
+    fs::remove_file(&pages[20]).unwrap();
+    let copied: Vec<PathBuf> = (0..60).map(|n| make_file(&ada.join(format!("workspace/archive/shot{n}.png")), format!("png {n}").as_bytes())).collect();
+    for path in copied.iter().chain([&pages[20]]) { folders.changed(path.clone()); }
+    folders.flush(Some("bot_ada")).await;
+    assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
+    assert!(gone(&pages[20]));
+    folders.stop();
+}
+
+#[tokio::test]
+async fn files_settling_together_in_a_bots_folder_are_recorded_only_when_theyre_few() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bots = tmp.path().join("bots");
+    let sessions = MemorySessions::new("engine");
+    let ada = setup_bot(&bots, "bot_ada", "m\n", &sessions);
+    let store = ArtifactStore::open(
+        tmp.path().join("artifacts"),
+        StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() },
+    ).unwrap();
+    let (_recorder, folders) = wire_record(store.clone(), Some(bots.clone()), Duration::from_millis(300), RecorderOptions::default());
+    let folders = folders.unwrap();
+    folders.start(None).await;
+    let memory = ada.join("MEMORY.md");
+    let memory_versions = || store.at(&memory.to_string_lossy()).map_or(0, |a| a.versions.len());
+    assert_eq!(memory_versions(), 1);
+
+    // 60 files land at once, with an edit to Ada's memory: the watcher tells of each.
+    let copied: Vec<PathBuf> = (0..60)
+        .map(|n| make_file(&ada.join(format!("workspace/archive/shot-{n}.png")), format!("png {n}").as_bytes()))
+        .collect();
+    fs::write(&memory, "m\nmore\n").unwrap();
+    for path in copied.iter().chain([&memory]) { folders.changed(path.clone()); }
+    until("the memory edit to be recorded", || memory_versions() == 2).await;
+    assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
+
+    // Two files land together later: they're recorded.
+    let few = [make_file(&ada.join("workspace/plan.md"), b"plan"), make_file(&ada.join("workspace/sheet.csv"), b"a,b\n")];
+    for path in &few { folders.changed(path.clone()); }
+    until("the two files to be recorded", || few.iter().all(|p| recorded(&store, p).is_some())).await;
+    for path in &few { assert_eq!(recorded(&store, path), Some(vec!["outside".to_owned()])); }
+    assert_eq!(copied.iter().filter(|p| recorded(&store, p).is_some()).count(), 0);
+    folders.stop();
+}
+
+#[tokio::test]
+async fn a_turn_that_merges_other_work_records_only_the_commits_it_made() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (project, elsewhere) = (tmp.path().join("project"), tmp.path().join("elsewhere"));
+    fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]);
+    make_file(&project.join("README.md"), b"hello\n");
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "-q", "-m", "start"]);
+    git(&project, &["worktree", "add", "-q", "-b", "other", &elsewhere.to_string_lossy()]);
+    let sessions = MemorySessions::new("engine");
+    sessions.add("ses_code", &project, None, None);
+    let store = ArtifactStore::open(tmp.path().join("artifacts"), StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
+    let (recorder, _) = wire_record(store.clone(), None, Duration::from_secs(60), RecorderOptions::default());
+
+    start_turn(&recorder, &sessions, "ses_code", "msg_merge").await;
+    // Someone else commits on another branch meanwhile; this turn merges it in.
+    let theirs = ["lib/a.rs", "lib/b.rs", "docs/guide.md"];
+    for name in theirs { make_file(&elsewhere.join(name), name.as_bytes()); }
+    git(&elsewhere, &["add", "."]);
+    git(&elsewhere, &["commit", "-q", "-m", "their work"]);
+    git(&project, &["merge", "-q", "other"]);
+    // Then it commits a report of its own, and leaves notes and a build log.
+    let report = make_file(&project.join("report.md"), b"# Report\n");
+    git(&project, &["add", "report.md"]);
+    git(&project, &["commit", "-q", "-m", "report"]);
+    let notes = make_file(&project.join("notes.txt"), b"notes\n");
+    let log = make_file(&project.join("build.log"), b"built\n");
+    end_turn(&recorder, &sessions, "ses_code").await;
+
+    for name in theirs { assert_eq!(recorded(&store, &project.join(name)), None, "{name}"); }
+    assert_eq!(recorded(&store, &report), Some(vec!["shell".to_owned()]));
+    assert_eq!(recorded(&store, &notes), Some(vec!["shell".to_owned()]));
+    assert_eq!(recorded(&store, &log), None);
+}
+
+/// A turn whose agent edits sixty files with its tools, then runs a command that writes a report:
+/// the edits are its tools' (recorded as they're made), so they don't make the report one of a
+/// bulk copy; the report is kept.
+#[tokio::test]
+async fn files_a_tool_recorded_dont_make_a_commands_report_bulk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let sessions = MemorySessions::new("engine");
+    sessions.add("ses_code", &project, None, None);
+    let store = ArtifactStore::open(tmp.path().join("artifacts"), StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
+    let (recorder, _) = wire_record(store.clone(), None, Duration::from_secs(60), RecorderOptions::default());
+
+    start_turn(&recorder, &sessions, "ses_code", "msg_refactor").await;
+    let edited: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("src/module_{n}.rs")), format!("fn f{n}() {{}}\n").as_bytes())).collect();
+    let tool = Made { via: "edit".into(), where_: MadeWhere { session: Some("ses_code".into()), ..Default::default() }, ..Default::default() };
+    for path in &edited { store.change(&path.to_string_lossy(), tool.clone()).await; }
+    let report = make_file(&project.join("report.md"), b"# What changed\n");
+    end_turn(&recorder, &sessions, "ses_code").await;
+
+    assert!(edited.iter().all(|path| recorded(&store, path) == Some(vec!["edit".to_owned()])));
+    assert_eq!(recorded(&store, &report), Some(vec!["shell".to_owned()]));
+}
+
+#[tokio::test]
+async fn the_update_removes_what_commands_made_in_bulk_once() {
+    use kuvo_services::artifacts::store::{MadeWhere, Turn, Who, WhoKind};
+    let home = tempfile::tempdir().unwrap();
+    let (root, bots, project) = (home.path().join("artifacts"), home.path().join("bots"), home.path().join("project"));
+    let options = StoreOptions { bots: Some(bots.clone()), disk: Some(plenty_disk()), ..Default::default() };
+    let in_turn = |message: &str, via: &str| Made {
+        by: Who { kind: WhoKind::Agent, session: Some("ses_code".into()), ..Default::default() },
+        turn: Some(Turn { session: "ses_code".into(), message: Some(message.into()) }),
+        via: via.into(),
+        where_: MadeWhere { project: Some(project.to_string_lossy().into_owned()), session: Some("ses_code".into()), ..Default::default() },
+        ..Default::default()
+    };
+    let outside = |at: Timestamp| Made {
+        via: "outside".into(),
+        where_: MadeWhere { bot: Some("bot_ada".into()), ..Default::default() },
+        at: Some(at),
+        ..Default::default()
+    };
+    let strings = |paths: &[PathBuf]| paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+    // The record as a box before the update kept it: everything commands made.
+    let checkout: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("src/file{n}.rs")), format!("fn f{n}() {{}}\n").as_bytes())).collect();
+    let few = vec![make_file(&project.join("report.md"), b"# Report\n"), make_file(&project.join("chart.png"), b"png")];
+    let log = make_file(&project.join("build.log"), b"built\n");
+    let burst: Vec<PathBuf> = (0..60).map(|n| make_file(&bots.join(format!("bot_ada/workspace/archive/shot{n}.png")), format!("png {n}").as_bytes())).collect();
+    let later = vec![make_file(&bots.join("bot_ada/workspace/plan.md"), b"plan")];
+    let memory = make_file(&bots.join("bot_ada/MEMORY.md"), b"m\n");
+    // A long turn wrote a page every ten minutes; another left a summary beside 55 logs.
+    let pages: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("pages/page{n}.md")), format!("page {n}").as_bytes())).collect();
+    let summary = make_file(&project.join("summary.md"), b"# Summary\n");
+    let logs: Vec<PathBuf> = (0..55).map(|n| make_file(&project.join(format!("logs/step{n}.log")), format!("step {n}").as_bytes())).collect();
+    {
+        let store = ArtifactStore::open(&root, options.clone()).unwrap();
+        store.tidied().await;
+        let start = Timestamp::now().checked_sub(jiff::SignedDuration::from_hours(12)).unwrap();
+        for (n, page) in pages.iter().enumerate() {
+            let at = start.checked_add(jiff::SignedDuration::from_mins(10 * n as i64)).unwrap();
+            store.change_all(&strings(std::slice::from_ref(page)), Made { at: Some(at), ..in_turn("msg_pages", "shell") }).await;
+        }
+        store.change_all(&strings(&logs), in_turn("msg_logs", "shell")).await;
+        store.change_all(&strings(std::slice::from_ref(&summary)), in_turn("msg_logs", "shell")).await;
+        store.change_all(&strings(&checkout), in_turn("msg_merge", "shell")).await;
+        store.change_all(&strings(std::slice::from_ref(&memory)), in_turn("msg_merge", "shell")).await;
+        store.change_all(&strings(&few), in_turn("msg_report", "shell")).await;
+        store.change_all(&strings(std::slice::from_ref(&log)), in_turn("msg_report", "shell")).await;
+        let t0 = Timestamp::now();
+        store.change_all(&strings(&burst), outside(t0)).await;
+        store.change_all(&strings(&later), outside(t0.checked_add(jiff::SignedDuration::from_hours(1)).unwrap())).await;
+        // You pinned one of the checkout's files, a bot showed you another, a tool edited a third.
+        store.pin(&ArtifactStore::id_of(&checkout[0].to_string_lossy()), Some((PinBy::You, None))).await.unwrap();
+        store.shown(&checkout[1].to_string_lossy(), in_turn("msg_merge", "shell")).await.unwrap();
+        fs::write(&checkout[2], "fn edited() {}\n").unwrap();
+        store.change(&checkout[2].to_string_lossy(), in_turn("msg_merge", "edit")).await.unwrap();
+        store.settled().await;
+    }
+    // A record from before the update hasn't been tidied.
+    let _ = fs::remove_file(root.join("tidied-v1.json"));
+
+    let store = ArtifactStore::open(&root, options.clone()).unwrap();
+    store.tidied().await;
+    let kept: Vec<&PathBuf> = checkout[..3].iter().chain(&few).chain(&later).chain([&memory]).chain(&pages).chain([&summary]).collect();
+    let gone: Vec<&PathBuf> = checkout[3..].iter().chain([&log]).chain(&burst).chain(&logs).collect();
+    for path in &kept { assert!(recorded(&store, path).is_some(), "{} was removed", path.display()); }
+    for path in &gone { assert_eq!(recorded(&store, path), None, "{} was kept", path.display()); }
+    let (summaries, _) = store.list(&Default::default(), 1000, None);
+    assert_eq!(summaries.len(), kept.len());
+    // Their kept copies are gone too: what's left is exactly the copies of what's kept.
+    let wanted: std::collections::BTreeSet<String> = kept.iter()
+        .flat_map(|p| store.at(&p.to_string_lossy()).unwrap().versions)
+        .filter(|v| v.kept).filter_map(|v| v.hash.map(|h| h.trim_start_matches("sha256:").to_owned())).collect();
+    let copies: std::collections::BTreeSet<String> = fs::read_dir(root.join("copies")).unwrap().flatten()
+        .flat_map(|d| fs::read_dir(d.path()).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()))
+        .collect();
+    assert_eq!(copies, wanted);
+
+    // An older box records another checkout afterwards; the tidy doesn't run again.
+    let again: Vec<PathBuf> = (0..60).map(|n| make_file(&project.join(format!("vendor/file{n}.rs")), format!("fn v{n}() {{}}\n").as_bytes())).collect();
+    store.change_all(&strings(&again), in_turn("msg_pull", "shell")).await;
+    drop(store);
+    // A rebuilt index replays the journal: what went stays gone.
+    fs::remove_file(root.join("index-v1.sqlite")).unwrap();
+    let store = ArtifactStore::open(&root, options).unwrap();
+    store.tidied().await;
+    for path in &gone { assert_eq!(recorded(&store, path), None, "{} came back", path.display()); }
+    assert_eq!(again.iter().filter(|p| recorded(&store, p).is_some()).count(), 60);
+    assert_eq!(store.list(&Default::default(), 1000, None).0.len(), kept.len() + 60);
 }
