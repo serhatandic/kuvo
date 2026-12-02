@@ -291,10 +291,11 @@ fn append_event(home: &Home, event: &Value) -> io::Result<()> {
 }
 
 /// The release this computer has prepared and waits to switch to with the others, where one
-/// is: newer than `running`, the release it runs.
+/// is: newer than `running`, the release it runs, and not one whose trial failed here.
 pub fn switch_waiting(home: &Home, running: &str) -> io::Result<Option<String>> {
     let ready = crate::read_state::<crate::manifest::ReleaseRef>(&home.run().join("fleet-ready.json"))?;
-    Ok(ready.map(|ready| ready.version).filter(|ready| {
+    // (One whose trial failed here isn't waited for: this computer went back and stays.)
+    Ok(ready.filter(|ready| trial_failure(home, &ready.version, &ready.sha256).is_none()).map(|ready| ready.version).filter(|ready| {
         matches!((version_order(ready), version_order(running)), (Some(ready), Some(running)) if ready > running)
     }))
 }
