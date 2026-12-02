@@ -320,6 +320,20 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
+  test("signing into the same account in the browser releases holds even without a client polling the sign-in", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Plus");
+      const limits = seedHolds(codex);
+      const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      codex.go("codex-login-complete");
+      // Nobody asks for the account or the sign-in status: the box hears completion itself.
+      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The completed sign-in did not release the holds.");
+      const checked = await request(codex.listener, "GET", `${oauth}/${started.json.data.attemptID}`, undefined, headers);
+      assert.equal(checked.json?.data?.status, "complete");
+    }, codex => seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "you@example.test", planType: "plus" }));
+  });
+
   test("a sign-in outside Kuvo while it is off releases Custom Auto's holds after restart", { timeout: 60000, skip: outside }, async () => {
     await withCodex({}, async (codex) => {
       assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");

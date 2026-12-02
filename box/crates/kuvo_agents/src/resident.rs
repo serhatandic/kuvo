@@ -148,6 +148,22 @@ impl ResidentAgents {
             }
         };
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
+        let completion = attempts.completion(provider, &id).expect("just tracked sign-in");
+        drop(attempts);
+        // The native program reports completion even if the sign-in sheet closes or the
+        // client goes away. Keep the status for a later poll, but process success now.
+        let entry = entry.clone();
+        let auto = self.auto.clone();
+        let feed = self.feed.clone();
+        tokio::spawn(async move {
+            let ended = tokio::select! {
+                ended = attempt.terminal() => ended.ok(),
+                _ = completion.stop.cancelled() => Some(attempt.status()),
+            };
+            if ended == Some(Status::Complete) {
+                completion.processed.get_or_init(|| complete_sign_in(&entry, &auto, &feed)).await;
+            }
+        });
         Ok(Started {
             id,
             page,
@@ -158,17 +174,15 @@ impl ResidentAgents {
     pub async fn sign_in_status(&self, provider: &Provider, id: &str) -> io::Result<Status> {
         let roster = self.roster();
         let entry = lookup(&roster, provider)?;
-        let status = self
-            .sign_ins
-            .lock()
-            .await
-            .status(provider, id, Instant::now())
-            .ok_or_else(over)?;
+        let (status, completion) = {
+            let mut attempts = self.sign_ins.lock().await;
+            let completion = attempts.completion(provider, id).ok_or_else(over)?;
+            let status = attempts.status(provider, id, Instant::now()).ok_or_else(over)?;
+            (status, completion)
+        };
         self.sign_in_changes.send_modify(|change| *change = change.wrapping_add(1));
         if status == Status::Complete {
-            entry.credentials_changed().await;
-            self.auto.observe_sign_in(provider, entry.status(true).await.ok(), true, &self.feed).await;
-            self.account_changed(provider);
+            completion.processed.get_or_init(|| complete_sign_in(entry, &self.auto, &self.feed)).await;
         }
         Ok(status)
     }
@@ -282,6 +296,13 @@ impl ResidentAgents {
             .map_err(|_| stopped())?;
         reply.await.map_err(|_| stopped())?
     }
+}
+
+async fn complete_sign_in(entry: &crate::roster::Entry, auto: &crate::custom_auto::Store, feed: &Feed) {
+    let provider = entry.account.provider();
+    entry.credentials_changed().await;
+    auto.observe_sign_in(&provider, entry.status(true).await.ok(), true, feed).await;
+    feed.account_changed(&provider);
 }
 
 async fn run(

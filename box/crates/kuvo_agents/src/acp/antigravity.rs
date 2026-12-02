@@ -1108,6 +1108,7 @@ struct Takeover {
     checking: Plain<Status>,
     page: Plain<Option<Arc<dyn Attempt>>>,
     cancelled: std::sync::atomic::AtomicBool,
+    changed: tokio::sync::Notify,
 }
 
 impl Takeover {
@@ -1123,11 +1124,13 @@ impl Takeover {
             checking: Plain::new(Status::Pending { page }),
             page: Plain::default(),
             cancelled: Default::default(),
+            changed: Default::default(),
         });
         let own = takeover.clone();
         tokio::spawn(async move {
             let Err(error) = agent.verify_sign_in().await else {
                 *lock(&own.checking) = Status::Complete;
+                own.changed.notify_waiters();
                 agent.told("model.updated");
                 agent.told("integration.updated");
                 return;
@@ -1148,6 +1151,7 @@ impl Takeover {
                     }
                 }
             }
+            own.changed.notify_waiters();
         });
         takeover
     }
@@ -1159,6 +1163,25 @@ impl Attempt for Takeover {
             Some(page) => page.status(),
             None => lock(&self.checking).clone(),
         }
+    }
+
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        Box::pin(async move {
+            loop {
+                let wake = self.changed.notified();
+                tokio::pin!(wake);
+                wake.as_mut().enable();
+                let page = lock(&self.page).clone();
+                if let Some(page) = page {
+                    return page.terminal().await;
+                }
+                let status = lock(&self.checking).clone();
+                if !matches!(status, Status::Pending { .. }) {
+                    return Ok(status);
+                }
+                wake.await;
+            }
+        })
     }
 
     fn submit_code(&self, code: String) -> AdapterCall<'_, ()> {
