@@ -105,6 +105,35 @@ fn several_accounts_start_closed_and_a_row_opens_in_place(cx: &mut TestAppContex
     assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"), "again closes it");
 }
 
+/// Opened rows don't outlive the card: once it closes (the pointer gone), resting on the ring again
+/// shows its accounts closed, as at first.
+#[gpui::test]
+fn a_card_shown_again_starts_with_its_accounts_closed(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "ledger-claude-Max-open"));
+    cx.simulate_mouse_move(gpui::point(px(900.), px(100.)), None, Modifiers::default());
+    cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
+    cx.run_until_parked();
+    assert!(!shown(cx, "ring-card"), "closed");
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"));
+}
+
+/// An account with nothing to count yet: its row says why, in the box's words, where its numbers
+/// would be; each counted window says when it resets.
+#[gpui::test]
+fn an_account_with_nothing_counted_says_why_in_its_row(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-2");
+    let row = bounds(cx, "ledger-antigravity-Lab 08").expect("Lab 08's row");
+    let note = bounds(cx, "ledger-antigravity-Lab 08-note").expect("why there's nothing");
+    assert!(row.contains(&note.center()) && note.left() > row.center().x - px(60.), "in its numbers' place");
+    assert!(!shown(cx, "ledger-antigravity-Lab 08-percent-calm"));
+    assert!(shown(cx, "ledger-antigravity-Lab 07-when"), "a counted one says when it resets");
+}
+
 /// One account's card starts open: its windows, one line each, nothing to click first.
 #[gpui::test]
 fn a_single_account_starts_open(cx: &mut TestAppContext) {

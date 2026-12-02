@@ -138,8 +138,8 @@ fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) 
         stand_in.fleet_phase(phase);
         read_again(&home, cx);
         assert!(shown(cx, "fleet-chip-spinner"), "a spinner at phase {phase}");
-        let chip = bounds(cx, "fleet-chip").unwrap();
-        assert_eq!((chip.size.width, chip.size.height), (px(32.), px(32.)), "the spinner alone, as wide as the bell beside it");
+        let (chip, bell) = (bounds(cx, "fleet-chip").unwrap(), bounds(cx, "notifications").unwrap());
+        assert_eq!(chip.size, bell.size, "the spinner alone, the size of the bell beside it");
         assert!(!shown(cx, "fleet-chip-label") && !shown(cx, "fleet-chip-check") && !shown(cx, "fleet-chip-warning"));
     }
     stand_in.fleet_phase(5);
@@ -148,7 +148,7 @@ fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) 
     stand_in.fleet_sample(true, false, NOW);
     read_again(&home, cx);
     assert!(shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-chip-spinner"));
-    assert_eq!(bounds(cx, "fleet-chip").unwrap().size.width, px(32.));
+    assert_eq!(bounds(cx, "fleet-chip").unwrap().size, bounds(cx, "notifications").unwrap().size);
 }
 
 /// M1 (#5283), while computers get ready and one is off: a row per computer, its mark, its name
@@ -208,6 +208,22 @@ fn once_all_are_done_the_checklist_says_whats_new(cx: &mut TestAppContext) {
     click(cx, "fleet-chip");
     assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
     assert!(!shown(cx, "fleet-row-key_stand_in") && !shown(cx, "fleet-card-open"));
+}
+
+/// The app open through the update: Help was read on the release before, so once all are done
+/// it's read again, and the menu says what's new in the one they're on now.
+#[gpui::test]
+fn whats_new_follows_the_update_while_the_app_stays_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(3);
+    stand_in.news_for("0.8.0-beta.43");
+    let (home, cx) = open(cx, stand_in.clone());
+    click(cx, "fleet-chip");
+    assert!(!shown(cx, "fleet-card-news"));
+    stand_in.news_for("0.8.0-beta.44");
+    stand_in.fleet_phase(5);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
 }
 
 #[gpui::test]

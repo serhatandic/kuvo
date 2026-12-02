@@ -529,7 +529,8 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                     let selector = format!("fleet-line-card-{}", row.key);
                     div().debug_selector(move || selector).flex_none().max_w(px(180.)).truncate().text_ui(TypeSize::Caption).text_color(state_color).child(state)
                 })
-                .when(full != crate::fleet::short_words(line).unwrap_or_default() && !wants_you, |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
+                // (All its words on resting there, where fewer are shown: its few words, or a long line cut.)
+                .when(!wants_you && (crate::fleet::short_words(line).is_some() || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
                 .into_any_element(),
         );
         // The reason, only under the one that needs you; Try Again beside it where the box offers it.
@@ -589,7 +590,6 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
             }))
     });
     let changelog = help.map(|help| help.links.changelog.clone());
-    let hover = c.hover;
     div()
         .id("fleet-card")
         .debug_selector(|| "fleet-card".into())
@@ -626,26 +626,17 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
         .children(news)
         .child(match changelog {
             // (What's new shown: all of it, in the browser.)
-            Some(link) => quiet_row("fleet-card-changes", IconName::List, "All changes", cx).cursor_pointer().hover(move |s| s.bg(hover)).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx)),
-            None => quiet_row("fleet-card-open", IconName::Computer, "Open Computers", cx).when(!busy, |d| d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx)))),
+            Some(link) => quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx)),
+            None => quiet_row("fleet-card-open", IconName::Computer, "Open Computers", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))),
         })
         .into_any_element()
 }
 
-/// A quiet row at the menu's foot: a faint icon and words.
-fn quiet_row(id: &'static str, icon: IconName, words: &'static str, cx: &Context<Workspace>) -> gpui::Stateful<gpui::Div> {
+/// A computer's state words longer than this may be cut at the row's right.
+const CUT_FROM: usize = 26;
+
+/// A quiet row at the menu's foot: its icon and words, a button you can tab to and press.
+fn quiet_row(id: &'static str, icon: IconName, words: &'static str, cx: &Context<Workspace>) -> Button {
     let c = cx.theme().colors.clone();
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(32.))
-        .px(px(10.))
-        .rounded(radius::NAV)
-        .text_ui(TypeSize::Small)
-        .text_color(c.text_faint)
-        .child(Icon::new(icon).size(IconSize::Nav).color(c.text_faint))
-        .child(words)
+    Button::new(id, words).icon(icon).icon_color(c.text_faint).ghost().quiet().full_width().align_start().size(ButtonSize::Medium)
 }

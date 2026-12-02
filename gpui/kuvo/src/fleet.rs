@@ -187,6 +187,7 @@ pub fn setup_phase(summary: &FleetUpdateSummary) -> SetupPhase {
         Some("done") => SetupPhase::Done,
         // (A box from before phases says only its stage.)
         _ => match summary.stage.as_str() {
+            "finished" => SetupPhase::Done,
             "switching" => SetupPhase::Switching,
             "waiting" => SetupPhase::Ready,
             _ => SetupPhase::GettingReady,

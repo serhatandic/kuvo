@@ -492,7 +492,12 @@ impl Rings {
                     this.update(cx, |this, cx| {
                         this.closing = None;
                         if this.on_ring.is_none() && !this.on_card {
+                            // (Gone, it opens again as it first did: its accounts closed.)
                             this.card = None;
+                            this.opened.clear();
+                            if this.resetting.is_none() {
+                                this.confirming = None;
+                            }
                             cx.notify();
                         }
                     })
@@ -616,7 +621,8 @@ impl Render for Rings {
         let card = self.card;
         // (Restarting: each card says so, in the box's words, under what was last read.)
         let updating = self.agents.as_ref().filter(|_| restarting).map(|state| state.message.clone());
-        let state = CardState { opened: self.opened.clone(), confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone() };
+        let room = (window.viewport_size().height - CARD_CHROME).max(ROW_HEIGHT * 4.);
+        let state = CardState { opened: self.opened.clone(), room, confirming: self.confirming.clone(), resetting: self.resetting.is_some(), said: self.reset_said.clone() };
         let mut rings: Vec<AnyElement> = accounts.iter().take(most).enumerate().map(|(ix, shown)| ring_button(ix, shown, now, card == Some(ix), updating.clone(), &state, cx)).collect();
         // Past the rail's room: "+N", opening the rest beside it, laid out as the rail lays them
         // out; each opens its card as a rail ring does.
@@ -1020,6 +1026,8 @@ struct Shown {
 /// confirm open, a reset under way, and what the box said of one that wasn't used.
 struct CardState {
     opened: Vec<String>,
+    /// How tall an agent's rows may be before they scroll: the window's room for them.
+    room: Pixels,
     confirming: Option<String>,
     resetting: bool,
     said: Option<(String, String)>,
@@ -1154,7 +1162,8 @@ fn resets_footer(row: String, resets: &CardResets, now: f64, state: &CardState, 
 
 // MARK: The Ledger (#5283): one line a row, in four columns (name · bar · % · reset)
 
-/// The card's width and inset, and a row's height, padding and columns: the same everywhere.
+/// The card's width and inset, and a row's height, padding and columns: the same everywhere (the
+/// widths and the height grow with the text size, `scaled`).
 const LEDGER_WIDTH: Pixels = px(340.);
 const LEDGER_INSET: Pixels = px(6.);
 const LEDGER_PAD: Pixels = px(10.);
@@ -1163,6 +1172,18 @@ const COLUMN_GAP: Pixels = px(10.);
 const BAR_WIDTH: Pixels = px(56.);
 const PERCENT_WIDTH: Pixels = px(40.);
 const WHEN_WIDTH: Pixels = px(72.);
+/// The window's height an agent's card leaves its rows: less its head, foot and the rail's edges.
+const CARD_CHROME: Pixels = px(220.);
+
+/// A column's width, or the row's height, at the text size picked.
+fn sized(size: Pixels) -> Pixels {
+    kuvo_ui::theme::scaled(size)
+}
+
+/// The bar, % and time columns together, with their gaps: where a row's words stand in for them.
+fn numbers_width() -> Pixels {
+    sized(BAR_WIDTH) + sized(PERCENT_WIDTH) + sized(WHEN_WIDTH) + COLUMN_GAP * 2.
+}
 /// An opened account's windows start where its name does, past its chevron.
 const INDENT: Pixels = px(20.);
 /// The foot names this many at most.
@@ -1171,12 +1192,12 @@ const FOOT_MOST: usize = 2;
 /// A ring's card, framed as the rail's cards are, at the Ledger's width.
 fn ledger_frame(content: impl IntoElement, cx: &App) -> gpui::Div {
     let theme = cx.theme();
-    div().w(LEDGER_WIDTH).p(LEDGER_INSET).rounded(radius::CARD).bg(theme.colors.elevated).border_1().border_color(theme.colors.border).shadow(theme.elevated_shadow()).child(content)
+    div().w(sized(LEDGER_WIDTH)).p(LEDGER_INSET).rounded(radius::CARD).bg(theme.colors.elevated).border_1().border_color(theme.colors.border).shadow(theme.elevated_shadow()).child(content)
 }
 
 /// A row of the Ledger: one line, at the one height and padding.
 fn ledger_row() -> gpui::Div {
-    div().h(ROW_HEIGHT).px(LEDGER_PAD).flex().flex_none().items_center().gap(COLUMN_GAP).rounded(radius::NAV).text_ui(TypeSize::Small).whitespace_nowrap()
+    div().h(sized(ROW_HEIGHT)).px(LEDGER_PAD).flex().flex_none().items_center().gap(COLUMN_GAP).rounded(radius::NAV).text_ui(TypeSize::Small).whitespace_nowrap()
 }
 
 /// The card's head: the agent's mark and its name; where the box says its numbers aren't current,
@@ -1214,7 +1235,7 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     let bar_selector = format!("{prefix}-{}", if line.stale { "muted" } else { "toned" });
     // (Started over since it was read: the box's words in the numbers' place.)
     if account.windows.iter().any(|window| window.id == line.window && window.expired) {
-        return vec![div().debug_selector(move || bar_selector).w(BAR_WIDTH + PERCENT_WIDTH + WHEN_WIDTH + COLUMN_GAP * 2.).flex_none().flex().justify_end().overflow_hidden().child(toned_words(&line.words, now, true, cx)).into_any_element()];
+        return vec![div().debug_selector(move || bar_selector).w(numbers_width()).flex_none().flex().justify_end().overflow_hidden().child(toned_words(&line.words, now, true, cx)).into_any_element()];
     }
     let used_up = line.tone == CardTone::Danger && !line.stale;
     let left = line.left.clamp(0., 1.);
@@ -1228,14 +1249,16 @@ fn window_columns(account: &Account, line: &CardLine, prefix: &str, now: f64, cx
     let percent_selector = format!("{prefix}-percent-{how}");
     let bar = div()
         .debug_selector(move || bar_selector)
-        .w(BAR_WIDTH)
+        .w(sized(BAR_WIDTH))
         .flex_none()
         .h(px(3.))
         .rounded(radius::PILL)
         .bg(if used_up { c.danger.opacity(0.24) } else { c.border })
         .when(!used_up && left > 0.005, |d| d.child(div().h_full().w(gpui::relative(left)).rounded(radius::PILL).bg(fill)));
-    let percent = div().debug_selector(move || percent_selector).w(PERCENT_WIDTH).flex_none().flex().justify_end().text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
-    let when = div().w(WHEN_WIDTH).flex_none().flex().justify_end().overflow_hidden().text_color(if line.stale { c.text_faint } else { c.text_muted }).children(resets_of(account, line, now));
+    let percent = div().debug_selector(move || percent_selector).w(sized(PERCENT_WIDTH)).flex_none().truncate().text_right().text_color(percent_color).child(format!("{}%", (left * 100.).round() as u32));
+    // (A far reset, "Dec 30, 09:00", cut with an ellipsis where it's wider than its column.)
+    let when_selector = format!("{prefix}-when");
+    let when = div().debug_selector(move || when_selector).w(sized(WHEN_WIDTH)).flex_none().truncate().text_right().text_color(if line.stale { c.text_faint } else { c.text_muted }).children(resets_of(account, line, now));
     vec![bar.into_any_element(), percent.into_any_element(), when.into_any_element()]
 }
 
@@ -1284,23 +1307,27 @@ fn account_row(account: &Account, card: &Card, open: bool, now: f64, cx: &mut Co
         .child(div().flex_none().w(px(12.)).flex().justify_center().child(chevron))
         .child(div().min_w_0().truncate().text_color(if card.stale { c.text_muted } else { c.text }).child(card.name.clone()))
         .when(!computers.is_empty(), |d| d.child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(computers)));
-    let columns: Vec<AnyElement> = match (open, shown_line(card)) {
-        (true, _) => Vec::new(),
+    let shown = shown_line(card);
+    let columns: Vec<AnyElement> = match (open, shown) {
         (false, Some(line)) => window_columns(account, line, &prefix, now, cx),
-        // (Nothing to count yet, or not now: the box's words for why.)
-        (false, None) => card.note.clone().map(|note| div().w(BAR_WIDTH + PERCENT_WIDTH + WHEN_WIDTH + COLUMN_GAP * 2.).flex_none().flex().justify_end().overflow_hidden().text_color(c.text_faint).child(note).into_any_element()).into_iter().collect(),
+        _ => Vec::new(),
     };
-    // (Its numbers old: when they're from, in the box's words, on resting there.)
-    let old: Option<String> = (!card.as_of.is_empty()).then(|| card.as_of.iter().map(|word| written(word, now)).collect());
+    // (Nothing to count yet, or not now: the box's words for why, in the numbers' place, whole on
+    // resting there; its numbers old: when they're from, in the box's words.)
+    let note = card.note.clone().filter(|_| !open && shown.is_none());
+    let tip: Option<String> = note.clone().or_else(|| (!card.as_of.is_empty()).then(|| card.as_of.iter().map(|word| written(word, now)).collect()));
+    let note_selector = format!("{prefix}-note");
+    let note = note.map(|note| div().debug_selector(move || note_selector).w(numbers_width()).flex_none().truncate().text_right().text_color(c.text_faint).child(note));
     let hover = c.hover;
     ledger_row()
-        .id(SharedString::from(format!("ledger-{key}")))
+        .id(SharedString::from(format!("ledger-row-{row}")))
         .debug_selector(move || selector)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .child(name)
         .children(columns)
-        .when_some(old, |d, old| d.tooltip(move |_, cx| Tooltip::new(old.clone()).build(cx)))
+        .children(note)
+        .when_some(tip, |d, tip| d.tooltip(move |_, cx| Tooltip::new(tip.clone()).build(cx)))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_account(row.clone(), cx)))
         .into_any_element()
 }
@@ -1317,9 +1344,10 @@ fn ledger_foot(accounts: &[(&Account, &Card)], named: bool, now: f64, cx: &App) 
                 break;
             }
             let said: Vec<CardWord> = line.words.iter().filter(|word| matches!(word.tone.as_deref(), Some("warning" | "danger"))).cloned().collect();
-            let Some(first) = said.first() else { continue };
-            // ("Weekly runs out ~Fri 16:10"; "5-hour · Back at 16:10".)
-            let joint = if first.text.chars().next().is_some_and(char::is_lowercase) { " " } else { " · " };
+            if said.is_empty() {
+                continue;
+            }
+            // ("Weekly · runs out ~Fri 16:10"; "Max · 5-hour · Back at 16:10".)
             let name = if named { format!("{} · ", card.name) } else { String::new() };
             let selector = format!("ledger-foot-{}-{}", account_key(account), line.window);
             entries.push(
@@ -1329,7 +1357,7 @@ fn ledger_foot(accounts: &[(&Account, &Card)], named: bool, now: f64, cx: &App) 
                     .items_baseline()
                     .whitespace_nowrap()
                     .overflow_hidden()
-                    .child(div().text_color(c.text_muted).child(format!("{name}{}{joint}", line.title)))
+                    .child(div().text_color(c.text_muted).child(format!("{name}{} · ", line.title)))
                     .child(toned_words(&said, now, false, cx))
                     .into_any_element(),
             );
@@ -1392,11 +1420,13 @@ fn many_card(item: &RailItem, members: &[Account], now: f64, updating: Option<St
             rows.extend(account_rest(account, card, now, state, INDENT, cx));
         }
     }
+    // (Many, or many opened: the rows scroll in the window's room, the head and the foot stay.)
+    let scroll = format!("ledger-rows-{}", item.key);
     div()
         .flex()
         .flex_col()
         .child(ledger_head(&service, item.title.clone(), None, cx))
-        .children(rows)
+        .child(div().id(SharedString::from(scroll)).debug_selector(|| "ledger-rows".into()).max_h(state.room).overflow_y_scroll().flex().flex_col().children(rows))
         .children(ledger_foot(&accounts, true, now, cx))
         .children(updating_line(updating, cx))
         .into_any_element()
