@@ -15,6 +15,15 @@ use super::{
     routes::{MarketplaceComputer, MarketplaceService, PeerAct},
 };
 
+/// Only the HTTP(S) origin is safe to show: even a URL path may contain a token.
+pub(super) fn display_address(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
 fn local_id(computer: &str, server: &str) -> String {
     format!("local:{computer}:{server}")
 }
@@ -105,8 +114,8 @@ impl MarketplaceService {
                         _ => ("added", "Added", "quiet"),
                     }
                 };
-                // Command arguments, URLs and headers may contain secrets; the listing only needs the
-                // name, status and computer. In particular none of that config travels in peer mail.
+                // Command arguments, full URLs and headers may contain secrets. Only the origin
+                // of a remote link is safe to send in the listing, including over peer mail.
                 let mut row = json!({
                     "title": name, "category": "", "summary": "",
                     "kind": "local", "transport": if is_command { "local" } else { "remote" },
@@ -114,6 +123,9 @@ impl MarketplaceService {
                     "connection": connection, "status": { "words": words, "tone": tone },
                     "actions": [{ "id": "remove", "title": "Remove", "style": "destructive" }],
                 });
+                if !is_command && let Some(address) = entry["url"].as_str().and_then(display_address) {
+                    row["address"] = json!(address);
+                }
                 identify(&mut row, &here, name);
                 row
             })
