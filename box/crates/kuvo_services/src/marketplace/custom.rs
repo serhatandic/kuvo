@@ -1,0 +1,374 @@
+//! One field for a web MCP endpoint or a local command. A local server is always
+//! written on the chosen computer, with compare-and-set settings changes.
+use super::*;
+use crate::{
+    config::{SERVERS, map_value_at},
+    integrations::{
+        mcp_setup::{command_words, command_words_windows, web_address},
+        upgrade::{integration_catalog, integrations_file_for},
+    },
+    marketplace::{connections::has_authorization, installations::valid_headers},
+};
+use std::collections::BTreeMap;
+use url::Url;
+
+pub(super) fn local_id(id: &str) -> Option<(&str, &str)> {
+    let (computer, server) = id.strip_prefix("local:")?.split_once(':')?;
+    (!computer.is_empty() && removable_local_name(server)).then_some((computer, server))
+}
+
+// Existing manually configured names (including dots and spaces) are config map keys, not paths.
+fn removable_local_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with("marketplace-")
+        && name != "kuvo-browser"
+        && !name.chars().any(char::is_control)
+}
+
+fn valid_local_name(name: &str) -> bool {
+    removable_local_name(name)
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn suggested_command_name(words: &[String]) -> String {
+    let program = words[0].rsplit(['/', '\\']).next().unwrap_or(&words[0]);
+    let name = if matches!(program, "npx" | "bunx" | "uvx") {
+        words
+            .iter()
+            .skip(1)
+            .find(|word| !word.starts_with('-'))
+            .map(String::as_str)
+            .unwrap_or(program)
+            .rsplit('/')
+            .next()
+            .unwrap_or(program)
+            .split('@')
+            .next()
+            .unwrap_or(program)
+    } else {
+        program
+    };
+    name.strip_prefix("server-").unwrap_or(name).to_owned()
+}
+
+fn authorization_reference(value: &str) -> bool {
+    let value = value.trim();
+    let reference = if value.starts_with("{env:") {
+        value
+    } else {
+        let Some((scheme, rest)) = value.split_once(' ') else {
+            return false;
+        };
+        if scheme.is_empty()
+            || !scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return false;
+        }
+        rest.trim()
+    };
+    reference
+        .strip_prefix("{env:")
+        .and_then(|s| s.strip_suffix('}'))
+        .is_some_and(|name| {
+            name.as_bytes()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+fn string_map(body: &Value, name: &str) -> Option<BTreeMap<String, String>> {
+    if body[name].is_null() {
+        return Some(BTreeMap::new());
+    }
+    serde_json::from_value(body[name].clone()).ok()
+}
+
+impl MarketplaceService {
+    pub(super) async fn custom(&self, body: &Value) -> (u16, Value) {
+        let new_flow = body.get("input").is_some();
+        let input = str_at(body, "input").trim();
+        let check = body["check"] == true;
+        if new_flow && input.is_empty() {
+            return no(400, "Enter a link or a command.");
+        }
+        let url = if new_flow {
+            // Only explicit links are unambiguous: server.exe and relative paths are commands.
+            if input
+                .split_whitespace()
+                .next()
+                .is_some_and(|first| first.contains("://"))
+            {
+                let Some(url) = web_address(input) else {
+                    return no(400, "Enter a valid HTTPS address.");
+                };
+                url
+            } else {
+                let Some(computer) = self
+                    .peers
+                    .computers(&self.computer_name)
+                    .into_iter()
+                    .find(|c| opt(body, "computer").map_or(c.here, |key| c.key == key))
+                else {
+                    return no(400, "Choose a computer in your setup.");
+                };
+                return self
+                    .local_on(
+                        &computer.key,
+                        if check { "check-local" } else { "add-local" },
+                        body.clone(),
+                    )
+                    .await;
+            }
+        } else {
+            str_at(body, "url").into()
+        };
+        if !is_endpoint(&url) {
+            return no(
+                400,
+                "Enter an HTTPS MCP address without credentials or query parameters.",
+            );
+        }
+        let title = opt(body, "title")
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if new_flow {
+                    Url::parse(&url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            });
+        let id = opt(body, "id")
+            .map(str::to_owned)
+            .unwrap_or_else(|| skill_name(&title));
+        let Some(headers) = string_map(body, "headers").filter(valid_headers) else {
+            return no(400, "Enter valid HTTP headers.");
+        };
+        if headers.values().any(|value| value.contains("{file:"))
+            || headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("Authorization") && !authorization_reference(value)
+            })
+        {
+            return no(
+                400,
+                "Use an environment reference for Authorization, for example Bearer {env:NAME}. File references aren't supported.",
+            );
+        }
+        if !body["codemode"].is_null() && !body["codemode"].is_boolean() {
+            return no(400, "Invalid Code Mode value.");
+        }
+        let mut app = InstalledApp {
+            id: id.clone(),
+            title: title.clone(),
+            category: "Yours".into(),
+            summary: opt(body, "summary").unwrap_or("Custom MCP server.").into(),
+            auth: opt(body, "auth").unwrap_or("open").into(),
+            url,
+            origin: "custom".into(),
+            headers,
+            codemode: body["codemode"].as_bool().filter(|on| *on),
+        };
+        if has_authorization(&app) {
+            app.auth = "open".into();
+        }
+        if !valid_installed_app(&app) {
+            return no(400, "Enter a valid name and address.");
+        }
+        if self.catalog.catalog().apps.iter().any(|a| a.id == id) {
+            return no(409, "A catalog app already uses that name.");
+        }
+        // The extra fields are understood only by the new projection. Don't save fields
+        // an older main computer could silently discard, or project a keyed link there
+        // without its headers.
+        if (!app.headers.is_empty() || app.codemode.is_some())
+            && let Some(peer) = self
+                .peers
+                .computers(&self.computer_name)
+                .into_iter()
+                .find(|c| !c.supports_integrations)
+        {
+            return no(
+                409,
+                &format!(
+                    "Update Kuvo Code on {} to use advanced integration settings.",
+                    peer.name
+                ),
+            );
+        }
+        if check {
+            return (
+                200,
+                json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url}),
+            );
+        }
+        if new_flow && !has_authorization(&app) {
+            match self.connections.asks_sign_in(&app).await {
+                Ok(true) => app.auth = "oauth".into(),
+                Ok(false) => (),
+                Err(e) => return conn_pair(e),
+            }
+        }
+        let (status, mut value) = self.save("save-app", json!({"app":app}), &[]).await;
+        if let Some(out) = value.as_object_mut() {
+            out.insert("id".into(), json!(id));
+        }
+        if status == 200 && new_flow {
+            value["kind"] = json!("web");
+            if app.auth == "oauth" {
+                match self.connections.start_sign_in(&app).await {
+                    Ok(flow) => value["signIn"] = flow,
+                    Err(e) => value["signInError"] = json!(e.message),
+                }
+            }
+        }
+        (status, value)
+    }
+
+    pub(super) async fn local_on(&self, computer: &str, action: &str, body: Value) -> (u16, Value) {
+        let Some(comp) = self
+            .peers
+            .computers(&self.computer_name)
+            .into_iter()
+            .find(|c| c.key == computer)
+        else {
+            return no(404, "That computer is no longer in your setup.");
+        };
+        if !comp.available {
+            return no(409, "That computer isn’t available.");
+        }
+        if !comp.here && !comp.supports_integrations {
+            return no(
+                409,
+                &format!(
+                    "Update Kuvo Code on {} to add or remove local integrations.",
+                    comp.name
+                ),
+            );
+        }
+        let (status, mut value) = if comp.here {
+            self.local_action(action, &body)
+        } else {
+            self.peers
+                .forward(
+                    &comp.key,
+                    PeerAct {
+                        method: "POST".into(),
+                        item: action.into(),
+                        body,
+                    },
+                )
+                .await
+        };
+        if status == 200 {
+            value["computer"] = json!(comp.key);
+            value["computerName"] = json!(comp.name);
+            if let Some(server) = value["server"].as_str() {
+                value["id"] = json!(format!("local:{}:{server}", comp.key));
+            }
+        }
+        (status, value)
+    }
+
+    pub(super) fn local_action(&self, action: &str, body: &Value) -> (u16, Value) {
+        if !self.config.owns_settings() {
+            return no(409, "This computer’s settings aren't available.");
+        }
+        let settings = match self.config.read_settings() {
+            SettingsRead::Ok(settings) => settings,
+            SettingsRead::Problem(message) => return no(409, &message),
+        };
+        let integrations =
+            integration_catalog(&integrations_file_for(&self.home, self.is_mac), self.is_mac);
+        let input = str_at(body, "input").trim();
+        // Parse on the owning computer; recognise pasted Windows paths on any platform.
+        let unquoted = input.trim_start_matches(['"', '\'']);
+        let drive_path = unquoted.as_bytes().get(1..3).is_some_and(|b| b == b":\\");
+        let windows_path = drive_path
+            || ["\\\\", ".\\", "..\\"]
+                .iter()
+                .any(|prefix| unquoted.starts_with(*prefix));
+        let words = if kuvo_os::platform::ON_WINDOWS || windows_path {
+            command_words_windows(input)
+        } else {
+            command_words(input)
+        };
+        let title = opt(body, "title")
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| (!words.is_empty()).then(|| suggested_command_name(&words)))
+            .unwrap_or_default();
+        let server = if action == "remove-local" {
+            str_at(body, "server").into()
+        } else {
+            title
+                .trim()
+                .replace(' ', "-")
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                .collect::<String>()
+        };
+        let valid = if action == "remove-local" {
+            removable_local_name(&server)
+        } else {
+            valid_local_name(&server)
+        };
+        if !valid || integrations.iter().any(|i| i.id == server) {
+            return no(400, "Choose another name.");
+        }
+        let before = map_value_at(&settings, &[SERVERS[0], SERVERS[1], &server]);
+        let value = if action == "remove-local" {
+            if !before.is_some_and(|v| matches!(v["type"].as_str(), Some("local" | "remote"))) {
+                return no(404, MISSING);
+            }
+            Value::Null
+        } else {
+            if before.is_some() {
+                return no(
+                    409,
+                    "That computer already has an integration with that name.",
+                );
+            }
+            if words.is_empty() || words[0].is_empty() {
+                return no(400, "Enter a command.");
+            }
+            if !body["codemode"].is_null() && !body["codemode"].is_boolean() {
+                return no(400, "Invalid Code Mode value.");
+            }
+            let Some(env) = string_map(body, "environment").filter(|m| {
+                m.keys().all(|key| {
+                    key.as_bytes()
+                        .first()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+                        && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+            }) else {
+                return no(400, "Enter valid environment variables.");
+            };
+            if action == "check-local" {
+                return (
+                    200,
+                    json!({"kind":"local","ready":true,"title":title,"server":server}),
+                );
+            }
+            json!({"type":"local","command":words,"environment":env,"codemode":body["codemode"] == true})
+        };
+        match self.config.change_settings(
+            &json!([{"path":[SERVERS[0],SERVERS[1],server],"value":value,"was":before}]),
+        ) {
+            SettingsChanged::Ok(_) => (200, json!({"kind":"local","server":server})),
+            SettingsChanged::Err {
+                status, message, ..
+            } => no(status, &message),
+        }
+    }
+}
