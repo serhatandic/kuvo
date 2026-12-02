@@ -17,9 +17,13 @@
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
 #       program from another commit and one for another system. All of it goes when it ends.
 #
-#   OUT          where releases are staged (default ~/.kuvo-code/tmp/rust-release)
-#   LLVM_MINGW   llvm-mingw for Windows (default ~/.kuvo-code/tmp/tools/llvm-mingw-20261117-ucrt-macos-universal)
-#   ZIG          zig, whose cc builds the Linux programs' C (default ~/.kuvo-code/tmp/tools/ziglang/zig);
+#   scripts/rust-release.sh fetch-tools
+#       fetches only missing default cross-compilers, checking their pinned SHA-256.
+#
+#   BUILD_HOME   absolute path to developer files, outside the running box (default ~/.kuvo-code-build)
+#   OUT          where releases are staged (default ~/.kuvo-code-build/rust-release)
+#   LLVM_MINGW   existing llvm-mingw override for Windows (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
+#   ZIG          existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                they link with the toolchain's rust-lld
 #   BUN          for scripts/build-built.sh
 #
@@ -31,12 +35,20 @@ SELF=$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")
 cd "$(dirname "$SELF")/.."
 
 TARGETS="aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm"
-OUT="${OUT:-$HOME/.kuvo-code/tmp/rust-release}"
-LLVM_MINGW="${LLVM_MINGW:-$HOME/.kuvo-code/tmp/tools/llvm-mingw-20261117-ucrt-macos-universal}"
-ZIG="${ZIG:-$HOME/.kuvo-code/tmp/tools/ziglang/zig}"
+BUILD_HOME="${BUILD_HOME:-$HOME/.kuvo-code-build}"
+OUT="${OUT:-$BUILD_HOME/rust-release}"
+LLVM_VERSION=20261117
+LLVM_NAME="llvm-mingw-$LLVM_VERSION-ucrt-macos-universal"
+ZIG_VERSION=0.17.1
+ZIG_NAME="zig-aarch64-macos-$ZIG_VERSION"
+LLVM_DEFAULT="$BUILD_HOME/tools/$LLVM_NAME"
+ZIG_DEFAULT="$BUILD_HOME/tools/ziglang/zig"
+LLVM_MINGW="${LLVM_MINGW:-$LLVM_DEFAULT}"
+ZIG="${ZIG:-$ZIG_DEFAULT}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'rust-release: %s\n' "$*" >&2; exit 1; }
+case "$BUILD_HOME" in /*) ;; *) die "BUILD_HOME must be an absolute path." ;; esac
 
 # The files a target's program is, as scripts/build-desktop-app.sh takes them.
 files_of() { case "$1" in *-windows-*) echo "kuvo-box.exe kuvo-starter.exe libunwind.dll" ;; *) echo kuvo-box ;; esac; }
@@ -101,11 +113,49 @@ print(manifest["version"], name)
 EOF
 }
 
+# Download beside the destination, not into the running box's temporary folder. Publish only
+# a verified, extracted directory, by a rename on the same filesystem.
+fetch_tool() (
+    url=$1 sha=$2 name=$3 destination=$4 executable=$5
+    [ ! -e "$destination" ] && [ ! -L "$destination" ] ||
+        die "incomplete tool at $destination; move it aside before fetching."
+    mkdir -p "$(dirname "$destination")"
+    staging=$(mktemp -d "$(dirname "$destination")/.download.XXXXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    trap 'exit 130' INT TERM HUP
+    say "Fetching $name"
+    curl -fL --retry 2 -o "$staging/archive.tar.xz" "$url"
+    (cd "$staging" && printf '%s  archive.tar.xz\n' "$sha" | shasum -a 256 -c)
+    tar -xf "$staging/archive.tar.xz" -C "$staging"
+    [ -x "$staging/$name/$executable" ] || die "$name has no $executable."
+    # mv would move into an existing directory if another fetch won the race. Rename never does.
+    python3 -I -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$staging/$name" "$destination"
+)
+
+fetch_tools() {
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] ||
+        die "the release tools are for a Mac with Apple silicon."
+    if [ ! -x "$ZIG" ]; then
+        [ "$ZIG" = "$ZIG_DEFAULT" ] || die "no zig at $ZIG (ZIG override)."
+        fetch_tool "https://ziglang.org/download/$ZIG_VERSION/$ZIG_NAME.tar.xz" \
+            75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d \
+            "$ZIG_NAME" "$(dirname "$ZIG")" zig
+    fi
+    if [ "$ZIG" = "$ZIG_DEFAULT" ] && [ "$("$ZIG" version)" != "$ZIG_VERSION" ]; then
+        die "zig at $ZIG is not $ZIG_VERSION; move its folder aside before fetching."
+    fi
+    if [ ! -x "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" ]; then
+        [ "$LLVM_MINGW" = "$LLVM_DEFAULT" ] || die "no llvm-mingw at $LLVM_MINGW (LLVM_MINGW override)."
+        fetch_tool "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_VERSION/$LLVM_NAME.tar.xz" \
+            98d340bbb8d46b09ad6886ffba88bd9d5415e131c316de48e6bd7647377446aa \
+            "$LLVM_NAME" "$LLVM_MINGW" bin/x86_64-w64-mingw32-clang
+    fi
+}
+
 # The C compilers and linkers each target is built with, through wrappers in $1.
 toolchain() {
     tools=$1
-    [ -x "$ZIG" ] || die "no zig at $ZIG (ZIG): the Linux programs' C is built with it."
-    [ -x "$LLVM_MINGW/bin/x86_64-w64-mingw32-clang" ] || die "no llvm-mingw at $LLVM_MINGW (LLVM_MINGW)."
+    fetch_tools
     sysroot=$(cd box && rustc --print sysroot)
     lld="$sysroot/lib/rustlib/aarch64-apple-darwin/bin/rust-lld"
     [ -x "$lld" ] || die "the toolchain has no rust-lld ($lld)."
@@ -148,12 +198,13 @@ release() {
     say "Building the Rust release $version from $commit, with the ${bridge_says% *} bridge."
     [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the five programs are built on a Mac with Apple silicon."
 
-    temporary=${TMPDIR:-/tmp}
-    work=$(mktemp -d "${temporary%/}/kuvo-rust-release.XXXXXXXX")
+    mkdir -p "$BUILD_HOME"
+    work=$(mktemp -d "$BUILD_HOME/.release.XXXXXXXX")
     work=$(cd "$work" && pwd -P)
     trap 'rm -rf "$work" "$dest.partial"' EXIT
     trap 'exit 130' INT TERM HUP
-    mkdir "$work/tools"
+    mkdir "$work/tools" "$work/tmp"
+    export TMPDIR="$work/tmp"
     PATH="$(printf '%s\n' "$HOME"/.kuvo-code/tools/*/bin | tr '\n' ':')$PATH"
     export PATH
     toolchain "$work/tools"
@@ -211,8 +262,8 @@ release() {
 
 dry_run() {
     bridge=$1
-    temporary=${TMPDIR:-/tmp}
-    test_dir=$(mktemp -d "${temporary%/}/kuvo-rust-release-test.XXXXXXXX")
+    mkdir -p "$BUILD_HOME"
+    test_dir=$(mktemp -d "$BUILD_HOME/.release-test.XXXXXXXX")
     trap 'rm -rf "$test_dir"' EXIT
     trap 'exit 130' INT TERM HUP
     version=9.0.0-beta.1
@@ -242,6 +293,7 @@ dry_run() {
 }
 
 case "${1:-}" in
+    fetch-tools) [ $# -eq 1 ] || die "fetch-tools takes no arguments."; fetch_tools ;;
     check) [ $# -eq 3 ] || die "check takes a programs folder and a commit."; check "$2" "$3" ;;
     dry-run) [ $# -eq 2 ] || die "dry-run takes the bridge's folder."; dry_run "$2" ;;
     "" | -*) awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" >&2; exit 2 ;;
