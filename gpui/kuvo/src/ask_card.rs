@@ -1,8 +1,7 @@
 //! What a conversation waits on you for, as a card in the composer's place (as the Mac and the
 //! phone show it): a permission with what it would run or change and its numbered answers, the
 //! agent's questions one at a time with their choices and a line for your own words, or what the
-//! box asks you itself (a command outside the sandbox, something from the vault), drawn as a
-//! permission is, with the box's words and numbered answers. Each is drawn
+//! box asks you itself (something from the vault), drawn as a permission is, with the box's words and numbered answers. Each is drawn
 //! as the box words it (`sessions.asks`), and answered through the box. Where more than one waits,
 //! "2 of 3" pages through them; the one shown stays while others come and go (KuvoClient's
 //! `AskPlace`).
@@ -15,7 +14,7 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::asks::{Answer, Ask, Asks, Choice, Permission, Question, Sandbox, Vault};
+use kuvo_box::asks::{Answer, Ask, Asks, Choice, Permission, Question, Vault};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TextRow, TypeSize,
     button::keycap,
@@ -293,7 +292,6 @@ impl AskCard {
     fn choices(&self) -> Vec<Choice> {
         match self.shown() {
             Some(Ask::Permission(permission)) => permission.choices.clone(),
-            Some(Ask::Sandbox(sandbox)) => offered(&sandbox.choices),
             Some(Ask::Vault(vault)) => offered(&vault.choices),
             _ => Vec::new(),
         }
@@ -447,15 +445,14 @@ impl AskCard {
             cx.stop_propagation();
             return;
         }
-        let numbered = matches!(self.shown(), Some(Ask::Permission(_) | Ask::Sandbox(_) | Ask::Vault(_)));
+        let numbered = matches!(self.shown(), Some(Ask::Permission(_) | Ask::Vault(_)));
         match (self.shown().cloned(), key) {
             // Return: a permission's Allow Once. Never what the box asks itself (an item from the
-            // vault, a command outside the sandbox), as the Mac's cards had no default: only its
-            // number, or a click, answers it.
+            // vault), as the Mac's cards had no default: only its number, or a click, answers it.
             (Some(Ask::Permission(_)), "enter") => self.choose(0, window, cx),
             // Escape: a permission's Instead (a second Escape there says no); Don't Allow at once for
-            // what the box asks itself, which has no Instead line to open first, as the Mac's
-            // sandbox card's Escape did. (No, its safe answer: the agent goes on without it.)
+            // what the box asks itself, which has no Instead line to open first. (No, its safe
+            // answer: the agent goes on without it.)
             (Some(_), "escape") if numbered => {
                 let choices = self.choices();
                 if let Some(at) = choices.iter().position(|choice| choice.answer == "instead").or_else(|| choices.iter().position(|choice| choice.answer == "reject")) {
@@ -623,44 +620,6 @@ impl AskCard {
         })
     }
 
-    /// A command the sandbox stopped: what stopped it, the command and what was refused, the
-    /// agent's reason, and its answers.
-    fn sandbox(&self, sandbox: &Sandbox, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let mut parts = vec![self.header(IconName::Shield, sandbox.title.clone().into(), false, cx)];
-        parts.push(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(sandbox.message.clone()).into_any_element());
-        parts.push(OutputWell::new(SharedString::from(format!("ask-command-{}", sandbox.id)), format!("$ {}", sandbox.command)).into_any_element());
-        // What the sandbox refused it, each with its tag; where it can't say, the error it got.
-        let stops: Vec<(String, String)> = if sandbox.stopped.is_empty() {
-            sandbox.error.iter().map(|error| ("Error".to_owned(), error.clone())).collect()
-        } else {
-            sandbox.stopped.iter().map(|stop| (stop.label.clone(), stop.detail.clone())).collect()
-        };
-        if !stops.is_empty() {
-            let rows = stops.into_iter().map(|(tag, detail)| {
-                kuvo_ui::Notice::inline(SharedString::from(format!("ask-stopped-{tag}")), kuvo_ui::Tone::Warning, tag).detail(detail)
-            });
-            parts.push(div().debug_selector(|| "ask-stopped".into()).flex().flex_col().gap(space::S1).children(rows).into_any_element());
-        }
-        if !sandbox.why.trim().is_empty() {
-            parts.push(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::S1)
-                    .text_ui(TypeSize::Small)
-                    .child(div().flex_none().text_color(c.text_muted).child(format!("{}:", sandbox.asker)))
-                    .child(div().min_w_0().text_color(c.text).child(format!("“{}”", sandbox.why.trim())))
-                    .into_any_element(),
-            );
-        }
-        parts.push(self.choice_rows(&sandbox.choices, cx));
-        parts.extend(Self::grants_elsewhere(&sandbox.choices, cx));
-        parts
-    }
-
     /// What the agent asks of the vault: an item to use or one it needs, its words, and its
     /// answers (an item it needs, given by name).
     fn vault(&self, vault: &Vault, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -738,7 +697,6 @@ impl Render for AskCard {
         let parts: Vec<AnyElement> = match self.shown().cloned() {
             Some(Ask::Permission(permission)) => self.permission(&permission, cx),
             Some(Ask::Question(question)) => self.question(&question, cx),
-            Some(Ask::Sandbox(sandbox)) => self.sandbox(&sandbox, cx),
             Some(Ask::Vault(vault)) => self.vault(&vault, cx),
             Some(Ask::Other { title, message, dismiss, .. }) => vec![
                 self.header(IconName::Question, title.into(), dismiss, cx),

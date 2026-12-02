@@ -977,7 +977,7 @@ fn a_boxs_settings_are_read_changed_and_followed_as_the_box_says_them() {
     let stand_in = StandInBox::start(move |seen| match (seen.method.as_str(), seen.route()) {
         (_, "kuvo/info") => Answer::json(200, mac_info(current_features())),
         ("GET", "kuvo/settings") => Answer::json(200, json!({ "sections": [
-            { "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "What agents may do without asking.", "keywords": ["sandbox"] },
+            { "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "What agents may do without asking.", "keywords": ["approval"] },
             { "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser's search engine.", "keywords": [] }
         ] })),
         ("GET", "kuvo/settings/browser") => Answer::json(200, page(true, "of1")),
