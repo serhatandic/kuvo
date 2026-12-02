@@ -201,6 +201,8 @@ struct State {
     bots: bots::Bots,
     wakes: HashMap<String, Value>,
     outputs: HashMap<String, Vec<Value>>,
+    /// How each computer answered for a conversation's outputs (`computers`), where set.
+    output_computers: HashMap<String, Value>,
     output_bytes: HashMap<String, Vec<u8>>,
     /// Its Work Queue.
     queue: queue::Queue,
@@ -1031,6 +1033,14 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
+    pub fn library_receiving(&self, name: Option<&str>) {
+        let mut state = self.state();
+        state.library.receiving = name.map(str::to_owned);
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
+    }
+
     /// The Marketplace's sample: nothing added yet, or a setup in use (a second computer too).
     pub fn marketplace_sample(&self, sample: marketplace::Sample) {
         self.state().marketplace.sample(sample);
@@ -1237,6 +1247,14 @@ impl StandIn {
         let version = artifact["latest"]["n"].as_u64().expect("artifact version");
         state.output_bytes.insert(format!("kuvo/artifacts/{id}/versions/{version}"), bytes.to_vec());
         state.outputs.entry(session.to_owned()).or_default().push(artifact);
+        state.told(session, Followed::Outputs);
+    }
+
+    /// From now on `session`'s outputs say how each computer answered (`computers`, as a box words
+    /// it: one that didn't answer with its `message`).
+    pub fn set_output_computers(&self, session: &str, computers: Value) {
+        let mut state = self.state();
+        state.output_computers.insert(session.to_owned(), computers);
         state.told(session, Followed::Outputs);
     }
 
@@ -2164,11 +2182,20 @@ impl State {
         self.wakes.get(session).cloned().unwrap_or_else(|| json!({ "wakes": [], "watches": [], "paused": false }))
     }
 
+    /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
+    fn outputs_of(&self, session: &str) -> Value {
+        let mut page = json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null });
+        if let Some(computers) = self.output_computers.get(session) {
+            page["computers"] = computers.clone();
+        }
+        page
+    }
+
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
-            Followed::Outputs => json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null }),
+            Followed::Outputs => self.outputs_of(session),
             Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
             Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session), "deliveryLine": self.delivery_line(session) }),
         }
@@ -2567,7 +2594,7 @@ impl StandIn {
         // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
         if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
-            return answer(200, json!({ "artifacts": state.outputs.get(&session).cloned().unwrap_or_default(), "next": null }));
+            return answer(200, state.outputs_of(&session));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
