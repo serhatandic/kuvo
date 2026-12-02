@@ -13,6 +13,10 @@ export const LIBRARY_ITEM = object({
   type: string,
   how: words("shown", "generated", "attached"),
   path: string,
+  "originalPath?": string,
+  "missing?": bool,
+  // True if the image is in this computer's managed store, not just at its source.
+  "stored?": bool,
   "bot?": string,
   "session?": string,
   "group?": string,
@@ -31,13 +35,15 @@ const BOT = { id: string, name: nullable(string), "look?": object({ "color?": st
 export const LIBRARY_COPY = {
   items: list(LIBRARY_ITEM),
   botNames: map(string),
+  "storeBytes?": number,
+  "storeLimitBytes?": number,
   sources: object({ bots: list(object(BOT)), you: bool }),
 };
 export const LIBRARY = object({ ...PENDING_COMPUTERS,
   items: list(LIBRARY_ITEM),
   more: bool,
   sources: object({ bots: list(object({ ...BOT, computer: string })), you: bool }),
-  computers: list(object({ key: string, name: string, "here?": bool, state: words("here", "there", "receiving", "away", "older", "failed"), "message?": string, "seen?": number })),
+  computers: list(object({ key: string, name: string, "here?": bool, state: words("here", "there", "receiving", "away", "older", "failed"), "message?": string, "seen?": number, "storeBytes?": number, "storeLimitBytes?": number })),
 });
 
 export const LIBRARY_ROUTES: RouteShape[] = [
@@ -47,10 +53,10 @@ export const LIBRARY_ROUTES: RouteShape[] = [
   { route: "GET kuvo/library", feature: "library", answers: { 200: LIBRARY } },
   // One item; `computer=<key>` for one on another computer, asked by mail.
   { route: "GET kuvo/library/:id", feature: "library", answers: { 200: LIBRARY_ITEM } },
-  // An item's bytes (the record's copy once the file is gone; 410 when there's neither).
+  // An item's bytes (the Library copy for saved images; 410 when unavailable).
   { route: "GET kuvo/library/:id/file", feature: "library", answers: { 200: BYTES } },
   // A PNG thumbnail, or the picture as it is; 404 for none.
   { route: "GET kuvo/library/:id/thumbnail", feature: "library", answers: { 200: BYTES } },
-  // Removes an item from the Library (`{hidden}`; false puts it back); the file stays.
+  // Removes an item from the Library (`{hidden}`; false puts it back); unreferenced Library image copies are released.
   { route: "POST kuvo/library/:id/hide", feature: "library", answers: { 200: LIBRARY_ITEM } },
 ];
