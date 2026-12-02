@@ -1029,6 +1029,8 @@ impl Owner {
                     source,
                 })?;
                 let identity = crate::model::Identity::read(&before)?;
+                let personalities = crate::preferences::library(&files, &before)?;
+                crate::preferences::keep_local_library(&files, &personalities)?;
                 let mut after = released_link(&before, &position, &identity.public);
                 crate::installer::released::keep_baseline(&files, &mut after);
                 super::bootstrap(&files, &mut after, &identity, kind)?;

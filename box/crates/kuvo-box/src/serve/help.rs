@@ -218,6 +218,7 @@ fn mark_seen(file: &Path, version: &str, notes: &str) -> io::Result<()> {
 struct Help {
     home: Home,
     peers: Reader,
+    setup: kuvo_setup::SetupHandle,
     /// When this box started, ms since 1970: a first run had before it was an earlier version's.
     started_ms: u64,
 }
@@ -237,7 +238,20 @@ impl Help {
 
     fn answer(&self) -> serde_json::Value {
         let version = self.version();
-        let show = due_now(&self.home, version.as_deref(), &notes_print(&highlights(NOTES)), || arrival(&self.home, self.started_ms)).unwrap_or_else(|error| {
+        let highlights = highlights(NOTES);
+        let notes = notes_print(&highlights);
+        let show = due_now(&self.home, version.as_deref(), &notes, || arrival(&self.home, self.started_ms))
+            .and_then(|due| {
+                if due && let Some(version) = version.as_deref()
+                    && self.setup.whats_new_seen(version)
+                {
+                    // Keep a local copy with the highlights too, for the next release's
+                    // comparison and for a computer that later leaves the setup.
+                    mark_seen(&self.seen_file(), version, &notes)?;
+                    return Ok(false);
+                }
+                Ok(due)
+            }).unwrap_or_else(|error| {
             eprintln!("What's New can't tell whether it was shown: {error}");
             false
         });
@@ -253,7 +267,7 @@ impl Help {
             },
             "news": {
                 "version": section_version(NOTES).map_or(shown.clone(), str::to_owned),
-                "highlights": highlights(NOTES),
+                "highlights": highlights,
                 "show": show,
             },
         })
@@ -264,9 +278,9 @@ fn internal(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
-pub fn register(home: &Path, peers: Reader, routes: &mut Registry) -> io::Result<()> {
+pub fn register(home: &Path, peers: Reader, setup: kuvo_setup::SetupHandle, routes: &mut Registry) -> io::Result<()> {
     let started_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-    let help = Help { home: Home::new(home.to_owned())?, peers, started_ms };
+    let help = Help { home: Home::new(home.to_owned())?, peers, setup, started_ms };
     let reading = help.clone();
     routes.register::<get_kuvo_help::Spec, _, _>(Access::Any, move |_| {
         let answer = serde_json::from_value(reading.answer()).map(RouteReply::json::<200>).map_err(internal);
@@ -283,6 +297,7 @@ pub fn register(home: &Path, peers: Reader, routes: &mut Registry) -> io::Result
                 .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "Say which version What's New was shown for."))?;
             if help.version().is_some_and(|version| version == given.version) {
                 mark_seen(&help.seen_file(), &given.version, &notes_print(&highlights(NOTES))).map_err(internal)?;
+                help.setup.mark_whats_new_seen(&given.version).await;
             }
             serde_json::from_value(help.answer()).map(RouteReply::json::<200>).map_err(internal)
         }

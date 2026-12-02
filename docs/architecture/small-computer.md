@@ -2,9 +2,11 @@
 
 The resident owns the box's local services. The keeper and coding-agents
 bridge stay available with it. A session, a due wake-up or an engine-backed
-operation can start OpenCode. The resident parks an idle engine after about ten
-minutes and keeps it running while a turn, question, command or terminal needs
-it. Explicit engine start and release health checks still exercise the engine.
+operation that actually uses OpenCode can start it. On the Rust box, OpenCode
+parks about three minutes after its last conversation becomes idle. Ordinary
+lists, settings, usage and model pickers neither start it nor prolong its idle
+deadline. An explicit OpenCode provider discovery or sign-in can start it,
+and a turn or question keeps it running until the work is done.
 Chrome starts when a browser tool or view needs it and closes after ten idle
 minutes, even if an agent's MCP connection remains open.
 

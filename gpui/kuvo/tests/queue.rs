@@ -1,6 +1,6 @@
 //! The Work Queue as someone uses it, against the stand-in box (nothing real is reached): the queue
-//! under the box's statuses with its counts, scope tabs, the search the box answers and the filters,
-//! what's closed folded; an item's page; New Item with each chip's menu and its number keys; changing
+//! under the box's statuses with its counts, status chips that combine with the label you're in,
+//! the search the box answers and the filters, what's closed listed from its chip; an item's page; New Item with each chip's menu and its number keys; changing
 //! an item's status, priority, assignee, due day and labels; closing, deleting and restoring; only
 //! what the box says may be done offered; and making, changing and removing labels, each through
 //! the box's routes with the box's answer drawn after, or why not in its words. Clicks and keys go
@@ -109,8 +109,8 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::All));
 
-    // The box's statuses, in its order, each with the items the box lists in it, in its order.
-    let rows = ["group-needs-you", "item-wqi_232", "group-in-review", "item-wqi_235", "group-in-progress", "item-wqi_231", "group-waiting", "item-wqi_242", "group-todo", "item-wqi_233", "item-wqi_234", "group-backlog", "item-wqi_237", "group-done", "group-canceled", "group-deleted"];
+    // The box's open statuses, in its order, each with the items the box lists in it, in its order.
+    let rows = ["group-needs-you", "item-wqi_232", "group-in-review", "item-wqi_235", "group-in-progress", "item-wqi_231", "group-waiting", "item-wqi_242", "group-todo", "item-wqi_233", "item-wqi_234", "group-backlog", "item-wqi_237"];
     let order: Vec<Pixels> = rows.iter().map(|row| top(cx, row)).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order: {order:?}");
     // A row says where its item stands, how pressing it is, what kind of work it is, who it's for
@@ -126,30 +126,24 @@ fn the_queue_lists_the_boxs_items_under_its_statuses_with_whats_closed_folded(cx
     assert!(!shown(cx, "item-wqi_234-priority-normal") && !shown(cx, "item-wqi_234-assignee") && !shown(cx, "item-wqi_234-due") && !shown(cx, "item-working-wqi_234"));
     // More labels than a row shows fold to how many more.
     assert!(shown(cx, "item-wqi_235-label-lbl_docs") && shown(cx, "item-wqi_235-label-lbl_launch") && shown(cx, "item-wqi_235-more-labels") && !shown(cx, "item-wqi_235-label-lbl_design"));
-    // The counts are the box's: on the groups, the tabs and the sidebar's rows.
-    // (All says how many are open, in the sidebar and on its tab alike.)
-    for count in ["group-todo-count-6", "group-done-count-12", "tab-todo-count-6", "status-todo-count-6", "status-canceled-count-2", "label-lbl_design-count-5", "queue-open-19", "tab-all-open-19"] {
+    // The counts are the box's: on the status chips (the bands say none again) and the sidebar's
+    // rows, each saying what it counts.
+    for count in ["queue-chip-todo-count-6", "queue-chip-done-count-12", "queue-chip-canceled-count-2", "queue-chip-open-count-19", "queue-all-open-19", "label-lbl_design-open-5"] {
         assert!(shown(cx, count), "{count}");
     }
+    assert!(!shown(cx, "group-todo-count-6"));
 
-    // What's closed is folded until it's opened; so is what's deleted.
-    assert!(!shown(cx, "item-wqi_251") && !shown(cx, "item-wqi_248") && !shown(cx, "item-wqi_262"));
-    let folded = bounds(cx, "group-done").unwrap();
-    assert!(top(cx, "group-canceled") - folded.bottom() <= px(6.));
-    // Unfolding a lane moves nothing above it, nor its own band: only what's below it moves.
-    let above = bounds(cx, "group-backlog").unwrap();
-    click(cx, "group-done");
-    assert_eq!(bounds(cx, "group-done").unwrap(), folded, "the band stays where it was pressed");
-    assert_eq!(bounds(cx, "group-backlog").unwrap(), above);
-    assert!(top(cx, "group-canceled") > folded.bottom() + px(100.), "what's below moved down");
-    assert!(shown(cx, "item-wqi_251") && shown(cx, "item-wqi_251-status-done"));
-    click(cx, "group-done");
-    assert!(!shown(cx, "item-wqi_251"));
-    click(cx, "group-canceled");
-    assert!(shown(cx, "item-wqi_248-status-canceled"));
-    // Any group folds away.
+    // What's closed isn't listed until its chip is picked, nor what's deleted until it's asked for.
+    assert!(!shown(cx, "group-done") && !shown(cx, "group-canceled") && !shown(cx, "group-deleted") && !shown(cx, "item-wqi_251"));
+    // Any group folds away: nothing above it moves, nor its own band; only what's below it.
+    let (band, above, below) = (bounds(cx, "group-todo").unwrap(), bounds(cx, "group-waiting").unwrap(), top(cx, "group-backlog"));
     click(cx, "group-todo");
     assert!(!shown(cx, "item-wqi_234") && shown(cx, "item-wqi_237"));
+    assert_eq!(bounds(cx, "group-todo").unwrap(), band, "the band stays where it was pressed");
+    assert_eq!(bounds(cx, "group-waiting").unwrap(), above);
+    assert!(top(cx, "group-backlog") < below, "what's below moved up");
+    click(cx, "group-todo");
+    assert!(shown(cx, "item-wqi_234"));
 }
 
 /// A row's highlight is inset as the bands are: as far from the band or row above as from the one
@@ -174,39 +168,169 @@ fn a_rows_highlight_is_inset_like_the_bands_and_its_number_sits_by_its_status(cx
     assert_eq!(bounds(cx, "item-wqi_231-status-in-progress").unwrap().left(), bounds(cx, "item-wqi_233-status-todo").unwrap().left());
 }
 
+/// The box's answer for `route` (its counts), as the stand-in gives it now.
+fn counts_said(stand_in: &StandIn, route: &str) -> Value {
+    said(stand_in, route)["counts"].clone()
+}
+
+/// The page has no header or row of tabs: the title bar says where you are once, the sidebar the
+/// label you're in, and over the list are only the search, the status chips and what narrows it
+/// (#5360).
 #[gpui::test]
-fn the_tabs_and_the_sidebar_pick_the_same_scope(cx: &mut TestAppContext) {
+fn the_page_has_no_header_or_tabs_and_the_title_names_the_label_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (workspace, page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "tab-all-on"));
+    let (workspace, _page, cx) = queue(cx, &stand_in);
+    for gone in ["tab-all", "tab-all-on", "tab-todo", "queue-tabs-more", "status-todo", "status-done"] {
+        assert!(!shown(cx, gone), "{gone}");
+    }
+    assert!(!(0..100).any(|n| shown(cx, &format!("queue-total-{n} items"))));
+    // The search is the first thing over the list, the chips right under it.
+    assert!(top(cx, "queue-search") - top(cx, "queue-head") <= px(24.), "nothing above the search");
+    assert!(top(cx, "queue-chips") > bounds(cx, "queue-search").unwrap().bottom());
+    assert!(top(cx, "group-needs-you") > bounds(cx, "queue-chips").unwrap().bottom());
 
-    // A status's tab: its items alone, with no header over them.
-    click(cx, "tab-todo");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::Status("todo".into())));
-    assert!(shown(cx, "item-wqi_234") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_231") && !shown(cx, "group-todo"));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Todo"));
-
-    // A closed one from the sidebar: its list is open there, and it has a tab while it shows.
-    assert!(!shown(cx, "tab-done"));
-    click(cx, "status-done");
-    assert!(shown(cx, "tab-done-on") && shown(cx, "item-wqi_251") && !shown(cx, "item-wqi_234"));
-    assert_eq!(title(&workspace, cx).as_deref(), Some("Done"));
-
-    // A label from the sidebar: the items wearing it, under their statuses.
     click(cx, "label-lbl_design");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::Label("lbl_design".into())));
-    assert!(shown(cx, "tab-label-lbl_design-on") && shown(cx, "item-wqi_235") && shown(cx, "item-wqi_233") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_234"));
-    assert!(top(cx, "group-in-review") < top(cx, "group-todo"));
     assert_eq!(title(&workspace, cx).as_deref(), Some("Design"));
-    // Its list is the box's (`labels=`), with the box's counts of it.
-    assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design"));
-    assert!(shown(cx, "group-todo-count-4") && shown(cx, "group-in-review-count-1") && shown(cx, "tab-todo-count-4") && shown(cx, "tab-all-open-5"));
-
-    // Back goes to the scope before, and All Items to the whole queue.
-    keys(cx, "cmd-[");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::Status("done".into())));
+    // Said once: the title and the sidebar's row, never over the list nor on each row.
+    assert!(!shown(cx, "tab-label-lbl_design") && !shown(cx, "tab-label-lbl_design-on"));
+    assert!(shown(cx, "item-wqi_233") && !shown(cx, "item-wqi_233-label-lbl_design") && shown(cx, "item-wqi_233-label-lbl_bug"));
+    // (A status picked is a filter, not a place: the title stays the label's.)
+    click(cx, "queue-chip-todo");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Design"));
     click(cx, "queue-all");
-    assert!(shown(cx, "tab-all-on") && shown(cx, "group-todo"));
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
+}
+
+/// Statuses are chips over the list that combine with the label you're in: picking one never
+/// clears the other, the box narrows by both, and every count is the box's (#5360).
+#[gpui::test]
+fn status_chips_combine_with_the_label_youre_in(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
+    assert!(shown(cx, "queue-chip-open-on") && !shown(cx, "queue-narrowed"));
+
+    // A status chip: its items alone, with no band over them (its chip says it), from the box.
+    click(cx, "queue-chip-todo");
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["todo".to_owned()]));
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&statuses=todo");
+    assert!(shown(cx, "queue-chip-todo-on") && !shown(cx, "queue-chip-open-on"));
+    assert!(shown(cx, "item-wqi_234") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_231") && !shown(cx, "group-todo"));
+    assert!(shown(cx, "queue-narrowed-6 items") && shown(cx, "queue-chip-todo-count-6"));
+
+    // A label from the sidebar keeps the chip: both go to the box.
+    click(cx, "label-lbl_design");
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::Label("lbl_design".into())), vec!["todo".to_owned()]));
+    let route = "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=todo";
+    assert_eq!(asked(&stand_in), route);
+    assert!(shown(cx, "item-wqi_233") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_234"));
+    // The counts shown are the box's fields: the chips' (`statuses`), the line's
+    // (`selected_statuses`), the sidebar's (`labels_open`, `open_total`, of the whole queue).
+    let counts = counts_said(&stand_in, route);
+    let whole = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1");
+    let n = |value: &Value| value.as_u64().expect("a count");
+    for (chip, count) in [("todo", n(&counts["statuses"]["todo"])), ("in-review", n(&counts["statuses"]["in-review"])), ("backlog", n(&counts["statuses"]["backlog"]))] {
+        assert!(shown(cx, &format!("queue-chip-{chip}-count-{count}")), "{chip}: {count}");
+    }
+    assert!(shown(cx, &format!("queue-chip-open-count-{}", n(&counts["open_matching"]))));
+    let items = n(&counts["selected_statuses"]["todo"]);
+    assert!(shown(cx, &format!("queue-narrowed-{items} items")), "{items} items");
+    assert!(shown(cx, &format!("label-lbl_design-open-{}", n(&whole["labels_open"]["lbl_design"]))));
+    assert!(shown(cx, &format!("label-lbl_bug-open-{}", n(&whole["labels_open"]["lbl_bug"]))));
+    assert!(shown(cx, &format!("queue-all-open-{}", n(&whole["open_total"]))));
+
+    // A second chip: both statuses, each under its band again.
+    click(cx, "queue-chip-in-review");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=in-review,todo");
+    assert!(shown(cx, "group-in-review") && shown(cx, "group-todo") && shown(cx, "item-wqi_235") && shown(cx, "item-wqi_233"));
+    // Clear Filters takes the chips off, and the label stays: what's open in it.
+    click(cx, "queue-clear");
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().len())), (Shown::List(Scope::Label("lbl_design".into())), 0));
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design");
+    assert!(shown(cx, "queue-chip-open-on") && !shown(cx, "queue-narrowed") && shown(cx, "group-todo") && shown(cx, "group-in-review"));
+
+    // A closed status: its chip lists it; the Open chip goes back.
+    click(cx, "queue-all");
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "item-wqi_251") && !shown(cx, "item-wqi_234") && !shown(cx, "group-done"));
+    click(cx, "queue-chip-open");
+    assert!(page.read_with(cx, |page, _| page.statuses().is_empty()) && shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_251"));
+    // A label's chips picked together: Back goes to the place before, the chips staying.
+    click(cx, "queue-chip-backlog");
+    click(cx, "label-lbl_docs");
+    keys(cx, "cmd-[");
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["backlog".to_owned()]));
+}
+
+/// What goes with the chips (#5360): Deleted is shown from the whole queue's ⋯ menu, with chips on
+/// too (the box asked for it with them); a new item starts in a status picked; a closed sub-item is
+/// listed by its chip, its open parent counting it meanwhile; and an empty list inside a label says
+/// which status is empty there.
+#[gpui::test]
+fn deleted_new_items_sub_items_and_empty_lists_go_with_the_chips(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    // #231 is in progress; #251, its sub-item, is done.
+    stand_in.work_item_fixture("wqi_231", json!({ "relations": [{ "item": "wqi_251", "kind": "parent-of" }] }), None);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let asked = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).unwrap_or_default();
+    // With what's open: the parent says its done sub-item, which Done's chip lists.
+    assert!(shown(cx, "item-wqi_231") && shown(cx, "item-wqi_231-sub-items-1-of-1") && !shown(cx, "item-wqi_251") && !shown(cx, "group-done"));
+
+    // Deleted, from ⋯, with Done's chip on: both asked of the box, both listed.
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "item-wqi_251"));
+    click(cx, "queue-more");
+    click(cx, "menu-item-Show Deleted");
+    assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&statuses=done,removed");
+    assert!(shown(cx, "item-wqi_252") && shown(cx, "group-deleted") && shown(cx, "item-wqi_262"));
+    // A new item starts in the status picked, so it's in the list it's made from.
+    click(cx, "queue-chip-canceled");
+    click(cx, "queue-new");
+    assert_eq!(page.read_with(cx, |page, _| page.draft().status.clone()).as_deref(), Some("done"));
+    keys(cx, "escape");
+
+    // A label's ⋯ menu is its own: no Show Deleted, and nothing deleted is listed in it.
+    click(cx, "label-lbl_design");
+    assert!(!shown(cx, "group-deleted"));
+    click(cx, "queue-more");
+    assert!(shown(cx, "menu-item-Edit Design…") && !shown(cx, "menu-item-Show Deleted"));
+    keys(cx, "escape");
+    // Nothing in it in a status picked: said of the label.
+    click(cx, "queue-clear");
+    click(cx, "queue-chip-needs-you");
+    assert_eq!(page.read_with(cx, |page, _| page.statuses().to_vec()), vec!["needs-you".to_owned()]);
+    assert!(shown(cx, "queue-empty") && shown(cx, "queue-narrowed-0 items"));
+}
+
+/// A box from before the open counts and the statuses narrowing: the sidebar says no count rather
+/// than another one in their place, and the chips still narrow the list (drawn from the box's
+/// whole view), with counts that are right (#5360).
+#[gpui::test]
+fn an_older_box_without_the_open_counts_shows_none_and_still_narrows_by_status(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_before_open_counts();
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    // No open counts in the sidebar: never its count of every item (closed ones too) instead.
+    assert!(shown(cx, "queue-all") && shown(cx, "label-lbl_design"));
+    assert!(!(0..100).any(|n| shown(cx, &format!("queue-all-open-{n}")) || shown(cx, &format!("label-lbl_design-open-{n}")) || shown(cx, &format!("label-lbl_design-count-{n}"))));
+    // The chips: the box's counts of each status, and its open count.
+    assert!(shown(cx, "queue-chip-todo-count-6") && shown(cx, "queue-chip-open-count-19"));
+    // A status with a label: it lists every status, and only the one picked is drawn.
+    click(cx, "label-lbl_design");
+    click(cx, "queue-chip-todo");
+    assert_eq!(page.read_with(cx, |page, _| page.statuses().to_vec()), vec!["todo".to_owned()]);
+    assert!(shown(cx, "item-wqi_233") && shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_235") && !shown(cx, "group-in-review"));
+    let counts = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&labels=lbl_design&statuses=todo");
+    assert!(counts.get("selected_statuses").is_none() && counts["statuses"]["in-review"].as_u64() == Some(1), "an older box's whole view");
+    let todo = counts["statuses"]["todo"].as_u64().unwrap();
+    assert!(shown(cx, &format!("queue-narrowed-{todo} items")) && shown(cx, &format!("queue-chip-todo-count-{todo}")));
+    // A search's open count is its open count.
+    click(cx, "queue-chip-open");
+    click(cx, "queue-all");
+    click(cx, "queue-search");
+    cx.simulate_input("docs");
+    let open = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&q=docs")["open"].as_u64().unwrap();
+    assert!(shown(cx, &format!("queue-narrowed-{open} open items match “docs”")), "{open}");
 }
 
 #[gpui::test]
@@ -215,19 +339,23 @@ fn the_search_is_the_boxs_and_shows_its_counts_of_what_it_found(cx: &mut TestApp
     let (_workspace, _page, cx) = queue(cx, &stand_in);
 
     // What's typed is sent to the box, which searches what items say, their labels and notes: one
-    // found by its description alone shows, and one in Done, unfolded.
+    // found by its description alone shows; what's open, until Done's chip is picked.
     click(cx, "queue-search");
     cx.simulate_input("DOCS");
     assert_eq!(stand_in.seen_at("GET", "kuvo/work-queue").last().map(|seen| seen.path.clone()).as_deref(), Some("kuvo/work-queue?owner=all&counts=1&rows=100&q=DOCS"));
-    for found in ["item-wqi_235", "item-wqi_239", "item-wqi_240", "item-wqi_250", "item-wqi_252"] {
+    for found in ["item-wqi_235", "item-wqi_239", "item-wqi_240"] {
         assert!(shown(cx, found), "{found}");
     }
-    assert!(!shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_237") && !shown(cx, "group-todo"));
+    assert!(!shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_237") && !shown(cx, "group-todo") && !shown(cx, "item-wqi_250"));
     // The counts over the list are the box's, of what it found; the sidebar's stay the whole queue's.
-    for count in ["group-backlog-count-2", "group-done-count-2", "tab-backlog-count-2", "tab-todo-count-0", "status-backlog-count-7"] {
+    for count in ["queue-chip-backlog-count-2", "queue-chip-done-count-2", "queue-chip-todo-count-0", "queue-chip-open-count-3", "queue-all-open-19", "queue-narrowed-3 open items match “DOCS”"] {
         assert!(shown(cx, count), "{count}");
     }
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "item-wqi_250") && shown(cx, "item-wqi_252") && !shown(cx, "item-wqi_235") && shown(cx, "queue-narrowed-2 items match “DOCS”"));
+    click(cx, "queue-chip-open");
     // A number finds its item.
+    click(cx, "queue-search");
     keys(cx, "cmd-a backspace");
     cx.simulate_input("#234");
     assert!(shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_239"));
@@ -235,7 +363,12 @@ fn the_search_is_the_boxs_and_shows_its_counts_of_what_it_found(cx: &mut TestApp
     assert!(shown(cx, "queue-empty"));
     // Escape clears it: the whole queue again, with its counts.
     keys(cx, "escape");
-    assert!(shown(cx, "item-wqi_231") && shown(cx, "group-backlog-count-7") && !shown(cx, "item-wqi_252"));
+    assert!(shown(cx, "item-wqi_231") && shown(cx, "queue-chip-backlog-count-7") && !shown(cx, "queue-narrowed"));
+    // So does Clear Search.
+    cx.simulate_input("docs");
+    assert!(shown(cx, "queue-narrowed") && !shown(cx, "item-wqi_231"));
+    click(cx, "queue-clear");
+    assert!(shown(cx, "item-wqi_231") && !shown(cx, "queue-narrowed"));
 }
 
 #[gpui::test]
@@ -244,7 +377,7 @@ fn a_narrowed_list_follows_the_queue_as_it_changes(cx: &mut TestAppContext) {
     let (_workspace, page, cx) = queue(cx, &stand_in);
     click(cx, "queue-filter");
     click(cx, "menu-item-Wren");
-    assert!(shown(cx, "item-wqi_236") && shown(cx, "tab-all-open-1"));
+    assert!(shown(cx, "item-wqi_236") && shown(cx, "queue-chip-open-count-1"));
     let asks = |stand_in: &StandIn| stand_in.seen_at("GET", "kuvo/work-queue").iter().filter(|seen| seen.path.contains("owners=ses_wren")).count();
     let before = asks(&stand_in);
     // An agent closes it meanwhile, and the queue is read again (as the area reads it): the list
@@ -257,7 +390,7 @@ fn a_narrowed_list_follows_the_queue_as_it_changes(cx: &mut TestAppContext) {
     page.update(cx, |page, cx| page.set_said(kuvo::areas::Reading::Ready(said), cx));
     cx.run_until_parked();
     assert_eq!(asks(&stand_in), before + 1);
-    assert!(shown(cx, "tab-all-open-0") && shown(cx, "tab-todo-count-0"), "its counts are the box's, of the list as it is now");
+    assert!(shown(cx, "queue-chip-open-count-0") && shown(cx, "queue-chip-todo-count-0"), "its counts are the box's, of the list as it is now");
 }
 
 #[gpui::test]
@@ -271,21 +404,21 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     click(cx, "menu-item-Wren");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren");
     assert!(shown(cx, "filter-0") && shown(cx, "item-wqi_236") && !shown(cx, "item-wqi_231") && !shown(cx, "group-backlog"));
-    for count in ["group-todo-count-1", "tab-todo-count-1", "tab-backlog-count-0", "tab-all-open-1", "status-todo-count-6", "queue-open-19"] {
+    for count in ["queue-chip-todo-count-1", "queue-chip-backlog-count-0", "queue-chip-open-count-1", "queue-narrowed-1 open item", "queue-all-open-19"] {
         assert!(shown(cx, count), "{count}");
     }
     // Another of the same kind widens it; one of another kind narrows it.
     click(cx, "queue-filter");
     click(cx, "menu-item-Launch crew");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=ses_wren,grp_launch");
-    assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && shown(cx, "tab-all-open-2"));
+    assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && shown(cx, "queue-chip-open-count-2"));
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub issues");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&sources=github&owners=ses_wren,grp_launch");
-    assert!(shown(cx, "queue-empty") && shown(cx, "tab-all-open-0"));
+    assert!(shown(cx, "queue-empty") && shown(cx, "queue-chip-open-count-0"));
     assert_eq!(page.read_with(cx, |page, _| page.filters().len()), 3);
-    click(cx, "filters-clear");
-    assert!(!shown(cx, "queue-filters") && shown(cx, "item-wqi_231") && shown(cx, "group-todo-count-6") && shown(cx, "tab-all-open-19"));
+    click(cx, "queue-clear");
+    assert!(!shown(cx, "queue-narrowed") && !shown(cx, "filter-0") && shown(cx, "item-wqi_231") && shown(cx, "queue-chip-todo-count-6") && shown(cx, "queue-chip-open-count-19"));
     // A source is its kind, as the box counts them: issues and pull requests are two filters.
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub pull requests");
@@ -293,15 +426,15 @@ fn the_filters_are_the_boxs_and_its_counts_are_of_what_it_lists(cx: &mut TestApp
     assert!(shown(cx, "item-wqi_247") && !shown(cx, "item-wqi_233") && !shown(cx, "item-wqi_250"));
     click(cx, "queue-filter");
     click(cx, "menu-item-GitHub issues");
-    assert!(shown(cx, "item-wqi_247") && shown(cx, "item-wqi_233") && shown(cx, "item-wqi_250") && !shown(cx, "item-wqi_234"));
-    click(cx, "filters-clear");
+    assert!(shown(cx, "item-wqi_247") && shown(cx, "item-wqi_233") && !shown(cx, "item-wqi_234"));
+    click(cx, "queue-clear");
     // An owner is one the box names. (Every computer's items are in the one list: no filter
     // narrows to a computer.)
     click(cx, "queue-filter");
     assert!(!shown(cx, "menu-item-This Mac") && !shown(cx, "menu-item-devbox"));
     click(cx, "menu-item-Launch crew");
     assert_eq!(asked(&stand_in), "kuvo/work-queue?owner=all&counts=1&rows=100&owners=grp_launch");
-    assert!(shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "group-in-review-count-1"));
+    assert!(shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-in-review-count-1"));
     // With a search, both go to the box together.
     click(cx, "queue-search");
     cx.simulate_input("post");
@@ -314,7 +447,7 @@ fn an_items_page_shows_what_the_box_says_of_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, page, cx) = queue(cx, &stand_in);
     assert!(stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").is_empty(), "nothing is asked of an item until it's opened");
-    click(cx, "tab-in-progress");
+    click(cx, "queue-chip-in-progress");
     click(cx, "item-wqi_231");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Item("wqi_231".into()));
     assert_eq!(title(&workspace, cx).as_deref(), Some("Keep what was typed when the sign-up email is taken"));
@@ -340,10 +473,10 @@ fn an_items_page_shows_what_the_box_says_of_it(cx: &mut TestAppContext) {
     assert!(shown(cx, "item-page") && shown(cx, "item-head"));
     // Its way back goes to the list it was opened from.
     click(cx, "item-back");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::List(Scope::Status("in-progress".into())));
+    assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["in-progress".to_owned()]));
 
     // One with nothing written says so, and shows no empty sections.
-    click(cx, "queue-all");
+    click(cx, "queue-chip-open");
     click(cx, "item-wqi_234");
     assert!(shown(cx, "item-no-body") && !shown(cx, "item-progress") && !shown(cx, "item-note-0") && !shown(cx, "item-state"));
 }
@@ -478,10 +611,10 @@ fn each_chip_on_an_items_page_changes_it_through_the_box(cx: &mut TestAppContext
     click(cx, "item-more");
     click(cx, "menu-item-Mark Canceled");
     assert_eq!(item_said(&stand_in, "wqi_234")["status"], "canceled");
-    // Back in the queue it's under Canceled, folded away.
+    // Back in the queue it's under Canceled, listed once that chip is picked.
     click(cx, "item-back");
     assert!(!shown(cx, "item-wqi_234"));
-    click(cx, "group-canceled");
+    click(cx, "queue-chip-canceled");
     assert!(shown(cx, "item-wqi_234-status-canceled") && shown(cx, "item-wqi_234-priority-urgent") && shown(cx, "item-wqi_234-label-lbl_design"));
 }
 
@@ -576,7 +709,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
 
     // One GitHub closed: where it stands is GitHub's too. Only a delete is offered.
     click(cx, "item-back");
-    click(cx, "group-done");
+    click(cx, "queue-chip-done");
     click(cx, "item-wqi_250");
     assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some("It's closed on GitHub: it's back where it stood once it's reopened there."));
     click(cx, "chip-status");
@@ -591,6 +724,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
 
     // One on its way to another computer: only its delete, and why is said where that's said.
     click(cx, "item-back");
+    click(cx, "queue-chip-open");
     click(cx, "item-wqi_241-more");
     assert!(shown(cx, "menu-item-Delete") && !shown(cx, "menu-item-Mark Done") && !shown(cx, "menu-item-Todo"));
     keys(cx, "escape");
@@ -644,10 +778,12 @@ fn deleting_an_item_and_bringing_it_back(cx: &mut TestAppContext) {
     click(cx, "menu-item-Delete");
     assert_eq!(stand_in.seen_at("DELETE", "kuvo/work-queue/items/wqi_234").len(), 1);
     assert!(!shown(cx, "item-wqi_234"), "gone from its status");
-    assert!(shown(cx, "group-deleted-count-2") && shown(cx, "group-todo-count-5") && shown(cx, "status-todo-count-5"), "counted again by the box");
+    assert!(shown(cx, "queue-chip-todo-count-5") && !shown(cx, "group-deleted"), "counted again by the box");
 
-    // It's kept under Deleted, folded, with the way back and nothing else.
-    click(cx, "group-deleted");
+    // It's kept under Deleted, listed from the ⋯ menu, with the way back and nothing else.
+    click(cx, "queue-more");
+    click(cx, "menu-item-Show Deleted");
+    assert!(shown(cx, "group-deleted-count-2") && top(cx, "group-deleted") > top(cx, "group-backlog"));
     assert!(shown(cx, "item-wqi_234") && shown(cx, "item-wqi_234-restore") && !shown(cx, "item-wqi_234-more"));
     click(cx, "item-wqi_234-restore");
     assert_eq!(stand_in.seen_at("POST", "kuvo/work-queue/items/wqi_234/restore").len(), 1);
@@ -743,8 +879,8 @@ fn a_new_item_is_written_and_its_chips_picked_by_their_menus(cx: &mut TestAppCon
 fn create_more_keeps_the_sheet_open_for_the_next_one(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    // From a status's list, a new item starts there.
-    click(cx, "status-backlog");
+    // With a status's chip on, a new item starts there.
+    click(cx, "queue-chip-backlog");
     click(cx, "queue-new");
     assert_eq!(page.read_with(cx, |page, _| page.draft().status.clone()).as_deref(), Some("backlog"));
     click(cx, "create-more");
@@ -812,7 +948,7 @@ fn labels_are_made_changed_and_removed_through_the_box(cx: &mut TestAppContext) 
 
     // From its own list: removing it is asked first, and takes its list with it.
     click(cx, "label-lbl_n2");
-    assert!(shown(cx, "queue-empty") && shown(cx, "tab-label-lbl_n2-on"));
+    assert!(shown(cx, "queue-empty") && shown(cx, "label-lbl_n2-open-0"));
     click(cx, "queue-more");
     click(cx, "menu-item-Remove Look…");
     assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::RemoveLabel("lbl_n2".into())));
@@ -840,7 +976,7 @@ fn removing_a_label_takes_it_off_every_item(cx: &mut TestAppContext) {
     assert_eq!(bodies(&stand_in, "POST", "kuvo/work-queue/labels"), vec![json!({ "remove": "lbl_bug" })]);
     assert!(!shown(cx, "label-lbl_bug") && !shown(cx, "item-wqi_231-label-lbl_bug") && !shown(cx, "item-wqi_233-label-lbl_bug"));
     // The items stay, with their other labels.
-    assert!(shown(cx, "item-wqi_231") && shown(cx, "item-wqi_233-label-lbl_design") && shown(cx, "label-lbl_design-count-5"));
+    assert!(shown(cx, "item-wqi_231") && shown(cx, "item-wqi_233-label-lbl_design") && shown(cx, "label-lbl_design-open-5"));
 }
 
 #[gpui::test]
@@ -872,10 +1008,10 @@ fn a_due_day_is_red_only_where_the_box_says_its_late(cx: &mut TestAppContext) {
     assert!(shown(cx, "item-wqi_235-due-late") && shown(cx, "item-wqi_231-due") && !shown(cx, "item-wqi_231-due-late"));
     assert_eq!((item_said(&stand_in, "wqi_235")["overdue"].clone(), item_said(&stand_in, "wqi_251").get("overdue").cloned()), (json!(true), None));
     // A closed item whose day is gone by isn't late, nor is a deleted one: the app works none of it out.
-    click(cx, "group-deleted");
+    click(cx, "queue-more");
+    click(cx, "menu-item-Show Deleted");
     assert!(shown(cx, "item-wqi_262-due") && !shown(cx, "item-wqi_262-due-late"));
-    click(cx, "group-deleted");
-    click(cx, "group-done");
+    click(cx, "queue-chip-done");
     assert!(shown(cx, "item-wqi_251-due") && !shown(cx, "item-wqi_251-due-late"));
     // On its page too.
     click(cx, "item-wqi_251");
@@ -901,7 +1037,9 @@ fn a_changes_answer_keeps_the_sessions_already_known(cx: &mut TestAppContext) {
     // Closed, the box unlinks everyone: none is kept then.
     click(cx, "item-wqi_231-more");
     click(cx, "menu-item-Mark Done");
-    click(cx, "group-done");
+    // (Done's list is the box's, read once it can be.)
+    stand_in.queue_readable(true);
+    click(cx, "queue-chip-done");
     assert!(shown(cx, "item-wqi_231-status-done") && !shown(cx, "item-working-wqi_231"));
 }
 
@@ -956,12 +1094,12 @@ fn a_label_is_made_from_the_menu_on_an_items_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_status_this_app_has_never_heard_of_is_listed_as_the_box_says(cx: &mut TestAppContext) {
-    // A newer box lists a status of its own: its group, tab and sidebar row are there, in its place,
-    // and it's one of the statuses an item can be given.
+    // A newer box lists a status of its own: its group and chip are there, in its place, and it's
+    // one of the statuses an item can be given.
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.newer_status();
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    for part in ["group-blocked", "item-wqi_227", "item-wqi_227-status-blocked", "tab-blocked-count-1", "status-blocked-count-1"] {
+    for part in ["group-blocked", "item-wqi_227", "item-wqi_227-status-blocked", "queue-chip-blocked-count-1"] {
         assert!(shown(cx, part), "{part}");
     }
     assert!(top(cx, "group-waiting") < top(cx, "group-blocked") && top(cx, "group-blocked") < top(cx, "group-todo"));
@@ -972,24 +1110,26 @@ fn a_status_this_app_has_never_heard_of_is_listed_as_the_box_says(cx: &mut TestA
     assert_eq!(menu(&page, cx), None);
     click(cx, "item-back");
     assert!(shown(cx, "item-wqi_234-status-blocked"));
-    // Its group holds both now, under the box's name for it, with the box's count; its own list too.
-    assert!(shown(cx, "group-blocked-count-2") && top(cx, "item-wqi_227") > top(cx, "group-blocked") && top(cx, "item-wqi_234") < top(cx, "group-todo"));
-    click(cx, "status-blocked");
-    assert!(shown(cx, "tab-blocked-on") && shown(cx, "item-wqi_227") && shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_233"));
+    // Its group holds both now, under the box's name for it, with the box's count; its chip too.
+    assert!(shown(cx, "queue-chip-blocked-count-2") && top(cx, "item-wqi_227") > top(cx, "group-blocked") && top(cx, "item-wqi_234") < top(cx, "group-todo"));
+    click(cx, "queue-chip-blocked");
+    assert!(shown(cx, "queue-chip-blocked-on") && shown(cx, "item-wqi_227") && shown(cx, "item-wqi_234") && !shown(cx, "item-wqi_233"));
 }
 
 #[gpui::test]
 fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestAppContext) {
     // A newer box lists a closed status (Shelved) and a label colour (teal) this app has never
-    // heard of: Shelved folds with Done and Canceled, is offered wherever closing is, and teal is
+    // heard of: Shelved is a closed chip with Done and Canceled, is offered wherever closing is, and teal is
     // one of the colours a label may be. The app keeps no list of its own of either.
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.newer_closed_status();
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "group-shelved") && top(cx, "group-canceled") < top(cx, "group-shelved") && !shown(cx, "item-wqi_225"));
-    assert!(shown(cx, "queue-open-19"), "the box's count of what's open");
-    click(cx, "group-shelved");
+    assert!(!shown(cx, "group-shelved") && !shown(cx, "item-wqi_225"));
+    assert!(shown(cx, "queue-chip-shelved-count-1"));
+    assert!(shown(cx, "queue-all-open-19") && shown(cx, "queue-chip-open-count-19"), "the box's count of what's open");
+    click(cx, "queue-chip-shelved");
     assert!(shown(cx, "item-wqi_225-status-shelved"));
+    click(cx, "queue-chip-open");
 
     // From a row: each closed status, by the box's name.
     click(cx, "item-wqi_234-more");
@@ -999,6 +1139,7 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
 
     // On its page, shelved: Mark Done is its button, and Mark Canceled is in its menu; Mark
     // Shelved is offered no more.
+    click(cx, "queue-chip-shelved");
     click(cx, "item-wqi_234");
     assert!(shown(cx, "item-finish"));
     click(cx, "item-more");
@@ -1024,7 +1165,7 @@ fn an_item_in_a_status_the_view_doesnt_list_isnt_hidden(cx: &mut TestAppContext)
     click(cx, "group-todo");
     click(cx, "group-backlog");
     assert!(shown(cx, "group-triage") && shown(cx, "item-wqi_226") && shown(cx, "item-wqi_226-status-triage"));
-    assert!(top(cx, "group-triage") > top(cx, "group-canceled") && top(cx, "group-triage") < top(cx, "group-deleted"));
+    assert!(top(cx, "group-triage") > top(cx, "group-backlog"));
     click(cx, "item-wqi_226");
     assert!(shown(cx, "item-head") && shown(cx, "chip-status"));
 }
@@ -1082,10 +1223,10 @@ fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) 
     let title = bounds(cx, "item-wqi_235-title").expect("its title");
     assert!(title.size.width > px(120.) && title.size.width < wide);
     assert!(bounds(cx, "item-wqi_235-more").expect("its menu").right() <= px(760.));
-    // Narrower still, the tabs don't all fit: their end fades, to say they scroll.
+    // Narrower still, the status chips wrap: none runs past the window.
     cx.simulate_resize(size(px(640.), px(1800.)));
     cx.run_until_parked();
-    assert!(shown(cx, "queue-tabs-more"));
+    assert!(bounds(cx, "queue-chip-canceled").expect("its last chip").right() <= px(640.));
 }
 
 #[gpui::test]
@@ -1105,8 +1246,8 @@ fn a_queue_that_cant_be_read_says_so_and_is_read_again(cx: &mut TestAppContext) 
 fn a_box_with_no_items_says_so(cx: &mut TestAppContext) {
     let stand_in = StandIn::empty(Replies::Never);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    // A status with nothing in it leaves no header; its tab and its row are there, at none.
-    assert!(shown(cx, "queue-empty") && shown(cx, "tab-todo-count-0") && shown(cx, "status-todo-count-0") && !shown(cx, "group-todo") && !shown(cx, "group-deleted"));
+    // A status with nothing in it leaves no band; its chip is there, at none.
+    assert!(shown(cx, "queue-empty") && shown(cx, "queue-chip-todo-count-0") && shown(cx, "queue-all-open-0") && !shown(cx, "group-todo") && !shown(cx, "group-deleted"));
     // Nothing to filter by: no filter is offered. An item can be added.
     assert!(!shown(cx, "queue-filter") && shown(cx, "queue-new"));
 }
@@ -1118,8 +1259,8 @@ fn every_count_drawn_is_the_boxs_never_the_apps(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.count_status("todo", 41);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, "group-todo-count-41") && shown(cx, "tab-todo-count-41") && shown(cx, "status-todo-count-41") && !shown(cx, "group-todo-count-6"));
-    assert!(shown(cx, "group-backlog-count-7"));
+    assert!(shown(cx, "queue-chip-todo-count-41") && !shown(cx, "queue-chip-todo-count-6"));
+    assert!(shown(cx, "queue-chip-backlog-count-7"));
 }
 
 #[gpui::test]
@@ -1212,12 +1353,12 @@ mod live {
         cx.run_until_parked();
         assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "lighthouse");
         assert!(shown(cx, "item-wqi_237") && !shown(cx, "item-wqi_239") && !shown(cx, "item-wqi_252"), "only what the newer one found");
-        assert!(shown(cx, "tab-backlog-count-1"));
+        assert!(shown(cx, "queue-chip-backlog-count-1"));
         // Cleared before its answer comes: the whole queue, never what the search found.
         field.update(cx, |field, cx| field.set_text("docs", cx));
         field.update(cx, |field, cx| field.set_text("", cx));
         cx.run_until_parked();
-        assert!(shown(cx, "item-wqi_231") && shown(cx, "tab-backlog-count-7"));
+        assert!(shown(cx, "item-wqi_231") && shown(cx, "queue-chip-backlog-count-7"));
     }
 
     #[gpui::test]
@@ -1306,7 +1447,7 @@ mod live {
         }
         cx.run_until_parked();
         assert_eq!(asked(&stand_in), vec!["&q=d".to_owned(), "&q=docs".to_owned()]);
-        assert!(shown(cx, "item-wqi_239") && shown(cx, "tab-backlog-count-2") && !page.read_with(cx, |page, _| page.searching()));
+        assert!(shown(cx, "item-wqi_239") && shown(cx, "queue-chip-backlog-count-2") && !page.read_with(cx, |page, _| page.searching()));
         // Two filters put on one after the other, the same way: an older answer never lands on the
         // newer filters.
         field.update(cx, |field, cx| field.set_text("", cx));
@@ -1318,7 +1459,7 @@ mod live {
         assert!(shown(cx, "search-loading") && !shown(cx, "item-wqi_239"));
         cx.run_until_parked();
         assert_eq!(asked(&stand_in).last().map(String::as_str), Some("&owners=ses_wren,grp_launch"));
-        assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "tab-all-open-2"));
+        assert!(shown(cx, "item-wqi_236") && shown(cx, "item-wqi_235") && !shown(cx, "item-wqi_231") && shown(cx, "queue-chip-open-count-2"));
     }
 
     #[gpui::test]
@@ -1407,7 +1548,7 @@ mod live {
         cx.simulate_input("A status page");
         page.update(cx, |page, cx| {
             page.save_sheet(cx);
-            page.show(Some("status:backlog"), cx);
+            page.act(Act::PickStatus("backlog".into()), cx);
             page.act(Act::NewLabel, cx);
         });
         cx.run_until_parked();
@@ -2022,21 +2163,21 @@ fn rows_line_up_whatever_names_them_and_lanes_stand_a_little_apart(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_search_opens_from_its_button_or_the_keyboard(cx: &mut TestAppContext) {
+fn the_search_is_over_the_list_and_takes_the_keyboard(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    // Closed, it's a button: the head is the title line, the tabs and three quiet buttons.
-    assert!(shown(cx, "queue-search-open") && shown(cx, "queue-new"));
+    // Always there, beside New Item; ⌘F puts the keyboard in it.
+    assert!(shown(cx, "queue-search") && shown(cx, "queue-new"));
     cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(page.read(cx), cx), cx));
     keys(cx, "cmd-f");
-    assert!(!shown(cx, "queue-search-open"));
     cx.simulate_input("docs");
     assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "docs");
-    // Escape clears it, then closes it.
+    // Escape clears it, then gives the keyboard back to the list.
     keys(cx, "escape");
-    assert!(!shown(cx, "queue-search-open"));
+    assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "");
     keys(cx, "escape");
-    assert!(shown(cx, "queue-search-open"));
+    cx.simulate_input("x");
+    assert_eq!(page.read_with(cx, |page, _| page.query().to_owned()), "");
 }
 
 #[gpui::test]
@@ -2068,20 +2209,15 @@ fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_ti
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.many_done(250);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    page.update(cx, |page, cx| page.show(Some("status:done"), cx));
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::PickStatus("done".into()), cx));
     cx.run_until_parked();
     let listed = |cx: &mut VisualTestContext| (0..250).filter(|ix| page.read_with(cx, |page, _| page.lists(&format!("wqi_d{ix}")))).count();
     let first = listed(cx);
     assert!(first < 250, "the first page lists part of Done: {first}");
-    // The header's count is the box's of all of it, not of the page listed (#5173).
-    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
-    let done = {
-        use kuvo_box::transport::{Request, Transport as _};
-        let answer = stand_in.send(&Request::get("kuvo/work-queue?owner=all&counts=1&rows=100")).unwrap();
-        serde_json::from_slice::<Value>(&answer.body).unwrap()["counts"]["statuses"]["done"].as_u64().unwrap() as usize
-    };
+    // The count over the list is the box's of all of it, not of the page listed (#5173).
+    let done = counts_said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100&statuses=done")["selected_statuses"]["done"].as_u64().unwrap() as usize;
     assert!(done >= 250 && done > first, "Done counted whole: {done}");
-    assert!(shown(cx, &format!("queue-total-{done} of {all}")), "the header counts {done} of {all}");
+    assert!(shown(cx, &format!("queue-narrowed-{done} items")) && shown(cx, &format!("queue-chip-done-count-{done}")), "{done} items");
     let position = bounds(cx, "queue-list").expect("the list").center();
     cx.simulate_mouse_move(position, None, Modifiers::default());
     for _ in 0..200 {
@@ -2119,34 +2255,6 @@ fn a_rows_marks_say_what_they_mean_on_hover(cx: &mut TestAppContext) {
     }
 }
 
-/// The box's count of the items in `path`'s view, every status's summed.
-fn box_total(stand_in: &StandIn, path: &str) -> usize {
-    use kuvo_box::transport::{Request, Transport as _};
-    let answer = stand_in.send(&Request::get(path)).unwrap();
-    let said: Value = serde_json::from_slice(&answer.body).unwrap();
-    said["counts"]["statuses"].as_object().unwrap().values().map(|count| count.as_u64().unwrap() as usize).sum()
-}
-
-/// The header says how many items there are in all, and, where a search narrows the list, how
-/// many of them it shows: the box's counts, the lanes' summed (#5173).
-#[gpui::test]
-fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let all = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1");
-    assert!(all > 10, "the stand-in has a queue: {all}");
-    let (_, _, cx) = queue(cx, &stand_in);
-    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue: {all} items");
-
-    click(cx, "queue-search");
-    cx.simulate_input("DOCS");
-    let found = box_total(&stand_in, "kuvo/work-queue?owner=all&counts=1&q=DOCS");
-    assert_eq!(found, 5, "what the search finds");
-    assert!(shown(cx, &format!("queue-total-{found} of {all}")), "{found} of {all}");
-
-    keys(cx, "escape");
-    assert!(shown(cx, &format!("queue-total-{all} items")), "the whole queue again");
-}
-
 /// A sub-item in another status than its parent's still sits under it (in a status of its own, as
 /// Linear lists them), where the box placed it, not again in its own lane, and each lane's count
 /// is of what it draws; the parent's sub-item count folds them and opens them again.
@@ -2156,11 +2264,8 @@ fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut 
     // #231 is in progress; its sub-items are in Todo (#243) and Backlog (#237).
     stand_in.work_item_fixture("wqi_231", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
-    // In progress draws its one item and the two under it; Todo, one fewer than it holds (its tab
-    // lists all of Todo's own).
-    for count in ["group-in-progress-count-3", "group-todo-count-5", "tab-todo-count-6"] {
-        assert!(shown(cx, count), "{count}");
-    }
+    // In progress draws its one item and the two under it; Todo's chip counts all of Todo's own.
+    assert!(shown(cx, "queue-chip-todo-count-6"));
     let parent = bounds(cx, "item-wqi_231").unwrap();
     let (todo, backlog) = (bounds(cx, "item-wqi_243").unwrap(), bounds(cx, "item-wqi_237").unwrap());
     assert!(todo.top() >= parent.bottom() && todo.top() - parent.bottom() <= px(4.), "right under its parent: {parent:?} {todo:?}");
@@ -2174,8 +2279,8 @@ fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut 
     assert!(shown(cx, "item-wqi_231-sub-items-folded") && shown(cx, "item-wqi_231"), "the parent stays, its page unopened");
     click(cx, "item-wqi_231-sub-items-folded");
     assert!(shown(cx, "item-wqi_243") && shown(cx, "item-wqi_237"));
-    // In progress's own tab lists In progress alone: its sub-items in Todo and Backlog aren't brought in.
-    click(cx, "tab-in-progress");
+    // In progress's own chip lists In progress alone: its sub-items in Todo and Backlog aren't brought in.
+    click(cx, "queue-chip-in-progress");
     assert!(shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_237"));
 }
 
@@ -2190,9 +2295,7 @@ fn an_older_boxs_sub_items_are_drawn_flat_in_their_own_lanes(cx: &mut TestAppCon
     assert!(top(cx, "item-wqi_243") > top(cx, "group-todo"), "in Todo, as any other");
     assert_eq!(bounds(cx, "item-wqi_243-title").unwrap().left(), bounds(cx, "item-wqi_234-title").unwrap().left(), "not indented");
     assert!(shown(cx, "item-wqi_231-sub-items-0-of-1"), "its parent still says how many are done");
-    for count in ["group-in-progress-count-1", "group-todo-count-6"] {
-        assert!(shown(cx, count), "{count}");
-    }
+    assert!(shown(cx, "queue-chip-in-progress-count-1") && shown(cx, "queue-chip-todo-count-6"));
 }
 
 /// An item's page lists its related items as the box lists them (each once, the box says): its
@@ -2246,7 +2349,7 @@ fn a_sub_item_waits_in_its_own_place_till_its_parents_page_is_read(cx: &mut Test
     // The first of the many Done items is a sub-item of the 141st, past Done's first page.
     stand_in.work_item_fixture("wqi_d140", json!({ "relations": [{ "item": "wqi_d0", "kind": "parent-of" }] }), None);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    click(cx, "group-done");
+    click(cx, "queue-chip-done");
     let lists = |cx: &mut VisualTestContext, id: &str| page.read_with(cx, |page, _| page.lists(id));
     assert!(!lists(cx, "wqi_d140"), "its parent isn't read yet");
     let rows = page.read_with(cx, |page, _| page.listed());

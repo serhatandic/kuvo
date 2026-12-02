@@ -172,6 +172,10 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
         Box::pin(async { self.0.use_running().await.map(Self::port) })
     }
 
+    fn observe(&self) -> Call<'_, Option<kuvo_engine::ServerUse>> {
+        Box::pin(async { self.0.observe().await.map(Self::port) })
+    }
+
     fn start(&self) -> Call<'_, io::Result<kuvo_engine::ServerUse>> {
         Box::pin(async { self.0.use_it().await.map(Self::port) })
     }
@@ -230,6 +234,14 @@ impl Models {
 }
 
 impl AgentModelSource for Models {
+    fn plan_limit_reset(&self, provider: &str, model: &str, stopped_at: u64, model_scoped: bool) -> Option<u64> {
+        self.limits.as_ref()?.plan_limit_reset(provider, model, stopped_at, model_scoped)
+    }
+
+    fn plan_limit_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.limits.as_ref()?.subscribe())
+    }
+
     fn signed_out_name<'a>(&'a self, provider: &'a str) -> CatalogRead<'a, Option<String>> {
         Box::pin(async move {
             let Some(provider) = Provider::of_model(provider) else {

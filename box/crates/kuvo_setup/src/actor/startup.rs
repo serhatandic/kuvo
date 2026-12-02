@@ -143,6 +143,7 @@ impl PreparedSetup {
             heard: Default::default(),
             restarts: Default::default(),
         };
+        let pending_whats_new = whats_new::read_pending(&files);
         let actor = Owner {
             handle: handle.clone(),
             files,
@@ -158,6 +159,7 @@ impl PreparedSetup {
             rosters,
             exports: vec![],
             parts: Parts::default(),
+            installer_work_parts: Default::default(),
             manifests: VecDeque::new(),
             pending_tips: VecDeque::new(),
             pending_handover: None,
@@ -166,6 +168,8 @@ impl PreparedSetup {
             pending_queue_labels: HashMap::new(),
             pending_stars: HashMap::new(),
             next_stars_offer: Instant::now(),
+            next_whats_new_offer: pending_whats_new.as_ref().map(|_| Instant::now()),
+            pending_whats_new,
             forwarding: computer_requests::Forwarding::default(),
             ssh,
             forwarded_handover: None,

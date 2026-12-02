@@ -5051,8 +5051,8 @@ test("the Mac installer preserves a machine and the earlier app's home", t => {
     return [run.status, verdict, offered ?? result, message];
   });
   assert.deepEqual(replies, [
-    [0, "two", undefined, "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet."],
-    [1, "two", "refused", "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet."],
+    [0, "two", undefined, (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.")],
+    [1, "two", "refused", (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.")],
     [1, "two", "refused", "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: both stay as they are."],
   ]);
   assert.equal(fs.readFileSync(path.join(home, "workspace/notes"), "utf8"), "machine's own work");

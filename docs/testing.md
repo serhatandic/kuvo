@@ -182,6 +182,20 @@ KUVO_BOX_BIN_A=box/dist/kuvo-link.js KUVO_BOX_BIN_B=box/target/debug/kuvo-box no
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
+For a release switch, run the live-turn continuity scenarios for all six coding agents with
+the previous released Rust executable and the candidate, copied to scratch folders. Two
+installs of the same executable cannot establish backward compatibility of holder records.
+The Codex legacy-welcome regression also runs without a predecessor executable. Set
+`KUVO_CONFORMANCE_OPENCODE` to the pinned OpenCode executable for its case.
+
+```sh
+KUVO_BOX_BIN=box/target/debug/kuvo-box \
+KUVO_CONFORMANCE_PREVIOUS_BOX_BIN=/path/to/scratch/previous/kuvo-box \
+scripts/heavy.sh box node --test --test-concurrency=1 \
+  --test-name-pattern='a resident adopts a signed-in Codex holder|the Rust keeper keeps a Codex turn|the Rust keeper keeps an actual Claude adapter turn|a Cursor turn held on an absolute gate|the Rust keeper keeps a Grok turn|Antigravity.s record children and parent finish once|a Rust keeper keeps an OpenCode Auto parent' \
+  protocol/conformance/agents-{codex,claude,cursor,grok,antigravity,opencode}.test.mjs
+```
+
 For native Windows and WSL, cross-build unsigned Rust binaries with
 `--features agent-runtime-fixture`. Keep the native gnullvm build's
 `libunwind.dll` beside `kuvo-box.exe`. For the SSH installation cases, build

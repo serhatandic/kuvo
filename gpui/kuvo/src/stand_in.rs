@@ -709,6 +709,12 @@ impl StandIn {
         self.state().queue.older = true;
     }
 
+    /// Its Work Queue is a box's from before the open counts: none per label nor for the whole
+    /// queue, and no narrowing by status.
+    pub fn queue_before_open_counts(&self) {
+        self.state().queue.before_open_counts = true;
+    }
+
     /// What it says an item added with nothing said starts as.
     pub fn new_items_start(&self, status: &str, priority: &str) {
         self.state().queue.starts = Some((status.to_owned(), priority.to_owned()));

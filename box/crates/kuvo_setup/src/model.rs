@@ -19,8 +19,6 @@ pub enum SharedKind {
     SetupNames,
     MembershipAndAccess,
     SetupDeparture,
-    SetupMergeAuthorities,
-    SetupMergeDenials,
     SetupSecurityAndReleaseChoice,
     QueueNumberAllocation,
     QueueLabels,
@@ -37,6 +35,8 @@ pub enum SharedKind {
     SetupInstructions,
     /// Whether agents use the Work Queue by default.
     SetupQueueUse,
+    /// Releases whose What’s New has been seen anywhere in the setup.
+    SetupWhatsNewSeen,
 }
 
 impl SharedKind {
@@ -645,15 +645,10 @@ impl Link {
     }
 
     pub fn check_capacity(&self) -> Result<(), Error> {
-        let mut ordinary = self.shared.clone();
-        let denial = ordinary.remove(&SharedKind::SetupMergeDenials);
-        if serde_json::to_vec(&ordinary)
+        if serde_json::to_vec(&self.shared)
             .expect("shared values serialize")
             .len()
             > kuvo_wire::documents::MAX_BYTES / 3
-            || denial.is_some_and(|value| {
-                serde_json::to_vec(&value).expect("denial serializes").len() > 16 * 1024
-            })
         {
             return Err(Error::Capacity);
         }

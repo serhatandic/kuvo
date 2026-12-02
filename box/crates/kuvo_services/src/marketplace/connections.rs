@@ -253,7 +253,7 @@ impl Connections {
         if has_authorization(app) { return Ok(false); }
         let headers = app_headers(app, &self.config.home)?;
         let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
-            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"Kuvo Code","version":"1"}
+            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":kuvo_agents::mcp_oauth::CLIENT_NAME,"version":"1"}
         }});
         let response = self.https_fetch(self.client.post(&app.url).headers(headers).header("accept", "application/json, text/event-stream")
             .json(&init), &app.url).await.map_err(|_| ConnectionError::new(502, "The integration couldn't be reached. Try again."))?;
@@ -272,7 +272,7 @@ impl Connections {
             map.retain(|_, f| f.expires > now);
             if map.len() >= 20 { return Err(ConnectionError::new(409, "Finish or cancel a sign-in before starting another.")); }
         }
-        let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Kuvo Code", "version": "1" } } });
+        let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": kuvo_agents::mcp_oauth::CLIENT_NAME, "version": "1" } } });
         let challenge = self.https_fetch(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?).header("accept", "application/json, text/event-stream").header("content-type", "application/json").json(&init), &app.url).await?;
         let (prm, offered) = parse_www_auth(challenge.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
         let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { offered };
@@ -282,7 +282,7 @@ impl Connections {
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let mut ci = OAuthClient { client_id: "kuvo-code".into(), client_secret: None };
         if let Some(reg) = &meta.registration_endpoint {
-            let r = self.https_fetch(self.client.post(reg).json(&json!({ "client_name": "Kuvo Code", "redirect_uris": [&redirect], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none" })), reg).await?;
+            let r = self.https_fetch(self.client.post(reg).json(&kuvo_agents::mcp_oauth::registration_body(&redirect)), reg).await?;
             if r.status().is_success() && let Ok(c) = r.json::<OAuthClient>().await && !c.client_id.is_empty() { ci = c; }
         }
         let (state, verifier) = (new_key(), format!("{}{}", new_key(), new_key()));

@@ -37,6 +37,7 @@ pub const FEATURES: &[&str] = &[
     "line.setup-lists",
     "line.pending-computers",
     "notices",
+    "notices.retained",
     "phones",
     "sessions.location",
     // (Heard from a computer still on an older version: what's shown of its items until it has

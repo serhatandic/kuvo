@@ -2,9 +2,12 @@ agents.edit-resend
 agents.undo.status
 bots.make.job
 file.preview
+help.setup-seen
 marketplace.integrations
+notices.retained
 outputs.pages
 projects.remove
+projects.remove.remote
 sessions.read.project
 sign-in.forward
 work-queue.lifecycle

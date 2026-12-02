@@ -661,6 +661,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-loading", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_loading) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_label) },
+    Screen { slug: "queue-label-status", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_label_status) },
     Screen { slug: "queue-done", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_done) },
     Screen { slug: "queue-filtered", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_filtered) },
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_search) },
@@ -1490,7 +1491,7 @@ fn bot_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
 }
 
 fn queue(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Queue, "status:todo", window, cx);
+    queue_status(workspace, window, cx);
 }
 
 /// The Work Queue's page view.
@@ -1509,20 +1510,30 @@ fn queue_loading(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     queue_all(workspace, window, cx);
     queue_page(workspace, cx).update(cx, |page, cx| page.show_loading_for_shot(cx));
 }
+/// The whole queue with some of its status chips on.
+fn queue_statuses(workspace: &mut Workspace, statuses: &[&str], window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| {
+        for status in statuses {
+            page.act(QueueAct::PickStatus((*status).into()), cx);
+        }
+    });
+}
 fn queue_status(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Queue, "status:todo", window, cx);
+    queue_statuses(workspace, &["todo"], window, cx);
 }
 fn queue_label(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Queue, "label:lbl_design", window, cx);
 }
-/// What's closed unfolded, and what's deleted.
+/// A label's list with a status chip on: the two combined.
+fn queue_label_status(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_label(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("todo".into()), cx));
+}
+/// What's closed, and what's deleted.
 fn queue_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    queue_all(workspace, window, cx);
-    queue_page(workspace, cx).update(cx, |page, cx| {
-        for fold in ["todo", "backlog", "done", "canceled", "deleted"] {
-            page.act(QueueAct::Fold(fold.into()), cx);
-        }
-    });
+    queue_statuses(workspace, &["done", "canceled"], window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::ShowDeleted(true), cx));
 }
 fn queue_filtered(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_all(workspace, window, cx);
@@ -1660,7 +1671,7 @@ fn queue_item_describe(workspace: &mut Workspace, window: &mut Window, cx: &mut 
 }
 /// The list, with an item at work (a spinner, one line).
 fn queue_progress(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Queue, "status:in-progress", window, cx);
+    queue_statuses(workspace, &["in-progress"], window, cx);
 }
 fn queue_label_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     queue_all(workspace, window, cx);
@@ -1679,7 +1690,7 @@ fn queue_label_remove(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 }
 /// A change the box turned down: an item on a computer that isn't answering.
 fn queue_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    pick(workspace, Area::Queue, "status:waiting", window, cx);
+    queue_statuses(workspace, &["waiting"], window, cx);
     queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::Delete("wqi_242".into()), cx));
 }
 fn queue_narrow(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

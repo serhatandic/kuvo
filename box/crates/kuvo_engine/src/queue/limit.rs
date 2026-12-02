@@ -50,7 +50,7 @@ impl Classifier {
         if !explicit && !limited {
             return None;
         }
-        let absolute = explicit.then(|| details["resetsAt"].as_u64()).flatten();
+        let absolute = details["resetsAt"].as_u64();
         if absolute.is_some()
             && message.ends_with('.')
             && let Some((reason, _)) = message.rsplit_once(" It resets at ")
@@ -63,7 +63,15 @@ impl Classifier {
             } else {
                 message.to_owned()
             },
-            resets_at: absolute.or_else(|| resets_in(message, at)),
+            resets_at: absolute.or_else(|| resets_in(message, at)).or_else(|| {
+                kuvo_store::time_labels::printed_claude_reset(
+                    message,
+                    at,
+                    jiff::tz::TimeZone::system(),
+                )
+            }),
+            stopped_at: Some(at),
+            model_scoped: details["scope"] == "model",
             releasing: false,
         })
     }
@@ -75,18 +83,39 @@ pub(crate) fn is_limit(error: &Value) -> bool {
     CLASSIFIER.classify(error, 0).is_some()
 }
 
+impl LimitStop {
+    pub(super) fn due(&self, now: u64) -> bool {
+        self.resets_at.is_some_and(|reset| reset <= now)
+    }
+}
+
 pub(super) fn line(home: &Path, stop: &LimitStop) -> String {
+    if stop.due(disk::now()) {
+        return "The limit’s reset time has passed.".into();
+    }
+    let message = if stop.resets_at.is_some() {
+        stop.message
+            .split_once(" · resets ")
+            .map_or(stop.message.as_str(), |(reason, _)| reason)
+    } else {
+        stop.message.as_str()
+    };
     match stop.resets_at.and_then(|at| reset_time(home, at)) {
-        Some(time) => format!("{} It resets at {time}.", stop.message),
+        Some(time) => format!("{message} It resets at {time}."),
+        None if stop.message.contains(" · resets ") => stop.message.clone(),
         None => format!("{} The provider didn't say when it resets.", stop.message),
     }
 }
 
-/// Only the two date boundaries surrounding the actual reset date can change its words.
+/// The reset itself and the date boundary before it can change its words.
 pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> {
     let zone = display_zone(home);
     let now = Timestamp::now().to_zoned(zone.clone());
-    let reset = Timestamp::from_millisecond(i64::try_from(stop.resets_at?).ok()?)
+    let deadline = stop.resets_at?;
+    if stop.due(disk::now()) {
+        return None;
+    }
+    let reset = Timestamp::from_millisecond(i64::try_from(deadline).ok()?)
         .ok()?
         .to_zoned(zone.clone());
     let date = if now.date() < reset.date() {
@@ -104,6 +133,7 @@ pub(super) fn next_display_change(home: &Path, stop: &LimitStop) -> Option<u64> 
             .as_millisecond(),
     )
     .ok()
+    .map(|midnight| deadline.min(midnight))
 }
 
 static WORDS: std::sync::LazyLock<Classifier> = std::sync::LazyLock::new(Classifier::new);
@@ -119,26 +149,35 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
     tokio::spawn(async move {
         stop.run_until_cancelled(async {
             let mut changes = engine.queues.changes.subscribe();
+            let mut plans = engine.agent_models.as_ref().and_then(|source| source.plan_limit_changes());
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             let run = engine.home.join("run");
             files.set_targets(vec![run.join("queues.json"), run.join("fleet-engine-hold.json")], vec![(run.join("moves"), false), (run.join("waiting"), false)]);
             loop {
                 changes.borrow_and_update();
+                if let Some(plans) = &mut plans { plans.borrow_and_update(); }
                 let mut next = None;
                 let mut due = Vec::new();
                 let now = disk::now();
                 if let Ok(index) = engine.queues.index().await {
                     for (session, queue) in index {
-                        let Some(reset) = queue.limit_stop.and_then(|stop| stop.resets_at) else { continue; };
-                        if reset <= now { due.push((session, reset)); }
-                        else { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
+                        let Some(stop) = queue.limit_stop else { continue; };
+                        if let Some(reset) = stop.resets_at {
+                            if reset > now { next = Some(next.map_or(reset, |at: u64| at.min(reset))); }
+                        }
+                        if stop.due(now) {
+                            due.push(session);
+                        } else if let Some(reset) = plan_reset(&engine, &session, &stop).await
+                            && (reset <= disk::now() || stop.resets_at.is_none()) {
+                            due.push(session);
+                        }
                     }
                 }
                 if !due.is_empty() {
                     futures_util::stream::iter(due)
-                        .for_each_concurrent(8, |(session, reset)| {
+                        .for_each_concurrent(8, |session| {
                             let engine = &engine;
-                            async move { let _ = release(engine, &session, reset).await; }
+                            async move { let _ = release(engine, &session).await; }
                         }).await;
                     // A refused prompt or unfinished removal remains actual work to retry.
                     let retry = disk::now().saturating_add(1000);
@@ -147,6 +186,12 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
                 tokio::select! {
                     changed = changes.changed() => if changed.is_err() { return; },
                     _ = files.changed() => {},
+                    changed = async {
+                        match &mut plans {
+                            Some(plans) => plans.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => if changed.is_err() { plans = None; },
                     _ = async { match next {
                         Some(at) => timer_fires::sleep(Timer::EngineQueueLimit, Duration::from_millis(at.saturating_sub(disk::now()).max(1))).await,
                         None => std::future::pending().await,
@@ -157,48 +202,117 @@ pub(super) fn watch(engine: Engine, stop: CancellationToken) -> tokio::task::Joi
     })
 }
 
-async fn release(engine: &Engine, session: &str, reset: u64) -> io::Result<()> {
-    let _turn = engine.turn(session).await;
-    let saved = engine.queues.get(session).await?;
-    let is_ours = |stop: &LimitStop| stop.resets_at == Some(reset);
-    if !saved.limit_stop.as_ref().is_some_and(is_ours) || reset > disk::now() {
-        return Ok(());
+/// Called with the conversation's turn lock and move admission held.
+pub(crate) async fn release_ready(
+    engine: &Engine,
+    target: super::Target<'_>,
+    session: &str,
+    saved: &super::Queue,
+) -> io::Result<bool> {
+    let Some(stop) = &saved.limit_stop else {
+        return Ok(false);
+    };
+    if !stop.due(disk::now()) {
+        let evidence = plan_reset(engine, session, stop).await;
+        // The advertised reset may have passed while the optional reading was being checked.
+        if !stop.due(disk::now()) {
+            let Some(reset) = evidence else {
+                return Ok(false);
+            };
+            if reset > disk::now() {
+                if stop.resets_at.is_none() {
+                    engine
+                        .queues
+                        .put(session, |state| {
+                            if let Some(stop) = state.limit_stop.as_mut() {
+                                stop.resets_at = Some(reset);
+                            }
+                        })
+                        .await?;
+                }
+                return Ok(false);
+            }
+        }
     }
-    let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
-        return Ok(());
-    };
-    engine.queues.verify_waiting(&saved).await?;
-    let Ok(Some(place)) = super::Place::agents(engine, session).await else {
-        return Ok(());
-    };
+    engine.queues.verify_waiting(saved).await?;
+    let now = disk::now();
     let saved = engine
         .queues
         .put(session, |state| {
-            if let Some(stop) = state.limit_stop.as_mut().filter(|stop| is_ours(stop)) {
+            if state.user_paused != Some(true)
+                && let Some(stop) = state.limit_stop.as_mut()
+            {
                 state.paused = false;
-                state.resumed = Some(disk::now());
+                if !stop.releasing {
+                    state.resumed = Some(now);
+                    state.resumed_limit_at = Some(now);
+                }
+                stop.resets_at = Some(now.min(stop.resets_at.unwrap_or(now)));
                 stop.releasing = true;
             }
         })
         .await?;
-    if !saved.limit_stop.as_ref().is_some_and(is_ours) {
-        return Ok(());
+    if !saved.limit_stop.as_ref().is_some_and(|stop| stop.releasing) {
+        return Ok(false);
     }
-    let rows = inbox(engine, place.target(), session).await.map_err(io::Error::other)?;
-    if drain(engine, place.target(), session, &saved, &rows).await?
-    {
+    let rows = inbox(engine, target, session)
+        .await
+        .map_err(io::Error::other)?;
+    if drain(engine, target, session, &saved, &rows).await? {
         engine
             .queues
             .put(session, |state| {
-                if state
-                    .limit_stop
-                    .as_ref()
-                    .is_some_and(|stop| is_ours(stop) && stop.releasing)
-                {
+                if state.limit_stop.as_ref().is_some_and(|stop| stop.releasing) {
                     state.limit_stop = None;
                 }
             })
             .await?;
     }
+    Ok(true)
+}
+
+async fn plan_reset(engine: &Engine, session: &str, stop: &LimitStop) -> Option<u64> {
+    if engine.agent_models.is_none() && !stop.message.contains(" · resets ") {
+        return None;
+    }
+    // This evidence is optional, and must not delay a known deadline or a letter that is waiting.
+    let source = engine.agent_source()?;
+    let context = tokio::time::timeout(Duration::from_secs(1), source.plan_limit_context(session))
+        .await
+        .ok()?
+        .ok()??;
+    let at = stop.stopped_at.or(context.ended_at)?;
+    let printed = kuvo_store::time_labels::printed_claude_reset(
+        &stop.message,
+        at,
+        jiff::tz::TimeZone::system(),
+    );
+    if printed.is_some_and(|reset| reset <= disk::now()) {
+        return printed;
+    }
+    // The selected provider must name the account. Virtual model selections don't establish
+    // which plan the failed attempt ran on, but their explicitly named reset still works.
+    let reading = engine.agent_models.as_ref().and_then(|source| {
+        source.plan_limit_reset(&context.provider, &context.model, at, stop.model_scoped)
+    });
+    if reading.is_some_and(|reset| reset <= disk::now()) {
+        return reading;
+    }
+    printed.or(reading)
+}
+
+async fn release(engine: &Engine, session: &str) -> io::Result<()> {
+    let _turn = engine.turn(session).await;
+    let saved = engine.queues.get(session).await?;
+    if saved.limit_stop.is_none() {
+        return Ok(());
+    }
+    let Ok(_admitted) = crate::session_move::admit(engine, session, None).await else {
+        return Ok(());
+    };
+    let Ok(place) = super::command_target(engine, session).await else {
+        return Ok(());
+    };
+    release_ready(engine, place.target(), session, &saved).await?;
     Ok(())
 }

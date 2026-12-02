@@ -145,7 +145,7 @@ async fn copy(id: &str, engine: &EngineClient) -> Result<(), (StatusCode, &'stat
         .ok_or((StatusCode::NOT_FOUND, "That key isn’t in opencode’s sign-ins any more."))?;
     let key = entry.key.ok_or((StatusCode::CONFLICT, "This is a sign-in, not a key: sign in to it here instead."))?;
     // (Brought over as you asked: OpenCode starts for it where it isn't running.)
-    let target = engine.started().ok_or((StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn’t set up on this computer yet."))?;
+    let target = engine.for_sign_in().ok_or((StatusCode::SERVICE_UNAVAILABLE, "OpenCode isn’t set up on this computer yet."))?;
     // Brought over already (a second tap, the phone too): once is enough.
     let listed = engine.call(&target, Method::GET, "/api/integration", None).await;
     let known = listed.as_ref().and_then(Value::as_array).and_then(|all| all.iter().find(|each| each["id"] == entry.integration.as_str()));

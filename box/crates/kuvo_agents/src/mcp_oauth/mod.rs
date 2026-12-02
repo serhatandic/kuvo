@@ -12,7 +12,7 @@ mod oauth;
 mod opencode;
 pub mod store;
 
-pub use oauth::{Discovered, OAuthError, Tokens, random};
+pub use oauth::{Discovered, OAuthError, Tokens, random, CLIENT_NAME, registration_body};
 pub use store::{Client, FileStore, Grant, SignInStore};
 
 use std::{

@@ -136,6 +136,11 @@ async fn the_box_signs_in_itself_and_an_agent_reaches_the_server_with_its_token_
     for step in ["POST /mcp", "GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-authorization-server", "POST /register"] {
         assert!(asked.contains(&json!(step)), "{step} in {asked:?}");
     }
+    let registrations = server.read("registrations").await;
+    assert_eq!(registrations.len(), 1);
+    assert_eq!(registrations[0]["client_name"], "Kuvo");
+    assert_eq!(registrations[0]["client_uri"], "https://www.kuvo.run/");
+    assert_eq!(registrations[0]["logo_uri"], "https://www.kuvo.run/code/icon.png");
     let page = url::Url::parse(&pending.page).unwrap();
     let query = |name: &str| page.query_pairs().find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
     assert_eq!(query("code_challenge_method").as_deref(), Some("S256"));
@@ -146,6 +151,9 @@ async fn the_box_signs_in_itself_and_an_agent_reaches_the_server_with_its_token_
     // (The stand-in checks the verifier against the challenge.)
     assert_eq!(sign_ins.finish(&integration, &pending, &code).await, Ok(()));
     assert_eq!(sign_ins.takes(&integration, &server.url).await, Some(true), "its tools listed with it");
+    let initializers = server.read("initializers").await;
+    assert!(initializers.len() >= 2, "discovery and the signed-in check: {initializers:?}");
+    assert!(initializers.iter().all(|info| info["name"] == "Kuvo"), "{initializers:?}");
     assert_eq!(server.read("tokens").await, [json!("authorization_code")]);
     assert!(sign_ins::signed_in_at(home.path(), &integration, &server.url).is_some());
 
