@@ -719,7 +719,7 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   });
 });
 
-test("Marketplace's Restore never brings a skill back beside one the engine finds elsewhere by its name", async t => {
+test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", { skip: boxBinary().typescript && "The reference asks only a running OpenCode, which this bench doesn't run." }, async t => {
   const { computer } = await bench(t);
   const box = await computer("SkillRestore");
   mkdirSync(path.join(box.home, "box"), { recursive: true });
@@ -733,7 +733,7 @@ test("Marketplace's Restore never brings a skill back beside one the engine find
   const other = path.join(account, ".claude", "skills", "notes");
   mkdirSync(other, { recursive: true });
   writeFileSync(path.join(other, "SKILL.md"), "---\nname: notes\ndescription: Another tool's\n---\nIts own words.\n");
-  box.engine.skills = [{ id: "notes", name: "notes", description: "Another tool's", path: path.join(other, "SKILL.md") }];
+  // (OpenCode isn't running: the other is found in its folder, as the agents find it.)
   const ready = await box.start().ready();
   const restored = await request(ready, "POST", "kuvo/marketplace/skills/restore", { id: entry }, { "x-kuvo-from": "app" });
   assert.equal(restored.status, 409, restored.text);
