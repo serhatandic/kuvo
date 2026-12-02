@@ -17,29 +17,18 @@ use kuvo_protocol::routes::{
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::integrations::routes::EngineClient;
 
 use super::names::{
-    decode_uri_component, is_github_folder, is_item_id, is_relative_file, is_skill_folder,
+    decode_uri_component, is_item_id, is_relative_file, is_skill_folder,
     skill_about, skill_name, skill_trash_entry,
 };
 
 pub const MARKETPLACE_SKILL: &str = ".kuvo-marketplace.json";
 pub const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
 pub const SKILL_TRASH_DAYS: i64 = 30;
-pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
-pub const SKILL_MAX_FILES: usize = 100;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillFile { pub path: String, pub sha256: String, pub data: String }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillSource {
-    pub repository: String, pub path: String, pub commit: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")] pub r#ref: Option<String>,
-}
+pub use kuvo_setup::marketplace_data::{SkillFile, SkillSource, SKILL_FILE_LIMIT, SKILL_MAX_FILES};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillPackage {
@@ -59,22 +48,7 @@ impl SkillFailure {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
-pub fn pack_file(rel: &str, bytes: &[u8]) -> SkillFile {
-    SkillFile { path: rel.into(), data: STANDARD.encode(bytes), sha256: sha256_hex(bytes) }
-}
-pub fn is_commit_id(s: &str) -> bool { s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) }
-pub fn is_repo_id(s: &str) -> bool {
-    s.split_once('/').is_some_and(|(o, r)| {
-        (1..=39).contains(&o.len()) && (1..=100).contains(&r.len()) && !r.contains('/')
-            && o.as_bytes()[0].is_ascii_alphanumeric()
-            && o.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-            && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-    })
-}
-pub fn valid_skill_source(s: &SkillSource) -> bool {
-    is_repo_id(&s.repository) && is_github_folder(&s.path) && is_commit_id(&s.commit) && s.r#ref.as_ref().is_none_or(|r| r.len() <= 240)
-}
+pub use kuvo_setup::marketplace_data::{sha256_hex, pack_file, is_commit_id, is_repo_id, valid_skill_source};
 pub fn valid_skill_files(files: &[SkillFile]) -> bool {
     if files.is_empty() || files.len() > SKILL_MAX_FILES { return false; }
     let (mut seen, mut total, mut has_md) = (HashSet::new(), 0usize, false);

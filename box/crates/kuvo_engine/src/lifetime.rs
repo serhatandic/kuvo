@@ -169,7 +169,7 @@ impl Engine {
     /// A use of it for OpenCode's own lists, settings and sign-ins: started for `Demand::Start`
     /// where it isn't running (a stop you asked for is the engine routes'), else only while it runs.
     pub(crate) async fn opencode(&self, demand: Demand) -> Option<Lease> {
-        self.server_lease(demand == Demand::Start).await.flatten()
+        self.server_lease(demand).await.flatten()
     }
 
     /// Hold OpenCode open while a staged installation imports sign-ins.

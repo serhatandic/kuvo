@@ -117,3 +117,115 @@ test("a conversation whose turn is over while its subagent works is at work only
     box.claude.go("review-ends");
   }
 });
+
+test("a Claude plan reset releases a starter's waiting letters and clears the limit banner", { skip, timeout: 90000 }, async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const id = "ses_resetPlan", starter = "ses_resetLead";
+  claude.seed(id);
+  claude.seed(starter);
+  const header = path.join(claude.home, "agents/sessions", id, "session.json");
+  const data = JSON.parse(fs.readFileSync(header, "utf8"));
+  data.metadata = { kuvo: { startedBy: starter } };
+  fs.writeFileSync(header, JSON.stringify(data));
+  const listener = await claude.start();
+  const base = "kuvo/sessions/" + id;
+  const queue = async () => (await request(listener, "GET", base + "/queue", undefined, headers)).json;
+  const letter = text => request(listener, "POST", "kuvo/agent-tools",
+    { name: "send_message", session: starter, arguments: { to: id, text, delivery: "now" } }, headers);
+  // Claude can send a numeric string in a plan event. Its reset is a real clock time.
+  const resetsAt = String(Math.floor(Date.now() / 1000) + 20);
+  claude.script("Hit the plan limit", [...words("Starting."), { type: "rate_limit_event", rate_limit_info: {
+    status: "rejected", rateLimitType: "five_hour", resetsAt, utilization: 1
+  } }, result(["$UUID"], "error_during_execution")]);
+  await claude.prompt(id, "Hit the plan limit");
+  await claude.idles(id, 1);
+  const stop = await until(async () => { const q = await queue(); return q.line && q; }, "No stop banner.");
+  assert.match(stop.line, /It resets at/);
+  assert.doesNotMatch(stop.line, /didn't say when/);
+  const first = await letter("First waiting letter.");
+  assert.equal(first.status, 200, first.text);
+  assert.match(first.json.text, /waits for the reset/);
+  assert.match(first.json.text, /It resets at/);
+  const second = await letter("Second waiting letter.");
+  assert.equal(second.status, 200, second.text);
+  assert.equal((await queue()).paused, true);
+  assert.equal((await queue()).waiting.length, 2);
+  await until(async () => !(await queue()).paused, "The known reset did not resume the queue.", 45000, 50);
+  await claude.idles(id, 3);
+  const rows = await claude.rows(id);
+  assert.deepEqual(rows.filter(r => r.type === "user").slice(-2).map(r => r.text.split("\n\n").at(-1)), ["First waiting letter.", "Second waiting letter."]);
+  assert.equal(rows.filter(r => r.type === "idle" && r.outcome === "failed").length, 1);
+  const after = await queue();
+  assert.equal(after.paused, false);
+  assert.equal(after.line, undefined);
+});
+
+test("a fresh accepted reading releases an unknown-reset Claude plan stop, but an old reading does not", { skip, timeout: 90000 }, async t => {
+  const claude = await scriptedClaude({ signedIn: true });
+  t.after(() => claude.close());
+  const own = claude.env.CLAUDE_CONFIG_DIR ??= path.join(claude.env.HOME, "claude-config");
+  fs.mkdirSync(own, { recursive: true });
+  fs.writeFileSync(path.join(own, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "fixture-refill", organizationUuid: "fixture-org" } }));
+  fs.writeFileSync(path.join(own, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-refill", expiresAt: Date.now() + 3600000 } }));
+  const reset = new Date(Date.now() + 3600000).toISOString();
+  const meter = used => fs.writeFileSync(path.join(own, "claude-usage.json"), JSON.stringify({
+    subscription_type: "max", rate_limits_available: true,
+    rate_limits: { five_hour: { utilization: used, resets_at: reset }, seven_day: { utilization: used, resets_at: reset } },
+  }));
+  meter(10);
+  const id = "ses_refilled", starter = "ses_refillLead";
+  claude.seed(id); claude.seed(starter);
+  const header = path.join(claude.home, "agents/sessions", id, "session.json");
+  const session = JSON.parse(fs.readFileSync(header, "utf8"));
+  session.metadata = { kuvo: { startedBy: starter } };
+  fs.writeFileSync(header, JSON.stringify(session));
+  const listener = await claude.start();
+  const limits = "kuvo/agents/api/kuvo/limits";
+  const base = "kuvo/sessions/" + id + "/queue";
+  const queue = async () => (await request(listener, "GET", base, undefined, headers)).json;
+  const refresh = async used => {
+    const r = await request(listener, "POST", limits + "/refresh", {}, headers);
+    assert.equal(r.status, 200, r.text);
+    await until(async () => {
+      const d = (await request(listener, "GET", limits, undefined, headers)).json?.data;
+      return !d?.refreshPending && d?.accounts.find(a => a.provider === "claude-code")?.windows?.some(w => w.used === used);
+    }, "The fixture plan's reading was not accepted.");
+  };
+  await refresh(.1);
+  claude.script("Unknown limit", [result(["$UUID"], "error_during_execution", { result: "Claude AI usage limit reached" })]);
+  await claude.prompt(id, "Unknown limit");
+  await claude.idles(id, 1);
+  await until(async () => (await queue()).line, "The unknown limit never stopped the queue.");
+  const letter = await request(listener, "POST", "kuvo/agent-tools",
+    { name: "send_message", session: starter, arguments: { to: id, text: "After refill.", delivery: "now" } }, headers);
+  assert.equal(letter.status, 200, letter.text);
+  assert.equal((await queue()).paused, true, "An older healthy reading must not release the new stop.");
+  meter(20);
+  await refresh(.2);
+  await claude.idles(id, 2);
+  assert.equal((await queue()).paused, false);
+});
+
+test("a Claude error that prints the reset clock time supplies that time to the queue", { skip, timeout: 60000 }, async t => {
+  const claude = await scriptedClaude();
+  t.after(() => claude.close());
+  const id = "ses_printedReset";
+  claude.seed(id);
+  const listener = await claude.start();
+  const reset = new Date(Math.floor((Date.now() + 120000) / 60000) * 60000);
+  const hour = reset.getUTCHours();
+  const words = `You've hit your 5-hour limit · resets ${hour % 12 || 12}:${String(reset.getUTCMinutes()).padStart(2, "0")}${hour < 12 ? "am" : "pm"} (UTC)`;
+  claude.script("Printed limit", [result(["$UUID"], "error_during_execution", { errors: [words] })]);
+  await claude.prompt(id, "Printed limit");
+  const rows = await claude.idles(id, 1);
+  const failed = rows.filter(r => r.type === "idle" && r.outcome === "failed");
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0].error.limit?.resetsAt, reset.getTime());
+  const queue = await until(async () => {
+    const q = (await request(listener, "GET", "kuvo/sessions/" + id + "/queue", undefined, headers)).json;
+    return q.line && q;
+  }, "The printed usage limit did not stop the queue.");
+  assert.match(queue.line, /It resets at/);
+  assert.doesNotMatch(queue.line, /didn't say when/);
+});

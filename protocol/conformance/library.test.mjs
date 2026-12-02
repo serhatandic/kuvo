@@ -673,7 +673,21 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
     const listed = await appAsk("GET", "kuvo/marketplace");
     assert.equal(listed.status, 200);
     const [apps, agents, skills] = listed.json.areas;
-    assert.deepEqual([apps.count, agents.count, skills.count], [10, 6, 8]);
+    const catalog = JSON.parse(readFileSync(new URL("../../catalog/index.json", import.meta.url), "utf8"));
+    const offered = catalog.apps.filter(a => a.auth !== "broker");
+    const offeredAgents = catalog.agents.filter(a => a.apps.every(id => offered.some(app => app.id === id)));
+    // The Rust Marketplace also lists local MCP servers, including context7 added above.
+    const localCount = boxBinary().typescript ? 0 : 1;
+    assert.deepEqual([apps.count, agents.count, skills.count], [
+      offered.length + localCount, offeredAgents.length, catalog.skills.length,
+    ]);
+    assert.deepEqual(
+      apps.items.filter(a => a.origin === "catalog").map(a => a.id).sort(),
+      offered.map(a => a.id).sort(),
+    );
+    if (!boxBinary().typescript) {
+      assert.deepEqual(apps.items.filter(a => a.kind === "local").map(a => a.server), ["context7"]);
+    }
     assert.ok(apps.items.some(a => a.id === "github" && a.logo === "kuvo/marketplace/apps/github/logo"));
     assert.ok(!apps.items.some(a => a.id === "slack"));
 

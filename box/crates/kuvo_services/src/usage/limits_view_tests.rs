@@ -157,7 +157,7 @@ pub(super) fn merged_meters_show_only_the_computers_that_read_them() {
 }
 
 #[test]
-pub(super) fn overdue_reset_keeps_historical_meter_but_clears_the_sidebar_ring() {
+pub(super) fn overdue_reset_never_displays_the_old_percentage_as_current() {
     let m = member(
         "Studio",
         vec![window("five", 300, 0.425, NOW - MINUTE, Some(NOW))],
@@ -165,8 +165,14 @@ pub(super) fn overdue_reset_keeps_historical_meter_but_clears_the_sidebar_ring()
     );
     assert_eq!(usage(&m, NOW - 1)["meters"][0]["freshForMs"], 1);
     let meter = &usage(&m, NOW)["meters"][0];
-    assert_eq!(meter["value"], "43%");
+    assert_eq!(meter["value"], "0%");
+    assert_eq!(meter["share"], 0.0);
+    assert!(meter.get("resetsAt").is_none());
     assert_eq!(meter["freshForMs"], 0);
+    assert_eq!(
+        meter["resetLabels"][0]["words"],
+        "Reset · waiting for a reading"
+    );
     let (_, row) = super::super::project(&m.entry, "fixture", "Studio", NOW);
     assert_eq!(row["windows"][0]["used"], 0.0);
     assert_eq!(row["windows"][0]["expired"], true);
@@ -691,6 +697,34 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
         );
         assert_eq!(card.get("asOf").is_some(), stale);
     }
+}
+
+#[test]
+fn card_as_of_uses_the_newest_valid_reading_not_the_expired_window() {
+    let m = member(
+        "Studio",
+        vec![
+            window("five", 300, 1., NOW - MINUTE, Some(NOW)),
+            window(
+                "weekly",
+                10080,
+                0.18,
+                NOW - 60 * MINUTE,
+                Some(NOW + 60 * MINUTE),
+            ),
+        ],
+        Facts::default(),
+    );
+    let (_, row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    let card = card(&m.entry, &row, NOW, 1, 1);
+    assert_eq!(
+        card["asOf"],
+        json!([{
+            "text":"as of ", "at":NOW - 60 * MINUTE, "as":"time", "tone":"faint"
+        }])
+    );
+    assert_eq!(card["stale"], true);
+    assert_eq!(card["line"], "weekly");
 }
 
 #[test]
