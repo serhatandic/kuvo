@@ -37,6 +37,36 @@ test("reading the Claude Code account and picker does not start Claude", {timeou
   });
 });
 
+// The fixture supplies its own profile shell and never reads the user's real shell files.
+for (const restart of [false, true]) test(
+  restart ? "a restarted box finds an agent added to the login shell PATH" : "refreshing accounts finds an agent added to the login shell PATH",
+  { timeout: 60000, skip: boxBinary().typescript || process.platform === "win32" },
+  async t => {
+    await withClaude(t, {}, async (listener, _home, env, startAgain) => {
+      const installed = async (box, fresh = false) => {
+        const answer = await request(box, "GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""), undefined, headers);
+        assert.equal(answer.status, 200, answer.text);
+        const row = answer.json.data.find(each => each.id === provider);
+        assert.ok(row, answer.text);
+        return row.metadata.installed;
+      };
+      assert.equal(await installed(listener), false);
+      write(path.join(env.HOME, "profile-path"), fs.readFileSync(path.join(env.HOME, "fixture-path"), "utf8"));
+      assert.equal(await installed(restart ? await startAgain() : listener, !restart), true);
+    }, (_home, env) => {
+      const fixtureBin = env.PATH.split(path.delimiter)[0];
+      const profileBin = path.join(env.HOME, "profile-bin");
+      fs.renameSync(fixtureBin, profileBin);
+      write(path.join(env.HOME, "fixture-path"), profileBin + ":/usr/bin:/bin");
+      env.PATH = "/usr/bin:/bin";
+      write(path.join(env.HOME, "profile-path"), env.PATH);
+      env.SHELL = path.join(env.HOME, "profile-shell");
+      write(env.SHELL, '#!/bin/sh\nexport PATH="$(/bin/cat "$HOME/profile-path")"\nexec /bin/sh -c "$2"\n');
+      fs.chmodSync(env.SHELL, 0o755);
+    });
+  }
+);
+
 test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000,skip:boxBinary().typescript}, async t => {
   await withClaude(t, {turns:true}, async (listener,_home,env,restart) => {
     await warmCatalog(listener);

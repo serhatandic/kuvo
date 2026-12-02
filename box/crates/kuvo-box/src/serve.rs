@@ -101,6 +101,7 @@ pub async fn run(
     };
     let (tools, browser_tools) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
+    kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
@@ -352,7 +353,7 @@ pub async fn run(
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
         agent_turns = Some((runs, accounts.feed().clone()));
         engine
