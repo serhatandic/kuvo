@@ -320,7 +320,7 @@ test("a released Mac move refuses unsafe inputs and can be tried again", {
     write(machineNote, "the machine's own");
     const reply = move(1);
     assert.equal(reply.result, "refused");
-    assert.equal(reply.message, "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet.");
+    assert.equal(reply.message, (boxBinary().typescript ? "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet." : "This Mac is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here."));
     assert.equal(reply.status.state, null);
     assert.equal(fs.readFileSync(machineNote, "utf8"), "the machine's own");
     assert.equal(fs.existsSync(path.join(app.K, "updates/rehome/state.json")), false);

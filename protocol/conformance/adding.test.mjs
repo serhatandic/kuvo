@@ -125,7 +125,7 @@ test("an unsupported installer code leaves the new computer’s home untouched",
   }
 });
 
-test("ordinary installer and SSH enrollment leave a used independent setup intact", { timeout: 45_000 }, async t => {
+test("ordinary installer enrollment keeps a used independent computer’s work", { timeout: 45_000 }, async t => {
   const { computer, leases } = await bench(t);
   const issuer = await computer("Studio");
   const independent = await computer("Independent", undefined, undefined, { canonical: true });
@@ -149,13 +149,16 @@ test("ordinary installer and SSH enrollment leave a used independent setup intac
 
   const ts = boxBinary().typescript;
   const result = await independent.command(ts ? ["join"] : ["install", "--join"], invite.json.code + "\n");
+  if (!ts) {
+    assert.equal(result.code, 0, result.log);
+    assert.equal(readJSON(link).setup.id, original.json.setup);
+    assert.equal(fs.readFileSync(work, "utf8"), session);
+    assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Independent"));
+    return;
+  }
   assert.equal(result.code, 1, result.log);
   assert.match(result.log, /setup merge/i);
-  if (!ts) {
-    const ssh = await independent.command(["ssh-enroll", "Independent"], invite.json.code + "\n");
-    assert.equal(ssh.code, 1, ssh.log);
-    assert.match(ssh.log, /setup merge/i);
-  } else if (process.platform !== "win32") {
+  if (process.platform !== "win32") {
     const from = readJSON(path.join(issuer.home, "run", "link.json"));
     const token = `guarded-${"56".repeat(24)}`;
     fs.symlinkSync(token, path.join(path.dirname(independent.home), ".kuvo-code-adding"));
@@ -576,7 +579,6 @@ test("a new main can retire a provisional installer computer from its replicated
   const successor = await computer("Lab");
   const observer = await computer("Observer");
   const applicant = await computer("Workshop");
-  const replacement = await computer("Replacement");
   const stateFile = box => path.join(box.home, "run", "link.json");
   const state = box => readJSON(stateFile(box));
   const clock = (box, offset) => write(path.join(box.home, "run", "test-setup-clock.json"), JSON.stringify({ offset }));
@@ -659,7 +661,6 @@ test("a new main can retire a provisional installer computer from its replicated
   const issued = await applicant.command(["installer-recovery", "issue"]);
   assert.equal(issued.code, 0, issued.log);
   assert.match(issued.text, /^kuvo-cancel-1\./);
-  write(stateFile(replacement), JSON.stringify(state(applicant)));
   const localWork = path.join(applicant.home, "agents", "sessions", "local.json");
   const savedWork = '{"title":"Saved after the claim"}';
   write(localWork, savedWork);
@@ -702,16 +703,13 @@ test("a new main can retire a provisional installer computer from its replicated
     assert.match(replay.text, /provisional installer entry was already retired/);
 
     const freshCode = await issue(receive);
-    const refused = await applicant.join(freshCode);
-    assert.equal(refused.code, 1, refused.log);
-    assert.match(refused.log, /Use a setup merge/);
-    assert.equal(fs.readFileSync(localWork, "utf8"), savedWork);
-    const enrolled = await replacement.join(freshCode);
+    const enrolled = await applicant.join(freshCode);
     assert.equal(enrolled.code, 0, enrolled.log);
-    const returned = state(replacement);
+    assert.equal(fs.readFileSync(localWork, "utf8"), savedWork);
+    const returned = state(applicant);
     assert.equal(returned.setup.id, view.setup);
     for (const field of ["key", "sign", "secret"]) assert.notEqual(returned[field], expired[field], field);
-    const archived = await replacement.command(["installer-recovery", "issue"]);
+    const archived = await applicant.command(["installer-recovery", "issue"]);
     assert.equal(archived.code, 0, archived.log);
     assert.equal(archived.text, issued.text);
 

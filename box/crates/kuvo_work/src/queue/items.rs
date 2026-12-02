@@ -7,7 +7,7 @@ mod importing;
 mod main_writes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
-pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path};
+pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path, moved_contents_unchanged};
 mod offline;
 mod peer_actions;
 mod review;
@@ -284,6 +284,7 @@ impl Drop for Runtime {
 #[derive(Default)]
 struct Exchange {
     label_revision: Option<(String, u64)>,
+    returned_computers: std::collections::BTreeMap<String, String>,
     settled_migration: bool,
     offline: std::collections::HashMap<String, i64>,
     waiting_numbers: bool,
@@ -439,8 +440,8 @@ impl Writer {
                 tokio::task::spawn_blocking(move || {
                     // (A computer's own items set aside once they're on the main stay as they
                     // were: the main's copy is the one that changes.)
-                    if let Role::Member { setup, .. } = writer.copies.role()
-                        && writer.moved(&setup)
+                    if matches!(writer.copies.role(), Role::Member { .. })
+                        && (writer.moved() || writer.joining_queue())
                     {
                         return Ok(());
                     }
@@ -450,6 +451,36 @@ impl Writer {
                 .map_err(io::Error::other)??;
                 exchange.label_revision = Some(revision);
             }
+        }
+        if let Some(setup) = self.setup.queue_setup().filter(|setup| setup.main_here) {
+            let returned: std::collections::BTreeMap<_, _> = setup.joined_work.iter()
+                .filter(|(_, work)| setup.removed_computers.contains(&work.previous))
+                .map(|(key, work)| (work.previous.clone(), key.clone())).collect();
+            if exchange.returned_computers != returned {
+                let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+                let store = self.store.clone();
+                let mapping = returned.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    let mut rows = crate::queue::copies::files::own_rows(&store)?;
+                    rows.retain_mut(|row| {
+                        let mut changed = false;
+                        if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
+                            for link in links {
+                                if let Some(key) = link["computer"].as_str().and_then(|old| mapping.get(old)) {
+                                    link["computer"] = key.clone().into();
+                                    changed = true;
+                                }
+                            }
+                        }
+                        changed
+                    });
+                    crate::queue::copies::files::replace_own(&store, rows)
+                }).await.map_err(io::Error::other)??;
+                exchange.returned_computers = returned;
+            }
+        } else {
+            exchange.returned_computers.clear();
         }
         let now = Timestamp::now().as_millisecond();
         let mut next = None;

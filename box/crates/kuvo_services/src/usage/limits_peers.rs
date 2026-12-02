@@ -609,7 +609,9 @@ impl Book {
                 let old_id = equivalent_trail(&trail, &window);
                 let mut current = old_id.as_ref().and_then(|id| trail.remove(id));
                 if let Some(existing) = current.as_mut() {
-                    existing.observe(window, &Default::default());
+                    if let Some(candidate) = Trail::new(window) {
+                        existing.merge_accepted(&candidate, now);
+                    }
                 } else {
                     current = Trail::new(window);
                 }

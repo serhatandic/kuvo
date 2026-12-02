@@ -118,7 +118,7 @@ impl Engine {
 
     async fn ended_providers(&self) -> Result<Vec<String>, Refusal> {
         let lease = self
-            .opencode(Demand::Existing)
+            .opencode(Demand::Passive)
             .await
             .ok_or_else(not_running)?;
         let ended = self.ended_sign_ins().await?;
@@ -178,6 +178,7 @@ impl Engine {
                 refused += 1;
             }
         }
+        self.provider_credentials_changed().await;
         if refused != 0 {
             return Err(Refusal::new(
                 StatusCode::BAD_GATEWAY,

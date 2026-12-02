@@ -3,8 +3,12 @@
 
 use super::{Doing, Service, State};
 use crate::{
-    accounts::Provider, live_asks::AskKey, permissions::Allowance, runtime::AdoptedTurn,
-    session::TurnKind, turn_setup::turn_setup,
+    accounts::Provider,
+    live_asks::{Ask, AskKey, Ended, PendingAsk},
+    permissions::Allowance,
+    runtime::AdoptedTurn,
+    session::TurnKind,
+    turn_setup::turn_setup,
 };
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_store::files;
@@ -14,9 +18,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{broadcast, watch},
+    time::Instant,
+};
 
 /// How long a client's read of a conversation's approvals waits for the
 /// ones an earlier resident showed to come again.
@@ -108,6 +116,52 @@ pub(super) struct Restoring {
 
 pub(super) type Restorings = watch::Sender<BTreeMap<String, Restoring>>;
 
+/// The request IDs a notice may still be about, including ones expected to replay
+/// from an adopted turn. Uses the existing replay watcher and its deadline.
+pub struct NoticeRequests {
+    pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
+    restoring: watch::Receiver<BTreeMap<String, Restoring>>,
+}
+
+impl NoticeRequests {
+    pub(super) fn new(
+        pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
+        restoring: &Restorings,
+    ) -> Self {
+        Self {
+            pending,
+            restoring: restoring.subscribe(),
+        }
+    }
+
+    pub fn snapshot(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut ids = BTreeMap::<String, BTreeSet<String>>::new();
+        // Read expected requests first. Removing one from restoring means it has
+        // already appeared in pending (or the existing replay deadline has passed).
+        for restoring in self.restoring.borrow_and_update().values() {
+            for key in &restoring.asks {
+                // The handover didn't keep the kind. Only the notice's exact ID can match.
+                let requests = ids.entry(key.session.clone()).or_default();
+                requests.insert(key.client_id(false));
+                requests.insert(key.client_id(true));
+            }
+        }
+        for (key, ask) in self.pending.borrow_and_update().iter() {
+            ids.entry(key.session.clone())
+                .or_default()
+                .insert(key.client_id(matches!(&ask.ask, Ask::Question(_))));
+        }
+        ids
+    }
+
+    pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            result = self.pending.changed() => result,
+            result = self.restoring.changed() => result,
+        }
+    }
+}
+
 /// What the handover says each adopted turn was asking: a client's read
 /// waits for those from the start, before the turns are taken up.
 pub(super) fn expected_asks(
@@ -192,6 +246,8 @@ impl Service {
     /// is let go of. The conversations taken up.
     pub(super) async fn take_up(&self, state: &mut State, update: Update) -> BTreeSet<String> {
         let handover = update.handover.unwrap_or_default();
+        // Subscribe before any resumed turn can replay and answer an ask.
+        let ended = self.asks.ended();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
         for adopted in update.adopted {
@@ -241,7 +297,11 @@ impl Service {
             resumed.insert(session);
         }
         if !self.restoring.borrow().is_empty() {
-            tokio::spawn(follow_replays(self.restoring.clone(), self.asks.pending()));
+            tokio::spawn(follow_replays(
+                self.restoring.clone(),
+                self.asks.pending(),
+                ended,
+            ));
         }
         resumed
     }
@@ -286,7 +346,11 @@ impl Service {
         // the next turn. Older holder records can use the actual step they already reported.
         // (One of OpenCode's models runs on its one account: `Provider::of_model`.)
         let fits = |model: &Value| {
-            model["providerID"].as_str().and_then(Provider::of_model).as_ref() == Some(provider)
+            model["providerID"]
+                .as_str()
+                .and_then(Provider::of_model)
+                .as_ref()
+                == Some(provider)
                 && model["id"].as_str().is_some_and(|id| !id.is_empty())
         };
         let model = note
@@ -431,7 +495,8 @@ impl Service {
 /// their time is up.
 async fn follow_replays(
     restoring: std::sync::Arc<Restorings>,
-    mut pending: watch::Receiver<std::sync::Arc<BTreeMap<AskKey, crate::live_asks::PendingAsk>>>,
+    mut pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
+    mut ended: broadcast::Receiver<Ended>,
 ) {
     loop {
         let shown = pending.borrow_and_update().clone();
@@ -452,6 +517,21 @@ async fn follow_replays(
         };
         tokio::select! {
             changed = pending.changed() => if changed.is_err() { return },
+            gone = ended.recv() => match gone {
+                Ok(gone) => {
+                    // A replay can have been answered before the pending watch was read.
+                    restoring.send_if_modified(|sessions| {
+                        let Some(expected) = sessions.get_mut(&gone.key.session) else { return false; };
+                        let changed = expected.asks.remove(&gone.key);
+                        if expected.asks.is_empty() {
+                            sessions.remove(&gone.key.session);
+                        }
+                        changed
+                    });
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
             () = timer_fires::sleep_until(Timer::AgentAskReplay, next) => {}
         }
     }
@@ -468,4 +548,126 @@ pub(super) async fn restored(restoring: &Restorings, session: &str) {
 
 pub(super) fn stopped_restoring(restoring: &Restorings, session: &str) {
     restoring.send_if_modified(|sessions| sessions.remove(session).is_some());
+}
+
+#[cfg(test)]
+mod notice_requests_tests {
+    use super::*;
+    use crate::{
+        live_asks::{LiveAsks, Reply},
+        session::{Answer, QuestionAsk},
+    };
+
+    #[tokio::test]
+    async fn a_notice_request_stays_through_replay_and_leaves_after_answer() {
+        let book = LiveAsks::start();
+        let key = AskKey {
+            session: "ses_child".into(),
+            turn: "turn_1".into(),
+            id: "question".into(),
+        };
+        let (restoring, mut expected) = watch::channel(BTreeMap::from([(
+            key.session.clone(),
+            Restoring {
+                asks: BTreeSet::from([key.clone()]),
+                until: Instant::now() + ASK_REPLAY,
+            },
+        )]));
+        let restoring = Arc::new(restoring);
+        let mut notices = NoticeRequests::new(book.pending(), &restoring);
+        let id = key.client_id(true);
+        assert!(notices.snapshot()[&key.session].contains(&id));
+
+        let replays = tokio::spawn(follow_replays(
+            restoring.clone(),
+            book.pending(),
+            book.ended(),
+        ));
+        let turn = book.for_turn(key.session.clone(), key.turn.clone());
+        let ask = tokio::spawn(async move {
+            turn.question(QuestionAsk {
+                id: "question".into(),
+                title: "Which one?".into(),
+                fields: vec![],
+                tool_call_id: None,
+                metadata: Default::default(),
+            })
+            .await
+            .unwrap()
+        });
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            expected.wait_for(|keys| keys.is_empty()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(notices.snapshot()[&key.session], BTreeSet::from([id]));
+        book.reply(key, Reply::Question(Answer::Submitted(Map::new())))
+            .await
+            .unwrap();
+        assert!(notices.snapshot().is_empty());
+        assert!(matches!(ask.await.unwrap(), Answer::Submitted(_)));
+        replays.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_replayed_question_answered_before_the_watcher_reads_is_gone() {
+        let book = LiveAsks::start();
+        let key = AskKey {
+            session: "ses_child".into(),
+            turn: "turn_1".into(),
+            id: "question".into(),
+        };
+        let (restoring, mut expected) = watch::channel(BTreeMap::from([(
+            key.session.clone(),
+            Restoring {
+                asks: BTreeSet::from([key.clone()]),
+                until: Instant::now() + ASK_REPLAY,
+            },
+        )]));
+        let restoring = Arc::new(restoring);
+        let ended = book.ended();
+        let mut pending = book.pending();
+        let turn = book.for_turn(key.session.clone(), key.turn.clone());
+        let ask = tokio::spawn(async move {
+            turn.question(QuestionAsk {
+                id: "question".into(),
+                title: "Which one?".into(),
+                fields: vec![],
+                tool_call_id: None,
+                metadata: Default::default(),
+            })
+            .await
+            .unwrap()
+        });
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            pending.wait_for(|keys| keys.contains_key(&key)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        book.reply(key, Reply::Question(Answer::Submitted(Map::new())))
+            .await
+            .unwrap();
+        assert!(matches!(ask.await.unwrap(), Answer::Submitted(_)));
+
+        // The pending watch can coalesce creation and answer. The replay watcher
+        // also hears the end, so it needn't wait for the full restore deadline.
+        let replays = tokio::spawn(follow_replays(restoring.clone(), book.pending(), ended));
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            expected.wait_for(|keys| keys.is_empty()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            NoticeRequests::new(book.pending(), &restoring)
+                .snapshot()
+                .is_empty()
+        );
+        replays.await.unwrap();
+    }
 }

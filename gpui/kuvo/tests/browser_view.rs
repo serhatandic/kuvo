@@ -31,12 +31,16 @@ fn machine() -> StandIn {
 /// The browser on its own in a window 600 wide, its page drawn under its 40-point bar, as the panel
 /// shows it.
 fn open<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<BrowserView>, &'a mut VisualTestContext) {
+    open_with(cx, stand_in, false)
+}
+
+fn open_with<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn, live: bool) -> (Entity<BrowserView>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
     let client = BoxClient::new(stand_in.clone());
-    let window = cx.add_window(move |_, cx| BrowserView::new(client, false, cx));
+    let window = cx.add_window(move |_, cx| BrowserView::new(client, live, cx));
     let view = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(600.), px(440.)));
@@ -281,19 +285,122 @@ fn a_computer_that_isnt_answering_keeps_the_apps_own_words(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn a_connection_that_ends_says_so_and_reconnects(cx: &mut TestAppContext) {
+fn a_connection_that_ends_while_the_browser_runs_is_reopened_without_a_click(cx: &mut TestAppContext) {
     let stand_in = machine();
-    let (view, cx) = open(cx, &stand_in);
+    let (view, cx) = open_with(cx, &stand_in, true);
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_sent_of("Kuvo.frameAck"), [json!({"frameId": 1})]);
+    click(cx, "browser-reload");
+    let sent_before = stand_in.browser_sent_of("Kuvo.go");
+    assert_eq!(sent_before.len(), 1);
+
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let kept = heard.clone();
+    cx.update(|_, cx| cx.subscribe(&view, move |browser, _: &BrowserEvent, cx| kept.borrow_mut().push(browser.read(cx).state())).detach());
+    stand_in.browser_end(Some("The connection closed."));
+    stand_in.browser_pages(json!({ "active": "P", "pages": [page("P", "https://example.com/result", "Result")] }));
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    assert!(cx.debug_bounds("browser-disconnected").is_none());
+    assert!(heard.borrow().iter().all(|state| !matches!(state, BrowserState::Disconnected(_))), "no disconnected state during recovery");
+    assert_eq!(address(&view, cx), "example.com/result");
+    assert_eq!(stand_in.browser_opened(), (2, false));
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view").len(), 2, "pictures are requested on the new socket");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go"), sent_before, "navigation is not replayed");
+
+    // The browser's frames count from one again on each socket. The new frame must be acknowledged.
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_sent_of("Kuvo.frameAck"), [json!({"frameId": 1}), json!({"frameId": 1})]);
+}
+
+#[gpui::test]
+fn a_lost_connection_recovers_when_the_computer_answers_again(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open_with(cx, &stand_in, true);
+    stand_in.set_down(true);
+    stand_in.browser_end(Some("The connection closed."));
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Connecting);
+    assert!(cx.debug_bounds("browser-disconnected").is_none());
+
+    stand_in.set_down(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    assert_eq!(stand_in.browser_opened().0, 2);
+    assert_eq!(address(&view, cx), "example.com/agent");
+}
+
+#[gpui::test]
+fn a_computer_that_stays_away_after_the_stream_ends_is_not_retried_forever(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open_with(cx, &stand_in, true);
+    stand_in.set_down(true);
+    stand_in.browser_end(Some("The connection closed."));
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Connecting);
+
+    for _ in 0..4 {
+        cx.executor().advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+    }
+    assert_eq!(state(&view, cx), BrowserState::Disconnected(Some("The connection closed.".into())));
+    assert!(cx.debug_bounds("browser-disconnected").is_some());
+    assert_eq!(stand_in.browser_opened().0, 1);
+    stand_in.set_down(false);
+    click(cx, "browser-try-again");
+    assert_eq!(state(&view, cx), BrowserState::Open);
+}
+
+#[gpui::test]
+fn a_connection_that_ends_and_cant_reopen_says_so_and_can_be_retried(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open_with(cx, &stand_in, true);
     let heard = events(&view, cx);
+    stand_in.browser_running(false);
     stand_in.browser_end(None);
     cx.run_until_parked();
     assert_eq!(state(&view, cx), BrowserState::Disconnected(None));
     assert!(cx.debug_bounds("browser-disconnected").is_some());
     assert!(heard.borrow().contains(&BrowserEvent::Changed));
 
+    stand_in.browser_running(true);
     click(cx, "browser-try-again");
     assert_eq!(state(&view, cx), BrowserState::Open);
     assert_eq!(stand_in.browser_opened().0, 2);
+}
+
+#[gpui::test]
+fn a_stream_that_drops_again_before_settling_does_not_keep_reopening(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    assert_eq!(stand_in.browser_opened().0, 2);
+
+    // It is not enough to open a socket and get pages if that socket cannot stay open.
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Disconnected(None));
+    assert!(cx.debug_bounds("browser-disconnected").is_some());
+    assert_eq!(stand_in.browser_opened().0, 2, "no endless automatic reopenings");
+}
+
+#[gpui::test]
+fn a_recovered_stream_that_stays_open_can_recover_again(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    cx.executor().advance_clock(std::time::Duration::from_secs(6));
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Open);
+    assert_eq!(stand_in.browser_opened().0, 3);
 }
 
 #[gpui::test]
@@ -304,4 +411,22 @@ fn closing_it_closes_its_socket(cx: &mut TestAppContext) {
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert_eq!(stand_in.browser_opened(), (1, true));
+}
+
+#[gpui::test]
+fn closing_the_panel_while_waiting_to_reopen_does_not_open_another_socket(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open_with(cx, &stand_in, true);
+    stand_in.set_down(true);
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    assert_eq!(state(&view, cx), BrowserState::Connecting);
+
+    drop(view);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    stand_in.set_down(false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(4));
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_opened().0, 1);
 }

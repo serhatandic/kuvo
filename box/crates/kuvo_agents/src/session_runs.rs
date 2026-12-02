@@ -38,7 +38,7 @@ mod line;
 pub(crate) use auto::{AutoRun, Next as AutoNext};
 mod update;
 
-pub use update::{HandedTurn, Handover, Update};
+pub use update::{HandedTurn, Handover, NoticeRequests, Update};
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
@@ -194,6 +194,8 @@ impl Doing {
 struct Conversation {
     doing: Doing,
     idle_at: Option<Instant>,
+    /// A conversation that has used OpenCode, whose shared server should park sooner.
+    opencode: bool,
     /// A Send Now or Resume waiting for the conversation to be free.
     go: bool,
     /// Its agent's process ended under the last turn: what waits goes on, in
@@ -223,6 +225,7 @@ struct Conversation {
 
 /// How long a quiet conversation keeps its agent threads.
 const IDLE_CLOSE: Duration = Duration::from_secs(15 * 60);
+const OPENCODE_IDLE_CLOSE: Duration = Duration::from_secs(3 * 60);
 
 fn idle_close() -> Duration {
     if std::env::var_os("KUVO_TEST_PATH_ONLY").as_deref() == Some(std::ffi::OsStr::new("1"))
@@ -408,6 +411,11 @@ impl SessionRuns {
 
     pub fn asks(&self) -> &LiveAsks {
         &self.asks
+    }
+
+    /// The notices' exact live or restoring request IDs.
+    pub fn notice_requests(&self) -> NoticeRequests {
+        NoticeRequests::new(self.asks.pending(), &self.restoring)
     }
 
     /// Queue calls use the current parent's own live ask port. Never make
@@ -1019,6 +1027,8 @@ impl Service {
         for entry in self.agents.roster().all() {
             if let Ok(sessions) = entry.agent.open_sessions().await {
                 for session in sessions {
+                    state.conversation(&session).opencode |=
+                        entry.account.kind == crate::accounts::AgentKind::OpenCode;
                     self.arm_idle(&mut state, &session);
                 }
             }
@@ -1474,7 +1484,10 @@ impl Service {
         reply: Option<Reply<RunningTurn>>,
     ) {
         state.disarm_idle(&session);
-        state.conversation(&session).doing = Doing::Starting {
+        let conversation = state.conversation(&session);
+        conversation.opencode |= Provider::of_model(&input.model.provider)
+            .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode);
+        conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
         };
@@ -1676,6 +1689,23 @@ impl Service {
         session: &str,
         result: io::Result<Option<Outcome>>,
     ) {
+        // Custom Auto may have tried OpenCode and then another maker. A real open OpenCode
+        // thread, not merely the selection of Custom Auto, gets its shorter idle deadline.
+        let auto = state.conversation(session).doing.live()
+            .is_some_and(|live| live.turn.control().auto.is_some());
+        if auto && !state.conversation(session).opencode {
+            let roster = self.agents.roster();
+            for entry in roster.all().iter()
+                .filter(|entry| entry.account.kind == crate::accounts::AgentKind::OpenCode)
+            {
+                if entry.agent.open_sessions().await
+                    .is_ok_and(|sessions| sessions.iter().any(|id| id == session))
+                {
+                    state.conversation(session).opencode = true;
+                    break;
+                }
+            }
+        }
         let conversation = state.conversation(session);
         let live = conversation.doing.live().cloned();
         let stopped = matches!(conversation.doing, Doing::Stopping(_));
@@ -1726,8 +1756,13 @@ impl Service {
     fn arm_idle(&self, state: &mut State, session: &str) {
         let conversation = state.conversation(session);
         if !conversation.retired && matches!(conversation.doing, Doing::Idle) {
+            let duration = if conversation.opencode {
+                self.idle_close.min(OPENCODE_IDLE_CLOSE)
+            } else {
+                self.idle_close
+            };
             state.disarm_idle(session);
-            let at = Instant::now() + self.idle_close;
+            let at = Instant::now() + duration;
             state.conversation(session).idle_at = Some(at);
             state.idle.insert((at, session.to_owned()));
         }
@@ -1769,6 +1804,9 @@ impl Service {
                 .map(|entry| entry.agent.close_thread(&session)),
         )
         .await;
+        if outcomes.iter().all(Result::is_ok) {
+            state.conversation(&session).opencode = false;
+        }
         for error in outcomes.into_iter().filter_map(Result::err) {
             eprintln!("Kuvo could not close idle conversation {session}: {error}");
         }

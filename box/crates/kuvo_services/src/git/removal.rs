@@ -5,19 +5,33 @@ use std::{
 };
 
 use http::StatusCode;
+use http_body_util::BodyExt;
+use kuvo_peers::{
+    memory_read::{Answer, Error as PeerError, Handle, Kind, Read},
+    setup_lists::Reader,
+};
 use kuvo_protocol::routes::{delete_kuvo_projects, get_kuvo_projects_remove};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_wire::keys::decode_exact;
+use tokio_util::sync::CancellationToken;
+
 use serde_json::{Map, Value, json};
 
 use super::{projects, trees::LinkedTrees, unsupported};
 
+pub const FEATURE: &str = kuvo_peers::memory_read::PROJECT_REMOVAL_FEATURE;
+
 /// Read the named directory from the route; names are exactly as the project list keeps them.
-pub(super) fn directory(path: &str) -> Result<String, Refusal> {
+fn query(path: &str, name: &str) -> Option<String> {
     form_urlencoded::parse(path.split_once('?').map_or("", |(_, q)| q).as_bytes())
-        .find(|(key, _)| key == "directory")
+        .find(|(key, _)| key == name)
         .map(|(_, value)| value.into_owned())
+}
+
+fn directory(value: Option<String>) -> Result<String, Refusal> {
+    value
         .filter(|folder| projects::absolute(folder))
-        .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which folder (directory)."))
+        .ok_or_else(no_folder)
 }
 
 pub(super) fn selected<'a>(
@@ -147,17 +161,22 @@ pub(super) async fn preview(
     } else {
         Err("Only the app can confirm deleting the source folder.")
     };
+    let mut body = format!(
+        "Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."
+    );
     if let Err(message) = can {
         choice["can"] = json!(false);
         choice["message"] = json!(message);
+        body = format!("Its sessions are archived. {message}");
     }
     Ok(json!({
         "confirm": {
-            "title": format!("Remove {name}?"),
-            "body": format!("Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."),
+            "title": format!("Remove {name} on {computer}?"),
+            "body": body,
             "button": "Remove",
         },
         "deleteFolder": choice,
+        "computer": computer,
     }))
 }
 
@@ -272,91 +291,373 @@ fn trash(
     Ok(())
 }
 
-pub(super) fn register(
-    registry: &mut Registry,
+/// One computer's project service. Local routes and the authenticated peer call
+/// share the very same preview, archive and trash implementation.
+#[derive(Clone)]
+pub struct Removal {
     home: PathBuf,
     account: PathBuf,
     engine: kuvo_engine::Engine,
     linked: LinkedTrees,
-    computer: impl Fn() -> String + Send + Sync + 'static,
-) {
-    let preview_home = home.clone();
-    let preview_account = account.clone();
-    let preview_engine = engine.clone();
-    registry.register::<get_kuvo_projects_remove::Spec, _, _>(Access::Any, move |call| {
-        let (home, account, engine, computer) = (
-            preview_home.clone(),
-            preview_account.clone(),
-            preview_engine.clone(),
-            computer(),
+    peers: Reader,
+    calls: Handle,
+}
+
+impl Removal {
+    pub(super) fn new(
+        home: PathBuf,
+        account: PathBuf,
+        engine: kuvo_engine::Engine,
+        linked: LinkedTrees,
+        peers: Reader,
+        calls: Handle,
+    ) -> Self {
+        Self {
+            home,
+            account,
+            engine,
+            linked,
+            peers,
+            calls,
+        }
+    }
+
+    fn computer(&self) -> String {
+        self.peers.view().roster.local().name
+    }
+
+    async fn remove(
+        &self,
+        folder: String,
+        body: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, Refusal> {
+        let (home, account, engine, linked) = (
+            self.home.clone(),
+            self.account.clone(),
+            self.engine.clone(),
+            self.linked.clone(),
         );
-        async move {
-            let folder = directory(&call.request.path)?;
-            let authorized = Access::DesktopOrPaired.admits(&call.request.caller);
-            let answer = preview(&home, &account, &folder, &computer, &engine, authorized).await?;
-            Ok(RouteReply::json::<200>(
-                serde_json::from_value(answer).expect("project removal preview"),
+        let saved = projects::read_projects_for_edit(&home).map_err(unsupported)?;
+        let mut also: Vec<_> = body["folders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|s| projects::absolute(s))
+            .map(str::to_owned)
+            .collect();
+        let delete = deletion(&home, &account, &saved, &folder, &body, &engine).await?;
+        let listed = projects::listed(&home, &linked).map_err(unsupported)?;
+        let filed = listed["worktrees"].as_object().cloned().unwrap_or_default();
+        if also.is_empty() {
+            also = other_folders(&saved, &folder, &filed);
+        }
+        let (sessions, kept) = engine
+            .archive_project_sessions(&folder, &filed, &also, &cancel)
+            .await?;
+        let archived = sessions.len();
+        if kept > 0 {
+            let which = if kept == 1 {
+                "One of its sessions".to_owned()
+            } else {
+                format!("{kept} of its sessions")
+            };
+            return Err(Refusal::json(
+                StatusCode::CONFLICT,
+                json!({"message":format!("{which} couldn’t be archived, so it stays with them. Try again in a moment."),"archived":archived,"kept":kept,"sessions":sessions}),
+            ));
+        }
+        if let Some(path) = delete {
+            // No Rust project mutation can slip between the last check and moving the folder.
+            // The guard is non-stale and taken without waiting; other writers get a refusal,
+            // not a queued re-add after the move.
+            let edit = projects::ProjectEdit::acquire(&home).map_err(change_error)?;
+            let current = projects::read_projects_for_edit(&home).map_err(unsupported)?;
+            if selected(&saved, &folder) != selected(&current, &folder)
+                || deletion(&home, &account, &current, &folder, &body, &engine).await?
+                    != Some(path.clone())
+            {
+                return Err(changed());
+            }
+            let prior = selected(&current, &folder).cloned().ok_or_else(changed)?;
+            let cancel = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                trash(edit, home, account, folder, path, prior, cancel)
+            })
+            .await
+            .map_err(|error| {
+                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            })??;
+        } else {
+            projects::change_projects(&home, |projects| {
+                if let Some(project) = projects.iter_mut().find(|p| p["directory"] == folder) {
+                    project.insert("removed".into(), json!(true));
+                }
+            })
+            .map_err(change_error)?;
+        }
+        Ok(json!({"archived":archived,"sessions":sessions}))
+    }
+
+    /// Only a member's immediate call reaches this entry. The owning computer
+    /// validates the path in its own filesystem and decides every dialog word.
+    pub async fn answer(&self, read: Read) -> Answer {
+        let result = async {
+            let body = Value::Object(read.body.unwrap_or_default());
+            let folder = directory(body["directory"].as_str().map(str::to_owned))?;
+            let computer = self.computer();
+            match (read.item.as_str(), read.kind) {
+                ("remove", Kind::Record) => {
+                    preview(
+                        &self.home,
+                        &self.account,
+                        &folder,
+                        &computer,
+                        &self.engine,
+                        true,
+                    )
+                    .await
+                }
+                ("remove", Kind::ProjectRemoval) => {
+                    let options = body.get("options").cloned().unwrap_or(Value::Null);
+                    check_options(&options)?;
+                    // Only the owner's list decides which other folders belong to it.
+                    let options = options
+                        .get("deleteFolder")
+                        .map_or_else(|| json!({}), |folder| json!({"deleteFolder":folder}));
+                    let cancel = CancellationToken::new();
+                    let _guard = cancel.clone().drop_guard();
+                    let mut answer = self.remove(folder, options, cancel).await?;
+                    answer["computer"] = json!(computer);
+                    Ok(answer)
+                }
+                _ => Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "That isn't a project removal request.",
+                )),
+            }
+        }
+        .await;
+        match result {
+            Ok(value) => Answer { status: 200, value },
+            Err(error) => {
+                let reply = error.reply();
+                let status = reply.status.as_u16();
+                let value = match reply.body.collect().await {
+                    Ok(body) => serde_json::from_slice(&body.to_bytes())
+                        .unwrap_or_else(|_| json!({"message":"The project couldn't be removed."})),
+                    Err(_) => json!({"message":"The project couldn't be removed."}),
+                };
+                Answer { status, value }
+            }
+        }
+    }
+
+    fn elsewhere(&self, path: &str) -> Option<String> {
+        query(path, "computer")
+            .filter(|id| id != "here" && id != &self.peers.view().roster.local().id)
+    }
+
+    async fn forward(
+        &self,
+        computer: &str,
+        folder: String,
+        kind: Kind,
+        options: Value,
+    ) -> Result<Value, Refusal> {
+        let gone = || {
+            Refusal::new(
+                StatusCode::NOT_FOUND,
+                "That computer isn't one of yours any more.",
+            )
+        };
+        let key = decode_exact::<32>(computer).ok_or_else(gone)?;
+        let view = self.peers.view();
+        let member = view.roster.member(&key).ok_or_else(gone)?;
+        let name = member.name.clone();
+        let away = || {
+            Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{name} isn't answering; try again when it's back."),
+            )
+        };
+        if !view.relay_connected
+            || view.away(&key)
+            || view.standing(key, self.peers.now()).away()
+            || member.address.is_none()
+        {
+            return Err(away());
+        }
+        if !view.has_announcement(&key) {
+            return Err(away());
+        }
+        if !view.advertises(&key, FEATURE) {
+            return Err(Refusal::new(
+                StatusCode::NOT_IMPLEMENTED,
+                format!("{name} needs a newer Kuvo to remove projects from here."),
+            ));
+        }
+        drop(view);
+        let body = json!({"directory":folder,"options":options})
+            .as_object()
+            .cloned();
+        let removing = kind == Kind::ProjectRemoval;
+        let answer = self
+            .calls
+            .request(
+                key,
+                Read {
+                    area: Some("projects".into()),
+                    item: "remove".into(),
+                    kind,
+                    body,
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                PeerError::Relay(kuvo_peers::relay::Error::Offline) => away(),
+                PeerError::Timeout | PeerError::SetupChanged | PeerError::Relay(_)
+                    if removing => Refusal::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        format!("{name} didn't confirm whether the project was removed. Refresh its projects before trying again."),
+                    ),
+                _ => away(),
+            })?;
+        if answer.status == 200 {
+            Ok(answer.value)
+        } else {
+            Err(Refusal::json(
+                StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY),
+                answer.value,
             ))
         }
-    });
-    registry.register::<delete_kuvo_projects::Spec, _, _>(Access::Any, move |call| {
-        let (home, account, engine, linked) = (
-            home.clone(), account.clone(), engine.clone(), linked.clone()
-        );
-        async move {
-            let folder = directory(&call.request.path)?;
-            let body: Value = if call.request.body.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_slice(&call.request.body)
-                    .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "Send valid project removal options."))?
-            };
-            if !body.is_object() && !body.is_null() {
-                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Send valid project removal options."));
-            }
-            if body.get("deleteFolder").is_some() && !Access::DesktopOrPaired.admits(&call.request.caller) {
-                return Err(Refusal::new(StatusCode::FORBIDDEN, "Only the app can confirm deleting the source folder."));
-            }
-            let saved = projects::read_projects_for_edit(&home).map_err(unsupported)?;
-            let mut also: Vec<_> = body["folders"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .filter(|s| projects::absolute(s)).map(str::to_owned).collect();
-            let delete = deletion(&home, &account, &saved, &folder, &body, &engine).await?;
-            let listed = projects::listed(&home, &linked).map_err(unsupported)?;
-            let filed = listed["worktrees"].as_object().cloned().unwrap_or_default();
-            if also.is_empty() {
-                also = other_folders(&saved, &folder, &filed);
-            }
-            let (sessions, kept) = engine.archive_project_sessions(&folder, &filed, &also, &call.cancel).await?;
-            let archived = sessions.len();
-            if kept > 0 {
-                let which = if kept == 1 { "One of its sessions".to_owned() } else { format!("{kept} of its sessions") };
-                return Err(Refusal::json(StatusCode::CONFLICT, json!({"message":format!("{which} couldn’t be archived, so it stays with them. Try again in a moment."),"archived":archived,"kept":kept,"sessions":sessions})));
-            }
-            if let Some(path) = delete {
-                // No Rust project mutation can slip between the last check and moving the folder.
-                // The guard is non-stale and taken without waiting; other writers get a refusal,
-                // not a queued re-add after the move.
-                let edit = projects::ProjectEdit::acquire(&home).map_err(change_error)?;
-                let current = projects::read_projects_for_edit(&home).map_err(unsupported)?;
-                if selected(&saved, &folder) != selected(&current, &folder)
-                    || deletion(&home, &account, &current, &folder, &body, &engine).await? != Some(path.clone())
-                {
-                    return Err(changed());
+    }
+
+    pub(super) fn register(&self, registry: &mut Registry) {
+        let preview_service = self.clone();
+        registry.register::<get_kuvo_projects_remove::Spec, _, _>(Access::Any, move |call| {
+            let service = preview_service.clone();
+            async move {
+                let folder = query(&call.request.path, "directory");
+                let authorized = Access::DesktopOrPaired.admits(&call.request.caller);
+                let mut answer = if let Some(computer) = service.elsewhere(&call.request.path) {
+                    require_remote_app(authorized)?;
+                    service
+                        .forward(
+                            &computer,
+                            folder.ok_or_else(no_folder)?,
+                            Kind::Record,
+                            Value::Null,
+                        )
+                        .await?
+                } else {
+                    preview(
+                        &service.home,
+                        &service.account,
+                        &directory(folder)?,
+                        &service.computer(),
+                        &service.engine,
+                        authorized,
+                    )
+                    .await?
+                };
+                // Clients using the computer selector know this optional shape;
+                // older local clients still deserialize the disabled-choice record.
+                if query(&call.request.path, "computer").is_some() {
+                    hide_unavailable_choice(&mut answer);
                 }
-                let prior = selected(&current, &folder).cloned().ok_or_else(changed)?;
-                let cancel = call.cancel.clone();
-                tokio::task::spawn_blocking(move || trash(edit, home, account, folder, path, prior, cancel))
-                    .await.map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-            } else {
-                projects::change_projects(&home, |projects| {
-                    if let Some(project) = projects.iter_mut().find(|p| p["directory"] == folder) {
-                        project.insert("removed".into(), json!(true));
-                    }
-                }).map_err(change_error)?;
+                Ok(RouteReply::json_as_kept::<200>(answer))
             }
-            Ok(RouteReply::json_as_kept::<200>(json!({"archived":archived,"sessions":sessions})))
+        });
+        let service = self.clone();
+        registry.register::<delete_kuvo_projects::Spec, _, _>(Access::Any, move |call| {
+            let service = service.clone();
+            async move {
+                let body: Value = if call.request.body.is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_slice(&call.request.body).map_err(|_| invalid_options())?
+                };
+                check_options(&body)?;
+                let folder = query(&call.request.path, "directory");
+                let authorized = Access::DesktopOrPaired.admits(&call.request.caller);
+                if body.get("deleteFolder").is_some() {
+                    require_app(authorized)?;
+                }
+                let answer = if let Some(computer) = service.elsewhere(&call.request.path) {
+                    require_remote_app(authorized)?;
+                    service
+                        .forward(
+                            &computer,
+                            folder.ok_or_else(no_folder)?,
+                            Kind::ProjectRemoval,
+                            body,
+                        )
+                        .await?
+                } else {
+                    let mut answer = service
+                        .remove(directory(folder)?, body, call.cancel)
+                        .await?;
+                    // Preserve the older local answer unless a computer was explicitly selected.
+                    if query(&call.request.path, "computer").is_some() {
+                        answer["computer"] = json!(service.computer());
+                    }
+                    answer
+                };
+                Ok(RouteReply::json_as_kept::<200>(answer))
+            }
+        });
+    }
+}
+
+fn hide_unavailable_choice(answer: &mut Value) {
+    if answer["deleteFolder"]["can"] == false {
+        if let Some(answer) = answer.as_object_mut() {
+            answer.remove("deleteFolder");
         }
-    });
+    }
+}
+
+fn no_folder() -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, "Say which folder (directory).")
+}
+
+fn invalid_options() -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "Send valid project removal options.",
+    )
+}
+
+fn check_options(body: &Value) -> Result<(), Refusal> {
+    if body.is_object() || body.is_null() {
+        Ok(())
+    } else {
+        Err(invalid_options())
+    }
+}
+
+fn require_app(authorized: bool) -> Result<(), Refusal> {
+    if authorized {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "Only the app can confirm deleting the source folder.",
+        ))
+    }
+}
+
+fn require_remote_app(authorized: bool) -> Result<(), Refusal> {
+    if authorized {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "Only the app can remove a project on another computer.",
+        ))
+    }
 }
 
 fn changed() -> Refusal {

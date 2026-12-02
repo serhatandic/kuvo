@@ -501,8 +501,24 @@ impl BoxClient {
 
     /// Every account on this box: the coding agents' (where their bridge runs) and the engine's.
     pub fn sign_in_accounts(&self) -> Result<Accounts> {
+        self.accounts_scope(false)
+    }
+
+    /// Coding agent update progress doesn't need OpenCode's provider list.
+    pub fn sign_in_agent_accounts(&self) -> Result<Accounts> {
+        self.accounts_scope(true)
+    }
+
+    fn accounts_scope(&self, agents_only: bool) -> Result<Accounts> {
         if self.has_feature(ACCOUNT_CATALOG)? {
-            return self.get::<Catalog>("kuvo/accounts/catalog").map(Accounts::from);
+            let route = if agents_only { "kuvo/accounts/catalog?agents=1" } else { "kuvo/accounts/catalog" };
+            let mut accounts = Accounts::from(self.get::<Catalog>(route)?);
+            // An older box may ignore the query. Keep only the requested side.
+            if agents_only {
+                accounts.engine.clear();
+                accounts.engine_down = None;
+            }
+            return Ok(accounts);
         }
         // Either side not running (503) leaves its accounts out, saying why; the other's stay.
         let side = |side: Side| match self.side_accounts(side) {
@@ -510,7 +526,7 @@ impl BoxClient {
             Err(Error::Refused(refusal)) if refusal.status == 503 => Ok((Vec::new(), Some(refusal))),
             Err(error) => Err(error),
         };
-        let (engine, engine_down) = side(Side::Engine)?;
+        let (engine, engine_down) = if agents_only { (Vec::new(), None) } else { side(Side::Engine)? };
         let (agents, agents_down) = side(Side::Agents)?;
         Ok(Accounts { agents, engine, agents_down, engine_down })
     }
@@ -713,6 +729,48 @@ pub fn said(error: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_update_poll_only_asks_for_coding_agents_on_both_protocols() {
+        use crate::transport::{Closer, Response, Stream, Transport};
+        use std::sync::{Arc, Mutex};
+
+        struct AccountBox {
+            catalog: bool,
+            asked: Arc<Mutex<Vec<String>>>,
+        }
+        impl Transport for AccountBox {
+            fn send(&self, request: &Request) -> Result<Response> {
+                self.asked.lock().unwrap().push(request.path.clone());
+                let value = match request.path.as_str() {
+                    "kuvo/info" => {
+                        let mut features = crate::gate::REQUIRED.to_vec();
+                        if self.catalog { features.push(ACCOUNT_CATALOG); }
+                        json!({"kind": "machine", "name": "Computer", "features": features})
+                    }
+                    "kuvo/accounts/catalog?agents=1" => json!({"agents": [], "engine": []}),
+                    "kuvo/agents/api/integration" => json!({"data": []}),
+                    "kuvo/sign-in/accounts?agents=1" => json!({"accounts": []}),
+                    route => panic!("Unexpected account poll: {route}"),
+                };
+                Ok(Response { status: 200, content_type: Some("application/json".into()), body: serde_json::to_vec(&value).unwrap() })
+            }
+            fn open(&self, _: &Request, _: &dyn Fn(Closer) -> bool) -> Result<Stream> { unreachable!() }
+            fn streams(&self) -> bool { false }
+            fn describe(&self) -> String { "Computer".into() }
+        }
+        for catalog in [true, false] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let client = BoxClient::new(AccountBox { catalog, asked: asked.clone() });
+            client.sign_in_agent_accounts().unwrap();
+            let expected = if catalog {
+                vec!["kuvo/info", "kuvo/accounts/catalog?agents=1"]
+            } else {
+                vec!["kuvo/info", "kuvo/agents/api/integration", "kuvo/sign-in/accounts?agents=1"]
+            };
+            assert_eq!(*asked.lock().unwrap(), expected);
+        }
+    }
 
     /// The box's ways in, read as `Vectors/sign-in.json` records them: each kind, its words and
     /// form, the legacy ones apart, and an account with none.

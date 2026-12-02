@@ -24,10 +24,14 @@ during a tool reaches OpenCode at its next step, and the tool and the turn go on
 also where OpenCode's models and sign-ins are read.
 
 - **One server per computer.** It carries every OpenCode conversation, sign-in and model list. It
-  starts only when a conversation, a sign-in or a list with nothing kept needs it. It stops after
-  the idle period, as the engine did (`lifetime.rs`). Who uses it is counted in one place
-  (`opencode/server.rs`). Opening the app, or a model picker, never starts it: `refresh=1` reads
-  live only while it runs.
+  starts for an OpenCode conversation, an explicit provider discovery or sign-in, or an older
+  client's explicit OpenCode request. Opening the app, a model picker, usage or agent-update
+  progress does not start it. Live observations (including open event streams) never renew its
+  idle deadline; if it parks during a catalogue read, its kept list stands in. A quiet OpenCode
+  conversation releases its hold after three minutes, then the server parks after the shared
+  five-second release grace. Active turns and their operations keep their holds
+  (`opencode/server.rs`, `session_runs.rs`). The independently installed program is versioned;
+  unmarked legacy engine folders are retained for going back to older Kuvo releases.
 - **A conversation is one of its sessions** with the conversation's own ID, so Kuvo's tools (one
   of its MCP servers, from the tools relay) know which conversation called them.
 - **Kuvo's instructions** go in its session's instructions entry, not in the prompt.

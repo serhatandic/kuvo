@@ -172,6 +172,7 @@ export const MISC_ROUTES: RouteShape[] = [
   // Every account the engine or the coding agents list, how it stands and what can be done now.
   { route: "GET kuvo/sign-in/accounts", feature: "sign-in.accounts.state", answers: { 200: SIGN_IN_ACCOUNTS } },
   // One account catalog for Settings and the first run, each source's refusal where it's down.
+  // agents=1 asks only for coding agents (for update progress); no provider discovery.
   { route: "GET kuvo/accounts/catalog", feature: "accounts.catalog", answers: { 200: ACCOUNT_CATALOG } },
   // Complete or cancel a sign-in, add a key, or connect credentials the computer already has.
   { route: "POST kuvo/sign-in/action", feature: "sign-in.action", body: object({
