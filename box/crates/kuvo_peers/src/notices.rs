@@ -1,6 +1,12 @@
 //! Notice history keeps the publisher's identity and IDs when clients switch computers.
 
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
+
+use serde::{Deserialize, Serialize};
 
 use kuvo_agents::program_updates::notices::{Kind, Served, UpdateNotices};
 use kuvo_protocol::routes::{get_kuvo_notices, get_kuvo_setup_notices_events, types::*};
@@ -12,6 +18,131 @@ use crate::{kept, reach::Millis, setup_lists::View};
 pub type Notice = GetKuvoNoticesStatus200NoticesItem;
 pub type History = get_kuvo_notices::Status200;
 pub const FEATURE: &str = "line.merged-notices";
+
+/// The resident's live ask book is authoritative, including answers sent by a
+/// starting bot, cancelled asks, and restored turns. The notice's display
+/// conversation may differ from the actual requester (a native child).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveRequests(pub(crate) BTreeMap<String, BTreeSet<String>>);
+
+impl LiveRequests {
+    fn keeps(&self, entry: &Notice) -> bool {
+        if !matches!(entry.notice.category.as_str(), "permission" | "question") {
+            return true;
+        }
+        let Some(data) = entry.notice.data.as_ref() else {
+            return true;
+        };
+        let Some(request) = data.get("request") else {
+            return true;
+        };
+        let Some(session) = data.get("requestSession").or_else(|| data.get("session")) else {
+            return true;
+        };
+        self.0
+            .get(session)
+            .is_some_and(|requests| requests.contains(request))
+    }
+}
+
+/// Bell decisions are monotonic per globally named notice: dismissal wins over seen.
+/// Exchanging the joined state with each notice copy handles offline computers,
+/// simultaneous clicks, and a restart without replaying a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Mark {
+    Seen,
+    Dismissed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Marks(BTreeMap<String, Decision>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Decision {
+    state: Mark,
+    // Non-update news has a short lifetime. Keep its marks for a day to allow clock skew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires: Option<Millis>,
+}
+
+impl Marks {
+    fn path(run: &Path) -> std::path::PathBuf {
+        run.join("notices/bell-state.json")
+    }
+
+    pub(crate) fn load(run: &Path) -> io::Result<Self> {
+        match std::fs::read(Self::path(run)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn save(&self, run: &Path) -> io::Result<()> {
+        // A damaged file must not silently lose its saved decisions.
+        Self::load(run)?;
+        kept::write_durable(&Self::path(run), self)
+    }
+
+    fn mark(&mut self, id: String, decision: Decision) {
+        self.0
+            .entry(id)
+            .and_modify(|before| {
+                before.state = before.state.max(decision.state);
+                before.expires = before.expires.zip(decision.expires).map(|(a, b)| a.max(b));
+            })
+            .or_insert(decision);
+    }
+
+    pub(crate) fn merge(&mut self, given: &Self, now: Millis) {
+        for (id, decision) in &given.0 {
+            self.mark(id.clone(), *decision);
+        }
+        self.expire(now);
+    }
+
+    pub(crate) fn expire(&mut self, now: Millis) {
+        self.0
+            .retain(|_, decision| decision.expires.is_none_or(|at| at > now));
+    }
+
+    fn apply(&self, mut entry: Notice) -> Option<Notice> {
+        match self.0.get(&entry.id).map(|decision| decision.state) {
+            Some(Mark::Dismissed) => None,
+            Some(Mark::Seen) => {
+                let data = entry.notice.data.get_or_insert_with(Default::default);
+                data.insert("seen".into(), "1".into());
+                // Older apps understand system:0 even though they don't know seen.
+                data.insert("system".into(), "0".into());
+                Some(entry)
+            }
+            None => Some(entry),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct MarkPublication {
+    pub marks: Marks,
+}
+
+pub(crate) enum Action {
+    Seen(Vec<String>),
+    Dismiss(Vec<String>),
+    Clear,
+}
+
+fn in_bell(entry: &GetKuvoSetupNoticesEventsStatus200NoticesItem) -> bool {
+    entry
+        .notice
+        .data
+        .as_ref()
+        .and_then(|data| data.get("bell"))
+        .is_none_or(|bell| bell != "0")
+}
+
 const NEWS_FOR: Millis = 600_000;
 
 pub fn load(run: &Path, telling: bool) -> History {
@@ -23,12 +154,12 @@ pub fn load(run: &Path, telling: bool) -> History {
             .filter(|entry: &Notice| entry.notice.category != "update")
             .map(destination)
             .collect();
-    // Unlike transient news, the updater's pending list is the durable source of truth.
-    // No second copy to expire, replay, or acknowledge separately from Accounts.
+    // Unlike transient news, the updater's active list is the durable source of truth.
+    // Keep its seen notices; the setup's marks are projected onto these rows below.
     if let Some(home) = run.parent() {
         notices.extend(
             UpdateNotices::new(&home.join("agents"))
-                .list()
+                .bell_list()
                 .into_iter()
                 .map(update),
         );
@@ -54,10 +185,16 @@ fn update(given: Served) -> Notice {
         ("provider".to_owned(), given.provider),
         ("update".to_owned(), kind.into()),
     ]);
+    if given.seen {
+        data.insert("seen".into(), "1".into());
+    }
+    if let Some(from) = given.from {
+        data.insert("from".into(), from);
+    }
     if given.action.is_some() {
         data.insert("action".into(), "update".into());
     }
-    if given.kind == Kind::Updated {
+    if given.kind == Kind::Updated || given.seen {
         data.insert("system".into(), "0".into());
     }
     Notice {
@@ -85,6 +222,10 @@ fn pending_update(entry: &Notice) -> bool {
             .is_some_and(|v| v == "1")
 }
 
+fn update_id(computer: &str, id: &str) -> String {
+    format!("ntc_update_{computer}_{id}")
+}
+
 // Names and IDs are the owner's as known to the accepted roster, even on another computer.
 // The same update of the same agent on two computers is two distinct notices.
 fn with_computer(
@@ -95,7 +236,7 @@ fn with_computer(
     if entry.notice.category == "update" {
         let data = entry.notice.data.get_or_insert_with(Default::default);
         if pending && let Some(id) = data.get("notice") {
-            entry.id = format!("ntc_update_{}_{id}", computer.id);
+            entry.id = update_id(&computer.id, id);
         }
         entry.notice.subtitle = Some(computer.name.clone());
         data.insert("computerID".into(), computer.id.clone());
@@ -135,16 +276,63 @@ fn recent(entry: &Notice, now: Millis) -> bool {
 }
 
 impl View {
+    fn keeps_local_ask(&self, entry: &Notice) -> bool {
+        self.live_requests
+            .as_ref()
+            .is_none_or(|live| live.keeps(entry))
+    }
+
     pub fn notices(&self, now: Millis) -> History {
         let mut history = (*self.notices).clone();
-        history.notices.retain(|entry| recent(entry, now));
+        history
+            .notices
+            .retain(|entry| recent(entry, now) && self.keeps_local_ask(entry));
         let computer = self.roster.local();
         history.notices = history
             .notices
             .into_iter()
             .map(|entry| with_computer(entry, &computer))
+            .filter_map(|entry| self.bell_marks.apply(entry))
             .collect();
         history
+    }
+
+    /// The legacy updater's unread-only view observes the same marks as the bell.
+    pub fn update_acknowledged(&self, id: &str) -> bool {
+        self.bell_marks
+            .0
+            .contains_key(&update_id(&self.roster.local().id, id))
+    }
+
+    pub(crate) fn marked(&self, action: Action, now: Millis) -> Marks {
+        let (mark, ids) = match action {
+            Action::Seen(ids) => (Mark::Seen, Some(ids.into_iter().collect::<BTreeSet<_>>())),
+            Action::Dismiss(ids) => (Mark::Dismissed, Some(ids.into_iter().collect())),
+            Action::Clear => (Mark::Dismissed, None),
+        };
+        let mut marks = (*self.bell_marks).clone();
+        marks.expire(now);
+        for entry in self
+            .merged_notices(now)
+            .notices
+            .iter()
+            .filter(|entry| in_bell(entry))
+        {
+            if ids.as_ref().is_none_or(|ids| ids.contains(&entry.id)) {
+                let expires = (entry.notice.category != "update").then(|| {
+                    now.max(entry.at.as_i64().unwrap_or(now))
+                        .saturating_add(24 * 60 * 60_000)
+                });
+                marks.mark(
+                    entry.id.clone(),
+                    Decision {
+                        state: mark,
+                        expires,
+                    },
+                );
+            }
+        }
+        marks
     }
 
     pub fn merged_notices(&self, now: Millis) -> get_kuvo_setup_notices_events::Status200 {
@@ -154,6 +342,7 @@ impl View {
             telling: self.notices.telling,
             last_seen: None,
         };
+        let local_id = here.computer.id.clone();
         let peers = self.roster.members.iter().filter_map(|peer| {
             let copy = self.notice_copies.get(&peer.key)?;
             let key = encode(&peer.key);
@@ -172,13 +361,15 @@ impl View {
         let mut origins = vec![];
         let mut notices = vec![];
         for (origin, copy) in std::iter::once((here, self.notices.as_ref())).chain(peers) {
+            let local = origin.computer.id == local_id;
             notices.extend(
                 copy.notices
                     .iter()
-                    .filter(|entry| recent(entry, now))
+                    .filter(|entry| recent(entry, now) && (!local || self.keeps_local_ask(entry)))
                     .cloned()
                     .map(destination)
                     .map(|entry| with_computer(entry, &origin.computer))
+                    .filter_map(|entry| self.bell_marks.apply(entry))
                     .map(|entry| GetKuvoSetupNoticesEventsStatus200NoticesItem {
                         id: entry.id,
                         at: entry.at,
@@ -198,7 +389,22 @@ impl View {
                 .then(a.computer.id.cmp(&b.computer.id))
                 .then(a.id.cmp(&b.id))
         });
+        let bell_count = notices.iter().filter(|entry| in_bell(entry)).count();
+        let unseen_count = notices
+            .iter()
+            .filter(|entry| {
+                in_bell(entry)
+                    && entry
+                        .notice
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("seen"))
+                        .is_none_or(|seen| seen != "1")
+            })
+            .count();
         get_kuvo_setup_notices_events::Status200 {
+            bell_count: Some(Number::from(bell_count)),
+            unseen_count: Some(Number::from(unseen_count)),
             pending_computers: Some(
                 self.pending(FEATURE, |key| self.notice_copies.contains_key(key)),
             ),

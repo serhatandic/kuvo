@@ -8,6 +8,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
 - Agent usage follows the fresh reading on another computer instead of keeping an old weekly percentage; after a limit resets, its old percentage no longer shows as current.
+- Questions answered by you or a bot leave Notifications on every computer, and the notification count matches the list.
+
+- Coding-agent update notices stay available after you open the bell, and seeing or clearing them is shared across your computers.
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.

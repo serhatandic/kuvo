@@ -38,7 +38,7 @@ mod line;
 pub(crate) use auto::{AutoRun, Next as AutoNext};
 mod update;
 
-pub use update::{HandedTurn, Handover, Update};
+pub use update::{HandedTurn, Handover, NoticeRequests, Update};
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
@@ -408,6 +408,11 @@ impl SessionRuns {
 
     pub fn asks(&self) -> &LiveAsks {
         &self.asks
+    }
+
+    /// The notices' exact live or restoring request IDs.
+    pub fn notice_requests(&self) -> NoticeRequests {
+        NoticeRequests::new(self.asks.pending(), &self.restoring)
     }
 
     /// Queue calls use the current parent's own live ask port. Never make

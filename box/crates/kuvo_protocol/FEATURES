@@ -3,6 +3,7 @@ agents.undo.status
 bots.make.job
 file.preview
 marketplace.integrations
+notices.retained
 outputs.pages
 projects.remove
 sessions.read.project
