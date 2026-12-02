@@ -263,6 +263,7 @@ fn a_refusal_becomes_one_failure_notice_even_if_the_resident_restarts() {
         "[Not delivered] Your message to Planning on Studio wasn't delivered: Studio said \"That conversation doesn't take messages.\""
     );
     assert_eq!(notice.note.as_ref().unwrap()["words"], notice.text);
+    assert_eq!(notice.note.as_ref().unwrap()["sendResult"], json!({"outcome":"failed","target":"Planning","words":"It wasn't delivered."}));
 }
 
 #[test]

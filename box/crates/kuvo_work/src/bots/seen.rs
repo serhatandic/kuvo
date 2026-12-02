@@ -15,7 +15,7 @@ const GONE: &str = "That bot isn’t there any more.";
 
 impl Bots {
     /// `id` seen at `at` (ms; a time before the one kept leaves that), kept.
-    fn note_seen(&self, id: &str, at: i64) -> std::io::Result<()> {
+    pub(crate) fn note_seen(&self, id: &str, at: i64) -> std::io::Result<()> {
         let _lock = kuvo_store::locks::OwnedLock::acquire(
             &self.inner.run.join(".bots-seen.lock"),
             Duration::from_secs(10),

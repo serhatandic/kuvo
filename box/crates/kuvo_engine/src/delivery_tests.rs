@@ -469,3 +469,34 @@ fn a_lane_wakes_when_its_messages_change_and_one_that_ended_starts_again() {
     assert_eq!(started.len(), 1, "a lane that ended wasn't started again");
     assert_eq!(*started[0].borrow(), ["a", "b"]);
 }
+
+/// The external line took a letter but lost its reply. A retry sees that same
+/// letter there; the line's later refusal to advance it must not undo acceptance.
+#[tokio::test]
+async fn an_accepted_letter_with_a_lost_reply_is_never_a_terminal_failure() {
+    use crate::{LetterDeliveryError, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(LostAnswers::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agents.clone());
+    let prompt = |timing| LetterPrompt {
+        id: "msg_letter".into(),
+        immediate: LetterText { text: "Check this.".into(), metadata: None },
+        when_queued: None,
+        from: "Lead".into(),
+        words: "Check this.".into(),
+        timing,
+    };
+    assert!(matches!(
+        engine.deliver_letter_checked(SESSION, prompt(LetterTiming::Turn)).await,
+        Err(LetterDeliveryError::Uncertain(_))
+    ));
+    assert_eq!(agents.line.lock().unwrap()[0]["id"], "msg_letter");
+    assert!(matches!(
+        engine.deliver_letter_checked(SESSION, prompt(LetterTiming::Now)).await,
+        Err(LetterDeliveryError::Accepted(_))
+    ));
+    assert_eq!(agents.line.lock().unwrap().len(), 1);
+    assert_eq!(agents.took.load(Ordering::SeqCst), 1);
+}

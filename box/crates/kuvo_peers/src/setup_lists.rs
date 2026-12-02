@@ -160,7 +160,7 @@ enum Change {
     Versions(LocalVersions, oneshot::Sender<()>),
     Local(Arc<Local>, oneshot::Sender<()>),
     QueueWaiting(Arc<lists::QueueWaiting>),
-    Notices(Arc<History>),
+    RefreshNotices,
     Archives(Arc<Archives>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
@@ -472,8 +472,10 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::Archives(Arc::new(copy))).await;
     }
 
-    pub async fn notices(&self, notices: History) {
-        let _ = self.changes.send(Change::Notices(Arc::new(notices))).await;
+    /// Read the latest durable notices on the resident's own task, so a delayed refresh
+    /// cannot overwrite a newer acknowledgement (or ordinary notice).
+    pub async fn refresh_notices(&self) {
+        let _ = self.changes.send(Change::RefreshNotices).await;
     }
 
     pub async fn announce_versions(&self, versions: LocalVersions) -> io::Result<()> {
@@ -655,8 +657,8 @@ impl Resident {
                         if self.view.queue_waiting == waiting { continue; }
                         self.view.queue_waiting = waiting;
                     }
-                    Some(Change::Notices(notices)) => {
-                        self.view.notices = notices;
+                    Some(Change::RefreshNotices) => {
+                        self.view.notices = Arc::new(notices::load(&self.run, true));
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
