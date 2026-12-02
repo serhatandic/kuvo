@@ -96,7 +96,8 @@ impl EngineFacts {
             let origin = match origins.entry(worktree.to_owned()) {
                 std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
                 std::collections::btree_map::Entry::Vacant(missing) => {
-                    let origin = match previous.origins.get(worktree).filter(|_| fresh) {
+                    // (One that couldn't be read is read again.)
+                    let origin = match previous.origins.get(worktree).filter(|known| fresh && known.is_some()) {
                         Some(known) => known.clone(),
                         None => crate::start_session::linked_location(worktree)
                             .await

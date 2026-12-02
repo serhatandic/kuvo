@@ -614,7 +614,7 @@ impl LocalSessions {
                     continue;
                 }
                 let mut measured = derive.measure(
-                    inventory.rows(),
+                    &inventory.shared(),
                     &engine.home,
                     &projects,
                     &worktrees.filed,
@@ -1532,6 +1532,11 @@ impl Inventory {
 
     fn rows(&self) -> impl Iterator<Item = &derive::Row> {
         self.bridge_rows.iter().flat_map(|rows| rows.iter())
+    }
+
+    /// Its rows, shared.
+    fn shared(&self) -> Arc<Vec<derive::Row>> {
+        self.bridge_rows.clone().unwrap_or_default()
     }
 
     /// What's still to be read: nothing, once there's an inventory.

@@ -39,7 +39,13 @@ struct Inner {
     store: SessionStore,
     /// One conversation taken at a time.
     taking: Mutex<()>,
+    /// Every conversation in its database as last read (`all`), and the database's files' stamps
+    /// then: read again only once they change.
+    all: std::sync::Mutex<Option<(Stamps, Arc<Vec<Arc<Map<String, Value>>>>)>>,
 }
+
+/// The stamps (which file, its size, when it was written) of the database and its write-ahead log.
+type Stamps = [Option<(u64, u128, u64, i128)>; 2];
 
 impl OpenCodeHistory {
     /// OpenCode's database in the box's `home` (its `data`), its program environment, to
@@ -52,12 +58,39 @@ impl OpenCodeHistory {
             program,
             store,
             taking: Mutex::new(()),
+            all: std::sync::Mutex::default(),
         }))
     }
 
     pub fn with_server(mut self, server: Option<crate::opencode::Server>) -> Self {
         Arc::get_mut(&mut self.0).expect("new history").server = server;
         self
+    }
+
+    /// Every conversation in its database, each as its header (as `listed` gives them), shared:
+    /// the same ones for as long as the database isn't written (#5263). Those the store has
+    /// are among them.
+    pub async fn all(&self) -> io::Result<Arc<Vec<Arc<Map<String, Value>>>>> {
+        let database = self.0.database.clone();
+        let stamp = |path: &Path| {
+            kuvo_store::files::file_stamp(path)
+                .ok()
+                .flatten()
+                .map(|stamp| (stamp.device, stamp.file, stamp.size, stamp.modified_ns))
+        };
+        let mut wal = database.as_os_str().to_owned();
+        wal.push("-wal");
+        let stamps = [stamp(&database), stamp(Path::new(&wal))];
+        if let Some((was, all)) = &*self.0.all.lock().expect("OpenCode's conversations")
+            && *was == stamps
+        {
+            return Ok(Arc::clone(all));
+        }
+        let all = Arc::new(
+            self.listed(BTreeSet::new()).await?.into_iter().map(Arc::new).collect::<Vec<_>>(),
+        );
+        *self.0.all.lock().expect("OpenCode's conversations") = Some((stamps, Arc::clone(&all)));
+        Ok(all)
     }
 
     /// Its conversations the store doesn't have (`kept`), each as its header: the fields OpenCode's
