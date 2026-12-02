@@ -20,7 +20,9 @@ use kuvo_ui::{
     menu::ContextMenuArea,
     row::{NAV_ROW_HEIGHT, NavRow, SectionHeader},
     small::{Chip, spinner, status_dot},
-    theme::{radius, space},
+    theme::{
+        APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space,
+    },
 };
 
 use crate::dots::Dot;
@@ -859,18 +861,29 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         .map(hover_action_specs)
         .unwrap_or_default();
     let show_actions = (is_hovered || menu_open || popover.is_some()) && !hover_buttons.is_empty();
+    let row_bg = if selected {
+        Some(c.sidebar.blend(c.selected))
+    } else if cursor || is_hovered || menu_open || popover.is_some() {
+        Some(c.sidebar.blend(c.hover))
+    } else {
+        None
+    };
+    let on_row = |fg: gpui::Hsla, min: f32| match row_bg {
+        Some(bg) => ensure_minimum_contrast(fg, bg, min),
+        None => fg,
+    };
 
     // (Each mark says what it means on hover, in the words the bots' marks use.)
     let (leading, means): (AnyElement, Option<&'static str>) = if unsent {
-        (status_dot(c.danger).into_any_element(), Some("Not sent yet"))
+        (status_dot(on_row(c.danger, APCA_MARK)).into_any_element(), Some("Not sent yet"))
     } else if running {
-        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, c.text_muted).into_any_element(), Some("At work"))
+        (spinner(SharedString::from(format!("spin-{section}-{id}")), IconSize::Nav, on_row(c.text_muted, APCA_MUTED)).into_any_element(), Some("At work"))
     } else if asked {
-        (Dot::NeedsYou.row(cx), Some("Waiting on you"))
+        (row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)), Some("Waiting on you"))
     } else if unread && !selected {
-        (Dot::New.row(cx), Some("New reply"))
+        (row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)), Some("New reply"))
     } else if pinned {
-        (Icon::new(IconName::Pin).size(IconSize::Nav).color(if selected { c.icon_on } else { c.text_faint }).into_any_element(), Some("Pinned"))
+        (Icon::new(IconName::Pin).size(IconSize::Nav).color(on_row(if selected { c.icon_on } else { c.text_faint }, APCA_FAINT)).into_any_element(), Some("Pinned"))
     } else {
         (div().into_any_element(), None)
     };
@@ -912,13 +925,17 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
             .child(div().debug_selector(move || said_selector))
             .flex_none()
             .text_role(TextRole::Meta)
-            .text_color(c.text_faint)
+            .text_color(on_row(c.text_faint, APCA_FAINT))
             .child(when)
             .into_any_element()
     };
 
     let (hover, pressed, selected_bg, accent) = (c.hover, c.pressed, c.selected, c.accent);
-    let text_color = if selected || !archived { c.text } else { c.text_muted };
+    let text_color = if selected || !archived {
+        on_row(c.text, APCA_BODY)
+    } else {
+        on_row(c.text_muted, APCA_MUTED)
+    };
     let open = id.to_owned();
     let hover_key = row_key.clone();
     let menu_session = id.to_owned();
@@ -997,6 +1014,19 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
     let workspace_handle = cx.entity();
 
     let (hover, selected_bg) = (c.hover, c.selected);
+    let row_bg = if selected {
+        Some(c.sidebar.blend(selected_bg))
+    } else if cursor || is_hovered || menu_open || popover.is_some() {
+        Some(c.sidebar.blend(hover))
+    } else {
+        None
+    };
+    let found_title_color = if selected || !archived {
+        row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY))
+    } else {
+        row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED))
+    };
+    let found_snippet_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
     let row = div()
         .id(SharedString::from(format!("found-{id}")))
         .flex()
@@ -1019,8 +1049,8 @@ fn found_row(workspace: &mut Workspace, id: &str, snippet: &str, cursor: bool, c
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(if selected || !archived { c.text } else { c.text_muted }).child(title))
-        .child(div().min_w_0().text_role(TextRole::RowDetail).text_color(c.text_muted).line_clamp(2).child(snippet.trim().to_owned()));
+        .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(found_title_color).child(title))
+        .child(div().min_w_0().text_role(TextRole::RowDetail).text_color(found_snippet_color).line_clamp(2).child(snippet.trim().to_owned()));
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.open_row_menu(&menu_session, &menu_key, window, cx))
@@ -1097,10 +1127,19 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
     let menu_key = row_key.clone();
     let workspace_handle = cx.entity();
 
+    let row_bg = if selected {
+        Some(c.sidebar.blend(selected_bg))
+    } else if cursor || is_hovered || menu_open || popover.is_some() {
+        Some(c.sidebar.blend(hover))
+    } else {
+        None
+    };
+    let when_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
+    let detail_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
     let end: AnyElement = if show_actions {
         row_hover_actions(id, &row_key, &hover_buttons, cx)
     } else {
-        div().flex_none().text_role(TextRole::Meta).text_color(c.text_faint).child(when).into_any_element()
+        div().flex_none().text_role(TextRole::Meta).text_color(when_color).child(when).into_any_element()
     };
 
     let row = div()
@@ -1124,8 +1163,8 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
             }
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_session(&open, window, cx)))
-        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(Dot::NeedsYou.row(cx)))
-        .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(detail), &c))
+        .child(div().flex().flex_none().justify_center().items_center().w(IconSize::Nav.pixels()).pt(px(5.)).child(row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx))))
+        .child(crate::areas::two_lines(title, div().truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(detail), &c))
         .child(end);
 
     let with_menu = ContextMenuArea::new(SharedString::from(format!("ctx-{row_key}")), row, move |window, cx| {

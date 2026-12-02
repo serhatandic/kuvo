@@ -4,16 +4,16 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div, px,
-    relative,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use kuvo_box::search::{Found, SEARCHED_FROM};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, StyledType, TextField, TextFieldEvent, TextRole,
     icon::Mark,
     row::NavRow,
-    theme::{radius, space},
+    theme::{APCA_FAINT, ensure_minimum_contrast, radius, space},
 };
 
 use super::Workspace;
@@ -398,19 +398,30 @@ impl Workspace {
                     .size(kuvo_ui::IconSize::Nav)
                     .into_any_element()
             };
+            let is_selected = index == selected;
+            let kind_color = if is_selected {
+                ensure_minimum_contrast(c.text_faint, c.elevated.blend(c.selected), APCA_FAINT)
+            } else {
+                c.text_faint
+            };
+            let hover_kind = ensure_minimum_contrast(c.text_faint, c.elevated.blend(c.hover), APCA_FAINT);
+            let row_group: SharedString = format!("quick-row-{index}").into();
             let row = NavRow::new(selector.clone(), result.label)
+                .surface(c.elevated)
                 .leading(leading_slot(format!("{selector}-leading"), leading))
                 .trailing(
                     div()
                         .text_role(TextRole::Meta)
-                        .text_color(c.text_faint)
+                        .text_color(kind_color)
+                        .when(!is_selected && hover_kind != kind_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_kind)))
                         .child(kind),
                 )
-                .selected(index == selected)
+                .selected(is_selected)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_quick_target(result.target.clone(), window, cx)
                 }));
             div()
+                .group(row_group)
                 .w_full()
                 .min_w_0()
                 .debug_selector(move || selector)

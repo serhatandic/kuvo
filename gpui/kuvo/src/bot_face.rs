@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, EntityId, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, menu::Tooltip, theme::{Colors, radius}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast, radius}};
 use kuvo_ui::bot::{Motion, Shape, State, paint_bot, seed_of};
 use crate::dots::Dot;
 
@@ -157,17 +157,21 @@ impl SidebarMark {
 
     /// Small status mark aligned in the trailing column on the right of a full sidebar row; it
     /// says what it means on hover (the row already names the bot). `id` is the bot's.
-    pub(crate) fn trailing(&self, id: &str, colors: &Colors, cx: &App) -> AnyElement {
+    pub(crate) fn trailing(&self, id: &str, colors: &Colors, row_bg: Option<Hsla>, cx: &App) -> AnyElement {
         let words = self.words().to_owned();
         let mark = div()
             .id(SharedString::from(format!("bot-{id}-mark")))
             .flex_none()
             .tooltip(move |_, cx| Tooltip::new(words.clone()).build(cx))
-            .child(self.trailing_mark(colors, cx));
+            .child(self.trailing_mark(colors, row_bg, cx));
         crate::shot_points::capture(format!("bot-{id}-mark"), div().flex_none().child(mark)).into_any_element()
     }
 
-    fn trailing_mark(&self, colors: &Colors, cx: &App) -> AnyElement {
+    fn trailing_mark(&self, colors: &Colors, row_bg: Option<Hsla>, cx: &App) -> AnyElement {
+        let on_row = |fg: Hsla, min: f32| match row_bg {
+            Some(bg) => ensure_minimum_contrast(fg, bg, min),
+            None => fg,
+        };
         match self {
             Self::NeedsYou => div()
                 .debug_selector(|| "bot-avatar-needs-you".into())
@@ -176,7 +180,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(Dot::NeedsYou.row(cx))
+                .child(row_bg.map_or_else(|| Dot::NeedsYou.row(cx), |bg| Dot::NeedsYou.row_on(bg, cx)))
                 .into_any_element(),
             Self::Unread => div()
                 .debug_selector(|| "bot-avatar-unread".into())
@@ -185,7 +189,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(Dot::New.row(cx))
+                .child(row_bg.map_or_else(|| Dot::New.row(cx), |bg| Dot::New.row_on(bg, cx)))
                 .into_any_element(),
             Self::AtWork => div()
                 .debug_selector(|| "bot-avatar-at-work".into())
@@ -194,7 +198,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(halo_dot(colors.success, px(7.), px(14.)))
+                .child(halo_dot(on_row(colors.success, APCA_MARK), px(7.), px(14.)))
                 .into_any_element(),
             Self::Wake { short, .. } => div()
                 .debug_selector(|| "bot-avatar-wake".into())
@@ -203,8 +207,8 @@ impl SidebarMark {
                 .items_center()
                 .gap(px(3.))
                 .text_role(TextRole::Meta)
-                .text_color(colors.text_faint)
-                .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(colors.icon))
+                .text_color(on_row(colors.text_faint, APCA_FAINT))
+                .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(on_row(colors.icon, APCA_FAINT)))
                 .child(short.clone())
                 .into_any_element(),
             Self::Blocked => div()
@@ -214,7 +218,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(colors.warning))
+                .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
                 .into_any_element(),
             Self::Offline => div()
                 .debug_selector(|| "bot-avatar-offline".into())
@@ -223,7 +227,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(hollow_dot(px(8.), colors.text_faint))
+                .child(hollow_dot(px(8.), on_row(colors.text_faint, APCA_MARK)))
                 .into_any_element(),
             Self::ChangeWaiting(_) => div()
                 .debug_selector(|| "bot-avatar-change-waiting".into())
@@ -232,7 +236,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(colors.icon))
+                .child(Icon::new(IconName::Clock).size(IconSize::XSmall).color(on_row(colors.icon, APCA_FAINT)))
                 .into_any_element(),
             Self::ChangeRefused(_) => div()
                 .debug_selector(|| "bot-avatar-change-refused".into())
@@ -241,7 +245,7 @@ impl SidebarMark {
                 .items_center()
                 .justify_center()
                 .w(px(16.))
-                .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(colors.warning))
+                .child(Icon::new(IconName::Warning).size(IconSize::Nav).color(on_row(colors.warning, APCA_MARK)))
                 .into_any_element(),
         }
     }

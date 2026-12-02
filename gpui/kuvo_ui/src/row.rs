@@ -14,7 +14,10 @@ use gpui::{
 
 use crate::{
     icon::{Icon, IconName, IconSize},
-    theme::{ActiveTheme, StyledType, TextRole, TypeSize, radius, space},
+    theme::{
+        APCA_BODY, APCA_FAINT, APCA_MUTED, ActiveTheme, StyledType, TextRole, TypeSize,
+        ensure_minimum_contrast, radius, space,
+    },
 };
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -43,6 +46,7 @@ pub struct NavRow {
     muted: bool,
     indent: usize,
     shown: Option<RowState>,
+    surface: Option<Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -61,6 +65,7 @@ impl NavRow {
             muted: false,
             indent: 0,
             shown: None,
+            surface: None,
             on_click: None,
         }
     }
@@ -123,6 +128,13 @@ impl NavRow {
         self.cursor = cursor;
         self
     }
+
+    /// The opaque surface the row sits on, used for draw-time contrast checks (defaults to the
+    /// sidebar surface).
+    pub fn surface(mut self, bg: Hsla) -> Self {
+        self.surface = Some(bg);
+        self
+    }
 }
 
 /// The height of a navigation row: a 13 px label with room around it, and a target well over
@@ -133,22 +145,42 @@ impl RenderOnce for NavRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let (hover, pressed, selected_bg, accent) = (c.hover, c.pressed, c.selected, c.accent);
-        let text = if self.disabled {
-            c.text_faint
-        } else if self.selected || !self.muted {
-            c.text
+        let base = self.surface.unwrap_or(c.sidebar);
+        let row_bg = if self.selected {
+            Some(base.blend(selected_bg))
+        } else if self.shown == Some(RowState::Pressed) {
+            Some(base.blend(pressed))
+        } else if self.cursor || self.shown == Some(RowState::Hovered) {
+            Some(base.blend(hover))
         } else {
-            c.text_muted
+            None
         };
+        let on_row = |fg: Hsla, min: f32| match row_bg {
+            Some(bg) => ensure_minimum_contrast(fg, bg, min),
+            None => fg,
+        };
+        let (raw_text, text_floor) = if self.disabled {
+            (c.text_faint, APCA_FAINT)
+        } else if self.selected || !self.muted {
+            (c.text, APCA_BODY)
+        } else {
+            (c.text_muted, APCA_MUTED)
+        };
+        let text = on_row(raw_text, text_floor);
+        let hover_text = ensure_minimum_contrast(raw_text, base.blend(hover), text_floor);
+        let lift_hover = !self.disabled && !self.selected && !self.cursor && self.shown.is_none() && hover_text != text;
         // Selected is told by the row's wash, not a heavier icon: its icon only steps up
         // (`icon_on`), never to the text's near-black.
-        let icon_color = if self.disabled {
-            c.text_faint
-        } else if self.selected {
-            c.icon_on
-        } else {
-            c.icon
-        };
+        let icon_color = on_row(
+            if self.disabled {
+                c.text_faint
+            } else if self.selected {
+                c.icon_on
+            } else {
+                c.icon
+            },
+            APCA_FAINT,
+        );
         let group: SharedString = format!("row-{:?}", self.id).into();
 
         let mut row = div()
@@ -168,6 +200,7 @@ impl RenderOnce for NavRow {
             .border_color(gpui::transparent_black())
             .text_role(TextRole::RowLabel)
             .text_color(text)
+            .when(lift_hover, |r| r.group_hover(group.clone(), move |s| s.text_color(hover_text)))
             .when(self.selected, |r| r.bg(selected_bg));
         if self.cursor {
             row = row.border_color(accent);
@@ -387,8 +420,21 @@ impl RenderOnce for ListRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let (hover, pressed) = (c.hover, c.pressed);
+        let row_bg = match self.shown {
+            Some(RowState::Hovered) => Some(c.card.blend(hover)),
+            Some(RowState::Pressed) => Some(c.card.blend(pressed)),
+            None => None,
+        };
+        let title_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
+        let detail_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
+        let hover_bg = c.card.blend(hover);
+        let hover_title = ensure_minimum_contrast(c.text, hover_bg, APCA_BODY);
+        let hover_detail = ensure_minimum_contrast(c.text_muted, hover_bg, APCA_MUTED);
+        let interactive = self.on_click.is_some() && self.shown.is_none();
+        let group: SharedString = format!("list-row-{:?}", self.id).into();
         let mut row = div()
             .id(self.id)
+            .group(group.clone())
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -413,11 +459,27 @@ impl RenderOnce for ListRow {
                             .flex()
                             .items_center()
                             .gap(space::S2)
-                            .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(self.title))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ui(TypeSize::Small)
+                                    .medium()
+                                    .text_color(title_color)
+                                    .when(interactive && hover_title != title_color, |d| d.group_hover(group.clone(), move |s| s.text_color(hover_title)))
+                                    .child(self.title),
+                            )
                             .children(self.title_extra.map(|e| div().flex().flex_none().items_center().child(e))),
                     )
                     .children(self.detail.map(|d| {
-                        div().w_full().min_w_0().text_ui(TypeSize::Caption).text_color(c.text_muted).truncate().child(d)
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_ui(TypeSize::Caption)
+                            .text_color(detail_color)
+                            .when(interactive && hover_detail != detail_color, |el| el.group_hover(group.clone(), move |s| s.text_color(hover_detail)))
+                            .truncate()
+                            .child(d)
                     })),
             )
             .children(self.trailing.map(|t| div().flex().flex_none().items_center().child(t)));

@@ -1145,6 +1145,11 @@ impl FirstRun {
         let key = computer.key.clone();
         let id = if computer.here { "this".to_owned() } else { computer.key.clone() };
         let selector = format!("first-run-computer-{id}");
+        let detail_color = if selected {
+            kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, c.surface.blend(c.selected), kuvo_ui::theme::APCA_MUTED)
+        } else {
+            c.text_muted
+        };
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
@@ -1165,7 +1170,7 @@ impl FirstRun {
                     .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
                     .cursor_pointer()
                     .child(computers::tile(computer, px(32.), cx))
-                    .child(two_lines(name, line, c.text_muted, cx))
+                    .child(two_lines(name, line, detail_color, cx))
                     .when(selected, |d| d.child(Icon::new(IconName::Check).color(c.text))),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.pick_computer(&key, cx)))
@@ -1176,6 +1181,9 @@ impl FirstRun {
     fn place_row(&self, id: String, icon: IconName, title: String, detail: String, place: StartIn, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let selected = self.place.as_ref() == Some(&place);
+        let row_bg = selected.then(|| c.card.blend(c.selected));
+        let icon_color = row_bg.map_or(c.icon, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.icon, bg, kuvo_ui::theme::APCA_FAINT));
+        let detail_color = row_bg.map_or(c.text_muted, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, bg, kuvo_ui::theme::APCA_MUTED));
         let selector = id.clone();
         div()
             .id(SharedString::from(id))
@@ -1188,8 +1196,8 @@ impl FirstRun {
             .when(selected, |d| d.bg(c.selected))
             .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
             .cursor_pointer()
-            .child(Icon::new(icon).color(c.icon))
-            .child(two_lines(title, detail, c.text_muted, cx))
+            .child(Icon::new(icon).color(icon_color))
+            .child(two_lines(title, detail, detail_color, cx))
             .when(selected, |d| d.child(Icon::new(IconName::Check).color(c.text)))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_place(place.clone(), cx)))
             .into_any_element()
