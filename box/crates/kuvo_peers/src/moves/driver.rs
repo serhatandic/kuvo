@@ -396,6 +396,46 @@ impl Driver {
         if let Some(reason) = project_refusal {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
         }
+        if request.kind != Kind::Group
+            && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, self.reader.now())
+        {
+            return Err(Refusal::new(StatusCode::CONFLICT, reason));
+        }
+        if let Some(odd) = folder_refusal {
+            return Err(Refusal::new(StatusCode::CONFLICT, odd.why(&name)));
+        }
+        // The list may have been drawn from the previous run's announcement. While
+        // a new announcement says its worker is starting, give it a brief chance
+        // to become ready before reserving any work.
+        let mut reader = self.reader.clone();
+        let accepted = listing::checkpointed(self.run_dir());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let view = loop {
+            let view = reader.view();
+            if !listing::starting_moves(&view, &request.to, accepted, lane) {
+                break view;
+            }
+            let entry = view.announced.get(&request.to);
+            if view.reach.peer_is_away(&request.to, entry.and_then(|entry| entry.heard), reader.now()) {
+                let name = listing::place_name(listing::name_of(&view.roster, &request.to));
+                return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{name} isn’t connected. Connect to it, then try again.")));
+            }
+            if !matches!(time::timeout_at(deadline, reader.changed()).await, Ok(Ok(()))) {
+                let name = listing::place_name(listing::name_of(&view.roster, &request.to));
+                return Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    listing::still_starting(&name),
+                ));
+            }
+        };
+        let destination = decode_exact(&request.to).and_then(|key| view.roster.member(&key));
+        if view.roster.here != Some(here) || destination.is_none() {
+            return Err(Refusal::new(StatusCode::NOT_FOUND, "That computer isn’t one of yours."));
+        }
+        if !self.is_relay_connected(&view) {
+            return Err(unavailable());
+        }
         let held = if request.kind == Kind::Group {
             let fences = super::BackupFences::read(self.run_dir()).map_err(|error| {
                 Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
@@ -453,9 +493,6 @@ impl Driver {
             && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, now)
         {
             return Err(Refusal::new(StatusCode::CONFLICT, reason));
-        }
-        if let Some(odd) = folder_refusal {
-            return Err(Refusal::new(StatusCode::CONFLICT, odd.why(&name)));
         }
         let mut random = [0; 12];
         getrandom::fill(&mut random).map_err(|_| unavailable())?;
@@ -3174,6 +3211,12 @@ impl Driver {
             }
         };
         let engine = tokio::time::timeout_at(deadline, async {
+            let mut reader = self.reader.clone();
+            while lane && self.agents.get().is_none()
+                && reader.view().agent_moves_starting()
+            {
+                reader.changed().await.map_err(|_| kuvo_engine::MoveEngineError::Unavailable)?;
+            }
             let engine = self.target(lane).await?;
             engine.ready().await?;
             Ok::<_, kuvo_engine::MoveEngineError>(engine)
