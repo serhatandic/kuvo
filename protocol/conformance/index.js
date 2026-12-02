@@ -11,6 +11,7 @@ const areas = new Map([
   ["setup-judge", "./setup-judge.test.mjs"],
   ["ssh-adding", "./ssh-adding.test.mjs"],
   ["adding", "./adding.test.mjs"],
+  ["adding-work", "./adding-work.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["rehome", "./rehome.test.mjs"],
