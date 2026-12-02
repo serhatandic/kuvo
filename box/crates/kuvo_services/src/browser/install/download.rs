@@ -60,6 +60,7 @@ pub(super) async fn download(
     source: Option<&str>,
     expected: &Expected,
     partial: &Path,
+    paced: impl Fn() -> bool,
     mut progress: impl FnMut(u64),
 ) -> io::Result<bool> {
     if !allowed(address) {
@@ -136,6 +137,7 @@ pub(super) async fn download(
         .open(partial)
         .await?;
     let mut count = offset;
+    let started = tokio::time::Instant::now();
     progress(count);
     while let Some(chunk) = response.chunk().await.map_err(|e| {
         failure(format!(
@@ -152,6 +154,10 @@ pub(super) async fn download(
         }
         file.write_all(&chunk).await?;
         progress(count);
+        // Keep the background transfer from taking over the connection.
+        if paced() {
+            pace(started, count - offset).await;
+        }
     }
     file.sync_all().await?;
     drop(file);
@@ -167,4 +173,8 @@ pub(super) async fn download(
         )));
     }
     Ok(true)
+}
+
+pub(super) async fn pace(started: tokio::time::Instant, bytes: u64) {
+    tokio::time::sleep_until(started + Duration::from_secs_f64(bytes as f64 / 2_000_000.0)).await;
 }

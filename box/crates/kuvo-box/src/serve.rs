@@ -557,10 +557,7 @@ pub async fn run(
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(
-        home.to_owned(),
-        kind == ComputerKind::Mac,
-    )?;
+    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
     browser_install.register(&mut routes);
     let browser_task = browser_install.browser_task(engine.clone())?;
     let browser = browser_task.browser();

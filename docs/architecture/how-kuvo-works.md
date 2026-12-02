@@ -103,9 +103,12 @@ See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
 ### Chrome Stable updates (Rust box)
 
 The browser installer checks the Chrome for Testing [Stable availability list](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
-at startup and daily, with a shorter retry after failure. A first-use Mac checks
-the list but doesn't fetch Chrome until it is needed. The repository pin is the
-minimum and remains the initial-install and fallback source.
+at startup and daily, with a shorter retry after failure. Every computer prepares the pinned
+browser in the background shortly after startup. Archive transfers yield bandwidth in the
+background; a browsing request joins the same installation, reports progress through MCP,
+and removes the transfer cap. A failed background transfer backs off, or can be retried on
+first use. The repository pin is the minimum and remains the initial-install and fallback
+source.
 
 Google's list publishes versions and URLs, not cryptographic release digests.
 The installer requires the exact HTTPS Google Cloud Storage URL constructed
