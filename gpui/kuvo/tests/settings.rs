@@ -1677,14 +1677,14 @@ mod live {
     }
 
     #[cfg(unix)]
-    #[gpui::test]
-    fn an_integration_event_refreshes_visible_accounts_before_the_poll(cx: &mut TestAppContext) {
+    mod live_events {
+        use super::RequestBox;
         use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
-        use std::{io::{self, BufReader, Read, Write}, os::unix::net::UnixStream, sync::mpsc};
+        use std::{io::{self, BufReader, Read}, os::unix::net::UnixStream, sync::mpsc};
 
-        struct Events {
-            requests: RequestBox,
-            writers: mpsc::Sender<(String, UnixStream)>,
+        pub(super) struct Events {
+            pub(super) requests: RequestBox,
+            pub(super) writers: mpsc::Sender<(String, UnixStream)>,
         }
 
         struct Listening {
@@ -1714,7 +1714,8 @@ mod live {
                     let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
                     let ready = hold(closer.clone()).then(|| (writers.clone(), request.path.clone(), write));
                     let reader = Box::new(BufReader::new(Listening { read, ready }));
-                    Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                    let content_type = if request.path.ends_with("/events") { "application/x-ndjson" } else { "text/event-stream" };
+                    Ok(Stream { status: 200, content_type: Some(content_type.into()), reader, closer })
                 };
                 // The one line (`kuvo/line`) carries each event stream, as a box's does.
                 let stream = std::sync::Arc::new(stream);
@@ -1728,7 +1729,13 @@ mod live {
             fn here(&self) -> bool { true }
             fn describe(&self) -> String { self.requests.describe() }
         }
+    }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn an_integration_event_refreshes_visible_accounts_before_the_poll(cx: &mut TestAppContext) {
+        use live_events::Events;
+        use std::{io::Write, sync::mpsc};
         let stand_in = StandIn::at(Replies::Never, NOW);
         outdated_agent(&stand_in);
         let (writers, streams) = mpsc::channel();
@@ -1747,6 +1754,65 @@ mod live {
             std::thread::yield_now();
             cx.run_until_parked();
         }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn custom_auto_is_followed_alongside_the_first_section_of_the_agents_tab(cx: &mut TestAppContext) {
+        use live_events::Events;
+        use std::{io::Write, sync::mpsc, time::{Duration, Instant}};
+
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            kuvo::bind_keys(cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let before = json!({ "id": "custom-auto", "title": "Custom Auto", "groups": [
+            { "id": "auto", "rows": [
+                { "id": "model", "title": "Fast", "kind": "actions", "revision": "a", "line": "At a usage limit" }
+            ]}
+        ]});
+        stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), before.clone());
+        // New Sessions comes first on this tab, so Custom Auto must be followed as well.
+        let first = json!({ "id": "new-sessions", "title": "New Sessions", "groups": [] });
+        stand_in.add_settings_section(json!({"id":"new-sessions","title":"New Sessions","group":"Agents","icon":"bot","line":"","keywords":[]}), first.clone());
+        let (writers, streams) = mpsc::channel();
+        let client = BoxClient::new(Events { requests: RequestBox(stand_in.clone()), writers });
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let settings = cx.new(|cx| SettingsView::new(client, true, cx));
+            Host { settings }
+        });
+        cx.simulate_resize(size(px(1280.), px(1400.)));
+        host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| {
+            settings.set_place("Agents", cx);
+            settings.shown(cx);
+        }));
+        cx.run_until_parked();
+        cx.executor().allow_parking();
+        let mut streams: std::collections::HashMap<_, _> = (0..2)
+            .map(|_| streams.recv_timeout(Duration::from_secs(5)).expect("both settings streams")).collect();
+        streams.get_mut("kuvo/settings/new-sessions/events").expect("the first section")
+            .write_all(format!("{}\n", first).as_bytes()).unwrap();
+        let auto = streams.get_mut("kuvo/settings/custom-auto/events").expect("Custom Auto is also followed");
+        auto.write_all(format!("{}\n", before).as_bytes()).unwrap();
+        let words = |cx: &mut VisualTestContext| host.read_with(cx, |host, cx| host.settings.read(cx).page_words());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !words(cx).contains("At a usage limit") {
+            assert!(Instant::now() < deadline, "the first Custom Auto page should be drawn");
+            std::thread::yield_now();
+            cx.run_until_parked();
+        }
+        let mut after = before;
+        after["groups"][0]["rows"][0]["line"] = json!("Available now");
+        after["groups"][0]["rows"][0]["revision"] = json!("b");
+        auto.write_all(format!("{}\n", after).as_bytes()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !words(cx).contains("Available now") {
+            assert!(Instant::now() < deadline, "the followed Auto page should refresh without leaving the Agents tab");
+            std::thread::yield_now();
+            cx.run_until_parked();
+        }
+        assert!(!words(cx).contains("At a usage limit"));
     }
 
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
