@@ -390,7 +390,10 @@ fn a_fixable_cannot_names_the_computer_and_offers_try_again_alone(cx: &mut TestA
     let title = workspace(&home, cx).read_with(cx, |workspace, _| workspace.fleet_header().map(kuvo::fleet::summary_words));
     assert_eq!(title.as_deref(), Some("devbox can’t update to beta.38"));
     click(cx, "fleet-chip");
-    assert!(!shown(cx, "fleet-card-detail"), "its reason said once, under its row, not again under the title");
+    // (Under the title, the box's quiet line, how the rest stand; its reason said once, under its row.)
+    let note = workspace(&home, cx).read_with(cx, |workspace, _| workspace.fleet_header().and_then(|summary| summary.note.clone()));
+    assert_eq!(note.as_deref(), Some("2 of 4 up to date."));
+    assert!(shown(cx, "fleet-card-detail"));
     assert!(shown(cx, "fleet-why-key_devbox"));
     let lines = lines(&home, cx);
     assert_eq!(line_of(&lines, "key_devbox"), ("beta.35 · There isn’t room to prepare the release.".into(), Some("Can’t update".to_owned())));
@@ -428,4 +431,41 @@ fn a_machine_still_joining_shows_one_quiet_line_and_tries_again_at_once(cx: &mut
     read_again(&home, cx);
     assert!(!shown(cx, "computers-joining-lokum") && !shown(cx, "computer-joining-lokum"));
     assert!(!shown(cx, "computers-joining-mac-mini"));
+}
+
+/// Each row's few words at the right of the checklist, as the box gives them.
+fn briefs(home: &Entity<Home>, cx: &mut VisualTestContext) -> Vec<(String, String)> {
+    let rows = workspace(home, cx).read_with(cx, |workspace, _| workspace.fleet_rows());
+    rows.iter().map(|row| (row.key.clone(), kuvo::fleet::brief_words(&row.standing.line))).collect()
+}
+
+/// M1: each row's words at the right are the box's few words for it (`brief`), every row's, not
+/// only a warning's.
+#[gpui::test]
+fn the_checklist_says_each_rows_few_words_as_the_box_does(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(3);
+    let (home, cx) = open(cx, stand_in);
+    assert_eq!(
+        briefs(&home, cx),
+        [("key_stand_in", "Up to date"), ("key_devbox", "Switching…"), ("key_studio", "Ready"), ("key_old", "Ready")].map(|(key, words)| (key.to_owned(), words.to_owned()))
+    );
+}
+
+/// From a box before `brief` and `note`: a warning's few words at the right ("Can't update"), and
+/// no quiet line under a warning's title (its line there is the reason, said under its row).
+#[gpui::test]
+fn a_box_before_the_few_words_shows_each_rows_line_and_no_quiet_line_under_a_warning(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let target = "0.8.0-beta.38";
+    stand_in.fleet_update(
+        json!({ "target": target, "stage": "failed", "done": 0, "updating": 0, "behind": 0, "failed": 1, "dismissed": false, "failures": [],
+            "shown": true, "warning": true, "title": "This Mac can’t update to beta.38", "detail": "This Mac: There isn’t room." }),
+        vec![("key_stand_in", json!({ "current": "0.8.0-beta.35", "target": target, "state": "cannot", "reason": "There isn’t room.", "fixable": true, "canRetry": true, "line": { "words": "beta.35 · There isn’t room.", "tone": "warning", "short": "Can’t update" } }))],
+    );
+    let (home, cx) = open(cx, stand_in);
+    let words = briefs(&home, cx).into_iter().find(|(key, _)| key == "key_stand_in").map(|(_, words)| words);
+    assert_eq!(words.as_deref(), Some("Can’t update"));
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-why-key_stand_in") && !shown(cx, "fleet-card-detail"));
 }

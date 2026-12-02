@@ -42,6 +42,8 @@ pub struct Line {
     pub words: String,
     pub tone: Tone,
     pub short: Option<String>,
+    /// The few words of every row at the right of the update's checklist; none from a box before.
+    pub brief: Option<String>,
     /// None where it can't update (its tone says so).
     pub phase: Option<Phase>,
 }
@@ -82,7 +84,7 @@ pub fn standing(computer: &Computer) -> Option<Standing> {
         },
     };
     Some(Standing {
-        line: Line { words: line.words.clone(), tone, short: line.short.clone(), phase },
+        line: Line { words: line.words.clone(), tone, short: line.short.clone(), brief: line.brief.clone(), phase },
         can_update: update.can_retry,
         target: update.target.clone(),
         target_sha256: update.target_sha256.clone(),
@@ -95,6 +97,12 @@ pub fn words(line: &Line) -> String {
 
 pub fn short_words(line: &Line) -> Option<&str> {
     line.short.as_deref()
+}
+
+/// A row's words at the right of the update's checklist: the box's few words for it (from a box
+/// before them, a warning's few words, else its whole line).
+pub fn brief_words(line: &Line) -> String {
+    line.brief.clone().or_else(|| line.short.clone()).unwrap_or_else(|| line.words.clone())
 }
 
 pub fn color(line: &Line, cx: &App) -> Hsla {
