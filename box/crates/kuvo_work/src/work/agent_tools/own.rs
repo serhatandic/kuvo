@@ -65,6 +65,7 @@ fn ran_words(ran: std::io::Result<std::process::Output>, program: &Path) -> Said
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                send_result: None,
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => refused(format!(
@@ -322,6 +323,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                send_result: None,
             })
         };
         let _ = kuvo_store::files::create_private_dirs(&folder);

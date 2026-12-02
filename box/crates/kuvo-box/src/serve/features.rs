@@ -185,6 +185,8 @@ pub(super) fn advertised(
         "sessions.list.pages",
         "sessions.list.start",
         "sessions.needsYou",
+        "sessions.read",
+        "sessions.read.project",
         "sessions.start",
         "sessions.start.empty",
         "waiting",

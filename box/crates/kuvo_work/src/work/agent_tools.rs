@@ -56,6 +56,7 @@ pub(super) fn said(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        send_result: None,
     }
 }
 
@@ -66,6 +67,7 @@ pub(super) fn refused(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        send_result: None,
     }
 }
 
@@ -138,6 +140,7 @@ impl Work {
         for (identity, call_key, marks) in [
             ("startedSession", "startedCall", "startedSessions"),
             ("answeredSession", "answeredCall", "answeredSessions"),
+            ("sendResult", "sendCall", "sendResults"),
         ] {
             if let (Some(session), Some(row), Some(call), Some(target), Some(source)) = (
                 session, answer[call_key]["row"].as_str(), answer[call_key]["step"].as_str(),
@@ -148,6 +151,25 @@ impl Work {
                 if let Err(error) = source.mark_row(session, row, marks, Value::Object(mark)).await {
                     eprintln!("Kuvo could not mark a session tool step: {error}");
                 }
+            }
+        }
+    }
+
+    async fn name_send_result(
+        &self,
+        session: Option<&str>,
+        active: Option<&kuvo_engine::ActiveTool>,
+        input: &Value,
+        reply: &str,
+        result: &kuvo_engine::SendResult,
+        value: &mut Value,
+    ) {
+        value["sendResult"] = json!(result);
+        if let Some((row, step)) = active.and_then(|tool| tool.call.as_ref()) {
+            value["sendCall"] = json!({ "row": row, "step": step });
+        } else if let Some(session) = session {
+            if let Err(error) = self.list.engine().remember_late_send(session, input, reply, result).await {
+                eprintln!("Kuvo could not remember a late send: {}", error.status());
             }
         }
     }
@@ -221,6 +243,7 @@ impl Work {
                             fields.remove("startedCall");
                             fields.remove("answeredSession");
                             fields.remove("answeredCall");
+                            fields.remove("sendCall");
                         });
                         return Ok(RouteReply::json::<200>(
                             serde_json::from_value(answer).map_err(|_| {
@@ -229,7 +252,7 @@ impl Work {
                         ));
                     }
                     let active = match (name, session) {
-                        ("start_session" | "answer_ask", Some(session)) => work.list.engine()
+                        ("start_session" | "answer_ask" | "send_message", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
                     };
@@ -247,6 +270,23 @@ impl Work {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
                             if let Some(delivery) = answer.delivery {
                                 value["delivery"] = json!(delivery);
+                            }
+                            if name == "send_message" {
+                                let input = Value::Object(args.clone());
+                                let mut result = answer.send_result.unwrap_or_else(|| {
+                                    kuvo_engine::SendResult::refused(&input)
+                                });
+                                // A prior same-ID attempt may have written a letter even if
+                                // a later lookup is refused. Don't claim that it never went.
+                                if result.outcome == kuvo_engine::SendOutcome::Refused
+                                    && let Some(prior) = operation.as_ref().and_then(|operation| {
+                                        receipts::pending_send(&operation.progress(), &result.target)
+                                    })
+                                {
+                                    result = prior;
+                                }
+                                work.name_send_result(session, active.as_ref(), &input, &answer.text,
+                                    &result, &mut value).await;
                             }
                             if let Some(started) = answer.started_session {
                                 value["startedSession"] = json!(started);
@@ -270,7 +310,22 @@ impl Work {
                             value
                         }
                         Err(message) => {
-                            let again = json!({ "retryToolCall": true, "message": message });
+                            let mut again = json!({ "retryToolCall": true, "message": message });
+                            if name == "send_message"
+                                && let Some(result) = operation.as_ref().and_then(|operation| {
+                                    serde_json::from_value::<kuvo_engine::SendResult>(
+                                        operation.progress()["sendResult"].clone()
+                                    ).ok()
+                                })
+                            {
+                                // A native harness may finish the tool with this retry reply.
+                                // Keep that attempt's acceptance facts on the same step; a
+                                // successful same-ID retry can replace them later.
+                                work.name_send_result(session, active.as_ref(), &Value::Object(args.clone()),
+                                    &message, &result, &mut again).await;
+                                work.mark_session_step(session, &again).await;
+                                again.as_object_mut().map(|fields| fields.remove("sendCall"));
+                            }
                             return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, again));
                         }
                     };
@@ -283,6 +338,7 @@ impl Work {
                         fields.remove("startedCall");
                         fields.remove("answeredSession");
                         fields.remove("answeredCall");
+                        fields.remove("sendCall");
                     });
                     Ok(RouteReply::json::<200>(
                         serde_json::from_value(answer).map_err(|_| {
