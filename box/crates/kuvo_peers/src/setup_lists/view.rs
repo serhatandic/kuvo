@@ -387,9 +387,19 @@ impl View {
         let connecting = self.reaching.values()
             .map(|at| at.saturating_add(crate::manage::TRY_FOR))
             .filter(|at| *at > now);
+        // (Notices and Archived judge a computer by their own copy's age.)
+        let copies = self.roster.members.iter().flat_map(|peer| {
+            let key = encode(&peer.key);
+            let release = self.announced.get(&key).and_then(Announcement::release);
+            let seen = [self.notice_copies.get(&peer.key).map(|copy| copy.seen),
+                self.archive_copies.get(&peer.key).map(|copy| copy.seen)];
+            seen.into_iter().flatten()
+                .filter_map(move |seen| self.reach.next_standing_change(&key, Some(seen), None, release, now))
+        });
         self.next_standing_change(now).into_iter()
             .chain(self.next_activity_change(now))
             .chain(connecting)
+            .chain(copies)
             .min()
     }
 

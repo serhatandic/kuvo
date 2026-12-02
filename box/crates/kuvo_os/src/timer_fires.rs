@@ -105,6 +105,7 @@ timers! {
     InstallerJoinRetry => "setup.installer-join-retry",
     // Not timers: wakes a test counts.
     PeersViewTold => "peers.view-told",
+    PeersViewHanded => "peers.view-handed",
     WakeBackgroundForPeers => "agents.background-peers-wake",
 }
 

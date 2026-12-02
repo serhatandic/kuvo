@@ -108,11 +108,17 @@ impl Reader {
     }
 
     /// The view changed, or what this computer has told the others of its agents did (which
-    /// letters wait on: the view isn't told again when only that changed).
+    /// letters wait on: the view isn't told again when only that changed). Over only when the view
+    /// is: what was told stops with the relay, while the view goes on.
     pub(crate) async fn changed_or_agents_told(&mut self) -> Result<(), watch::error::RecvError> {
+        let (views, agent_mail) = (&mut self.views, &mut self.agent_mail);
         tokio::select! {
-            changed = self.views.changed() => changed,
-            changed = self.agent_mail.changed() => changed,
+            changed = views.changed() => changed,
+            () = async {
+                if agent_mail.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            } => Ok(()),
         }
     }
 
@@ -625,7 +631,7 @@ impl Resident {
                             if let Some(publisher) = &mut publisher {
                                 publisher.request(self.view.clone(), clock(), Refresh::None);
                             }
-                            publish.send_replace(Arc::new(self.view.clone()));
+                            hand_over(&publish, &self.view);
                         }
                         let _ = done.send(());
                         continue;
@@ -641,7 +647,7 @@ impl Resident {
                         }
                         // (Readers have it before the sender hears it's taken: what's read from
                         // the view next, this computer's bots' states among it, is read from it.)
-                        publish.send_replace(Arc::new(self.view.clone()));
+                        hand_over(&publish, &self.view);
                         let _ = done.send(());
                         continue;
                     }
@@ -678,7 +684,7 @@ impl Resident {
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), now, Refresh::Reach { key });
                         }
-                        publish.send_replace(Arc::new(self.view.clone()));
+                        hand_over(&publish, &self.view);
                         let _ = done.send(true);
                         continue;
                     }
@@ -712,7 +718,7 @@ impl Resident {
                     }
                     Some(Change::BackupReceiver) => {
                         self.view.backup_receiver = true;
-                        publish.send_replace(Arc::new(self.view.clone()));
+                        hand_over(&publish, &self.view);
                     }
                     Some(Change::SetupRosters(mut rosters)) => {
                         if let Some(roster) = rosters.borrow_and_update().clone() {
@@ -900,11 +906,8 @@ impl Resident {
                 replaced: false,
             } => {
                 if let Some(peer) = self.view.roster.at_address(address) {
-                    Arc::make_mut(&mut self.view.reach).unreachable(
-                        &self.run,
-                        &encode(&peer.key),
-                        now,
-                    )?;
+                    let key = encode(&peer.key);
+                    change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
                 }
             }
             relay::Event::Mail {
@@ -951,15 +954,9 @@ impl Resident {
                 // (Back from a switch to a new release: how long it took says when the next is.)
                 if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
                     let seen = self.view.lists.get(&key).map(|copy| copy.seen);
-                    Arc::make_mut(&mut self.view.reach).switched(&self.run, &id, seen, now)?;
+                    change_reach(&mut self.view.reach, |reach| reach.switched(&self.run, &id, seen, now))?;
                 }
-                // (Replaced only when hearing from it changed something: a view that's the same is
-                // published to no one.)
-                let mut reach = (*self.view.reach).clone();
-                let back = reach.heard(&self.run, &id)?;
-                if reach != *self.view.reach {
-                    self.view.reach = Arc::new(reach);
-                }
+                let back = change_reach(&mut self.view.reach, |reach| reach.heard(&self.run, &id))?;
                 let before = self.view.announced.get(&id);
                 let was_quiet = before
                     .and_then(|entry| entry.heard)
@@ -1068,6 +1065,25 @@ impl Resident {
         }
         Ok(Received::default())
     }
+}
+
+/// Changes what's known of reaching the others, replacing that part of the view only when it
+/// changed: most mail changes nothing there, and a view that's the same is told to no one. (Kept
+/// as far as it got when writing it fails part way, as the files are.)
+fn change_reach<T>(reach: &mut Arc<Reach>, change: impl FnOnce(&mut Reach) -> io::Result<T>) -> io::Result<T> {
+    let mut changing = (**reach).clone();
+    let changed = change(&mut changing);
+    if changing != **reach {
+        *reach = Arc::new(changing);
+    }
+    changed
+}
+
+/// Tells the view at once, for a change its sender waits on (counted apart from the rest: a test
+/// tells the two kinds apart).
+fn hand_over(publish: &watch::Sender<Arc<View>>, view: &View) {
+    timer_fires::fired(Timer::PeersViewHanded);
+    publish.send_replace(Arc::new(view.clone()));
 }
 
 async fn wait_for_trust(until: Option<tokio::time::Instant>) {
@@ -1261,6 +1277,56 @@ mod announced_tests {
         let mut view = published.clone();
         Arc::make_mut(&mut view.move_waiting).insert("ses_moving".into());
         assert!(!view.unchanged_since(&published), "a conversation waiting to move");
+    }
+
+    fn other_computer() -> Roster {
+        let other = crate::directory::Member {
+            id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
+            kind: crate::session::ComputerKind::Machine,
+        };
+        Roster { here: None, name: "Here".into(), main: None, members: vec![other] }
+    }
+
+    /// Mail to a computer that's away comes back unreachable again and again: what's known of
+    /// reaching it doesn't change, so that part of the view isn't replaced, and no one is told
+    /// (#5276).
+    #[test]
+    fn a_computer_away_again_replaces_nothing() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), false, None);
+        resident.receive(relay::Event::Unreachable([8; 16]), 1_000).unwrap();
+        let away = resident.view.reach.clone();
+        assert_eq!(away.away_since(&encode(&[7; 32])), Some(1_000));
+        resident.receive(relay::Event::Unreachable([8; 16]), 2_000).unwrap();
+        assert!(Arc::ptr_eq(&away, &resident.view.reach), "the same reach");
+    }
+
+    /// Notices judge a computer by their own copy's age: what's shown of it can change when that
+    /// copy goes quiet, with no list copy at all (#5276).
+    #[test]
+    fn a_notice_copy_going_quiet_is_a_shown_change() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        assert_eq!(view.next_shown_change(1_000), None);
+        let notices = History { notices: vec![], telling: false };
+        view.notice_copies.insert([7; 32], Arc::new(Copy { at: 1_000, seen: 1_000, value: notices }));
+        assert_eq!(view.next_shown_change(1_000), Some(1_000 + crate::reach::COPY_QUIET_AFTER + 1));
+    }
+
+    /// Letters wait on the view and on what was told of this computer's agents. That telling
+    /// stops with the relay; the view, and the letters' wait, go on (#5276).
+    #[test]
+    fn letters_wait_on_when_what_was_told_of_the_agents_stops() {
+        use futures_util::FutureExt;
+        let run = tempfile::tempdir().unwrap();
+        let view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        let (views, watched) = watch::channel(Arc::new(view.clone()));
+        let (told, agent_mail) = watch::channel(AgentMail::new());
+        let mut reader = Reader { views: watched, agent_mail, clock: Arc::new(|| 0), run: Arc::new(run.path().to_owned()) };
+        drop(told);
+        assert!(reader.changed_or_agents_told().now_or_never().is_none(), "still waiting");
+        views.send_replace(Arc::new(view));
+        assert!(matches!(reader.changed_or_agents_told().now_or_never(), Some(Ok(()))), "the view changed");
     }
 
     /// A box just restarted, its own bots not read yet: it still says it takes your other

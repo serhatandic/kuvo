@@ -921,6 +921,31 @@ pub async fn run(
         Some(work_queue.queue_review()),
     );
     let removal = setup.handle();
+    // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who
+    // keeps the records. The peers' view isn't told again for those. Each is followed while it
+    // lasts.)
+    let (computers_told, computers_changes) = tokio::sync::watch::channel(0u64);
+    tokio::spawn({
+        let mut limits = Some(limits.subscribe());
+        let mut setup = Some(setup.handle());
+        async move {
+            while limits.is_some() || setup.is_some() {
+                let changed = tokio::select! {
+                    changed = async { limits.as_mut()?.changed().await.ok() }, if limits.is_some() => {
+                        if changed.is_none() { limits = None; }
+                        changed.is_some()
+                    }
+                    changed = async { setup.as_mut()?.changed().await.then_some(()) }, if setup.is_some() => {
+                        if changed.is_none() { setup = None; }
+                        changed.is_some()
+                    }
+                };
+                if changed {
+                    computers_told.send_modify(|told| *told = told.wrapping_add(1));
+                }
+            }
+        }
+    });
     let follows = kuvo_peers::session_follow::Follows::new(
         peers.reader(),
         peers.relay_handle(),
@@ -935,7 +960,7 @@ pub async fn run(
         Some(kuvo_peers::routes::ComputerLimits::new({
             let limits = limits.clone();
             move || limits.computer_services()
-        }, limits.subscribe())),
+        }, computers_changes)),
     );
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
