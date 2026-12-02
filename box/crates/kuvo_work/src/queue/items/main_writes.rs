@@ -660,26 +660,27 @@ struct Own {
 }
 
 impl Own {
-    /// Whether a change is to one of them or names one (as its parent, a relation, a place…):
-    /// any id or number in it but its words. (One held that only looked like it waits a little.)
+    /// Whether a change is to one of them or names one: as its item, its parent, a relation or a
+    /// place in a status.
     fn named(&self, item: &str, act: &Value) -> bool {
         if self.ids.is_empty() {
             return false;
         }
-        fn names(own: &Own, value: &Value) -> bool {
+        const REFERENCES: [&str; 10] = ["item", "items", "parent", "under", "relate", "unrelate", "itemRelation", "relations", "before", "after"];
+        fn names(own: &Own, value: &Value, reference: bool) -> bool {
             match value {
                 Value::String(text) => {
-                    own.ids.contains(text) || text.trim_start_matches('#').parse().is_ok_and(|number| own.numbers.contains(&number))
+                    reference && (own.ids.contains(text) || text.trim_start_matches('#').parse().is_ok_and(|number| own.numbers.contains(&number)))
                 }
-                Value::Number(number) => number.as_u64().is_some_and(|number| own.numbers.contains(&number)),
-                Value::Array(values) => values.iter().any(|value| names(own, value)),
+                Value::Number(number) => reference && number.as_u64().is_some_and(|number| own.numbers.contains(&number)),
+                Value::Array(values) => values.iter().any(|value| names(own, value, reference)),
                 Value::Object(fields) => fields
                     .iter()
-                    .any(|(key, value)| !(value.is_string() && matches!(key.as_str(), "title" | "body" | "note" | "text")) && names(own, value)),
+                    .any(|(key, value)| names(own, value, reference || REFERENCES.contains(&key.as_str()))),
                 _ => false,
             }
         }
-        self.ids.contains(item) || names(self, act)
+        self.ids.contains(item) || names(self, act, false)
     }
 }
 
@@ -728,8 +729,8 @@ mod tests {
         assert!(own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","parent":"#7"}})));
         assert!(own.named("", &json!({"method":"PATCH","body":{"itemRelation":{"item":"wqi_own","kind":"blocks"}}})));
         assert!(own.named("", &json!({"name":"queue_add","args":{"title":"Under it","parent":7}})));
-        // (Its words aren't a reference: one that only says #7 goes.)
-        assert!(!own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","note":"Like #7"}})));
+        // (Its words and other fields aren't references: one that only says #7 goes.)
+        assert!(!own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","note":"Like #7","progress":7}})));
         assert!(!Own::default().named("wqi_own", &json!({"args":{"parent":"#7"}})));
     }
 }

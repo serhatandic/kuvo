@@ -454,8 +454,10 @@ impl Writer {
         ) else {
             return Ok(());
         };
-        let whole = (size as usize).saturating_sub(chunk * CHUNK).min(CHUNK);
-        if size > MOST_FILE || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) || data.len() != whole {
+        if size > MOST_FILE || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) {
+            return Ok(());
+        }
+        if data.len() != (size as usize - chunk * CHUNK).min(CHUNK) {
             return Ok(());
         }
         // (Only for a move being sent: a late chunk of one already taken is dropped.)
@@ -573,6 +575,11 @@ fn taken_path(store: &Store) -> PathBuf {
 fn taken(store: &Store, sender: &str, id: &str) -> Result<bool, Error> {
     let fields = store::read(&taken_path(store), TAKEN)?.unwrap_or_default();
     Ok(store::array(fields.get(sender)).iter().any(|taken| taken == id))
+}
+
+/// Whether the main took a move of this computer's: its items are here.
+pub(in crate::queue) fn took_from(store: &Store, sender: &str) -> bool {
+    store::read(&taken_path(store), TAKEN).ok().flatten().is_some_and(|fields| fields.contains_key(sender))
 }
 
 fn take(store: &Store, sender: &str, id: &str) -> Result<(), Error> {
