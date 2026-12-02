@@ -620,9 +620,9 @@ impl MarketplaceService {
             if !picked.is_empty() {
                 return picked.into_iter().try_for_each(|routine| seed_routine(folder, routine, now));
             }
-            std::fs::write(folder.join("paused"), "paused")?;
+            kuvo_store::files::write_atomic(&folder.join("paused"), b"paused")?;
             routines.iter().try_for_each(|routine| seed_routine(folder, routine, now))?;
-            if turned_on { std::fs::remove_file(folder.join("paused"))?; }
+            if turned_on { kuvo_store::files::remove_file_synced(&folder.join("paused"))?; }
             Ok(())
         };
         let name = body.get("name").filter(|name| !name.is_null()).cloned().unwrap_or_else(|| json!(agent.title));
