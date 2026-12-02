@@ -3502,6 +3502,11 @@ impl Workspace {
             self.open_settings(window, cx);
             return;
         }
+        // When the Sessions rail has unread work but none of its rows show a new-reply mark
+        // (folded, paged out, or filtered), use the first target named by the box.
+        if area == Area::Sessions && self.waiting().sessions == 0 && self.open_hidden_unread(window, cx) {
+            return;
+        }
         if area != self.area {
             self.show_area(area, window, cx);
             return;
@@ -3511,6 +3516,33 @@ impl Workspace {
             crate::yours::change(crate::yours::Change::QueueOpened(self.queue_computer(), at, self.queue_needs_you_count()), cx);
         }
         self.toggle_sidebar(window, cx);
+    }
+
+    fn open_hidden_unread(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(targets) = self.listing.unread_sessions() else { return false };
+        let Some(first) = targets.first().cloned() else { return false };
+        if self.area == Area::Sessions && self.sidebar_shown() && sidebar::lines(self, cx).iter().any(|line| match line {
+            sidebar::Line::Session { id, .. } => self.listing.session_unread(id)
+                && self.opened() != Some(id.as_str())
+                && !self.is_unsent(id)
+                && self.listing.facts(id).is_some_and(|facts| !facts.is_running() && facts.asked.is_none()),
+            _ => false,
+        }) {
+            return false;
+        }
+        if self.area != Area::Sessions {
+            self.show_area(Area::Sessions, window, cx);
+        }
+        self.bring_out_sidebar(window);
+        if let Some(project) = first.project.as_deref() {
+            if self.is_collapsed(project) {
+                self.toggle_project(project, cx);
+            }
+        } else if self.is_collapsed(sidebar::CHATS) {
+            self.toggle_project(sidebar::CHATS, cx);
+        }
+        self.open_session(&first.session, window, cx);
+        true
     }
 
     /// Folds the open area's sidebar away, or brings it back (its rail button pressed again, or

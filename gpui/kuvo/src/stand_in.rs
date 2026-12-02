@@ -86,6 +86,8 @@ struct State {
     peers: HashMap<String, StandIn>,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
+    /// Test fixture: the computer names the unread targets in the merged list.
+    names_unread_targets: bool,
     delivery_enabled: bool,
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
@@ -342,6 +344,11 @@ impl StandIn {
         self.state().setup_lists = true;
     }
 
+    /// The stand-in names the unread root sessions in its merged list, as the new box does.
+    pub fn name_unread_targets(&self) {
+        self.state().names_unread_targets = true;
+    }
+
     /// The local box accepts sends even when their owner isn't reachable.
     pub fn enable_delivery(&self) {
         self.state().delivery_enabled = true;
@@ -476,6 +483,20 @@ impl StandIn {
             }
             facts["on"] = on(row, row["actions"].as_array().map_or_else(|| json!(["open", "manage"]), |actions| json!(actions)));
             listing["sessions"][id] = facts;
+        }
+        if self.state().names_unread_targets {
+            let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
+                .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
+                    && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
+                    && facts["unread"].is_number())
+                .map(|(id, facts)| {
+                    let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
+                    if let Some(project) = facts["project"].as_str() {
+                        target["project"] = json!(project);
+                    }
+                    target
+                }).collect();
+            listing["unreadSessions"] = json!(targets);
         }
         listing
     }
@@ -3098,6 +3119,7 @@ impl StandIn {
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
+                if state.names_unread_targets { features.push("sessions.unread"); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));

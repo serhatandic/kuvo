@@ -1,6 +1,6 @@
 //! Ownership facts and authenticated transport supplied by the peers runtime.
 
-use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use http::StatusCode;
 use kuvo_server::{Caller, Pairing, Refusal, Transport};
@@ -195,6 +195,9 @@ pub trait SessionOwnership: Send + Sync {
     /// Relevant owner, reach, admission or grant changes. A port without a change source may
     /// retry a real outstanding delivery, but the resident supplies a native event stream.
     fn changes(&self) -> Option<OwnershipChanges> { None }
+    /// The current ownership view's moving/departed local conversations, for a list projection.
+    /// An actual mutation still checks the durable fence.
+    fn read_excluded(&self) -> BTreeSet<String> { BTreeSet::new() }
     /// A durable remote outbox has work waiting; reconnect promptly until it drains.
     fn delivery_pending(&self, _pending: bool) {}
     fn members(&self) -> Vec<SessionOwner> {

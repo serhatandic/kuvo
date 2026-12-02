@@ -152,11 +152,7 @@ fn area_dot(workspace: &Workspace, waiting: &Waiting, area: Area, cx: &App) -> O
         ),
         Area::Sessions => (
             waiting.sessions > 0,
-            workspace
-                .listing()
-                .sessions()
-                .values()
-                .any(|facts| (facts.kind.is_project() || facts.kind.is_chat()) && !facts.is_archived() && facts.unread.is_some()),
+            workspace.listing().has_unread_sessions(),
         ),
         Area::Queue => (workspace.queue_badge(cx) > 0, false),
         _ => (false, false),

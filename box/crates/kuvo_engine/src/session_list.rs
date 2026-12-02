@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
 };
 
+use futures_util::StreamExt;
 use http::StatusCode;
 use kuvo_os::watch::{Notice, Options, Subscription, WatchHub};
 use kuvo_protocol::routes::{
@@ -43,6 +44,7 @@ pub use activity::{Activity, ActivityState};
 
 #[derive(Clone)]
 pub struct LocalSessions {
+    ownership: Option<Arc<dyn crate::SessionOwnership>>,
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
     /// Counts each publish that changed more than moments (thinking, waking, retrying): for
     /// readers that don't show those (`changed_beyond_moments`).
@@ -404,6 +406,7 @@ impl LocalSessions {
             .agent_sessions
             .get()
             .and_then(|source| source.running_changes());
+        let ownership = engine.ownership.clone();
         let list = tokio::spawn(async move {
             let kept = load(&engine.home).await;
             let existed = kept.is_some();
@@ -646,6 +649,7 @@ impl LocalSessions {
             }
         });
         Self {
+            ownership,
             snapshot,
             listed: listed_changes,
             refresh,
@@ -664,6 +668,12 @@ impl LocalSessions {
         let mut changes = self.ask_changes.clone();
         changes.mark_unchanged();
         changes
+    }
+
+    /// The owner says whether this local row can still be opened. Moving and departed rows
+    /// are excluded from both reads and the displayed unread targets.
+    fn read_excluded(&self) -> BTreeSet<String> {
+        self.ownership.as_ref().map_or_else(BTreeSet::new, |authority| authority.read_excluded())
     }
 
     /// The conversations with unread turns in the selected project (or all projects and chats).
@@ -704,15 +714,19 @@ impl LocalSessions {
             }
             false
         };
+        let excluded = self.read_excluded();
         Some(
             listed
                 .sessions
                 .iter()
                 .filter_map(|(id, row)| {
                     let facts = &row.facts;
-                    let idle = facts.extra.get("unread")?.as_u64()?;
-                    (!facts.flag("archived") && !facts.flag("away") && in_project(id))
-                        .then(|| (id.clone(), idle))
+                    let (idle, _, _) = kuvo_protocol::session_unread::read_target(
+                        id, facts.unread_row(),
+                        |id| listed.sessions.get(id).map(|row| row.facts.unread_row()),
+                        |id| !excluded.contains(id),
+                    )?;
+                    in_project(id).then(|| (id.clone(), idle))
                 })
                 .collect(),
         )
@@ -873,7 +887,7 @@ mod checkpoint_tests {
         moments.thinking.insert("ses_one".into());
         assert!(list.apply_moments(&moments));
         assert!(!old.sessions["ses_one"].facts.flag("thinking"));
-        let changed = list.answer(Some(&old.cursor()));
+        let changed = list.answer(Some(&old.cursor()), |_| true);
         assert_eq!(changed["sessions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["ses_one"]);
         assert_eq!(changed["sessions"]["ses_one"]["thinking"], true);
         assert!(Arc::ptr_eq(&old.sessions["ses_two"], &list.sessions["ses_two"]));
@@ -881,7 +895,7 @@ mod checkpoint_tests {
         let thought = list.clone();
         assert!(list.apply_moments(&Moments::default()));
         assert!(!list.sessions["ses_one"].facts.flag("thinking"));
-        let changed = list.answer(Some(&thought.cursor()));
+        let changed = list.answer(Some(&thought.cursor()), |_| true);
         assert_eq!(changed["sessions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["ses_one"]);
         assert!(!list.apply_moments(&Moments::default()));
     }
@@ -1028,6 +1042,25 @@ struct Facts {
 }
 
 impl Facts {
+    fn unread_row(&self) -> kuvo_protocol::session_unread::Row<'_> {
+        use kuvo_protocol::session_unread::{Kind as Mark, Row};
+        Row {
+            kind: match self.kind {
+                Kind::Project => Mark::Project,
+                Kind::Chat => Mark::Chat,
+                Kind::Subagent => Mark::Subagent,
+                Kind::Bot => Mark::Bot,
+                _ => Mark::Other,
+            },
+            parent: self.extra.get("parent").and_then(Value::as_str),
+            project: (self.kind == Kind::Project).then(|| self.project().unwrap_or(&self.directory)),
+            computer: None,
+            unread: self.extra.get("unread").and_then(Value::as_u64),
+            archived: self.flag("archived"),
+            away: self.flag("away"),
+        }
+    }
+
     fn flag(&self, field: &str) -> bool {
         self.extra.get(field) == Some(&Value::Bool(true))
     }
@@ -1384,7 +1417,7 @@ impl Snapshot {
         format!("{}.{}", self.epoch, self.seq)
     }
 
-    fn answer(&self, since: Option<&str>) -> Value {
+    fn answer(&self, since: Option<&str>, reachable: impl Fn(&str) -> bool) -> Value {
         let since = since
             .and_then(|since| since.rsplit_once('.'))
             .filter(|(epoch, _)| *epoch == self.epoch)
@@ -1407,7 +1440,12 @@ impl Snapshot {
                 .then_with(|| left_id.cmp(right_id))
         });
         let order = projects.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        let mut answer = json!({ "at": self.cursor(), "sessions": sessions, "projects": self.projects,
+        let unread = kuvo_protocol::session_unread::targets(
+            self.sessions.iter().map(|(id, row)| (id.as_str(), row.facts.unread_row())),
+            |id| self.sessions.get(id).map(|row| row.facts.unread_row()),
+            reachable,
+        );
+        let mut answer = json!({ "unreadSessions": unread, "at": self.cursor(), "sessions": sessions, "projects": self.projects,
             "projectOrder": order, "startProject": order.first(), "archivedGroups": self.archived,
             "needsYou": self.needs_you.as_deref().unwrap_or_default() });
         if let Some(since) = since {
@@ -2041,8 +2079,9 @@ pub(crate) fn register(
         async move {
             let since = crate::query(&call.request.path, "since");
             let snapshot = local.current(&call.cancel).await?;
+            let excluded = local.read_excluded();
             Ok(RouteReply::json::<200>(typed(
-                snapshot.answer(since.as_deref()),
+                snapshot.answer(since.as_deref(), |id| !excluded.contains(id)),
             )?))
         }
     });
@@ -2052,13 +2091,21 @@ pub(crate) fn register(
         async move {
             let mut since = crate::query(&call.request.path, "since");
             let mut snapshot = local.current(&call.cancel).await?;
+            let mut ownership_changes = local.ownership.as_ref().and_then(|authority| authority.changes());
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 loop {
-                    let answer: events::Status200 = serde_json::from_value(snapshot.answer(since.as_deref())).map_err(io::Error::other)?;
+                    let excluded = local.read_excluded();
+                    let answer: events::Status200 = serde_json::from_value(snapshot.answer(since.as_deref(), |id| !excluded.contains(id))).map_err(io::Error::other)?;
                     yield JsonLine::new(answer)?;
                     since = Some(snapshot.cursor());
                     tokio::select! {
                         changed = local.snapshot.changed() => if changed.is_err() { break; },
+                        changed = async {
+                            match &mut ownership_changes {
+                                Some(changes) => changes.next().await,
+                                None => std::future::pending().await,
+                            }
+                        } => if changed.is_none() { ownership_changes = None; },
                         () = call.cancel.cancelled() => break,
                     }
                     if let Some(current) = local.snapshot.borrow_and_update().clone() { snapshot = current; }

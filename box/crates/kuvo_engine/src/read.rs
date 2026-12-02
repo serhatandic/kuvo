@@ -29,6 +29,10 @@ impl Engine {
                 "It couldn’t be marked as read just now. Try again in a moment.",
             )
         };
+        // A read writes viewed state. A move must either carry that write or refuse it.
+        let _admitted = crate::session_move::admit(self, id, None).await.map_err(|_| failed())?;
+        let fence = crate::session_move::action_state(self, id).await?;
+        crate::session_move::check_action(&fence).map_err(|_| failed())?;
         if let Some((source, _)) = self.agent_session(id).await? {
             return match source.view(id, idle).await.map_err(|_| failed())? {
                 None => Ok(Read::Missing),

@@ -196,6 +196,25 @@ fn extend_edit_resend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// The box names the unread conversations reachable from the Sessions sidebar. A whole
+// projection accompanies even its delta lines; older clients ignore the optional field.
+fn extend_session_unread(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let mismatch = || "The exported session list shape has changed";
+    for name in ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events",
+        "GET kuvo/setup/sessions/list/events"] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name)
+            .ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+            else { return Err(mismatch().into()); };
+        fields.0.to_mut().push(shape::Field {
+            name: "unreadSessions".into(),
+            optional: true,
+            shape: serde_json::from_str(include_str!("session-unread-shape.json"))?,
+        });
+    }
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -217,6 +236,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_activity(&mut answers)?;
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
+    extend_session_unread(&mut answers)?;
     file_previews::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
