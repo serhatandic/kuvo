@@ -20,6 +20,24 @@ use super::{
 use crate::artifacts::routes::PendingComputer;
 
 pub const LIST_LIMIT: usize = 1000;
+// Peer read replies themselves travel in bounded multipart mail. Leave room for
+// both base64 encodings and the enclosing JSON.
+pub(super) const BYTE_CHUNK: usize = 3 * 1024 * 1024;
+
+fn peer_bytes(mime: &str, bytes: Vec<u8>, body: Option<&Map<String, Value>>) -> (u16, Value) {
+    use sha2::{Digest, Sha256};
+    let Some(offset) = body.and_then(|body| body.get("offset")) else {
+        return (200, json!({ "type": mime, "data": STANDARD.encode(bytes) }));
+    };
+    let Some(offset) = offset.as_u64().and_then(|n| usize::try_from(n).ok()).filter(|&n| n <= bytes.len()) else {
+        return (400, json!({ "message": "Invalid file offset." }));
+    };
+    let end = bytes.len().min(offset + BYTE_CHUNK);
+    let mut answer = json!({ "type": mime, "data": STANDARD.encode(&bytes[offset..end]),
+        "digest": hex::encode(Sha256::digest(&bytes)) });
+    if end < bytes.len() { answer["nextOffset"] = json!(end); }
+    (200, answer)
+}
 const MOST_KEPT: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,6 +162,11 @@ pub fn merged(parts: &[Asked]) -> Value {
         let mut obj = json!({ "key": asked.computer.key, "name": asked.computer.name, "state": state });
         if asked.computer.here { obj["here"] = json!(true); }
         if let Some(m) = msg { obj["message"] = json!(m); }
+        if let Some(part) = &asked.part {
+            for field in ["storeBytes", "storeLimitBytes"] {
+                if let Some(value) = part.get(field) { obj[field] = value.clone(); }
+            }
+        }
         if let Some(seen) = asked.seen { obj["seen"] = json!(seen); }
         obj
     }).collect();
@@ -179,7 +202,11 @@ pub fn filter_peer_copy(copy: &Value, filter: &Filter, computer_name: &str, away
         }
     }).collect();
     let sources = copy.get("sources").cloned().unwrap_or_else(|| json!({ "bots": [], "you": false }));
-    Some(json!({ "items": filtered, "sources": sources }))
+    let mut part = json!({ "items": filtered, "sources": sources });
+    for field in ["storeBytes", "storeLimitBytes"] {
+        if let Some(value) = copy.get(field) { part[field] = value.clone(); }
+    }
+    Some(part)
 }
 
 /// Answer an incoming peer act in the `library` area (`list`, `<id>`, `<id>/file`,
@@ -205,18 +232,18 @@ pub async fn library_for_peer(service: &LibraryService, method: &str, item: &str
     match sub {
         None => (200, service.client_item(&found)),
         Some("file") => match service.bytes(&found) {
-            Some(bytes) => (200, json!({ "type": found.mime, "data": STANDARD.encode(&bytes) })),
-            None => (410, json!({ "message": "It's no longer on this computer." })),
+            Some(bytes) => peer_bytes(&found.mime, bytes, body),
+            None => (410, json!({ "message": if service.there(&found) { "This file can't be opened." } else { "This file was deleted" } })),
         },
         Some("thumbnail") => match if service.thumbnailable(&found) { service.thumbnail(&found).await } else { None } {
-            Some(made) => (200, json!({ "type": made.mime, "data": STANDARD.encode(&made.bytes) })),
+            Some(made) => peer_bytes(&made.mime, made.bytes, body),
             None => (404, json!({ "message": "There's no thumbnail of it." })),
         },
         Some("hide") => {
             let hidden = body.and_then(|b| b.get("hidden")).and_then(Value::as_bool).unwrap_or(true);
             match service.store().hide(&found.id, hidden) {
                 Some(updated) => (200, service.client_item(&updated)),
-                None => (404, json!({ "message": "That isn't in this computer's Library." })),
+                None => (500, json!({ "message": "Couldn't save the Library change." })),
             }
         }
         _ => (404, json!({ "message": "No such route." })),

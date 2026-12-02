@@ -196,6 +196,11 @@ fn send_menu_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
     composer.update(cx, |composer, cx| composer.open_send_menu(window, cx));
 }
 
+fn send_menu_highlighted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
+    composer.update(cx, |composer, cx| composer.open_send_menu_highlighted(window, cx));
+}
+
 /// The model picker open from the composer's chip (#775): on the model's provider, a search typed,
 /// and another provider picked in the rail.
 fn model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::model_picker::ModelPicker>> {
@@ -450,6 +455,8 @@ const SCREENS: &[Screen] = &[
     // Yours not yet off this computer, its conversation's computer away: the box's line under each.
     Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_open) },
+    // (#5354) A menu with a highlighted row carrying faint detail and shortcut text.
+    Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_highlighted) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
     Screen { slug: "tool-groups", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },

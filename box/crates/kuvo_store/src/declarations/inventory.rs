@@ -1089,7 +1089,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "libraryIndex",
         owner: Authority::Fixed(Owner::SessionComputer),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("library/log.jsonl")]),
+        backup: Backup::Storage(&[Location::bytes("library/log.jsonl"), Location::bytes("library/images/")]),
         restore: Restore::Portable,
         families: &["Artifacts"],
         shared: None,

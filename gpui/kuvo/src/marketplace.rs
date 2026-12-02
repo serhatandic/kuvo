@@ -2002,6 +2002,13 @@ impl MarketplaceView {
             .enumerate()
             .map(|(ix, file)| {
                 let on = ix == picked;
+                let row_bg = on.then(|| c.surface.blend(c.selected));
+                let icon_color = row_bg.map_or(c.text_faint, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_faint, bg, kuvo_ui::theme::APCA_FAINT));
+                let text_color = if on {
+                    row_bg.map_or(c.text, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text, bg, kuvo_ui::theme::APCA_BODY))
+                } else {
+                    c.text_muted
+                };
                 div()
                     .id(("market-file", ix))
                     .cursor_pointer()
@@ -2021,8 +2028,8 @@ impl MarketplaceView {
                         }
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::File).size(IconSize::XSmall).color(c.text_faint))
-                    .child(div().text_ui(TypeSize::Caption).text_color(if on { c.text } else { c.text_muted }).child(file.path.clone()))
+                    .child(Icon::new(IconName::File).size(IconSize::XSmall).color(icon_color))
+                    .child(div().text_ui(TypeSize::Caption).text_color(text_color).child(file.path.clone()))
                     .into_any_element()
             })
             .collect();
