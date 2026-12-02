@@ -116,8 +116,8 @@ export const TEMPLATES = object({
   projects: list(object({ directory: string, name: string, "machine?": string })),
 });
 
-/** A bot just made, and its job for your composer to send (from a template or a shared bot's
- * job), or null when it writes first. */
+/** A bot just made, and its job for your composer to send (from the entered job or a template),
+ * or null when it writes first. */
 export const MADE = object({ bot: BOT, firstMessage: nullable(string) });
 /** A bot as it is after a change, or once it's settled here from another computer (null should it
  * not list now). */
@@ -139,6 +139,9 @@ export const BOT_ROUTES: RouteShape[] = [
   { route: "GET kuvo/bots", feature: "bots", answers: { 200: BOTS } },
   { route: "GET kuvo/bots/events", feature: "bots.events", answers: { 200: BOTS } },
   // Makes a bot here, as New Bot does; the same `request` id gets the same answer for an hour.
+  // With `bots.make.job`: `job: {line?: string, details?: string}` (or a string) overrides the template's job,
+  // is kept on the bot and fills firstMessage. An empty entered job clears it.
+  // A named `personality` overrides the template's, null means default tone, omitted inherits.
   { route: "POST kuvo/bots", feature: "bots.make", answers: { 201: MADE } },
   // What New Bot offers here: templates, personalities, looks, the starting model and the projects.
   { route: "GET kuvo/bots/templates", feature: "bots.make", answers: { 200: TEMPLATES } },
