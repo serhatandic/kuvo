@@ -304,6 +304,20 @@ test('manual refresh reads Codex on demand, not on an idle startup (Rust reader)
   assert.equal(codex.sent('account/rateLimits/read').length,1);
 });
 
+test('Insights with an index that cannot be opened says so in plain words',async t=>{
+  const {computer}=await bench(t);
+  const box=await computer('Insights',undefined,isolated);
+  // (A folder where its index goes: nothing can open it.)
+  const {mkdirSync}=await import('node:fs');
+  mkdirSync(path.join(box.home,'agents','usage','insights.sqlite'),{recursive:true});
+  const call=box.connect(await box.start().ready());
+  for(const route of ['kuvo/agents/api/kuvo/insights?period=7&zone=UTC','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC']){
+    const answer=await call('GET',route);
+    assert.equal(answer.status,503,answer.text);
+    assert.equal(answer.json.message,'Insights is unavailable on this computer.');
+  }
+});
+
 test('Insights catches up before first open and folds changed transcripts without double-counting (Rust reader)',async t=>{
   if(boxBinary().typescript)return t.skip('The file-driven index is a Rust change.');
   const {computer}=await bench(t);

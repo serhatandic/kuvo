@@ -424,6 +424,23 @@ pub fn node_error_kind(error: &io::Error) -> io::ErrorKind {
     }
 }
 
+/// The code Node gives an error (`error.code`), as libuv maps a Windows error code to it
+/// (`uv_translate_sys_error`), for the errors reading a file meets.
+pub fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    Some(match error.raw_os_error()? {
+        2 | 3 | 123 => "ENOENT",            // file or path not found, invalid name
+        5 => "EPERM",                       // ERROR_ACCESS_DENIED
+        32 | 33 | 170 => "EBUSY",           // sharing, lock, busy
+        1921 => "ELOOP",                    // ERROR_CANT_RESOLVE_FILENAME
+        206 => "ENAMETOOLONG",              // ERROR_FILENAME_EXCED_RANGE
+        4 => "EMFILE",
+        8 | 14 => "ENOMEM",
+        21 | 23 | 31 | 1117 => "EIO",       // not ready, CRC, general failure, device
+        87 | 1004 => "EINVAL",
+        _ => return None,
+    })
+}
+
 /// libuv's message for the error libuv maps a Windows error code to (`uv_translate_sys_error`).
 pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     Some(match error.raw_os_error()? {

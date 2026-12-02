@@ -348,6 +348,30 @@ pub fn node_error_kind(error: &io::Error) -> io::ErrorKind {
     error.kind()
 }
 
+/// The code Node gives an error (`error.code`, "EACCES"), for the errors reading a file meets.
+pub fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    Some(match error.raw_os_error()? {
+        libc::EACCES => "EACCES",
+        libc::EPERM => "EPERM",
+        libc::ENOENT => "ENOENT",
+        libc::EISDIR => "EISDIR",
+        libc::ENOTDIR => "ENOTDIR",
+        libc::ELOOP => "ELOOP",
+        libc::ENAMETOOLONG => "ENAMETOOLONG",
+        libc::EMFILE => "EMFILE",
+        libc::ENFILE => "ENFILE",
+        libc::EIO => "EIO",
+        libc::EBUSY => "EBUSY",
+        libc::EAGAIN => "EAGAIN",
+        libc::EINVAL => "EINVAL",
+        libc::ENOMEM => "ENOMEM",
+        libc::ENXIO => "ENXIO",
+        libc::EOVERFLOW => "EOVERFLOW",
+        libc::ETIMEDOUT => "ETIMEDOUT",
+        _ => return None,
+    })
+}
+
 /// libuv's message for an error number (`uv_strerror`), as Node's errors carry it.
 pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     Some(match error.raw_os_error()? {

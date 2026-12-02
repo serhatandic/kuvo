@@ -690,6 +690,12 @@ pub fn register(
         let ctx = Context::new(state.clone(), &call);
         async move {
             let section = Section::parse(&decoded(call.param("section")))?;
+            // (Asked to look again, as a model choice opens: the lists are read anew first.)
+            let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
+            let refresh = form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "refresh-models" && value == "1");
+            if refresh && matches!(section, Section::Agents | Section::CustomAuto) {
+                ctx.settings.engine.refresh_settings_models(section == Section::CustomAuto).await;
+            }
             Ok(typed(ctx.read(section).await))
         }
     });

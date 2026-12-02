@@ -110,6 +110,15 @@ for (const [name, providerID, id, scripted] of agents) {
       write(path.join(harness.home, "bin", "bot-words.json"), JSON.stringify(kit));
       assert.equal((await ask("POST", "kuvo/bots/retell", {})).status, 200);
       await until(() => /Words from an update/.test(told()), "It wasn't told again what it is.", 15000, 100);
+      // Its personality, one you made, changed in its words: it's told so, with nothing more asked.
+      const careful = await ask("POST", "kuvo/personalities", { name: "Careful", description: "Checks twice before it acts." });
+      assert.equal(careful.status, 200, careful.text);
+      const personality = careful.json.id;
+      assert.equal((await ask("PATCH", `kuvo/bots/${bot.id}`, { personality })).status, 200);
+      await until(() => /Checks twice before it acts/.test(told()), "It wasn't told its personality.", 15000, 100);
+      const reworded = await ask("PATCH", `kuvo/personalities/${encodeURIComponent(personality)}`, { description: "Asks before it changes anything." });
+      assert.equal(reworded.status, 200, reworded.text);
+      await until(() => /Asks before it changes anything/.test(told()), "It wasn't told its personality changed.", 15000, 100);
 
       // Its wake-ups reach its agent: one sent now (Wake Up Now), and one due, by the box's round.
       const agentHeard = () => JSON.stringify(providerID === codex ? harness.sent("turn/start") : harness.heard());

@@ -51,6 +51,17 @@ fn native_agent_skill_roots(home: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The folders every agent finds skills in wherever it works: the agents' own homes and yours
+/// (not a project's, nor places you added).
+pub fn global_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
+    let mut roots = native_agent_skill_roots(home);
+    roots.extend(AGENT_PLACES.iter().map(|agent| account_home.join(agent).join("skills")));
+    for var in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"] {
+        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()) { roots.push(p.join("skills")); }
+    }
+    roots
+}
+
 pub fn skill_roots(home: &Path, account_home: &Path, skills_dir: &Path, config: &ConfigPaths) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut roots = vec![skills_dir.to_path_buf()];
     roots.extend(native_agent_skill_roots(home));

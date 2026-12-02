@@ -136,8 +136,9 @@ impl AgentCatalog {
     /// What a conversation on `model`, one of the coding agents' own (or a Custom Auto list), can
     /// do now, as `kuvo/sessions/models` says it: its name and whether it runs, and where it can't,
     /// why and what fixes it (`refusal`, `action`, in the engine's catalog's words). None where it
-    /// isn't one of theirs, or can't be said yet (its agent's models still being listed).
-    pub(crate) fn readiness(&self, model: &ModelRef) -> Option<Value> {
+    /// isn't one of theirs, or can't be said yet (its agent's models still being listed). `known`:
+    /// the name it was last listed by, for one no longer listed.
+    pub(crate) fn readiness(&self, model: &ModelRef, known: Option<&str>) -> Option<Value> {
         let (name, missing) = if model.provider == "auto" {
             // A list deleted runs on the first, as the agents run it.
             let lists = self.auto.as_ref()?;
@@ -174,7 +175,7 @@ impl AgentCatalog {
             return Some(answer);
         };
         answer["runs"] = json!(false);
-        let named = name.unwrap_or(&model.id);
+        let named = name.or(known).unwrap_or(&model.id);
         let account = missing.account();
         if let Some(account) = account {
             answer["account"] = json!({ "id": account.provider, "name": account.name });

@@ -6,6 +6,20 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
+- A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
+- Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
+- An agent sign-in that fails no longer reads as a computer that can't be reached, and says which agent can't take a key.
+- Insights that can't be read says "Insights is unavailable on this computer." instead of an internal error.
+- Waiting messages no longer vanish for a moment from the queue while the coding agents can't be read, on this computer or another.
+- Resume, Send Now, Steer and Reorder say the coding agents are too busy to answer (try again) instead of saying the conversation doesn't exist.
+- Changing the main computer gives a plain reason when it can't, never an internal error.
+- The Move menu greys out every computer with the reason when a group chat can't be read, instead of failing; a move asked while this computer is offline says to try again once it's back online.
+- A failed or waiting attempt to add a computer over SSH can be stopped or answered even when this computer can't add another.
+- Settings › Storage has Show in Finder for Kuvo's folder and for worktrees kept outside it, on the Mac you're using.
+- The model choices in Settings › Agents and Custom Auto list models that came since they were last read.
+- Bots are told again when a personality they have changes.
+- Marketplace never restores a skill under a name another tool's skill already has, and never edits a skill that came from GitHub.
 - Agents on a Mac can download and use the built-in browser without opening the desktop app.
 
 - The Library keeps its own copies of images so removing the original files need not break them.

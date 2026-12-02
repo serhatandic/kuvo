@@ -403,7 +403,7 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<begin_oauth::Spec, _, _>(Access::Any, move |call| {
         let agents = start.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
             let started = agents
                 .start_sign_in(
                     &provider,
@@ -414,7 +414,7 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
                     },
                 )
                 .await
-                .map_err(refuse)?;
+                .map_err(|error| sign_in_refusal(name, Step::Page, error))?;
             let answer = serde_json::from_value(located(json!(started)))
                 .map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
@@ -425,12 +425,12 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<oauth_status::Spec, _, _>(Access::Any, move |call| {
         let agents = status.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
             let attempt = call.param("attempt").unwrap_or_default();
             let status = agents
                 .sign_in_status(&provider, attempt)
                 .await
-                .map_err(refuse)?;
+                .map_err(|error| sign_in_refusal(name, Step::Page, error))?;
             let answer = serde_json::from_value(located(json!(status)))
                 .map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
@@ -441,12 +441,12 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<complete_oauth::Spec, _, _>(Access::Any, move |call| {
         let agents = complete.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
             let attempt = call.param("attempt").unwrap_or_default().to_owned();
             agents
                 .submit_code(&provider, &attempt, call.body.code)
                 .await
-                .map_err(refuse)?;
+                .map_err(|error| sign_in_refusal(name, Step::Page, error))?;
             let answer = serde_json::from_value(json!({})).map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
         }
@@ -456,12 +456,12 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<cancel_oauth::Spec, _, _>(Access::Any, move |call| {
         let agents = cancel.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
             let attempt = call.param("attempt").unwrap_or_default();
             agents
                 .cancel_sign_in(&provider, attempt)
                 .await
-                .map_err(refuse)?;
+                .map_err(|error| sign_in_refusal(name, Step::Page, error))?;
             let answer = serde_json::from_value(json!({})).map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
         }
@@ -471,11 +471,11 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<add_key::Spec, _, _>(Access::Any, move |call| {
         let agents = key.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
             agents
                 .sign_in_with_key(&provider, call.body.key)
                 .await
-                .map_err(refuse)?;
+                .map_err(|error| sign_in_refusal(name, Step::Direct, error))?;
             let answer = serde_json::from_value(json!({})).map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
         }
@@ -484,8 +484,11 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<disconnect::Spec, _, _>(Access::Any, move |call| {
         let agents = agents.clone();
         async move {
-            let provider = provider(call.param("provider"))?;
-            agents.sign_out(&provider).await.map_err(refuse)?;
+            let (provider, name) = agent(&agents, call.param("provider"))?;
+            agents
+                .sign_out(&provider)
+                .await
+                .map_err(|error| sign_in_refusal(name, Step::Direct, error))?;
             let answer = serde_json::from_value(json!({})).map_err(|error| refuse(error.into()))?;
             Ok(RouteReply::json::<200>(answer))
         }
@@ -501,6 +504,50 @@ fn provider(raw: Option<&str>) -> Result<Provider, Refusal> {
     raw.and_then(|raw| percent_encoding::percent_decode_str(raw).decode_utf8().ok())
         .and_then(|decoded| Provider::parse(&decoded))
         .ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "No such account."))
+}
+
+/// The agent account a sign-in is for, and its agent's name; none by that id is said as asked.
+fn agent(agents: &ResidentAgents, raw: Option<&str>) -> Result<(Provider, &'static str), Refusal> {
+    let raw = raw
+        .map(|raw| percent_encoding::percent_decode_str(raw).decode_utf8_lossy())
+        .unwrap_or_default();
+    let roster = agents.roster();
+    Provider::parse(&raw)
+        .and_then(|provider| {
+            let name = roster.find(&provider)?.account.kind.display_name();
+            Some((provider, name))
+        })
+        .ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, format!("No agent {raw}.")))
+}
+
+/// Where a sign-in goes on: on its page (and the code it gives), or at once (a key, signing out).
+#[derive(Clone, Copy)]
+enum Step {
+    Page,
+    Direct,
+}
+
+/// A sign-in step that didn't go. What isn't asked right (none such, a way it doesn't offer, a
+/// code it can't take) says so in its words; its program failing is the sign-in's failure, never
+/// a computer that can't be reached: on a page, in plain words, else as its program said.
+fn sign_in_refusal(name: &str, step: Step, error: io::Error) -> Refusal {
+    use http::StatusCode;
+    if let Some(not_offered) = kuvo_agents::roster::NotOffered::of(&error) {
+        return Refusal::new(StatusCode::BAD_REQUEST, not_offered.words(name));
+    }
+    match (error.kind(), step) {
+        (io::ErrorKind::NotFound, _) => Refusal::new(StatusCode::NOT_FOUND, error.to_string()),
+        (io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported, _) => {
+            Refusal::new(StatusCode::BAD_REQUEST, error.to_string())
+        }
+        (_, Step::Page) => Refusal::new(
+            StatusCode::BAD_GATEWAY,
+            "The sign-in couldn’t continue. Try again.",
+        ),
+        (_, Step::Direct) => {
+            Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+        }
+    }
 }
 
 /// An answer read back as the route's typed reply; one that doesn't fit is the box's own fault.

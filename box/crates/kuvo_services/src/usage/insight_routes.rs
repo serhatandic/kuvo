@@ -166,9 +166,7 @@ pub fn register(routes: &mut Registry, service: Service) {
                 service
                     .summary(params)
                     .map(RouteReply::json::<200>)
-                    .map_err(|e| {
-                        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("Insights: {e}"))
-                    })
+                    .map_err(unavailable)
             })
             .await
             .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
