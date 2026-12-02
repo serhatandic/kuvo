@@ -9,7 +9,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Changing the main computer distinguishes a slow reply from this computer being disconnected. Unreadable legacy settings files give plain words instead of raw errors.
 
 - Refreshing coding-agent accounts and restarting Kuvo finds coding agents you added to your login shell’s PATH.
-- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
+- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time, even if you did not have Settings open. Its page refreshes when those holds clear.
+- Cancelling a sign-in also stops it if the account was removed in the meantime.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
 - An agent sign-in that fails no longer reads as a computer that can't be reached, and says which agent can't take a key.
