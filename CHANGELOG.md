@@ -11,9 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
 - An agent sign-in that fails no longer reads as a computer that can't be reached, and says which agent can't take a key.
 - Insights that can't be read says "Insights is unavailable on this computer." instead of an internal error.
-- Messages waiting on another computer no longer vanish for a moment from the queue while that computer's coding agents can't be read.
-- Resume, Send Now, Steer and Reorder say the coding agents are starting or busy (try again) instead of saying the conversation doesn't exist.
-- OpenCode no longer stays running just because something follows its events.
+- Waiting messages no longer vanish for a moment from the queue while the coding agents can't be read, on this computer or another.
+- Resume, Send Now, Steer and Reorder say the coding agents are too busy to answer (try again) instead of saying the conversation doesn't exist.
 - Changing the main computer gives a plain reason when it can't, never an internal error.
 - The Move menu greys out every computer with the reason when a group chat can't be read, instead of failing; a move asked while this computer is offline says to try again once it's back online.
 - A failed or waiting attempt to add a computer over SSH can be stopped or answered even when this computer can't add another.
