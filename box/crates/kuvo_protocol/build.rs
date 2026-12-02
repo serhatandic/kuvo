@@ -12,6 +12,7 @@ mod file_previews;
 mod generate;
 mod project_removal;
 mod queue_preferences;
+mod marketplace_fleet;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -223,6 +224,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
+    marketplace_fleet::extend(&mut answers)?;
     features.extend(native);
     features.sort();
 

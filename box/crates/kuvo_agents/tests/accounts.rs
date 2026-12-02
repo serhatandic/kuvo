@@ -266,7 +266,7 @@ async fn a_late_sign_in_code_belongs_only_to_the_account_that_started_it() {
 }
 
 #[tokio::test]
-async fn a_failed_model_refresh_keeps_only_that_accounts_last_catalog_until_sign_in_changes() {
+async fn a_failed_model_refresh_withholds_only_that_accounts_catalog_until_confirmed_again() {
     use futures_util::future::BoxFuture;
     use kuvo_agents::{
         account_check::{AccountStatus, CheckFailure},
@@ -323,6 +323,7 @@ async fn a_failed_model_refresh_keeps_only_that_accounts_last_catalog_until_sign
                         name: id.into(),
                         aliases: vec!["preferred".into()],
                         efforts: Vec::new(),
+                        default_effort: None,
                         speeds: Vec::new(),
                         hidden: false,
                         retiring: false,
@@ -383,10 +384,11 @@ async fn a_failed_model_refresh_keeps_only_that_accounts_last_catalog_until_sign
     assert_eq!(failed[1].account.label.as_deref(), Some("Office"));
     assert!(!failed[0].unavailable);
     assert!(failed[1].unavailable);
-    let work = failed[1].models.as_ref().unwrap();
-    assert!(!work.complete);
-    assert_eq!(work.models[0].id, "work-model");
-    assert_eq!(work.models[0].aliases, ["preferred"]);
+    assert!(failed[1].models.is_none());
+    assert_eq!(failed[0].models.as_ref().unwrap().models[0].id, "own-model");
+    let confirmed = roster.catalog(false).await;
+    assert_eq!(confirmed[1].models.as_ref().unwrap().models[0].id, "work-model");
+    assert_eq!(confirmed[1].models.as_ref().unwrap().models[0].aliases, ["preferred"]);
 
     roster
         .find(&added.provider())

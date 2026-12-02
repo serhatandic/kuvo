@@ -557,6 +557,7 @@ fn model(
         id,
         name,
         efforts,
+        default_effort: None,
         aliases: if default {
             vec!["default".into()]
         } else {
