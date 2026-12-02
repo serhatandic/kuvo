@@ -182,6 +182,27 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
+  // A sign-in that doesn't go is never said as a computer that can't be reached (503): what it
+  // can't be asked says which agent, and its program failing is the sign-in's failure.
+  test("sign-in refusals name the agent, and a program that fails isn't an unreachable computer", { timeout: 60000 }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      const call = (method, route, body) => request(codex.listener, method, route, body, headers, 20000);
+      const unknown = await call("POST", "kuvo/agents/api/integration/codex-cli@0000ffff/connect/key", { key: "sk-fixture" });
+      assert.equal(unknown.status, 404, unknown.text);
+      assert.equal(unknown.json.message, "No agent codex-cli@0000ffff.");
+      const keyless = await call("POST", "kuvo/agents/api/integration/claude-code/connect/key", { key: "sk-fixture" });
+      assert.equal(keyless.status, 400, keyless.text);
+      assert.equal(keyless.json.message, "Claude Code doesn't take a key here.");
+      write(path.join(codex.root, "codex-refuses-initialize"), "");
+      const started = await call("POST", oauth, { methodID: "chatgpt" });
+      assert.equal(started.status, 502, started.text);
+      assert.equal(started.json.message, "The sign-in couldn’t continue. Try again.");
+      const key = await call("POST", `kuvo/agents/api/integration/${provider}/connect/key`, { key: "sk-fixture" });
+      assert.equal(key.status, 500, key.text);
+      assert.ok(key.json.message, key.text);
+    });
+  });
+
   // Signed in or out in a terminal (`codex login`, `codex logout`): the box sees it without a
   // restart, well inside the half minute it keeps an answer, and without a picker asking again.
   const outside = boxBinary().typescript && "The reference asks its long-running Codex, which sees an outside sign-in only once it starts again.";
