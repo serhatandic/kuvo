@@ -213,7 +213,7 @@ impl SessionStore {
         header.insert(
             "agent".into(),
             new.agent
-                .filter(|agent| !agent.is_empty())
+                .filter(|agent| !agent.is_empty() && agent != "plan")
                 .unwrap_or_else(|| "build".into())
                 .into(),
         );
@@ -244,12 +244,10 @@ impl SessionStore {
         Ok(header)
     }
 
-    /// The conversation's mode (`build`, `plan`, or an agent of yours) from its
-    /// next message on, with a row that says it changed. False when it isn't here.
     /// The conversation's mode from its next message. `None` when it isn't here; otherwise the
     /// mode it was in, when it changed.
     pub async fn select_agent(&self, id: &str, agent: &str) -> io::Result<Option<Option<Value>>> {
-        let mode = if agent.is_empty() { "build" } else { agent }.to_owned();
+        let mode = if agent.is_empty() || agent == "plan" { "build" } else { agent }.to_owned();
         let Some(header) = self.read(id).await? else {
             return Ok(None);
         };

@@ -492,6 +492,7 @@ fn sqlite_adopts_its_schema_once_in_wal_and_leaves_a_future_database_untouched()
 /// Kinds declared here alone, as `protocol/conformance/reference-gaps.mjs` names the routes:
 /// what came after the TypeScript box was frozen.
 const RUST_ONLY_KINDS: &[(&str, &str)] = &[
+    ("setupSubagents", "the shared subagent library came after the TypeScript box was frozen"),
     ("setupQueueUse", "the setup-wide default for Work Queue use came after the TypeScript box was frozen"),
     (
         "setupAnalytics",

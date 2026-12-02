@@ -35,6 +35,7 @@ pub enum SharedKind {
     SetupInstructions,
     /// Whether agents use the Work Queue by default.
     SetupQueueUse,
+    SetupSubagents,
 }
 
 impl SharedKind {

@@ -109,11 +109,13 @@ impl PreparedSetup {
             lease,
             welcomed,
         } = self;
+        if let Err(error) = super::subagents::prepare_scope(&files, &link) { eprintln!("keeping local subagents: {error}"); }
+        let subagents_dirty = super::subagents::mirror(&files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         if let Err(error) = super::queue_use::mirror(&files, &link) {
             eprintln!("keeping the setup's Work Queue preference: {error}");
         }
         let (tx, rx) = mpsc::channel(32);
-        let view = make_view(
+        let mut view = make_view(
             &files,
             &link,
             identity.as_ref(),
@@ -122,6 +124,7 @@ impl PreparedSetup {
             &name,
             welcomed,
         )?;
+        if subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
         let (views, view_rx) = watch::channel(view);
         let (ssh_routes, ssh) = watch::channel(None);
         let (rosters, roster_rx) =
@@ -168,6 +171,7 @@ impl PreparedSetup {
             pending_stars: HashMap::new(),
             next_stars_offer: Instant::now(),
             forwarding: computer_requests::Forwarding::default(),
+            subagents_dirty,
             ssh,
             forwarded_handover: None,
             next: Some(Instant::now()),

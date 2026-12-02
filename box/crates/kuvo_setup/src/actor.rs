@@ -47,6 +47,7 @@ mod removal;
 mod replication;
 pub mod analytics;
 pub mod instructions;
+mod subagents;
 mod queue_use;
 pub(crate) mod work_queue;
 mod startup;
@@ -505,6 +506,7 @@ pub(crate) struct View {
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
     queue_use_revision: Option<(String, u64)>,
+    subagents_revision: Option<(String, u64)>,
 }
 
 pub(crate) struct Request {
@@ -528,6 +530,7 @@ pub(crate) enum Command {
     Instructions {
         text: String,
     },
+    Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
     InstallerCancellation(installer::Cancellation),
@@ -648,6 +651,7 @@ struct Owner {
     pending_stars: HashMap<String, model_stars::Pending>,
     next_stars_offer: Instant,
     forwarding: computer_requests::Forwarding,
+    subagents_dirty: bool,
     ssh: watch::Receiver<Option<std::sync::Weak<crate::ssh::Adding>>>,
     forwarded_handover: Option<Handover>,
     next: Option<Instant>,
@@ -740,6 +744,8 @@ impl Owner {
                 .shared
                 .get(&SharedKind::SetupTimeZone)
                 .map(|entry| &entry.value);
+        let subagents_changed = position_changed || self.link.value(SharedKind::SetupSubagents) != next.value(SharedKind::SetupSubagents);
+        let needs_subagents_mirror = subagents_changed || self.subagents_dirty;
         let instructions_changed = self.link.value(SharedKind::SetupInstructions) != next.value(SharedKind::SetupInstructions);
         let queue_use_changed = position_changed || self.link.value(SharedKind::SetupQueueUse) != next.value(SharedKind::SetupQueueUse);
         let kind = self.kind;
@@ -751,8 +757,11 @@ impl Owner {
             && next
                 .member_list()
                 .is_ok_and(|roster| roster.devices().next().is_none());
-        let written = tokio::task::spawn_blocking(move || {
+        let (written, subagents_dirty) = tokio::task::spawn_blocking(move || {
             write_link(&files, &next, kind)?;
+            if position_changed && let Err(error) = subagents::prepare_scope(&files, &next) {
+                eprintln!("keeping local subagents: {error}");
+            }
             if zone_changed
                 && let Err(error) = preferences::zone(&files, &next).and_then(|zone| {
                     zone.as_ref()
@@ -761,6 +770,15 @@ impl Owner {
             {
                 eprintln!("applying accepted time zone: {error}");
             }
+            let subagents_dirty = if needs_subagents_mirror {
+                match subagents::mirror(&files, &next) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        eprintln!("keeping your subagents: {error}");
+                        true
+                    }
+                }
+            } else { false };
             if instructions_changed {
                 instructions::mirror(&files, &next);
             }
@@ -769,7 +787,7 @@ impl Owner {
             {
                 eprintln!("keeping the setup's Work Queue preference: {error}");
             }
-            Ok::<_, Error>(next)
+            Ok::<_, Error>((next, subagents_dirty))
         })
         .await
         .map_err(|_| Error::Invalid("setup write task"))??;
@@ -787,7 +805,8 @@ impl Owner {
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
         self.link = written;
-        if position_changed || relay_membership_changed {
+        self.subagents_dirty = subagents_dirty;
+        if position_changed || relay_membership_changed || subagents_dirty {
             self.next = Some(Instant::now());
             self.next_edits = Some(Instant::now());
         }
@@ -846,6 +865,10 @@ impl Owner {
         }
         if let Command::Analytics { set, noted, local } = command {
             self.analytics(set, noted, local, reply).await;
+            return;
+        }
+        if let Command::Subagents { before, after } = command {
+            self.change_subagents(before, after, reply).await;
             return;
         }
         if let Command::Instructions { text } = command {
@@ -1157,6 +1180,7 @@ impl Owner {
             | Command::ComputerViaMain(..)
             | Command::Analytics { .. }
             | Command::Instructions { .. }
+            | Command::Subagents { .. }
             | Command::QueueUse { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
