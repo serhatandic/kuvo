@@ -15,7 +15,12 @@ pub struct ServerSetup {
     pub headers: BTreeMap<String, String>,
 }
 
-pub fn command_words(line: &str) -> Vec<String> {
+pub fn command_words(line: &str) -> Vec<String> { parse_command_words(line, false) }
+
+/// A Windows command's unquoted backslashes are path separators, not shell escapes.
+pub fn command_words_windows(line: &str) -> Vec<String> { parse_command_words(line, true) }
+
+fn parse_command_words(line: &str, windows: bool) -> Vec<String> {
     let (mut words, mut cur, mut quote, mut has, mut esc, mut had) = (Vec::new(), String::new(), None, false, false, false);
     for ch in line.chars() {
         if esc {
@@ -23,7 +28,7 @@ pub fn command_words(line: &str) -> Vec<String> {
             if matches!(ch, '\n' | '\r') { has = had; continue; }
             if quote == Some('"') && !matches!(ch, '"' | '\\' | '$' | '`') { cur.push('\\'); }
             cur.push(ch);
-        } else if ch == '\\' && quote != Some('\'') { (had, esc, has) = (has, true, true); }
+        } else if ch == '\\' && quote != Some('\'') && !windows { (had, esc, has) = (has, true, true); }
         else if let Some(q) = quote { if ch == q { quote = None; } else { cur.push(ch); } }
         else if matches!(ch, '"' | '\'') { (quote, has) = (Some(ch), true); }
         else if ch.is_whitespace() { if has { words.push(std::mem::take(&mut cur)); } has = false; }
