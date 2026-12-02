@@ -56,7 +56,7 @@ pub enum ReleaseState {
     Other,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reach {
     away: BTreeMap<String, Number>,
     checked: BTreeMap<String, Number>,
