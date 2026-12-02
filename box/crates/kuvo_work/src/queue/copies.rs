@@ -492,8 +492,11 @@ impl Copies {
             drop(main);
             return self.finish(setup, term, None).await;
         }
-        // (With no one asked yet, it waits the while anyway: the others may not be heard yet.)
-        let answered = !catching.asked.is_empty()
+        // (With no one asked yet, it waits the while anyway, if there are others in the setup: they
+        // may not be heard yet. Alone in it, there's no one to ask.)
+        let view = self.0.peers.view();
+        let others = view.roster.members.iter().any(|member| Some(member.key) != view.roster.here);
+        let answered = (!others || !catching.asked.is_empty())
             && catching.asked.iter().all(|key| catching.answers.contains_key(key));
         if !answered && catching.started.elapsed() < ASKING {
             return Ok(Some(now + 500));
@@ -758,5 +761,27 @@ impl Copies {
                 "page":page,"of":of,"rows":rows}})).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(title: &str) -> Vec<Row> {
+        vec![Row { owner: "usr_you".into(), item: json!({"id":format!("wqi_{}", title.repeat(20)),"title":title}) }]
+    }
+
+    #[test]
+    fn a_whole_queue_is_taken_once_every_page_of_one_position_is_in() {
+        let mut pages = Pages::default();
+        assert!(pages.add((1, 4), 1, 2, rows("b")).is_none(), "half of it");
+        // (A page of another position starts again: what was in is of an older whole.)
+        assert!(pages.add((1, 5), 0, 2, rows("a")).is_none());
+        assert!(pages.add((1, 5), 0, 2, rows("a")).is_none(), "the same page twice is one");
+        let whole = pages.add((1, 5), 1, 2, rows("c")).expect("every page in");
+        let titles: Vec<_> = whole.iter().map(|row| row.item["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["a", "c"]);
+        assert!(pages.add((1, 5), 7, 2, rows("d")).is_none(), "a page past the last isn't taken");
     }
 }

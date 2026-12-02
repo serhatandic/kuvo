@@ -507,6 +507,7 @@ impl Writer {
         let sender = peer.to_owned();
         let at = act.at;
         let action_for_receipt = act.receipt();
+        let main_write = matches!(kind, RequestKind::Main);
         if let Some(before) = tokio::task::spawn_blocking(move || {
             forward_core::receipt(&store, &sender, &action_for_receipt, now, None)
         })
@@ -657,8 +658,12 @@ impl Writer {
         let reply = answer.clone();
         let peer = peer.to_owned();
         let receipt_ref = forward_core::ReceiptRef { id, at };
-        tokio::task::spawn_blocking(move || {
-            forward_core::receipt(&store, &peer, &receipt_ref, now, Some(reply))
+        // (A write the main didn't make, not being ready for it, isn't kept as its answer: sent
+        // again, it's made then.)
+        let unmade = main_write && answer.status == 503;
+        tokio::task::spawn_blocking(move || match unmade {
+            true => forward_core::forget_receipt(&store, &peer, &receipt_ref.id),
+            false => forward_core::receipt(&store, &peer, &receipt_ref, now, Some(reply)).map(drop),
         })
         .await
         .map_err(io::Error::other)??;

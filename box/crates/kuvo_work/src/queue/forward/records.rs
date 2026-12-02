@@ -328,6 +328,24 @@ pub(in crate::queue) fn receipt(
     Ok(None)
 }
 
+/// Takes back a claim with no outcome kept: the act is made afresh when it comes again.
+pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, id: &str) -> Result<(), Error> {
+    let _lock = StaleLock::acquire(
+        &store.root.join(".acted.lock"),
+        Duration::from_secs(10),
+        Duration::from_secs(3),
+        OnBusy::Refuse,
+    )?;
+    let file = store.root.join("acted.json");
+    let mut entries = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
+    if entries.remove(&format!("{peer} {id}")).is_none() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&RECEIPTS.encode(entries)).map_err(io::Error::other)?;
+    files::write_atomic_through(&file, &bytes, store.root.parent().expect("Work Queue under run"))?;
+    Ok(())
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(in crate::queue) struct Agent {
     pub tool: Tool,
