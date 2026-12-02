@@ -27,6 +27,11 @@ use crate::{
 
 const CATALOG_WAIT: Duration = Duration::from_secs(5);
 
+/// OpenCode integrations for search tools, rather than model providers.
+pub fn is_search_integration(id: &str) -> bool {
+    matches!(id, "exa" | "firecrawl" | "parallel" | "tavily" | "tinyfish")
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct ModelRef {
     #[serde(rename = "providerID")]
@@ -150,6 +155,8 @@ struct Account {
     methods: Vec<MethodEntry>,
     #[serde(default)]
     connections: Vec<Value>,
+    #[serde(default)]
+    metadata: Value,
 }
 
 impl Account {
@@ -225,7 +232,7 @@ struct Catalog {
 }
 
 impl Catalog {
-    async fn read(engine: &Engine, lease: &Lease, directory: &str) -> Option<Self> {
+    async fn read(lease: &Lease, directory: &str) -> Option<(Self, kept::Raw)> {
         let mut headers = HeaderMap::new();
         if !directory.is_empty() {
             headers.insert(
@@ -246,29 +253,47 @@ impl Catalog {
             fallback: fallback.ok(),
         };
         let catalog = Self::parse(raw.clone())?;
-        // Kept for when it isn't running (its own folder's list, which is this computer's too).
-        let home = engine.home.clone();
-        let _ = tokio::task::spawn_blocking(move || kept::keep(&home, &raw)).await;
-        Some(catalog)
+        Some((catalog, raw))
     }
 
     /// The list OpenCode last gave or what stands in for it, while it isn't running.
     async fn kept(engine: &Engine) -> Option<Self> {
-        let home = engine.home.clone();
-        let (_, raw) = tokio::task::spawn_blocking(move || kept::read(&home)).await.ok()??;
+        let mut raw = engine.catalogs.kept(engine).await?;
+        // A kept nonempty list with no default has never chosen a model for a new
+        // conversation: that choice needs a live list or an explicit model from the client.
+        // Preserve the null only for the confirmed-empty list, where it proves no model runs.
+        if raw.fallback.as_ref().is_some_and(Value::is_null)
+            && (!raw.providers.is_empty() || !raw.models.is_empty())
+        {
+            raw.fallback = None;
+        }
         Self::parse(raw)
     }
 
     fn parse(raw: kept::Raw) -> Option<Self> {
+        let no_rows = raw.providers.is_empty() && raw.models.is_empty();
         let providers: Vec<Provider> = entries(raw.providers);
         let models: Vec<Listed> = entries(raw.models);
-        if providers.is_empty() || !models.iter().any(|model| model.enabled != Some(false)) {
+        let accounts: Vec<Account> = entries(raw.accounts);
+        // All three model routes confirmed an empty list and no default, with a loaded account
+        // list. A connected provider whose models haven't loaded yet is still unknown.
+        let empty = no_rows
+            && raw.fallback.as_ref().is_some_and(Value::is_null)
+            && !accounts.is_empty()
+            && accounts.iter().all(|account| {
+                account.connections.is_empty()
+                    || account.metadata["source"] == "mcp"
+                    || is_search_integration(&account.id)
+            });
+        if !empty
+            && (providers.is_empty() || !models.iter().any(|model| model.enabled != Some(false)))
+        {
             return None;
         }
         Some(Self {
             providers,
             models,
-            accounts: entries(raw.accounts),
+            accounts,
             fallback: raw.fallback.map(|value| {
                 serde_json::from_value::<ModelRef>(value)
                     .ok()
@@ -630,6 +655,17 @@ pub struct SettingsModel {
 }
 
 impl Engine {
+    /// A successful credentials change must be visible to the next picker, even before
+    /// OpenCode's asynchronous events reach us. Keep the confirmed list for when it stops.
+    pub async fn provider_credentials_changed(&self) {
+        let engine = self.clone();
+        // The credential has already changed. Complete the refresh even if the client leaves.
+        let _ = tokio::spawn(async move {
+            let lease = engine.opencode(Demand::Existing).await;
+            engine.catalogs.refresh_after_mutation(&engine, lease.as_ref()).await;
+        }).await;
+    }
+
     /// Look at the model lists again before Settings reads them (`?refresh-models=1`), as the
     /// picker does when asked to: OpenCode's while it runs (never started for it), and with
     /// `agents` the coding agents' too. What's read anew is what the next read finds.
