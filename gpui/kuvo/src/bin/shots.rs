@@ -606,7 +606,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    Screen { slug: "bot-new", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
+    Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
+    Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -1371,6 +1375,25 @@ fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot, filled in by hand: a name, a job, its face, a personality and a project.
+fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        let (name, job) = (name.clone(), job.clone());
+        name.update(cx, |field, cx| field.set_text("Bug Watch", cx));
+        job.update(cx, |field, cx| field.set_text("Watch new bug reports in the website project, check whether they reproduce on main, and send a short morning summary with the files likely involved.", cx));
+        page.act(BotAct::FormColor("coral".into()), cx);
+        page.act(BotAct::FormShape("gem".into()), cx);
+        page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
+        page.act(BotAct::FormProject(Some("/Users/sam/Projects/website".into())), cx);
+    });
+}
+/// New Bot, started from a suggestion (Compass).
+fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("brief".into())), cx));
 }
 /// New Bot, turned down by the box (no name).
 fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
