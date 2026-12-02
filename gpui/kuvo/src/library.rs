@@ -20,7 +20,7 @@ use kuvo_box::library::{Library, LibraryItem, LibraryKind, LibraryQuery, PartSta
 use kuvo_box::{BoxClient, Follow};
 use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, PopoverMenuHandle};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
-use kuvo_ui::theme::{radius, space};
+use kuvo_ui::theme::{APCA_BODY, APCA_FAINT, APCA_MUTED, ensure_minimum_contrast, radius, space};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize};
 
 use crate::areas::{Reachability, Reading};
@@ -919,8 +919,17 @@ impl LibraryView {
         let open = self.menus.get(&item.id).is_some_and(PopoverMenuHandle::is_open);
         let several = self.several_computers();
         let item_for_click = item.clone();
+        let row_group: SharedString = format!("library-row-{}", item.id).into();
+        let hover_bg = c.surface.blend(c.hover);
+        let hover_text = ensure_minimum_contrast(c.text, hover_bg, APCA_BODY);
+        let hover_muted = ensure_minimum_contrast(c.text_muted, hover_bg, APCA_MUTED);
+        let hover_faint = ensure_minimum_contrast(c.text_faint, hover_bg, APCA_FAINT);
+        let text_color = if open { hover_text } else { c.text };
+        let muted_color = if open { hover_muted } else { c.text_muted };
+        let faint_color = if open { hover_faint } else { c.text_faint };
         let body = div()
-            .id(SharedString::from(format!("library-row-{}", item.id)))
+            .id(row_group.clone())
+            .group(row_group.clone())
             .debug_selector({
                 let id = item.id.clone();
                 move || format!("library-item-{id}")
@@ -949,7 +958,7 @@ impl LibraryView {
                     .border_color(c.border)
                     .child(self.picture(item, px(5.), cx)),
             )
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(item.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(text_color).group_hover(row_group.clone(), move |s| s.text_color(hover_text)).child(item.name.clone()))
             .child(
                 div()
                     .w(px(124.))
@@ -958,12 +967,12 @@ impl LibraryView {
                     .items_center()
                     .gap(px(6.))
                     .child(self.badge(item, 16.))
-                    .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(self.source_word(item))),
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(muted_color).group_hover(row_group.clone(), move |s| s.text_color(hover_muted)).child(self.source_word(item))),
             )
             .when(several, |d| {
-                d.child(div().w(px(92.)).flex_none().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(item.computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default()))
+                d.child(div().w(px(92.)).flex_none().truncate().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(item.computer.as_ref().map(|computer| computer.name.clone()).unwrap_or_default()))
             })
-            .child(div().w(px(74.)).flex_none().flex().justify_end().text_ui(TypeSize::Caption).text_color(c.text_faint).child(when_words(item.at * 1000., self.now_ms(), true)));
+            .child(div().w(px(74.)).flex_none().flex().justify_end().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).child(when_words(item.at * 1000., self.now_ms(), true)));
         let build = self.menu_builder(item, cx);
         ContextMenuArea::new(SharedString::from(format!("library-menu-{}", item.id)), body, build).into_any_element()
     }

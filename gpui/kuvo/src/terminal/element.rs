@@ -13,7 +13,9 @@ use gpui::{
     LayoutId, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window,
     fill, outline, point, px, relative, size,
 };
-use kuvo_ui::theme::{MONO_FONT, TypeSize, scaled};
+use kuvo_ui::theme::{
+    APCA_BODY, APCA_FAINT, APCA_TERMINAL, MONO_FONT, TypeSize, ensure_minimum_contrast, scaled,
+};
 use kuvo_ui::ActiveTheme;
 
 use super::palette::{Palette, dim};
@@ -64,6 +66,14 @@ pub(crate) fn look(cell: &Cell, palette: &Palette, overrides: &Overrides) -> Loo
         let behind = bg.unwrap_or(palette.background);
         bg = Some(fg);
         fg = behind;
+    }
+    // Keep text readable on whatever cell background a program sets, while leaving block-element
+    // graphics (`▀`, `▄`, `█`, …) and hidden cells untouched.
+    let block_graphic = matches!(cell.c, '\u{2580}'..='\u{259F}');
+    if !flags.contains(Flags::HIDDEN) && !block_graphic {
+        let behind = bg.map_or(palette.background, |bg| palette.background.blend(bg));
+        let floor = if flags.contains(Flags::DIM) { APCA_FAINT } else { APCA_TERMINAL };
+        fg = ensure_minimum_contrast(fg, behind, floor);
     }
     Look {
         fg,
@@ -229,8 +239,8 @@ fn run(font: &Font, length: usize, look: Look, color: Hsla) -> TextRun {
         font: Font { weight: if look.bold { FontWeight::BOLD } else { font.weight }, style: if look.italic { FontStyle::Italic } else { FontStyle::Normal }, ..font.clone() },
         color,
         background_color: None,
-        underline: look.underline.then_some(UnderlineStyle { thickness: px(1.), color: Some(look.fg), wavy: look.curly }),
-        strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(look.fg) }),
+        underline: look.underline.then_some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: look.curly }),
+        strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(color) }),
     }
 }
 
@@ -319,7 +329,8 @@ impl Element for TerminalElement {
             let text = (shape == CursorShape::Block && focused && cell.c != ' ').then(|| {
                 let look = look(cell, &palette, term.colors());
                 let text = shown(cell);
-                let runs = [run(&font, text.len(), look, palette.on_cursor)];
+                let on_cursor = ensure_minimum_contrast(palette.on_cursor, palette.cursor, APCA_BODY);
+                let runs = [run(&font, text.len(), look, on_cursor)];
                 (origin, text_system.shape_line(SharedString::from(text), font_size, &runs, Some(cell_width * wide)))
             });
             painted.cursor = Some(Cursor { bounds, color: palette.cursor, hollow, text });

@@ -8,9 +8,10 @@
 //! - SF Pro (the system font) in regular and medium only;
 //! - four sizes of type: 12, 13, 14 and 24 px, all scaled together by the text size picked
 //!   ([`TextSize`]);
-//! - three levels of text: #1D1D21, #5A5A62 and #7E7E87 in Kuvo Light (corrected 11-30 so the
-//!   faint level passes 3.3:1 and the muted 4.5:1 on every surface), and their Kuvo Dark
-//!   equivalents #EDEDF0, #A8A8B0 and #7A7A83;
+//! - three levels of text: #1D1D21, #5A5A62 and #7E7E87 in Kuvo Light and #EDEDF0, #A8A8B0 and
+//!   #7A7A83 in Kuvo Dark; contrast is measured with APCA, and text on varying backgrounds
+//!   (highlighted or selected rows, the terminal, code highlights) is nudged at draw time with
+//!   [`ensure_minimum_contrast`];
 //! - icons at 14 px for navigation and 20 px for cards (see [`crate::icon`]);
 //! - radii of 8 px for navigation, 16 px for cards, and pills for calls to action.
 
@@ -22,9 +23,14 @@ use gpui::{
 };
 
 mod colors;
+mod contrast;
 mod palette;
 
 pub use colors::{Art, BotTone, Colors, Shadows, Sky, Thumb, Viewer, look_tint, mix};
+pub use contrast::{
+    APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, APCA_TERMINAL, apca_contrast,
+    ensure_minimum_contrast,
+};
 pub use palette::{BUILT_IN, BuiltIn, Palette, Syntax, built_in, default_for, of_appearance};
 
 /// Light or dark.
