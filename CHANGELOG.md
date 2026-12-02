@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A Library image whose file was deleted shows a plain tile saying "This file was deleted" instead of a broken picture, and can still be removed; an item's menu says where it came from.
 - Settings › Storage shows the Library's copies of images on the Storage bar, with the most they can take.
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.

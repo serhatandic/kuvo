@@ -394,6 +394,7 @@ impl Render for Menu {
             match item {
                 MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
                 MenuItem::Header(label) => div()
+                    .debug_selector({ let selector = format!("menu-header-{label}"); move || selector })
                     .px(space::S2)
                     .pt(space::S2)
                     .pb(space::S1)
