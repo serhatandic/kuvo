@@ -1,11 +1,11 @@
-param([ValidateSet('windows-x64','windows-arm64','linux-x64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version)
+param([ValidateSet('windows-x64','windows-arm64','linux-x64','linux-arm64')][string]$Target, [ValidatePattern('^[0-9a-f]{40}$')][string]$Commit, [ValidateSet('0','1')][string]$Clean, [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$')][string]$Version)
 $ErrorActionPreference = 'Stop'
 if ($env:USERNAME -ne 'kuvo') { throw 'Use the kuvo build account' }
 $base = Join-Path $env:USERPROFILE '.kuvo-code\desktop-build'
 $out = Join-Path $base "$Target-$Commit"
 New-Item -ItemType Directory -Force $out | Out-Null
 $timer = [Diagnostics.Stopwatch]::StartNew()
-if ($Target -eq 'linux-x64') {
+if ($Target -like 'linux-*') {
     $unixBase = (& wsl.exe -d Ubuntu-kuvo-build -u kuvo -- wslpath -u ($base.Replace('\','/'))).Trim()
     if ($LASTEXITCODE -ne 0) { throw 'Cannot reach Ubuntu-kuvo-build' }
     & wsl.exe -d Ubuntu-kuvo-build -u kuvo -- bash "$unixBase/build-linux.sh" $unixBase $Target $Commit $Clean $Version
