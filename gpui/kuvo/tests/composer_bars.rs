@@ -547,13 +547,15 @@ fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut 
     let column = bounds(cx, "conversation-activity-popover").unwrap();
     assert!(column.left() >= button.right() || column.top() >= button.bottom(), "the column never covers its own button");
 
-    // Media strip: first 3 images + "+N images" tile; remaining images hidden in overview.
-    assert!(shown(cx, "activity-media-strip"));
-    for i in 1..=3 {
-        assert!(shown(cx, &format!("activity-output-art_img_{i:024}")));
-    }
-    assert!(!shown(cx, &format!("activity-output-art_img_{:024}", 4)));
-    assert!(shown(cx, "activity-more-images"));
+    // Pictures: one row of the latest, as many as the card's width holds (3 at its narrowest, 4
+    // at its widest), no tile saying how many more: View all has them (#5380: one showed).
+    let strip = bounds(cx, "activity-media-strip").expect("a row of pictures");
+    let in_row: Vec<usize> = (1..=5)
+        .filter(|i| bounds(cx, &format!("activity-output-art_img_{i:024}")).is_some_and(|tile| tile.top() < strip.bottom() && tile.right() <= strip.right()))
+        .collect();
+    assert!(in_row == [1, 2, 3] || in_row == [1, 2, 3, 4], "the latest pictures, as many as fit: {in_row:?}");
+    assert!(!shown(cx, &format!("activity-output-art_img_{:024}", 5)));
+    assert!(!shown(cx, "activity-more-images"));
 
     // Recent files: first 3 non-image files, then "View all"; remaining files hidden in overview.
     for i in 1..=3 {
@@ -562,9 +564,9 @@ fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut 
     assert!(!shown(cx, &format!("activity-output-art_doc_{:024}", 4)));
     assert!(shown(cx, "activity-see-all-outputs"), "View all, a row of its own");
 
-    // Only the 3 visible images should have fetched thumbnail bytes.
+    // Only the pictures a row can hold have their small copies read.
     assert_eq!(stand_in.seen_at("GET", &format!("kuvo/artifacts/art_img_{:024}/versions/1", 1)).len(), 1);
-    assert_eq!(stand_in.seen_at("GET", &format!("kuvo/artifacts/art_img_{:024}/versions/1", 4)).len(), 0);
+    assert_eq!(stand_in.seen_at("GET", &format!("kuvo/artifacts/art_img_{:024}/versions/1", 5)).len(), 0);
 
     // Clicking "See all" opens the scrollable all-outputs view showing every item, and Back returns.
     click(cx, "activity-see-all-outputs");
@@ -589,8 +591,11 @@ fn lokum_didnt_answer(stand_in: &StandIn, session: &str) {
 const LOKUM_AWAY: &str = "lokum didn’t answer, so its outputs aren’t included.";
 const STUDIO_SAID: &str = "Mac Studio answered with only part of its outputs.";
 
+/// A computer that didn't answer, or runs an older Kuvo, adds no words to the card or to View all:
+/// what the others made shows as it is (#5380: "mini-local needs a newer Kuvo Code to show its
+/// outputs here." and "lokum-tailscale's outputs couldn't be read…" ended the section).
 #[gpui::test]
-fn outputs_say_which_computer_didnt_answer_under_what_the_others_made(cx: &mut TestAppContext) {
+fn outputs_say_nothing_of_a_computer_that_didnt_answer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     for i in 1..=5 {
         stand_in.add_output("ses_signup", json!({
@@ -601,26 +606,24 @@ fn outputs_say_which_computer_didnt_answer_under_what_the_others_made(cx: &mut T
     lokum_didnt_answer(&stand_in, "ses_signup");
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    let note = format!("activity-outputs-note-{LOKUM_AWAY}");
-    assert!(shown(cx, &format!("activity-output-art_doc_{:024}", 1)));
-    let (view_all, said) = (bounds(cx, "activity-see-all-outputs").unwrap(), bounds(cx, &note).expect("lokum's words, in the card"));
-    assert!(said.top() >= view_all.bottom(), "after the files and View all");
-    // (The box decides what's said: its words for a computer that answered are drawn too.)
-    assert!(shown(cx, &format!("activity-outputs-note-{STUDIO_SAID}")));
-    // And in View all, under the list.
+    assert!(shown(cx, &format!("activity-output-art_doc_{:024}", 1)) && shown(cx, "activity-see-all-outputs"));
+    let (section, view_all) = (bounds(cx, "activity-outputs").unwrap(), bounds(cx, "activity-see-all-outputs").unwrap());
+    assert_eq!(section.bottom(), view_all.bottom(), "View all ends the section");
+    for said in [LOKUM_AWAY, STUDIO_SAID] {
+        assert!(!shown(cx, &format!("activity-outputs-note-{said}")));
+    }
     click(cx, "activity-see-all-outputs");
-    assert!(shown(cx, "activity-all-outputs") && shown(cx, &note));
+    assert!(shown(cx, "activity-all-outputs") && !shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
 }
 
 #[gpui::test]
-fn with_nothing_listed_the_outputs_still_say_a_computer_didnt_answer(cx: &mut TestAppContext) {
+fn with_nothing_listed_and_a_computer_away_the_outputs_show_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     lokum_didnt_answer(&stand_in, "ses_signup");
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
-    // Not "nothing here": the Outputs section, with only lokum's words under its heading.
-    assert!(shown(cx, "activity-outputs-title-Outputs") && shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
-    assert!(!shown(cx, "activity-empty") && !shown(cx, "activity-see-all-outputs"));
+    // No heading over a computer's words: nothing was made that can be shown.
+    assert!(!shown(cx, "activity-outputs-title-Outputs") && !shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
 }
 
 #[gpui::test]
@@ -712,8 +715,9 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
     click(cx, "conversation-activity-button");
 
-    // "+2 images" opens the filtered Images grid (all 5 images, zero markdown or CSV files).
-    click(cx, "activity-more-images");
+    // View all's Images opens the filtered Images grid (all 5 images, zero markdown or CSV files).
+    click(cx, "activity-see-all-outputs");
+    click(cx, "activity-outputs-tab-images");
     assert!(shown(cx, "activity-all-outputs") && shown(cx, "activity-images-grid"));
     assert!(shown(cx, "activity-output-art_img_000000000000000000000005"));
     assert!(!shown(cx, "activity-output-art_doc_000000000000000000000001"));
@@ -962,7 +966,7 @@ fn made(stand_in: &StandIn) {
 /// on the right and the chat narrows to make room; reading, clicking and typing in the chat leave
 /// it open, and it stays open as you go to another conversation; only its button closes it.
 /// The card is D1's quiet list (#5283): "working" said once, in the Sessions title, each working
-/// row only its agent's mark in a turning ring (no "Working" on every row); no filled count chips,
+/// row only its agent's mark, no turning ring (#5380) and no "Working" on every row; no filled count chips,
 /// "View all" a muted row like any other; the finished sessions' filter one size, picked or not.
 #[gpui::test]
 fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
@@ -992,10 +996,10 @@ fn the_activity_card_is_a_quiet_list(cx: &mut TestAppContext) {
     click(cx, "bot-bot_mira");
     click(cx, "conversation-activity-button");
 
-    // Said once, in the title; each working row its mark in a ring, nothing more.
+    // Said once, in the title; each working row its mark, nothing more: no ring turns (#5380).
     assert!(shown(cx, "activity-sessions-words-3 working · 1 waiting for you"), "the section's words, once");
     for session in ["ses_signup", "ses_gem", "ses_grok"] {
-        assert!(shown(cx, &format!("activity-working-{session}")), "{session}'s mark turns");
+        assert!(!shown(cx, &format!("activity-working-{session}")), "{session}'s mark doesn't turn");
     }
     assert!(!shown(cx, "activity-session-status-Working"), "no Working on any row");
     assert!(shown(cx, "activity-session-asking-ses_cms") && !shown(cx, "activity-working-ses_cms"), "what waits on you has its dot");
@@ -1212,4 +1216,28 @@ fn folds_stay_as_left_while_sessions_start_and_end(cx: &mut TestAppContext) {
     assert!(shown(cx, "activity-session-ses_w6") && !shown(cx, "activity-output-art_doc_000000000000000000000001"));
     click(cx, "activity-fold-outputs");
     assert!(shown(cx, "activity-output-art_doc_000000000000000000000001"), "the user's click opens it");
+}
+
+/// Each session at work in Activity shows its provider's mark as the row first shows, from the
+/// rows its box lists (here and on another computer): no second read after them, no robot face
+/// swapped for the mark, no spinners (#5380). A row its box gives no provider for shows no mark.
+#[gpui::test]
+fn activity_sessions_show_their_box_provider_marks_from_the_first_paint(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rows = json!([
+        { "session": "ses_w0", "title": "Check the signup forms", "state": "working", "provider": "claude-code" },
+        { "session": "ses_w1", "title": "Run the browser tests", "state": "working", "provider": "codex-cli", "computer": "key_devbox" },
+        { "session": "ses_w2", "title": "From an older computer", "state": "working" },
+    ]);
+    stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [], "activity": { "working": 3, "asking": 0, "sessions": rows } }), &[]);
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-row-avatar-ses_w0-claude"), "Claude's mark");
+    assert!(shown(cx, "activity-row-avatar-ses_w1-codex"), "Codex's mark, for a row on another computer too");
+    assert!(shown(cx, "activity-row-avatar-ses_w2-none"), "no mark where its box says none, never a robot face");
+    for id in ["ses_w0", "ses_w1", "ses_w2"] {
+        assert!(!shown(cx, &format!("activity-working-{id}")), "no spinner on {id}");
+    }
+    let asked = stand_in.seen_at("GET", "kuvo/sessions/models");
+    assert!(!asked.iter().any(|seen| seen.path.contains("ses_w")), "no second read for the marks: {:?}", asked.iter().map(|seen| &seen.path).collect::<Vec<_>>());
 }
