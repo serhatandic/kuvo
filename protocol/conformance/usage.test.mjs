@@ -4225,6 +4225,7 @@ test('an accepted quota expires on the open limits feed without starting another
   finally {line.close();}
   assert.ok(after);assert.equal(after.rings.short,undefined);assert.equal(after.bar,'long');assert.equal(after.rings.long.used,.75);
   const expired=after.windows.find(w=>w.id==='five_hour');assert.equal(expired.expired,true);assert.equal(expired.resetsAt,undefined);assert.equal(expired.amount,undefined);
+  const resetMeter=after.usage.meters.find(m=>m.title==='5-hour');assert.equal(resetMeter.value,'0%');assert.equal(resetMeter.share,0);assert.equal(resetMeter.resetsAt,undefined);assert.equal(resetMeter.freshForMs,0);assert.equal(resetMeter.resetLabels[0].words,'Reset · waiting for a reading');
   const tool=await request(listener,'POST','kuvo/agent-tools',{name:'plan_limits',arguments:{},session:id});assert.equal(tool.status,200,tool.text);assert.match(tool.json.text,/started over, not read since/);
   assert.equal(claude.heard().filter(r=>r.request?.subtype==='get_usage').length,1,'Expiry itself does not launch another native CLI');
 });

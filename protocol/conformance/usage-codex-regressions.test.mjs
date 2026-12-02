@@ -176,6 +176,45 @@ test('Codex provenance: a fresh maker read and previous matching weekly evidence
   assert.equal(railed[0].rows.length,1);
 });
 
+test('Codex usage: two computers show the fresh weekly reading instead of a stale empty week', {timeout:90000}, async t => {
+  if(boxBinary().typescript)return t.skip('Rust accepted account snapshots.');
+  const {computer,leases}=await bench(t);
+  const isolated=folder=>{
+    const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
+    return {...env,KUVO_TEST_PATH_ONLY:'1',KUVO_TEST_PRICE_FEEDS:'off',KUVO_CODEX_ROOT:env.HOME,CODEX_HOME:path.join(env.HOME,'.codex'),PATH:[bin,process.platform==='win32'?path.join(env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter)};
+  };
+  const peerBinary=process.env.KUVO_USAGE_PEER_BIN?boxBinary(process.env.KUVO_USAGE_PEER_BIN):undefined;
+  const laptop=await computer('FixtureLaptop',undefined,isolated),mini=await computer('FixtureMini',peerBinary,isolated);
+  const maker='fixture-work',id=identity(maker);
+  const now=Date.now(),hour=3600000,staleRead=now-26*hour,staleReset=Math.floor((staleRead+7*24*hour)/1000),freshReset=Math.floor((now+6.5*24*hour)/1000);
+  const seed=(box,used,at,reset)=>{
+    const folder=path.join(box.env.HOME,'.codex');
+    sign(folder,maker);
+    write(path.join(folder,'codex-limits.json'),JSON.stringify(limits(used*100,reset)));
+    write(path.join(box.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{identity:id,plan:'Prolite',checked:at,next:now+600000,windows:[{id:'secondary',used,minutes:10080,resetsAt:reset*1000,read:at,source:'usage'}]}},paces:{}}));
+  };
+  seed(laptop,0,staleRead,staleReset);
+  seed(mini,.18,now-1000,freshReset);
+  const main=laptop.connect(await laptop.start().ready());
+  const setup=await main('GET','kuvo/setup');
+  assert.equal(rows(await read(main))[0].rings.long.used,0);
+  const invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'Laptop lease missing');
+  const joined=await mini.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const other=mini.connect(await mini.start().ready());
+  // With an older sender, only the current receiver has the new merge rule.
+  for(const call of peerBinary?[main]:[main,other]){
+    const row=await until(async()=>{const item=rows(await read(call)).find(r=>r.identity===id);return item?.boxes.length===2&&item;},'Both Codex accounts did not join');
+    assert.equal(row.rings.long.used,.18,JSON.stringify(row));
+    assert.equal(row.rings.long.resetsAt,freshReset*1000);
+    assert.equal(Math.round(row.card.left*100),82);
+    assert.equal(row.card.asOf,undefined);
+    assert.equal(row.usage.meters[0].value,'18%');
+  }
+});
+
 test('Codex provenance: a retained unproven turn reading is withdrawn on upgrade with multiple accounts', async t=>{
   if(boxBinary().typescript)return t.skip('Rust cache upgrade proof.');
   const codex=await scriptedCodex({signedIn:false});

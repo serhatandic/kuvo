@@ -299,7 +299,8 @@ fn meter(
     reset: Option<u64>,
     now: u64,
 ) -> Meter {
-    let share = used.clamp(0., 1.);
+    let expired = reset.is_some_and(|at| at <= now);
+    let share = if expired { 0. } else { used.clamp(0., 1.) };
     let failed = member
         .entry
         .facts
@@ -324,9 +325,16 @@ fn meter(
             "calm"
         },
         read_at: read,
-        resets_at: reset,
+        resets_at: reset.filter(|_| !expired),
         fresh_for_ms: fresh,
-        reset_labels: labels(reset, now, now.saturating_add(fresh)),
+        reset_labels: if expired {
+            vec![ResetLabel {
+                at: now,
+                words: "Reset · waiting for a reading".into(),
+            }]
+        } else {
+            labels(reset, now, now.saturating_add(fresh))
+        },
     }
 }
 pub(super) fn display(entry: &Entry, members: &[Member], now: u64) -> Value {
@@ -522,6 +530,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     trails.retain(|t| !t.current.aged_out(now));
     let newest = trails
         .iter()
+        .filter(|t| !t.current.expired(now))
         .map(|t| t.current.read)
         .max()
         .unwrap_or_default();
@@ -675,17 +684,25 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
     insights.sort_by_key(|insight| insight.urgency);
     insights.truncate(INSIGHTS_MOST);
     // (Else the closest to its limit, of the current readings where there are any.)
-    let closest = |current: bool| {
+    let closest = |current: bool, include_expired: bool| {
         lines
             .iter()
             .filter(|line| !current || !line.stale)
+            .filter(|line| {
+                include_expired
+                    || !entry
+                        .trails
+                        .get(&line.window)
+                        .is_some_and(|trail| trail.current.expired(now))
+            })
             .min_by(|a, b| a.left.total_cmp(&b.left))
     };
     let shown = insights
         .first()
         .and_then(|insight| lines.iter().find(|line| line.window == insight.window))
-        .or_else(|| closest(true))
-        .or_else(|| closest(false));
+        .or_else(|| closest(true, false))
+        .or_else(|| closest(false, false))
+        .or_else(|| closest(false, true));
     let shown_line = shown.map(|line| line.window.clone());
     let shown_title = shown.map(|line| line.title.clone());
     let spans = row["windows"]
@@ -710,7 +727,7 @@ pub(super) fn card(entry: &Entry, row: &Value, now: u64, siblings: usize, number
         Tone::Calm
     };
     let as_of =
-        (!lines.is_empty() && newest > 0 && lines.iter().all(|line| line.stale)).then(|| {
+        (newest > 0 && row["ended"] != true && now.saturating_sub(newest) > CURRENT).then(|| {
             vec![Word::time(
                 "as of ",
                 newest,
