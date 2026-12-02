@@ -50,3 +50,21 @@ test("the handover sheet reads plain words, never a raw error, when the main com
   assert.equal(first.status, 503, first.text);
   assert.equal(first.json.message, "The chosen computer hasn't caught up with the main computer yet.");
 });
+
+test("a handover or welcome with a body that doesn't say what it needs is refused in its own words", {
+  timeout: 30000,
+}, async t => {
+  const { computer } = await bench(t);
+  const studio = await computer("Studio");
+  const ask = studio.connect(await studio.start().ready());
+  for (const body of ["not json", {}, { primary: 5 }]) {
+    const handover = await ask("POST", "kuvo/setup/handover", body, fromMac);
+    assert.equal(handover.status, 400, handover.text);
+    assert.equal(handover.json.message, "Choose a computer by its key as the main computer.");
+  }
+  for (const body of ["not json", {}, { welcomed: "yes" }]) {
+    const welcomed = await ask("POST", "kuvo/setup/welcomed", body, fromMac);
+    assert.equal(welcomed.status, 400, welcomed.text);
+    assert.equal(welcomed.json.message, "Say whether the first run is done, as welcomed (true or false).");
+  }
+});
