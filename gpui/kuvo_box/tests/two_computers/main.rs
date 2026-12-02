@@ -1040,3 +1040,20 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
         Some(())
     });
 }
+
+// The side panel uses these same routes for text and pictures, even when the panel is on A.
+#[test]
+fn files_on_b_are_read_from_a_again_after_they_change() {
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    let path = two.b.home.join("guide.md");
+    let picture = two.b.home.join("plot.svg");
+    let plot = br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20"/></svg>"#;
+    std::fs::write(&path, "# Guide\n\n![Plot](plot.svg)\n").unwrap();
+    std::fs::write(&picture, plot).unwrap();
+    assert_eq!(b.read_text(path.to_str().unwrap()).unwrap().content, "# Guide\n\n![Plot](plot.svg)\n");
+    let uri = kuvo_box::pictures::file_uri(picture.to_str().unwrap());
+    assert_eq!(b.file_bytes(&uri, 1024).unwrap().0, plot);
+    std::fs::write(&path, "# Updated\n").unwrap();
+    assert_eq!(b.read_text(path.to_str().unwrap()).unwrap().content, "# Updated\n");
+}

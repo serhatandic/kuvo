@@ -1304,3 +1304,18 @@ fn an_area_hidden_leaves_the_rail_and_stays_gone_on_the_next_run(cx: &mut TestAp
     assert!(shown(cx, "rail-insights"));
     assert!(next_run(&path).appearance.hidden_areas.is_empty());
 }
+
+#[gpui::test]
+fn a_file_kinds_source_choice_is_kept_across_app_runs(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let (workspace, cx) = open(cx, &path);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_read_at_once("ses_signup", window, cx);
+        workspace.preview_file(&format!("{}/README.md", kuvo::stand_in::git::website()), window, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "file-source");
+    assert_eq!(next_run(&path).panel.source_kinds, [yours::FileSourceKind::Markdown]);
+    click(cx, "file-rendered");
+    assert!(next_run(&path).panel.source_kinds.is_empty(), "switching back clears the saved choice");
+}

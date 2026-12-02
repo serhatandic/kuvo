@@ -189,8 +189,7 @@ impl File {
     /// A file on the box's own disk (this Mac's own box, beside the app): its `file://` address,
     /// named as it's called. The box decides what the model reads of it, and notes the rest as paths.
     pub fn at(path: &std::path::Path) -> File {
-        let encoded: Vec<String> = path.to_string_lossy().split('/').map(crate::paths::segment).collect();
-        File { uri: format!("file://{}", encoded.join("/")), name: path.file_name().map(|name| name.to_string_lossy().into_owned()) }
+        File { uri: crate::pictures::file_uri(&path.to_string_lossy()), name: path.file_name().map(|name| name.to_string_lossy().into_owned()) }
     }
 }
 

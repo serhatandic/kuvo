@@ -1,17 +1,21 @@
-//! A file tab: one file, read-only, highlighted as the conversation's code blocks are, where the
-//! box says it's text (`kuvo/file/text`); its place in the folder above it, and the folder's files
-//! beside it (hidden and shown by the button at its top right).
+//! A read-only file tab: previews from its owning computer, using the same drawing as the
+//! conversation. Its folder's files can be shown or hidden beside it.
+
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, Window, ObjectFit, div, img, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_ui::code_block::CodeBlock;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::{radius, space}};
 
-use super::files::{FilesView, LINES_MOST, Shown, shown};
-use super::{Load, Place, run};
+use super::files::{FilesView, Shown};
+use super::file_preview::{self, Drawing, Kind, Preview};
+use crate::pictures::Read;
+use kuvo_ui::markdown::Markdown;
+use super::{Load, Place};
 
 /// The tree's width beside a file.
 pub const TREE_WIDTH: gpui::Pixels = px(220.);
@@ -22,7 +26,10 @@ pub struct FileView {
     path: String,
     place: Option<Place>,
     on_screen: bool,
-    read: Load<Shown>,
+    preview: Option<Arc<Preview>>,
+    kind: Kind,
+    refresh: Option<Task<()>>,
+    open_error: Option<String>,
     /// The folder's files, shared with its other file tabs.
     tree: Entity<FilesView>,
     tree_shown: bool,
@@ -40,7 +47,8 @@ impl FileView {
             cx.notify();
         });
         let editor = if client.here() { crate::yours::editors::picked(cx) } else { None };
-        FileView { client, live, path, place: None, on_screen: false, read: Load::Loading, tree, tree_shown: true, editor, focus: cx.focus_handle(), _yours: yours }
+        let kind = Kind::of(&path);
+        FileView { client, live, path, place: None, on_screen: false, preview: None, kind, refresh: None, open_error: None, tree, tree_shown: true, editor, focus: cx.focus_handle(), _yours: yours }
     }
 
     pub fn path(&self) -> &str {
@@ -48,7 +56,7 @@ impl FileView {
     }
 
     pub fn read(&self) -> &Load<Shown> {
-        &self.read
+        self.preview.as_ref().map_or(&Load::Loading, |preview| &preview.read)
     }
 
     pub fn tree_shown(&self) -> bool {
@@ -68,20 +76,56 @@ impl FileView {
         self.on_screen = on_screen;
         if showing {
             self.reload(cx);
+        } else if !on_screen {
+            self.refresh = None;
         }
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let asked = self.path.clone();
-        run(self, self.live, cx, move || client.read_text(&asked), move |this, read, cx| {
-            this.read = match read {
-                Ok(file) => Load::Ready(shown(file)),
-                Err(error) if error.status() == Some(413) => Load::Ready(Shown::Unshown("Too big to show here.".into())),
-                Err(error) => Load::Failed(error.to_string()),
-            };
+    /// Only the visible tab refreshes. There's no file-change stream on the file routes today:
+    /// wait between reads in the active loop, and leave the last drawing alone if unchanged.
+    /// Changing tabs or preview mode drops the old task (a request already sent may finish).
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh = None;
+        let (client, path, kind) = (self.client.clone(), self.path.clone(), self.kind.clone());
+        let source = self.source(cx);
+        if !self.live {
+            if let Some(preview) = file_preview::read(&client, &path, &kind, source, self.preview.as_deref()) {
+                self.preview = Some(Arc::new(preview));
+                cx.notify();
+            }
+            return;
+        }
+        let mut before = self.preview.clone();
+        self.refresh = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(source) = this.update(cx, |this, cx| this.source(cx)) else { break };
+                let (client, path, kind, old) = (client.clone(), path.clone(), kind.clone(), before.clone());
+                if let Some(preview) = cx.background_executor().spawn(async move {
+                    file_preview::read(&client, &path, &kind, source, old.as_deref())
+                }).await {
+                    before = Some(Arc::new(preview));
+                    if this.update(cx, |this, cx| {
+                        this.preview = before.clone();
+                        cx.notify();
+                    }).is_err() { break; }
+                }
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+            }
+        }));
+    }
+
+    fn source(&self, cx: &App) -> bool {
+        self.kind.switch_kind().is_some_and(|key| crate::yours::now(cx).panel.source_kinds.contains(&key))
+    }
+
+    pub fn set_source(&mut self, source: bool, cx: &mut Context<Self>) {
+        if let Some(key) = self.kind.switch_kind() {
+            crate::yours::change(crate::yours::Change::FileSource(key, source), cx);
+            if self.on_screen {
+                self.reload(cx);
+            }
             cx.notify();
-        });
+        }
     }
 
     pub fn toggle_tree(&mut self, cx: &mut Context<Self>) {
@@ -107,7 +151,7 @@ impl FileView {
     // BOX-NEEDED: another computer's file would need its contents fetched to a copy here
     // (`kuvo/file`), and an editor's remote opening; a file tab leaves the button out there.
     fn open_in(&self) -> Option<Button> {
-        if !self.client.here() {
+        if !self.client.here() || !matches!(self.read(), Load::Ready(Shown::Text { .. })) {
             return None;
         }
         let (label, tooltip) = match &self.editor {
@@ -132,7 +176,10 @@ impl FileView {
             caption: None,
             source_tag: "Files".into(),
             local_path: self.client.here().then(|| std::path::PathBuf::from(&path)),
-            read: crate::pictures::Read::Reading,
+            read: match self.preview.as_deref().map(|preview| &preview.drawing) {
+                Some(Drawing::Picture(read)) => read.clone(),
+                _ => Read::Reading,
+            },
             loader: Some(std::sync::Arc::new(move || crate::pictures::read(&client, &kuvo_box::pictures::Source::File(uri.clone())))),
         };
         crate::image_viewer::open(crate::image_viewer::OpenRequest { items: vec![item], active: 0, return_focus: Some(self.focus.clone()), on_change: None }, window, cx);
@@ -174,6 +221,13 @@ impl FileView {
                     })),
             )
             .children(self.open_in())
+            .when(self.kind.switch_kind().is_some() && self.preview.as_ref().is_some_and(|preview| matches!(preview.drawing, Drawing::Markdown { .. } | Drawing::Table(_) | Drawing::Json(_))), |bar| {
+                let source = self.source(cx);
+                bar.child(Button::new("file-rendered", "Rendered").ghost().size(ButtonSize::Small).selected(!source)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_source(false, cx))))
+                    .child(Button::new("file-source", "Source").ghost().size(ButtonSize::Small).selected(source)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_source(true, cx))))
+            })
             .child(
                 Button::icon_only("file-tree-toggle", IconName::PanelRight, if self.tree_shown { "Hide Files" } else { "Show Files" })
                     .ghost()
@@ -184,49 +238,108 @@ impl FileView {
             .into_any_element()
     }
 
+    fn finder(&self) -> Option<AnyElement> {
+        self.client.here().then(|| {
+            let path = std::path::PathBuf::from(&self.path);
+            Button::new("file-open-unshown", if cfg!(target_os = "macos") { "Open in Finder" } else { "Show in Folder" })
+                .size(ButtonSize::Small).on_click(move |_, _, cx| cx.reveal_path(&path)).into_any_element()
+        })
+    }
+
+    fn pdf_open(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        let shown = kuvo_box::shown_files::ShownFile {
+            id: self.path.clone(),
+            uri: crate::image_viewer::file_uri(&self.path),
+            path: self.path.clone(),
+            name: self.path.rsplit('/').next().unwrap_or(&self.path).into(),
+            caption: None,
+            kind: kuvo_box::shown_files::FileKind::Pdf,
+            computer: None,
+            session: Some(self.place.as_ref().and_then(|place| place.session.clone()).unwrap_or_else(|| "files".into())),
+        };
+        super::run(self, self.live, cx, move || crate::open_shown::open_shown_file(&client, &shown), |this, result, cx| {
+            this.open_error = result.err().map(|error| error.to_string());
+            cx.notify();
+        });
+    }
+
     fn content(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let name = self.path.rsplit('/').next().unwrap_or(&self.path).to_owned();
-        match &self.read {
-            Load::Loading => kuvo_ui::small::LoadingLabel::new("file-loading", "Reading…").fill().into_any_element(),
-            Load::Failed(why) => super::changes::empty("Couldn’t Read This File", why.clone(), Some(Button::new("file-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.reload(cx))).into_any_element()), cx),
-            Load::Ready(Shown::Unshown(_)) if crate::image_viewer::is_image_path(&self.path) => div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(space::S3)
-                .p(space::S5)
-                .child(Icon::new(IconName::Image).size(IconSize::Card).color(c.text_muted))
-                .child(div().text_ui(TypeSize::Small).medium().child(name))
-                .child(
-                    div().debug_selector(|| "files-open-image".into()).child(
-                        Button::new("files-open-image", "View Image")
-                            .icon(IconName::ExpandEditor)
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_image_in_viewer(window, cx))),
-                    ),
-                )
-                .into_any_element(),
-            Load::Ready(Shown::Unshown(why)) => {
-                let open = self.open_in().map(|button| div().debug_selector(|| "file-open-unshown".into()).child(button.size(ButtonSize::Small)).into_any_element());
-                super::changes::empty("Nothing to Show Here", why.clone(), open, cx)
-            }
-            Load::Ready(Shown::Text { text, lines }) => {
-                let cut = text.split_inclusive('\n').take(LINES_MOST).collect::<String>();
-                let language = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
-                div()
-                    .id("file-scroll")
-                    .debug_selector(|| "file-viewer".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(CodeBlock::new("file-code", cut).language(language).line_numbers(true).flush())
-                    .when(*lines > LINES_MOST, |d| d.child(div().px(space::S4).pb(space::S4).text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("The first {LINES_MOST} of {lines} lines."))))
-                    .into_any_element()
-            }
+        let Some(preview) = self.preview.as_ref() else {
+            return kuvo_ui::small::LoadingLabel::new("file-loading", "Reading…").fill().into_any_element();
+        };
+        if let Load::Failed(why) = &preview.read {
+            return super::changes::empty("Couldn’t Read This File", why.clone(), Some(Button::new("file-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.reload(cx))).into_any_element()), cx);
         }
+        let source = self.source(cx);
+        let capped = if source { preview.source_capped } else { preview.rendered_capped };
+        let body = match &preview.drawing {
+            Drawing::Markdown { blocks, pictures, .. } if !source => {
+                let pictures = pictures.clone();
+                let draw = Rc::new(move |url: &str, alt: &str, cx: &App| {
+                    match pictures.get(url) {
+                        Some(Read::Shown { thumb, width, height, .. }) => div()
+                            .id("file-markdown-picture").debug_selector(|| "file-markdown-picture".into())
+                            .w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(360.))
+                            .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
+                        read => {
+                            let name = if alt.is_empty() { url } else { alt };
+                            let why = match read {
+                                Some(Read::Failed { why, .. }) => format!("{name} — {why}"),
+                                Some(Read::Missing) => format!("{name} — Image not found."),
+                                _ => name.to_owned(),
+                            };
+                            div().text_color(cx.theme().colors.text_muted).child(why).into_any_element()
+                        }
+                    }
+                });
+                div().id("file-markdown").debug_selector(|| "file-markdown".into()).min_w_0().p(space::S4)
+                    .child(Markdown::from_blocks("file-markdown", blocks.clone()).pictures(draw).wrap_code().wide_tables()).into_any_element()
+            }
+            Drawing::Table(blocks) if !source => div().id("file-table").debug_selector(|| "file-table".into()).min_w_0().p(space::S3)
+                .child(Markdown::from_blocks("file-table", blocks.clone()).wide_tables()).into_any_element(),
+            Drawing::Json(text) if !source => div().id("file-json").debug_selector(|| "file-json".into()).min_w_0()
+                .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true)).into_any_element(),
+            Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
+                .flex().flex_col().items_center().gap(space::S3).p(space::S4)
+                .child(div().w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(520.))
+                    .child(img(thumb.clone()).size_full().object_fit(ObjectFit::Contain)))
+                .child(Button::new("files-open-image", "View Image").icon(IconName::ExpandEditor).size(ButtonSize::Small)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_image_in_viewer(window, cx)))).into_any_element(),
+            Drawing::Picture(read) => {
+                let why = match read {
+                    Read::Missing => "This file was deleted.",
+                    Read::Failed { why, .. } => why,
+                    _ => "Couldn’t load this image.",
+                };
+                super::changes::empty("Couldn’t Show This Image", why.to_owned(), self.finder(), cx)
+            }
+            Drawing::Pdf(picture) => div().flex().flex_col().items_center().gap(space::S3).p(space::S4)
+                .children(picture.as_ref().map(|picture| img(picture.clone()).w_full().h(px(360.)).object_fit(ObjectFit::Contain)))
+                .child(Button::new("file-pdf-open", "Open PDF").size(ButtonSize::Small).icon_after(IconName::External)
+                    .on_click(cx.listener(|this, _, _, cx| this.pdf_open(cx))))
+                .children(self.open_error.clone().map(|why| div().text_color(c.text_muted).child(why))).into_any_element(),
+            Drawing::Unknown => div().id("file-unknown").debug_selector(|| "file-unknown".into()).flex().flex_1()
+                .child(super::changes::empty(
+                    if capped { "Too Big to Show Here" } else { "Can’t show this kind of file" },
+                    "", self.finder(), cx)).into_any_element(),
+            _ => {
+                let language = match &self.kind {
+                    Kind::Text(language) => language.as_str(),
+                    Kind::Json => "json",
+                    Kind::Markdown => "markdown",
+                    _ => "",
+                };
+                div().id("file-source-view").debug_selector(|| "file-source-view".into()).min_w_0()
+                    .child(CodeBlock::new("file-code", preview.cut.clone()).language(language.to_owned()).line_numbers(true).flush()).into_any_element()
+            }
+        };
+        div().id("file-scroll").debug_selector(|| "file-viewer".into()).flex().flex_col().flex_1().min_h_0().min_w_0().overflow_y_scroll()
+            .when(capped, |d| d.child(div().id("file-capped").debug_selector(|| "file-capped".into())
+                .px(space::S4).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_muted)
+                .child("This file is too large to show in full.")))
+            .child(body).into_any_element()
     }
 }
 

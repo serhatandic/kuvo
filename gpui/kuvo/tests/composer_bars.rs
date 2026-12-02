@@ -794,6 +794,7 @@ fn stage_viewer_opens_from_composer_attachments_and_side_panel_images(cx: &mut T
     let _ = std::fs::remove_file(&tmp);
 
     // 2. Files side panel image opens Stage viewer via "View Image".
+    stand_in.put_file(&format!("{WEBSITE}/public/favicon.png"), png);
     cx.simulate_keystrokes("cmd-alt-f");
     cx.run_until_parked();
     click(cx, &format!("tree-{WEBSITE}/public"));
