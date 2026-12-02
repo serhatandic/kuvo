@@ -7,8 +7,10 @@
 //!
 //! Mail: the items in pages (`copyMove`, each with the attachments of its rows), each attachment in
 //! chunks (`copyMoveFile`), the main's answer (`copyMoved`). A move is named by what's sent (the
-//! queue files' stamps): sent again after a change, it's another move, never mixed with the first;
-//! and an older version that changed the files after a rollback has them sent again.
+//! queue files' names and contents): sent again after a change, it's another move, never mixed with
+//! the first; and an older version that changed the files after a rollback has them sent again. The
+//! main keeps the names of the moves it took (`taken.json`): one sent again is answered again, never
+//! merged twice.
 
 use super::*;
 use crate::queue::{
@@ -44,10 +46,13 @@ type Sent = (String, String, u64, usize);
 
 #[derive(Default)]
 pub(super) struct Moving {
-    /// Here, before the move: when it was last sent, and the main's answer once it came.
+    /// Here, before the move: the move being sent and when it was last done sending (or began, while
+    /// it's being sent), and the main's answer once it came.
     sent: Mutex<Option<(String, Instant)>>,
     sending: AtomicBool,
     answered: Mutex<Option<Answered>>,
+    /// The queue files' stamps and the name of their contents, read again only when they change.
+    contents: Mutex<Option<(String, String)>>,
     /// On the main: each move arriving, by sender and move.
     arriving: Mutex<HashMap<(ComputerKey, String), Arrival>>,
 }
@@ -84,7 +89,8 @@ pub(in crate::queue) struct Moved {
     pub main: String,
     pub at: i64,
     pub items: usize,
-    /// The stamps of the queue files sent: changed since (by an older version), they go again.
+    /// The name of the queue files' contents when sent: changed since (by an older version), they
+    /// go again.
     #[serde(default)]
     pub stamp: String,
 }
@@ -114,26 +120,32 @@ fn arriving_folder(store: &Store, sender: &ComputerKey, id: &str) -> PathBuf {
     store.root.join("arriving").join(format!("{}-{}", &sender[..sender.len().min(16)], id))
 }
 
-/// The queue files' names, sizes and times: what a move is named by.
-fn queue_stamp(store: &Store) -> String {
-    let stamps: Vec<Value> = store::queue_files(&store.root.join("queues"))
-        .into_iter()
-        .filter_map(|file| {
-            let stamp = files::file_stamp(&file).ok()??;
-            Some(json!([file.file_name()?.to_str()?, format!("{stamp:?}")]))
-        })
+/// The queue files' names and contents, named: what a move is named by. (Their stamps say only when
+/// to read them again: a stamp changes with no change to what's in them, on a copy or a restore.)
+fn queue_contents(store: &Store, known: &Mutex<Option<(String, String)>>) -> String {
+    let queues = store::queue_files(&store.root.join("queues"));
+    let stamps = key(json!(queues
+        .iter()
+        .filter_map(|file| Some(json!([file.file_name()?.to_str()?, format!("{:?}", files::file_stamp(file).ok()??)])))
+        .collect::<Vec<_>>()));
+    if let Some((was, named)) = known.lock().expect("move").as_ref()
+        && *was == stamps
+    {
+        return named.clone();
+    }
+    let contents: Vec<Value> = queues
+        .iter()
+        .filter_map(|file| Some(json!([file.file_name()?.to_str()?, String::from_utf8_lossy(&fs::read(file).ok()?)])))
         .collect();
-    key(json!(stamps))
+    let named = key(json!(contents));
+    *known.lock().expect("move") = Some((stamps, named.clone()));
+    named
 }
 
 fn move_id(setup: &str, here: &str, stamp: &str) -> String {
     format!("wqv_{}", &key(json!(["move", setup, here, stamp]))[..20])
 }
 
-/// Whether this computer's own items are on the main of `setup`: moved, and not changed since.
-fn moved(store: &Store, setup: &str) -> bool {
-    read_moved(store).is_some_and(|moved| moved.setup == setup && moved.stamp == queue_stamp(store))
-}
 
 fn valid_id(id: &str) -> bool {
     id.strip_prefix("wqv_").is_some_and(|tail| {
@@ -148,7 +160,12 @@ impl Writer {
         let Role::Member { setup, .. } = self.copies.role() else {
             return false;
         };
-        !moved(&self.store, &setup) && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+        !self.moved(&setup) && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+    }
+
+    /// Whether this computer's own items are on the main of `setup`: moved, and not changed since.
+    pub(super) fn moved(&self, setup: &str) -> bool {
+        read_moved(&self.store).is_some_and(|moved| moved.setup == setup && moved.stamp == queue_contents(&self.store, &self.moving.contents))
     }
 
     /// One round of the move, on a computer that isn't the main: sends its own items when the main
@@ -161,11 +178,11 @@ impl Writer {
         let Some(here) = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)) else {
             return Ok(None);
         };
-        let (store, held) = (self.store.clone(), setup.clone());
+        let (writer, held) = (self.clone(), setup.clone());
         let (moved, stamp, own) = tokio::task::spawn_blocking(move || {
-            let stamp = queue_stamp(&store);
-            let moved = read_moved(&store).is_some_and(|moved| moved.setup == held && moved.stamp == stamp);
-            Ok::<_, Error>((moved, stamp, if moved { 0 } else { copy_files::own_rows(&store)?.len() }))
+            let stamp = queue_contents(&writer.store, &writer.moving.contents);
+            let moved = read_moved(&writer.store).is_some_and(|moved| moved.setup == held && moved.stamp == stamp);
+            Ok::<_, Error>((moved, stamp, if moved { 0 } else { copy_files::own_rows(&writer.store)?.len() }))
         })
         .await
         .map_err(io::Error::other)??;
@@ -212,12 +229,17 @@ impl Writer {
             }
             *sent = Some((id.clone(), Instant::now()));
         }
-        // (Sent off the exchange: it may be large, and the main's copy and answer come in meanwhile.)
+        // (Sent off the exchange: it may be large, and the main's copy and answer come in meanwhile.
+        // It's sent again a while after it's done sending, or failed to, unless the main answered.)
         let (writer, relay) = (self.clone(), relay.clone());
         tokio::spawn(async move {
             if let Err(error) = writer.send_move(&relay, &host, &setup, &id).await {
                 eprintln!("Work Queue: this computer's items couldn't be sent to the main computer: {error}");
-                *writer.moving.sent.lock().expect("move") = None;
+            }
+            if let Some((was, at)) = writer.moving.sent.lock().expect("move").as_mut()
+                && *was == id
+            {
+                *at = Instant::now();
             }
             writer.moving.sending.store(false, Ordering::Release);
         });
@@ -238,6 +260,9 @@ impl Writer {
                     .map_err(io::Error::other)??;
                 let value = json!({"copyMoveFile":{"setup":setup,"move":id,"item":item,"name":name,
                     "size":size,"chunk":chunk,"of":of,"data":STANDARD.encode(data)}});
+                if !self.still_sending(id) {
+                    return Ok(());
+                }
                 mail(relay, host, value).await?;
             }
         }
@@ -247,6 +272,11 @@ impl Writer {
             mail(relay, host, json!({"copyMove":{"setup":setup,"move":id,"page":page,"of":of,"rows":rows,"files":files}})).await?;
         }
         Ok(())
+    }
+
+    /// Whether this move is still the one to send: not once the main has its items.
+    fn still_sending(&self, id: &str) -> bool {
+        self.moving.sent.lock().expect("move").as_ref().is_some_and(|(was, _)| was == id)
     }
 
     fn copies_setup(&self) -> Option<String> {
@@ -316,6 +346,16 @@ impl Writer {
         let Some(id) = message["move"].as_str().filter(|id| valid_id(id)).map(str::to_owned) else {
             return Ok(true);
         };
+        // (One already taken is sent again when the answer didn't arrive: it's answered again.)
+        let store = self.store.clone();
+        let sender = kuvo_wire::keys::encode(&from);
+        let known = id.clone();
+        if tokio::task::spawn_blocking(move || taken(&store, &sender, &known)).await.map_err(io::Error::other)?? {
+            if page.is_some() {
+                self.answer_move(relay, from, &id).await;
+            }
+            return Ok(true);
+        }
         let (done, stale) = {
             let mut arriving = self.moving.arriving.lock().expect("move");
             let stale: Vec<_> = arriving
@@ -367,30 +407,40 @@ impl Writer {
         let writer = self.clone();
         let folder = arriving_folder(&self.store, &from, &id);
         let files = arrival.files;
-        tokio::task::spawn_blocking(move || {
+        let taken_id = id.clone();
+        let placed = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             // (The files first: an item is listed only once what it keeps is here.)
-            place_files(&writer.store, &folder, &files)?;
-            copy_files::merge_own(&writer.store, rows)?;
+            let placed = place_files(&writer.store, &folder, &files);
             let _ = fs::remove_dir_all(&folder);
+            placed?;
+            copy_files::merge_own(&writer.store, rows)?;
+            take(&writer.store, &kuvo_wire::keys::encode(&from), &taken_id)?;
             // (Its items are here now: what it last told of them goes.)
             told::forget(&writer.store, &from)
         })
         .await
-        .map_err(io::Error::other)??;
+        .map_err(io::Error::other)?;
+        if let Err(error) = placed {
+            // (Not answered: it's sent again.)
+            eprintln!("Work Queue: a computer's items couldn't be taken, and will be sent again: {error}");
+            return Ok(true);
+        }
         let name = self.peers.view().roster.member(&from).map(|member| member.name.clone()).unwrap_or_default();
         eprintln!("Work Queue: {name}'s {count} items are on this computer now.");
         self.copies.confirm().await;
         self.waiting_changed.notify_one();
+        self.answer_move(relay, from, &id).await;
+        Ok(true)
+    }
+
+    /// Tells a computer the main's copy holds its items, and where: it sets its own aside once its
+    /// copy is there. (One that doesn't arrive is asked for again: the computer sends once more.)
+    async fn answer_move(&self, relay: &RelayHandle, from: ComputerKey, id: &str) {
         if let (Some(at), Some(host)) = (self.copies.main_position().await, self.peers.view().roster.member(&from).and_then(|member| member.host())) {
             let setup = self.copies_setup().unwrap_or_default();
-            // (An answer that doesn't arrive is asked for again: the computer sends once more,
-            // and the same rows merge to the same list.)
-            if mail(relay, &host, json!({"copyMoved":{"setup":setup,"move":id,"at":{"term":at.0,"seq":at.1}}})).await.is_err() {
-                eprintln!("Work Queue: {name} wasn't told its items arrived; it will send them again.");
-            }
+            let _ = mail(relay, &host, json!({"copyMoved":{"setup":setup,"move":id,"at":{"term":at.0,"seq":at.1}}})).await;
         }
-        Ok(true)
     }
 
     async fn take_chunk(&self, from: ComputerKey, id: &str, file: &Value) -> Result<(), Error> {
@@ -404,7 +454,8 @@ impl Writer {
         ) else {
             return Ok(());
         };
-        if size > MOST_FILE || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) {
+        let whole = (size as usize).saturating_sub(chunk * CHUNK).min(CHUNK);
+        if size > MOST_FILE || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) || data.len() != whole {
             return Ok(());
         }
         // (Only for a move being sent: a late chunk of one already taken is dropped.)
@@ -439,10 +490,18 @@ pub(in crate::queue) fn drop_handing(row: &mut Row) -> bool {
 impl Writer {
     /// What the main (or a computer alone) keeps from before the queue lived on the main, settled
     /// as it starts and whenever it takes over: hand-offs still on their way dropped, and moves
-    /// half arrived when it stopped cleared away (each is sent again).
+    /// half arrived when it stopped cleared away (each is sent again). A computer that's no longer
+    /// the main clears away what was arriving.
     pub(super) async fn settle_before(&self) -> Result<(), Error> {
-        if !matches!(self.copies.role(), Role::Main { .. } | Role::Alone) {
-            return Ok(());
+        if matches!(self.copies.role(), Role::Member { .. }) {
+            // (No longer the main: what was arriving here goes, and is sent to the main again.)
+            self.moving.arriving.lock().expect("move").clear();
+            let root = self.store.root.join("arriving");
+            return tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_dir_all(root);
+            })
+            .await
+            .map_err(|error| io::Error::other(error).into());
         }
         let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
         let store = self.store.clone();
@@ -486,16 +545,43 @@ fn read_chunk(store: &Store, item: &str, name: &str, chunk: usize) -> Result<Vec
 }
 
 /// The attachments that came with a move, each where its item keeps its files, unless the main
-/// keeps one by that name already (its item changed later there, or it's the same file).
+/// keeps one by that name already (its item changed later there, or it's the same file). One that
+/// didn't come whole fails the move: it's sent again.
 fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (u64, usize)>) -> Result<(), Error> {
     for ((item, name), (size, _)) in sent {
-        let from = folder.join(item).join(name);
-        let Ok(bytes) = fs::read(&from) else { continue };
-        if bytes.len() as u64 != *size || attachments::open_saved(store, item, name).is_some() {
+        if attachments::open_saved(store, item, name).is_some() {
             continue;
+        }
+        let bytes = fs::read(folder.join(item).join(name))?;
+        if bytes.len() as u64 != *size {
+            return Err(io::Error::other(format!("{name} didn't arrive whole")).into());
         }
         attachments::add_file(store, item, name, &bytes)?;
     }
+    Ok(())
+}
+
+const TAKEN: ObjectFormat = ObjectFormat::additive("Work Queue moves taken");
+/// The moves of each computer the main keeps the names of.
+const MOST_TAKEN: usize = 8;
+
+fn taken_path(store: &Store) -> PathBuf {
+    store.root.join("taken.json")
+}
+
+/// Whether the main took this move already.
+fn taken(store: &Store, sender: &str, id: &str) -> Result<bool, Error> {
+    let fields = store::read(&taken_path(store), TAKEN)?.unwrap_or_default();
+    Ok(store::array(fields.get(sender)).iter().any(|taken| taken == id))
+}
+
+fn take(store: &Store, sender: &str, id: &str) -> Result<(), Error> {
+    let mut fields = store::read(&taken_path(store), TAKEN)?.unwrap_or_default();
+    let mut ids = store::array(fields.get(sender)).to_vec();
+    ids.push(id.into());
+    ids.drain(..ids.len().saturating_sub(MOST_TAKEN));
+    fields.insert(sender.to_owned(), ids.into());
+    store::write(&taken_path(store), TAKEN, fields)?;
     Ok(())
 }
 
@@ -507,4 +593,53 @@ async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> 
         let _ = relay.sender.mail(to.clone(), mail).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_is_named_by_what_its_queue_files_hold_not_by_when_they_were_written() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let queues = store.root.join("queues");
+        fs::create_dir_all(&queues).unwrap();
+        let file = queues.join("usr_you.json");
+        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[]}"#).unwrap();
+        let known = Mutex::default();
+        let first = queue_contents(&store, &known);
+        // (Written again as it was, as a copy or a restore does: the same move.)
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[]}"#).unwrap();
+        assert_eq!(queue_contents(&store, &known), first);
+        assert_eq!(queue_contents(&store, &Mutex::default()), first);
+        fs::write(&file, r#"{"formatVersion":1,"owner":"usr_you","items":[{"id":"x"}]}"#).unwrap();
+        assert_ne!(queue_contents(&store, &known), first);
+    }
+
+    #[test]
+    fn an_attachment_that_arrived_short_fails_the_move_and_one_taken_is_known_again() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        fs::create_dir_all(&store.root).unwrap();
+        let item = format!("wqi_{}", "a".repeat(20));
+        let folder = store.root.join("arriving").join("move");
+        fs::create_dir_all(folder.join(&item)).unwrap();
+        fs::write(folder.join(&item).join("notes.txt"), b"half").unwrap();
+        let sent = BTreeMap::from([((item.clone(), "notes.txt".to_owned()), (8, 1))]);
+        assert!(place_files(&store, &folder, &sent).is_err());
+        assert!(attachments::open_saved(&store, &item, "notes.txt").is_none());
+        fs::write(folder.join(&item).join("notes.txt"), b"complete").unwrap();
+        place_files(&store, &folder, &sent).unwrap();
+        assert!(attachments::open_saved(&store, &item, "notes.txt").is_some());
+        assert!(!taken(&store, "lab", "wqv_first").unwrap());
+        take(&store, "lab", "wqv_first").unwrap();
+        assert!(taken(&store, "lab", "wqv_first").unwrap());
+        assert!(!taken(&store, "studio", "wqv_first").unwrap());
+        for later in 0..MOST_TAKEN {
+            take(&store, "lab", &format!("wqv_later{later}")).unwrap();
+        }
+        assert!(!taken(&store, "lab", "wqv_first").unwrap());
+    }
 }

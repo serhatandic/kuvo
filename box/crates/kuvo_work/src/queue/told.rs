@@ -471,9 +471,9 @@ pub(super) struct Elsewhere {
 }
 
 /// The items of each computer that hasn't sent its own to the main yet, as it last told them: none
-/// this computer lists itself (they're on the main), none of the main's (they're in this computer's
-/// copy), and none of a computer on this version that's here now (it sends its items as soon as it
-/// reaches the main, if it hasn't).
+/// this computer lists itself (they're on the main), and none of the main's (they're in this
+/// computer's copy). A computer whose items this computer's list holds every one of has sent them:
+/// what it last told is forgotten, so nothing the main has deleted since comes back from it.
 pub(super) fn items_elsewhere(
     store: &Store,
     local: &[store::Item],
@@ -492,9 +492,7 @@ pub(super) fn items_elsewhere(
     let mut items: Vec<(i64, Value)> = Vec::new();
     let copied = super::copies::files::read_mark(store).map(|mark| mark.main);
     for other in &view.roster.members {
-        if copied.as_deref() == Some(encode(&other.key).as_str())
-            || (view.advertises(&other.key, super::items::MOVE_FEATURE) && !view.standing(other.key, now).away())
-        {
+        if copied.as_deref() == Some(encode(&other.key).as_str()) {
             seen.insert(other.key);
             continue;
         }
@@ -502,6 +500,11 @@ pub(super) fn items_elsewhere(
             continue;
         };
         seen.insert(other.key);
+        let sent = kept.told.items.iter().chain(kept.told.removed.iter().flatten()).all(|item| item["id"].as_str().is_some_and(|id| listed.contains(id)));
+        if sent && copied.is_some() && view.advertises(&other.key, super::items::MOVE_FEATURE) {
+            forget(store, &other.key)?;
+            continue;
+        }
         let key = encode(&other.key);
         let computer = json!({"key":key,"name":other.name,"kind":other.kind});
         let standing = view.standing(other.key, now);

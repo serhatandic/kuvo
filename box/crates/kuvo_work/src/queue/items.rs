@@ -435,9 +435,16 @@ impl Writer {
         {
             let revision = (setup.id, accepted.sequence);
             if exchange.label_revision.as_ref() != Some(&revision) {
-                let store = self.store.clone();
+                let writer = self.clone();
                 tokio::task::spawn_blocking(move || {
-                    labels::strip(&store, &accepted.library.removed)
+                    // (A computer's own items set aside once they're on the main stay as they
+                    // were: the main's copy is the one that changes.)
+                    if let Role::Member { setup, .. } = writer.copies.role()
+                        && writer.moved(&setup)
+                    {
+                        return Ok(());
+                    }
+                    labels::strip(&writer.store, &accepted.library.removed)
                 })
                 .await
                 .map_err(io::Error::other)??;
@@ -464,11 +471,11 @@ impl Writer {
             earlier(&mut next, at);
         }
         let role = self.copies.role();
-        if exchange.settled_before.as_ref() != Some(&role) && matches!(role, Role::Main { .. } | Role::Alone) {
-            if self.copies.refusal().is_none() {
-                self.settle_before().await?;
-                exchange.settled_before = Some(role);
-            }
+        if exchange.settled_before.as_ref() != Some(&role)
+            && (matches!(role, Role::Member { .. }) || self.copies.refusal().is_none())
+        {
+            self.settle_before().await?;
+            exchange.settled_before = Some(role);
         }
         match self.copies.round().await {
             Ok(Some(at)) => earlier(&mut next, at),
@@ -524,6 +531,16 @@ impl Writer {
         }
         let by = kuvo_wire::keys::encode(key);
         let now = Timestamp::now().as_millisecond();
+        // (An older computer handing an item to a conversation here, the way it did before the Work
+        // Queue lived on the main: told no, it calls the hand-off off and keeps the item.)
+        if let Some(hand) = queue.get("evidenceHand").or_else(|| queue.get("hand"))
+            && let Some(id) = hand["id"].as_str().filter(|id| id.starts_with("wqh_"))
+        {
+            let here = self.peers.view().roster.name.clone();
+            let why = format!("{here} has a newer Kuvo Code, where the main computer keeps the Work Queue: update this computer to hand items to conversations there.");
+            send(relay, peer.clone(), json!({"handed":{"id":id,"ok":false,"why":why}}), now).await;
+            return Ok(());
+        }
         if queue.get("scopedAct").is_none()
             && self.forward.admits(*key)
             && let Some(act) = queue.get("act").and_then(Act::parse)
