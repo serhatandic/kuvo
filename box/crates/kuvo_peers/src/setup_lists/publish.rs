@@ -85,6 +85,7 @@ impl Publisher {
         let task = tokio::spawn(async move {
             let mut previous = BTreeMap::new();
             let mut deltas = BTreeMap::<ComputerKey, delta::SendState>::new();
+            let mut digests = HashMap::new();
             let mut announcements = BTreeMap::new();
             let mut moves = crate::moves::Announcer::default();
             let mut latest = None::<View>;
@@ -141,6 +142,7 @@ impl Publisher {
                                 &mut announcements,
                                 &mut deltas,
                                 &sent_agents,
+                                &mut digests,
                             ).await;
                             if announce && !before {
                                 // A fresh/asked peer must hear the agent announcement first.
@@ -195,6 +197,7 @@ pub(super) async fn publish_round(
     announcements: &mut BTreeMap<ComputerKey, ([u8; 32], Millis)>,
     deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
     sent_agents: &watch::Sender<AgentMail>,
+    digests: &mut HashMap<String, String>,
 ) {
     let lists = &view.local_lists;
     let mut older_lists = None;
@@ -236,7 +239,17 @@ pub(super) async fn publish_round(
         }
         owned.extend(sessions.into_iter().map(|row| row.id.as_str()));
     }
-    let owns: String = owned.into_iter().take(5000).map(owned_digest).collect();
+    // (Each id's digest made once: a round made them all again, thousands each change, #5263.)
+    let owned: Vec<&str> = owned.into_iter().take(5000).collect();
+    if digests.len() > owned.len() * 2 + 1000 {
+        digests.clear();
+    }
+    for id in &owned {
+        if !digests.contains_key(*id) {
+            digests.insert((*id).to_owned(), owned_digest(id));
+        }
+    }
+    let owns: String = owned.iter().map(|id| digests[*id].as_str()).collect();
     let features = view.features();
     let agents = view.announced_agents();
     let sessions = Arc::new(

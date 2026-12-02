@@ -56,7 +56,8 @@ pub struct MessagePage {
 #[derive(Clone)]
 pub struct SessionHeader {
     id: String,
-    fields: Map<String, Value>,
+    /// Shared: a listing hands out the headers it keeps without copying each (#5263).
+    fields: std::sync::Arc<Map<String, Value>>,
 }
 
 impl SessionHeader {
@@ -79,7 +80,12 @@ impl SessionHeader {
     }
 
     pub fn into_fields(self) -> Map<String, Value> {
-        self.fields
+        std::sync::Arc::unwrap_or_clone(self.fields)
+    }
+
+    /// Its fields as kept, shared rather than copied: the same `Arc` while it's unchanged.
+    pub fn shared_fields(&self) -> &std::sync::Arc<Map<String, Value>> {
+        &self.fields
     }
 }
 
@@ -359,26 +365,40 @@ impl SessionStore {
         .await?
     }
 
+    /// The headers, in order of their ids, as the folder has them now.
     pub async fn headers(&self) -> io::Result<Vec<SessionHeader>> {
+        Ok(std::sync::Arc::unwrap_or_clone(self.listed_headers(true).await?))
+    }
+
+    /// The headers, in order of their ids, shared: the same listing for as long as none of them
+    /// changed, came or went. What changes shows once the folder's watch tells of it, or this
+    /// store wrote it (#5263).
+    pub async fn listing(&self) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
+        self.listed_headers(false).await
+    }
+
+    async fn listed_headers(&self, whole: bool) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
         self.listed.follow(&self.root).await;
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            let entries = match fs::read_dir(&store.root) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(error) => return Err(error),
-            };
-            let mut ids = Vec::new();
-            for entry in entries {
-                if let Ok(id) = entry?.file_name().into_string()
-                    && valid_id(&id)
-                {
-                    ids.push(id);
+            // (The folder's conversations, read only when every one is looked at again.)
+            let ids = || {
+                let entries = match fs::read_dir(&store.root) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(error) => return Err(error),
+                };
+                let mut ids = Vec::new();
+                for entry in entries {
+                    if let Ok(id) = entry?.file_name().into_string()
+                        && valid_id(&id)
+                    {
+                        ids.push(id);
+                    }
                 }
-            }
-            let mut headers = store.listed.headers(&store.root, ids);
-            headers.sort_by(|left, right| left.id().cmp(right.id()));
-            Ok(headers)
+                Ok(ids)
+            };
+            store.listed.headers(&store.root, ids, whole)
         })
         .await?
     }
@@ -857,7 +877,7 @@ fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
         .filter(|saved| saved.fields.get("id").and_then(Value::as_str) == Some(id))
         .map(|saved| SessionHeader {
             id: id.to_owned(),
-            fields: saved.fields,
+            fields: std::sync::Arc::new(saved.fields),
         }))
 }
 
@@ -1734,10 +1754,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let header = SessionHeader {
             id: "ses_cut".into(),
-            fields: json!({"id":"ses_cut","location":{"directory":folder.path()}})
-                .as_object()
-                .unwrap()
-                .clone(),
+            fields: std::sync::Arc::new(
+                json!({"id":"ses_cut","location":{"directory":folder.path()}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
         };
         let saved = json!({"threads":{
             "codex-cli":"not a slot",

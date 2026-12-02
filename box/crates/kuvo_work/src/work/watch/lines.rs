@@ -39,16 +39,14 @@ impl Work {
         if Path::new(folder).starts_with(&chats) {
             return Some("Chats".into());
         }
-        let record = self.sessions.latest_record().unwrap_or_default();
+        let list = self.sessions.catalog();
         let id = session["id"].as_str().unwrap_or_default();
-        let filed = record["sessions"][id]["facts"]["project"]
-            .as_str()
+        let filed = list
+            .row(id)
+            .and_then(|row| row.text("project"))
             .unwrap_or(folder)
             .to_owned();
-        if let Some(name) = record["projects"][&filed]["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-        {
+        if let Some(name) = list.project_name(&filed).filter(|name| !name.is_empty()) {
             return Some(name.to_owned());
         }
         let projects = kuvo_services::git::read_projects(&self.home).unwrap_or_default();

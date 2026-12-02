@@ -72,7 +72,7 @@ pub use agent_models::{
 };
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, NotHeard,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
@@ -99,7 +99,9 @@ pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
-pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
+pub use session_list::{
+    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, Revision, SessionCatalog,
+};
 pub use session_move::{
     AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };

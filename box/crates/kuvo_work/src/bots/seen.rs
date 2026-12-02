@@ -55,18 +55,23 @@ impl Bots {
             ));
         }
         self.changed();
-        let Some(list) = self.inner.sessions.latest_record() else {
+        let list = self.inner.sessions.catalog();
+        if !list.is_listed() {
             return Err((503, "This computer's conversations aren't listed yet. Try again in a moment.".into()));
-        };
-        let own = &list["sessions"][&bot.session];
-        let unread = &own["facts"]["unread"];
-        // (Nothing new in it, or not this box's own copy: nothing to read.)
-        if own.is_null() || unread.is_null() || own["facts"]["away"] == true {
-            return Ok(());
         }
+        // (Nothing new in it, or not this box's own copy: nothing to read.)
+        let Some(unread) = list
+            .row(&bot.session)
+            .filter(|own| !own.flag("away"))
+            .and_then(|own| own.fact("unread"))
+            .filter(|unread| !unread.is_null())
+            .map(Value::as_u64)
+        else {
+            return Ok(());
+        };
         self.inner
             .engine
-            .mark_read(&bot.session, unread.as_u64())
+            .mark_read(&bot.session, unread)
             .await
             .map_err(|_| {
                 (

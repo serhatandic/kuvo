@@ -343,7 +343,7 @@ impl Writer {
                         if changed { exchange.snapshots.invalidate(); }
                         changed
                     }
-                    changed = sessions.changed() => {
+                    changed = sessions.changed_beyond_moments() => {
                         if !changed { return; }
                         exchange.snapshots.invalidate();
                         true
