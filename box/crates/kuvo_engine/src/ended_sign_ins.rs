@@ -178,6 +178,7 @@ impl Engine {
                 refused += 1;
             }
         }
+        self.provider_credentials_changed().await;
         if refused != 0 {
             return Err(Refusal::new(
                 StatusCode::BAD_GATEWAY,

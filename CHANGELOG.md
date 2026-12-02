@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.
+
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.

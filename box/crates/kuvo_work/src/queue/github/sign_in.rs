@@ -294,6 +294,7 @@ impl SignIn {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let side = service.side(&call.request, call.dispatcher())?;
+                    let added_key = matches!(&action, Action::AddKey { .. });
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
                     let (method, path, body) = action.request(&provider);
                     // (A coding agent's may download its program first.)
@@ -305,6 +306,9 @@ impl SignIn {
                         service.returns.ended(&owner, &provider, &attempt, side.agents());
                     }
                     if !side.agents() {
+                        if added_key && let Some(engine) = &service.engine {
+                            engine.provider_credentials_changed().await;
+                        }
                         service.forget_provider_read().await;
                     }
                     return typed(answer);
