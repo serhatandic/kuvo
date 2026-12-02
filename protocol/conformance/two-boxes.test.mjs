@@ -261,7 +261,10 @@ async function livePage(read) {
 }
 
 test("a conversation on another computer is read live, and from its last copy while that computer is away", { timeout: 120000 }, async t => {
-  const { session, messages, member, labRun, lab, desktop, read } = await conversationPair(t);
+  const { session, messages: seeded, member, labRun, lab, desktop, read } = await conversationPair(t);
+  // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it can
+  // be: this one, with no snapshot of its files kept, can't. The reference has no Edit and resend.)
+  const messages = boxBinary().typescript ? seeded : seeded.map(row => row.type === "user" ? { ...row, canEdit: false } : row);
   let last;
   const live = await livePage(read);
   assert.deepEqual(live.json.data, messages);

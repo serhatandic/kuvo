@@ -34,19 +34,29 @@ test("a bot seen is no longer new, its own conversation read, and stays so after
     };
     // Its greeting ends its first turn (a bot's own, not news); then it answers you: new to you.
     let now;
-    await until(async () => (await ask("GET", `kuvo/agents/api/session/${bot.session}/message`)).json?.data?.some(row => row.type === "idle"), "It never greeted you.", 45000, 250);
+    const rows = async () => (await ask("GET", `kuvo/agents/api/session/${bot.session}/message`)).json?.data ?? [];
+    await until(async () => (await rows()).some(row => row.type === "idle"), "It never greeted you.", 45000, 250);
     const sent = await ask("POST", `kuvo/sessions/${bot.session}/send`, { id: "msg_botsSeen", words: "How is the build?", delivery: "steer" });
     assert.equal(sent.status, 200, sent.text);
     const said = async () => JSON.stringify({ bot: (await ask("GET", "kuvo/bots")).json?.bots?.find(each => each.id === bot.id)?.now, row: (await ask("GET", "kuvo/sessions/list")).json?.sessions?.[bot.session] });
-    let last;
-    await until(async () => { last = await said(); return (now = await state()) === "done"; }, () => `Its answer never came as new: ${now} ${last}`, 45000, 250);
-    assert.equal(await unread(), true, "its answer is unread");
+    // Its answer's turn ended (newest first: an idle row before your message), and the list has it
+    // unread. (Not Done alone: its greeting is Done too, for the moment before it's read for you.)
+    let answered, last;
+    await until(async () => {
+      const page = await rows();
+      const yours = page.findIndex(row => row.id === "msg_botsSeen");
+      answered = yours > 0 ? page.slice(0, yours).find(row => row.type === "idle") : undefined;
+      return answered;
+    }, "It never answered you.", 45000, 250);
+    const answerUnread = async () => (await ask("GET", "kuvo/sessions/list")).json?.sessions?.[bot.session]?.unread >= answered.time.created;
+    await until(async () => { last = await said(); return await answerUnread() && (now = await state()) === "done"; }, () => `Its answer never came as new: ${now} ${last}`, 45000, 250);
 
     // Seen: Idle, its conversation read, and nothing waits on you.
     const seen = await ask("POST", `kuvo/bots/${bot.id}/seen`, {});
     assert.equal(seen.status, 200, seen.text);
-    await until(async () => (now = await state()) === "idle", () => `Seen, it stayed ${now}`, 15000, 100);
-    assert.equal(await unread(), false, "its own conversation is read");
+    await until(async () => { last = await said(); return (now = await state()) === "idle"; }, () => `Seen, it stayed ${now} ${last}`, 15000, 100);
+    // (The list hears it's read a moment after, as every client following it does.)
+    await until(async () => { last = await said(); return !(await unread()); }, () => `Seen, its own conversation stayed unread: ${last}`, 15000, 100);
     assert.equal((await ask("GET", "kuvo/waiting")).json.bots, 0);
 
     // Its computer restarts: what was seen stays seen.
