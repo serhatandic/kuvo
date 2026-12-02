@@ -365,8 +365,12 @@ impl Driver {
         if !movable_id(request.kind, &request.id) {
             return Err(gone());
         }
+        // A move needs both computers: none is recorded to start once this one is back.
         if !self.is_relay_connected(&view) {
-            return Err(unavailable());
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "This computer is offline, and a move needs both computers online. Try again once it’s back online.",
+            ));
         }
         if journals(self.run_dir())
             .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?
@@ -3643,6 +3647,10 @@ fn unavailable() -> Refusal {
     )
 }
 
+/// Why a group chat can't move while this computer can't read its conversation.
+pub(super) const GROUP_UNREAD: &str =
+    "This computer couldn’t read the group’s conversation. Restart Kuvo and try again.";
+
 fn gone() -> Refusal {
     Refusal::new(StatusCode::NOT_FOUND, "It isn’t on this computer any more.")
 }
@@ -3954,12 +3962,22 @@ async fn subject(
         return Err(gone());
     }
     if kind == Kind::Group {
-        let group = groups
-            .ok_or_else(unavailable)?
-            .inspect(id)
-            .await
-            .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?
-            .ok_or_else(gone)?;
+        let group = match groups.ok_or_else(unavailable)?.inspect(id).await {
+            Ok(group) => group.ok_or_else(gone)?,
+            // Every computer is shown as not taking it, with why, rather than the menu failing.
+            Err(error) => {
+                eprintln!("Reading group chat {id} to move it: {error}");
+                return Ok(Subject {
+                    root: id.into(),
+                    name: "This group chat".into(),
+                    lane: false,
+                    model: None,
+                    project_refusal: Some(GROUP_UNREAD.into()),
+                    group_members: None,
+                    folder_refusal: None,
+                });
+            }
+        };
         let name = listing::plain_name(&group.name);
         let reason = if group.review {
             Some("Review the recovered group work before starting this chat.".into())

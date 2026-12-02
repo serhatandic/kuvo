@@ -135,7 +135,8 @@ pub fn read_settings_file(file: &Path) -> SettingsRead {
             return SettingsRead::Problem(if is_link && err.kind() == io::ErrorKind::NotFound {
                 "It's a link to a file that isn't there, so Kuvo Code leaves it alone.".into()
             } else {
-                format!("It couldn't be read, so Kuvo Code leaves it alone ({}).", err.raw_os_error().map_or_else(|| err.to_string(), |c| c.to_string()))
+                // (The reason by the code Node names it, as the TypeScript box said it.)
+                format!("It couldn't be read, so Kuvo Code leaves it alone ({}).", kuvo_os::files::node_error_code(&err).map_or_else(|| err.to_string(), str::to_owned))
             });
         }
     };
