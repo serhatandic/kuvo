@@ -1063,6 +1063,11 @@ impl Actor {
     }
 
     async fn after_turn_ended(&mut self) {
+        // The recovered result has now reached the sink. Release the holder's
+        // replay journal before retiring an outdated worker.
+        if let Some(w) = &self.worker {
+            w.rpc.unpin().await;
+        }
         if self.worker.as_ref().is_some_and(|w| w.outdated) {
             self.stop_worker().await;
         }
