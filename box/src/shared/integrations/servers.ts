@@ -40,7 +40,7 @@ export const SERVERS: Server[] = [
   // .npmrc, .env), run in it (where a screenshot it saves goes); no update checks or usage
   // statistics, which it keeps in your home folder.
   { id: "chrome-devtools", title: "Chrome DevTools", summary: "Inspect and debug pages in Google Chrome", access: "local",
-    settings: local(["chrome-devtools-mcp@1.12.0", "--isolated", "--no-usage-statistics"], {
+    settings: local(["chrome-devtools-mcp@1.14.0", "--isolated", "--no-usage-statistics"], {
       [APART]: "fetch",
       CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: "1",
       CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: "1",

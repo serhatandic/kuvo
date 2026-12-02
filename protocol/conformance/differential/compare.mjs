@@ -267,7 +267,7 @@ async function run(binary, home, sequence, relay, peerSeed, claude, cursor) {
   if (cursor) {
     const control = path.join(path.dirname(home), "cursor-control");
     fs.mkdirSync(control, { recursive: true });
-    writeStandInCursorSdk(home, control);
+    writeStandInCursorSdk(home, control, binary);
     seedCursorAuth(home);
     if (typeof cursor === "object") {
       for (const [id, options] of Object.entries(cursor.sessions ?? {})) seedCursorSession(home, id, options);

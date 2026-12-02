@@ -71,7 +71,7 @@ pub async fn run(
     let relay = std::env::var("KUVO_TEST_RELAY").ok().or_else(|| {
         let account = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
         (home == Path::new(&account).join(".kuvo-code"))
-            .then(|| "wss://kuvolink.porigam.com.tr".into())
+            .then(|| kuvo_setup::DEFAULT_RELAY.into())
     });
     let prepared =
         kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
@@ -241,6 +241,7 @@ pub async fn run(
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
+    let mut agent_turns = None;
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
@@ -343,7 +344,7 @@ pub async fn run(
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
-        agents::turns::register(runs, accounts.feed().clone(), engine.clone(), &mut routes);
+        agent_turns = Some((runs, accounts.feed().clone()));
         engine
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
@@ -400,6 +401,9 @@ pub async fn run(
     let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
         kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
     });
+    if let Some((runs, feed)) = agent_turns {
+        agents::turns::register(runs, feed, engine.clone(), sessions.clone(), &mut routes);
+    }
     agents::background::register(
         home,
         agent_background,
@@ -602,6 +606,7 @@ pub async fn run(
         )),
     )
     .await;
+    resident_marketplace.service.give_tool_relay(tools.clone());
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
     // (A machine names itself on its asks; a Mac's own aren't named.)
@@ -1296,6 +1301,7 @@ async fn publish_local_sessions(
     mut wakes: tokio::sync::watch::Receiver<u64>,
 ) {
     let mut views = peers.reader();
+    let mut bot_changes = bots.changes();
     // Whether this computer's own list may have changed; what its bots were last read from; when
     // they're read again after the view changed; when their states may change by themselves.
     let mut list_changed = true;
@@ -1354,7 +1360,8 @@ async fn publish_local_sessions(
                 tokio::time::Instant::now() + std::time::Duration::from_millis(after.max(1) as u64)
             });
             read_from = Some(view.activity_read());
-            if serde_json::to_value(&now).ok() != serde_json::to_value(&view.local.bots).ok() {
+            // Compare local metadata too: names (and the look/job) are omitted from peer lists.
+            if now != view.local.bots {
                 let mut local = (*view.local).clone();
                 local.bots = now;
                 peers.local(local).await;
@@ -1363,6 +1370,7 @@ async fn publish_local_sessions(
         drop(view);
         tokio::select! {
             changed = sessions.changed() => if changed { list_changed = true } else { break },
+            changed = bot_changes.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = wakes.changed(), if wakes_open => {
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }

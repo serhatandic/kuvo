@@ -6,6 +6,7 @@ pub mod gate;
 pub mod json;
 pub mod notices;
 pub mod shape;
+pub mod sign_in_return;
 pub mod version;
 
 pub use check::{AnswerError, Route, ShapeError, check_answer, check_shape, route};

@@ -35,6 +35,8 @@ pub enum SharedKind {
     SetupAnalytics,
     /// Your instructions for every session, given to every agent on all its computers.
     SetupInstructions,
+    /// Whether agents use the Work Queue by default.
+    SetupQueueUse,
 }
 
 impl SharedKind {

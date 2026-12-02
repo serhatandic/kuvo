@@ -11,7 +11,7 @@ import path from "node:path";
 import { crc32 } from "node:zlib";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
-import { CURSOR_PROVIDER, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
+import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
 
 function storedZip(entryName, data) {
   const name = Buffer.from(entryName, "utf8");
@@ -67,7 +67,7 @@ describe("Cursor (not set up)", { skip }, () => {
 
     // Nothing was downloaded or started for Cursor.
     assert.equal(fs.existsSync(path.join(cur.home, "run", "agents", "programs", "bun")), false);
-    assert.equal(fs.existsSync(path.join(cur.home, "agents", "runtime", "cursor", "node_modules")), false);
+    assert.equal(fs.existsSync(path.join(cursorRuntimeFolder(cur.home), "node_modules")), false);
     assert.equal(cur.heard().length, 0);
   });
 
@@ -406,7 +406,9 @@ describe("Cursor (conversations, turns, Stop, model switch, asks and usage)", { 
       steps: [
         { type: "text-delta", text: "Starting long command." },
         { type: "tool-call-started", callId: "s1", toolCall: { type: "shell", args: { command: "sleep 60" } } },
-        { type: "shell-output-delta", event: { case: "stdout", value: { data: "partial\n" } } },
+        typescript
+          ? { type: "shell-output-delta", event: { case: "stdout", value: { data: "partial\n" } } }
+          : { type: "shell-tool-call-delta", callId: "s1", modelCallId: "m1", stream: "stdout", content: "partial\n" },
         "hang",
       ],
     });

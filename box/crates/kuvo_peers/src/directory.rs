@@ -154,6 +154,14 @@ pub struct AnnouncedAgent {
     pub unfinished: Option<bool>,
 }
 
+impl AnnouncedAgent {
+    /// The id, own session and name of a bot other computers can name in their work.
+    pub(crate) fn work_bot(&self) -> Option<(&str, &str, &str)> {
+        (self.kind == AgentKind::Bot && self.unfinished != Some(true))
+            .then_some((self.id.as_deref()?, self.session.as_str(), self.name.as_str()))
+    }
+}
+
 /// A bot's look: its colour, shape and face, each one of the words a bot can have.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Look {
@@ -344,11 +352,11 @@ impl CannotUpdate {
             }
             None => self.reason.clone(),
         };
-        let (tone, short) = if self.fixable {
-            (FleetTone::Warning, Some("Can’t update".into()))
+        let (tone, short, brief) = if self.fixable {
+            (FleetTone::Warning, Some("Can’t update".into()), "Can’t update")
         } else {
             words.push_str(" · Updates with the next release");
-            (FleetTone::Blocked, None)
+            (FleetTone::Blocked, None, "With the next release")
         };
         FleetRow::Cannot(CannotRow {
             can_retry: self.fixable && can_retry,
@@ -361,6 +369,7 @@ impl CannotUpdate {
                 words,
                 tone,
                 short,
+                brief: Some(brief.into()),
                 phase: None,
                 fill: None,
             }),
@@ -576,16 +585,18 @@ fn active_session(value: &Value) -> Option<AtWork> {
     Some(AtWork {
         id: id.into(),
         title,
+        project: value.get("project").and_then(Value::as_str).and_then(work_title),
+        bot: value.get("bot").and_then(Value::as_str).and_then(work_title),
     })
 }
 
 fn asking_session(value: &Value) -> Option<Asking> {
-    let AtWork { id, title } = active_session(value)?;
+    let AtWork { id, title, project, bot } = active_session(value)?;
     let asks = value
         .get("asks")
         .and_then(Value::as_str)
         .and_then(work_title);
-    Some(Asking { id, title, asks })
+    Some(Asking { id, title, project, bot, asks })
 }
 
 pub(crate) fn work_title(text: &str) -> Option<String> {
@@ -953,5 +964,26 @@ mod tests {
         let unsaid =
             Announcement::received(json!({ "at": 5, "trash": "bin", "list": [] }), &peer, 9);
         assert_eq!(unsaid.expect("taken").trash, None);
+    }
+
+    #[test]
+    fn a_computer_that_cant_update_says_so_in_few_words_for_a_list() {
+        let cannot = |fixable| CannotUpdate {
+            release: PreparedRelease {
+                version: "0.8.0-beta.42".into(),
+                sha256: "a".repeat(64),
+            },
+            reason: "There isn’t room.".into(),
+            fixable,
+        };
+        let line = |row: FleetRow| match row {
+            FleetRow::Cannot(row) => row.line.expect("its line"),
+            _ => panic!("a cannot row"),
+        };
+        let fixable = line(cannot(true).row(Some("0.8.0-beta.41".into()), None, true));
+        assert_eq!(fixable.words, "beta.41 · There isn’t room.");
+        assert_eq!((fixable.short.as_deref(), fixable.brief.as_deref()), (Some("Can’t update"), Some("Can’t update")));
+        let blocked = line(cannot(false).row(Some("0.8.0-beta.41".into()), None, true));
+        assert_eq!((blocked.short, blocked.brief.as_deref()), (None, Some("With the next release")));
     }
 }

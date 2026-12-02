@@ -302,6 +302,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
     assert!(home.join("box/keys").join(todoist_key).exists());
     let SettingsRead::Ok(after) = config.read_settings() else { panic!("readable") };
     let servers = after[SERVERS[0]][SERVERS[1]].as_object().unwrap();
+    assert_eq!(servers["todoist"]["command"], json!(["kuvo-npx", "@todoist/mcp@21.0.0"]));
     assert_eq!(servers["todoist"]["disabled"], true);
     assert_eq!(servers["todoist"]["codemode"], false);
     assert_eq!(servers["todoist"]["environment"]["KUVO_NPX_APART"], "1");
@@ -359,4 +360,152 @@ fn mcp_catalog_filters_unknown_access_and_mcp_setup_parses_all_readme_formats() 
     assert_eq!(web_address("localhost:3000/mcp").as_deref(), Some("http://localhost:3000/mcp"));
     assert!(web_address("tools").is_none());
     assert!(web_address("ftp://example.com").is_none());
+}
+
+#[tokio::test]
+async fn marketplace_integrations_unifies_catalog_custom_and_local_rows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp, mp, skills, vault) = make_marketplace_box(tmp.path()).await;
+    // A local command already installed by the old settings page, disabled so it cannot start.
+    assert!(matches!(mp.service.config.change_settings(&json!([{
+        "path": ["mcp", "servers", "github"],
+        "value": { "type": "local", "command": ["fixture-tool"], "disabled": true },
+        "was": null
+    }])), kuvo_services::config::SettingsChanged::Ok(_)));
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "title": "Fixture web", "url": "https://fixture.invalid/mcp", "auth": "open"
+    }))).await.0, 200);
+    let (status, all) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    assert_eq!(status, 200);
+    let area = &all["areas"][0];
+    assert_eq!(area["id"], "apps");
+    assert_eq!(area["title"], "Integrations");
+    assert_eq!(area["count"], 12);
+    assert!(!area["categories"].as_array().unwrap().iter().any(|c| c["title"] == "Yours" || c["title"] == ""));
+    assert_eq!(area["filters"], json!([{ "id": "added", "title": "Added", "count": 2 }]));
+    let rows = area["items"].as_array().unwrap();
+    let offered = rows.iter().find(|r| r["id"] == "github").unwrap();
+    assert_eq!(offered["added"], false);
+    let custom = rows.iter().find(|r| r["id"] == "fixture-web").unwrap();
+    assert_eq!(custom["added"], true);
+    assert_eq!(custom["category"], "");
+    assert_eq!(custom["connection"], "ready");
+    let local = rows.iter().find(|r| r["server"] == "github").unwrap();
+    assert_eq!(local["id"], "local:here:github");
+    assert_eq!(local["computer"], "here");
+    assert_eq!(local["computerName"], "TestBox");
+    assert_eq!(local["kind"], "local");
+    assert_eq!(local["added"], true);
+    assert_eq!(local["connection"], "off");
+    assert_eq!(local["category"], "");
+    let (_, filtered) = dispatch_json(&disp, Method::GET, "kuvo/marketplace?added=true", None).await;
+    assert_eq!(filtered["areas"][0]["items"].as_array().unwrap().len(), 2);
+    let (_, filtered) = dispatch_json(&disp, Method::GET, "kuvo/marketplace?category=Code", None).await;
+    assert!(filtered["areas"][0]["items"].as_array().unwrap().iter().all(|r| r["category"] == "Code"));
+    mp.stop().await;
+    skills.stop();
+    drop(vault);
+}
+
+#[tokio::test]
+async fn one_field_integration_check_add_and_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
+
+    let (status, checked) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"npx -y @modelcontextprotocol/server-filesystem \"a folder\"",
+        "computer":"here", "check":true
+    }))).await;
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked["kind"], "local");
+    assert_eq!(checked["title"], "filesystem");
+    assert_eq!(checked["computer"], "here");
+    assert_eq!(checked["id"], "local:here:filesystem");
+    let settings = ConfigPaths::for_home(&tmp.path().join("box"), false);
+    assert!(matches!(settings.read_settings(), SettingsRead::Ok(m) if m.get("mcp").is_none()));
+
+    let (status, added) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"marker-command \"a folder\"", "title":"Files_test", "computer":"here",
+        "environment":{"DEMO_VAR":"test-only"}, "codemode":true
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    assert_eq!(added["id"], "local:here:Files_test");
+    let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
+    assert_eq!(cfg["mcp"]["servers"]["Files_test"]["command"], json!(["marker-command","a folder"]));
+    assert_eq!(cfg["mcp"]["servers"]["Files_test"]["environment"], json!({"DEMO_VAR":"test-only"}));
+    assert_eq!(cfg["mcp"]["servers"]["Files_test"]["codemode"], true);
+    let (status, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"other-command", "title":"Files_test", "computer":"here"
+    }))).await;
+    assert_eq!(status, 409);
+    let (status, _) = dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3AFiles_test", None).await;
+    assert_eq!(status, 200);
+    let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
+    assert!(kuvo_services::config::map_value_at(&cfg, &["mcp","servers","Files_test"]).is_none());
+
+    let (status, checked) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://docs.example.com/mcp", "check":true
+    }))).await;
+    assert_eq!(status, 200, "{checked}");
+    assert_eq!(checked["kind"], "web");
+    assert_eq!(checked["title"], "docs.example.com");
+    assert!(checked.get("computer").is_none());
+
+    // Bare executable names and paths are commands, not inferred web addresses.
+    for input in ["server.exe", "./bin/server.exe", "relative/server.py"] {
+        let (status, checked) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+            "input":input, "check":true
+        }))).await;
+        assert_eq!(status, 200, "{checked}");
+        assert_eq!(checked["kind"], "local");
+    }
+    let (status, added) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":r"C:\Tools\server.exe C:\Users\fixture", "title":"Windows"
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
+    assert_eq!(cfg["mcp"]["servers"]["Windows"]["command"], json!([r"C:\Tools\server.exe",r"C:\Users\fixture"]));
+    assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3AWindows", None).await.0, 200);
+
+    // A manually configured dotted server is still removable through its opaque row id.
+    assert!(matches!(mp.service.config.change_settings(&json!([{
+        "path":["mcp","servers","legacy.fixture"], "value":{"type":"local","command":["fixture-tool"],"disabled":true}, "was":null
+    }])), kuvo_services::config::SettingsChanged::Ok(_)));
+    assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3Alegacy.fixture", None).await.0, 200);
+    let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
+    assert!(kuvo_services::config::map_value_at(&cfg, &["mcp","servers","legacy.fixture"]).is_none());
+
+    // The all-zero destination is rejected before networking; a failed check must not store it as open.
+    let (status, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://0.0.0.0/mcp", "title":"Unreachable fixture"
+    }))).await;
+    assert_eq!(status, 502);
+    assert_eq!(dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/unreachable-fixture", None).await.0, 404);
+
+    // Shared links never store a literal Authorization credential or substitute a local file.
+    for headers in [json!({"Authorization":"Bearer fixture-token"}), json!({"X-Fixture":"{file:fixture.txt}"})] {
+        let (status, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+            "input":"https://fixture.invalid/mcp", "title":"Rejected fixture", "headers":headers
+        }))).await;
+        assert_eq!(status, 400);
+    }
+    assert_eq!(dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/rejected-fixture", None).await.0, 404);
+
+    // A case-insensitive Authorization header prevents any network/OAuth probe.
+    let (status, added) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://docs.example.com/mcp", "title":"Fixture Docs",
+        "headers":{"authorization":"Bearer {env:FIXTURE_DOC_KEY}","X-Foo":"bar"}, "codemode":true
+    }))).await;
+    assert_eq!(status, 200, "{added}");
+    assert_eq!(added["kind"], "web");
+    assert!(added.get("signIn").is_none());
+    assert!(added.get("signInError").is_none());
+    let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
+    let entry = &cfg["mcp"]["servers"]["marketplace-fixture-docs"];
+    assert_eq!(entry["oauth"], false);
+    assert_eq!(entry["headers"], json!({"authorization":"Bearer {env:FIXTURE_DOC_KEY}","X-Foo":"bar"}));
+    assert_eq!(entry["codemode"], true);
+    assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/fixture-docs", None).await.0, 200);
+    skills.stop();
+    mp.stop().await;
 }

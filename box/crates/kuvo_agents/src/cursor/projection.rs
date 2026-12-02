@@ -119,11 +119,20 @@ impl Projection {
                 });
                 events.push(TurnEvent::StepBoundary);
             }
-            Some("shell-output-delta") => {
-                let Some(id) = self.last_shell.clone() else {
+            Some(kind @ ("shell-output-delta" | "shell-tool-call-delta")) => {
+                // Newer SDKs carry the shell's call ID with the streamed chunk.
+                // Older held workers still send the implicit shell event.
+                let (id, chunk) = if kind == "shell-tool-call-delta" {
+                    (
+                        non_empty(&update["callId"]).map(str::to_owned),
+                        str_of(&update["content"]).to_owned(),
+                    )
+                } else {
+                    (self.last_shell.clone(), shell_chunk(&update["event"]))
+                };
+                let Some(id) = id else {
                     return events;
                 };
-                let chunk = shell_chunk(&update["event"]);
                 if chunk.is_empty() {
                     return events;
                 }

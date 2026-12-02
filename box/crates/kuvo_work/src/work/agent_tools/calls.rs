@@ -228,8 +228,7 @@ impl Work {
 
     /// The computer a session not here lives on, as this one knows it: where its rows came from
     /// or where it went, else a computer that lists it.
-    pub(super) fn box_of(&self, session: &str) -> Option<Member> {
-        let view = self.peers.view();
+    pub(super) fn box_of(&self, session: &str, view: &kuvo_peers::setup_lists::View) -> Option<Member> {
         let own = view.roster.here;
         let known = known_home(&self.home.join("run"), session).filter(|key| Some(*key) != own);
         let key = known.or_else(|| {
@@ -295,7 +294,7 @@ impl Work {
         );
         let mut args = args.clone();
         args.insert("session".into(), json!(session));
-        if let Some(peer) = self.box_of(session) {
+        if let Some(peer) = self.box_of(session, &self.peers.view()) {
             let name = name_of(&peer);
             return match self
                 .call_peer(&peer, tool, args, caller, Keep::Yes, None)

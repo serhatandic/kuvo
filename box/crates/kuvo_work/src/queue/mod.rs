@@ -27,5 +27,5 @@ pub use items::StartLink;
 pub use reads::Reads;
 
 /// What the sign-in routes answer: Settings › Accounts in one read.
-pub const SIGN_IN_FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return"];
+pub const SIGN_IN_FEATURES: &[&str] = &["accounts.catalog", "setup.ready", "sign-in.return", "sign-in.forward"];
 pub use routes::{Network, Runtime, register};
