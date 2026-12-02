@@ -459,7 +459,7 @@ impl SideChatView {
                     .children(strip)
                     .child(crate::composer::field_line(self.field.clone(), [ask])),
             )
-            .child(crate::composer::row([attach], model, crate::composer::status_slot(self.asking, None, cx)))
+            .child(crate::composer::row([attach], model, None))
             .into_any_element()
     }
 }

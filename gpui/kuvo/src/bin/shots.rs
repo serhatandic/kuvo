@@ -414,6 +414,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-attachments", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_attachments) },
     Screen { slug: "composer5269-bot-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_working) },
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
+    Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
@@ -1381,6 +1382,8 @@ fn composer_5269(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
             composer.update(cx, |composer, cx| composer.attach_named(paths, cx));
         }
         "notice" => composer.update(cx, |composer, cx| composer.say(Some("It didn’t stop: devbox isn’t answering"), Some("devbox isn’t answering · seen 5m"), cx)),
+        // (Its box gives no context reading, as lokum's GPT-6.1 Terra bot: #5381.)
+        "no-context" => composer.update(cx, |composer, cx| composer.take_context(None, cx)),
         _ => {}
     }
     if state != "typed" && state != "attachments" {
@@ -1398,6 +1401,7 @@ fn composer_bot_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<W
 fn composer_bot_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "attachments") }
 fn composer_bot_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "working") }
 fn composer_bot_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "notice") }
+fn composer_bot_no_context(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "no-context") }
 
 fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);

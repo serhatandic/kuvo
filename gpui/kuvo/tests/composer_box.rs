@@ -112,12 +112,26 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     assert!(inside(at(cx, "composer-field-line"), at(cx, "composer-card")));
     assert!((at(cx, "attach").center().y - line).abs() < px(0.5), "the row didn't move");
 
-    // At work: the slot spins in the ring's place; nothing else on the row moves.
+    // At work: the ring stays, no spinner (the conversation says it works: #5381); nothing on
+    // the row moves.
     let model = at(cx, "model-chip");
     composer.update(cx, |composer, cx| composer.set_running(true, cx));
     cx.run_until_parked();
-    assert!(shown(cx, "composer-working") && !shown(cx, "composer-context-38"));
+    assert!(!shown(cx, "composer-working") && shown(cx, "composer-context-38"));
     assert_eq!(at(cx, "model-chip"), model, "the model chip stays put");
+}
+
+/// The +'s square is as tall as the row's chips, so it's as easy to hit (#5381; its mark is drawn
+/// a size up, which the shots show).
+#[gpui::test]
+fn the_plus_is_as_tall_as_the_rows_other_controls(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_approvals(true, None);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    open(&workspace, "ses_signup", cx);
+    let (attach, mode) = (at(cx, "attach"), at(cx, "mode-chip"));
+    assert_eq!(attach.size.height, mode.size.height, "the + is as tall as the chips");
+    assert_eq!(attach.size.width, attach.size.height, "and square");
 }
 
 /// An attachment's tile sits as far in from the box's left as from its top (#5384: the left was
@@ -136,6 +150,25 @@ fn an_attachments_tile_is_inset_alike_on_every_side(cx: &mut TestAppContext) {
     let (card, tiles) = (at(cx, "composer-card"), at(cx, "attachments"));
     assert_eq!(tiles.left() - card.left(), tiles.top() - card.top(), "the tile's inset: {tiles:?} in {card:?}");
     assert_eq!(at(cx, "composer-field-line").left(), field.left(), "the field line didn't move");
+}
+
+/// A conversation whose box gives no context reading (lokum's GPT-6.1 Terra bot, #5381): the
+/// row's controls end where the ring would have, with no empty slot after them.
+#[gpui::test]
+fn with_no_context_reading_the_rows_controls_end_the_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_approvals(true, None);
+    stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let (row, ring) = (at(cx, "composer-row"), at(cx, "composer-status"));
+    assert!(ring.right() <= row.right() && row.right() - ring.right() <= px(2.), "the ring ends the row");
+
+    composer.update(cx, |composer, cx| composer.take_context(None, cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "composer-status"), "no empty slot");
+    let (row, mode) = (at(cx, "composer-row"), at(cx, "mode-chip"));
+    assert!(row.right() - mode.right() <= px(2.), "the mode chip ends the row: {mode:?} in {row:?}");
 }
 
 /// Every attachment is the same tile in the box, over the field: a preview its box made (a
@@ -324,7 +357,7 @@ fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let note = at(cx, "subagent-no-messages");
     assert!(!shown(cx, "composer-card"));
-    for each in ["model-chip", "composer-status"] {
+    for each in ["model-chip", "mode-chip"] {
         assert!(at(cx, each).top() >= note.bottom(), "{each} on the row under its note");
     }
 }

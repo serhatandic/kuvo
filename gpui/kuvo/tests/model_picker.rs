@@ -176,6 +176,8 @@ fn hundreds_of_models_open_with_only_those_in_sight_drawn_and_any_is_found(cx: &
 fn the_composers_row_is_under_its_box_on_one_line(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_approvals(true, None);
+    // (The status slot shows where its box gives a context reading.)
+    stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000 }));
     let (_, cx) = conversation(cx, stand_in.clone());
     cx.simulate_input("hello");
     cx.run_until_parked();

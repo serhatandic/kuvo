@@ -2843,7 +2843,8 @@ pub fn quote_chip<V: 'static>(id: (&'static str, usize), text: &str, with_reply:
 
 /// The +: the system's file picker, for files to attach (on the row under the box).
 pub fn attach_button() -> Button {
-    Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small)
+    // (The plus is drawn smaller in its square than the row's other marks: a size up evens them.)
+    Button::icon_only("attach", IconName::Plus, "Attach Files").ghost().size(ButtonSize::Small).icon_size(IconSize::Large)
 }
 
 /// A mode's icon, as the Mac's menu shows it (a hand, a pencil, a shield, a bolt).
@@ -3054,8 +3055,9 @@ pub const ROW: gpui::Pixels = px(36.);
 
 /// The row under the box: what goes with the message and where it starts on the left (+, a
 /// group's faces, Runs on, Local or Worktree), what works on it on the right (the model and its
-/// effort, the mode), and the status slot last, under Send. Nothing moves as a run starts or ends.
-pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, status: AnyElement) -> gpui::Div {
+/// effort, the mode), and how full its context is last, under Send, where its box says it. With no
+/// reading the right side ends the row, no empty slot after it.
+pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<Item = AnyElement>, status: Option<AnyElement>) -> gpui::Div {
     div()
         .debug_selector(|| "composer-row".into())
         .w_full()
@@ -3069,18 +3071,16 @@ pub fn row(left: impl IntoIterator<Item = AnyElement>, right: impl IntoIterator<
         .child(div().flex().flex_none().items_center().gap(space::S1).children(left))
         .child(div().flex_1().min_w(space::S2))
         .child(div().flex().flex_shrink(1.).min_w_0().items_center().justify_end().gap(px(2.)).children(right))
-        .child(status)
+        .children(status)
 }
 
-/// The status slot, 32 px wide whatever it shows (#5269): a spinner while the agent works; idle, a
-/// ring of how full the conversation's context is (its words on hover); else nothing.
-pub fn status_slot(working: bool, context: Option<ContextSize>, cx: &App) -> AnyElement {
+/// The status slot, 32 px wide, under Send (#5269): a ring of how full the conversation's context
+/// is (its words on hover), whether or not the agent works (the conversation says that). None
+/// where its box gives no reading.
+pub fn status_slot(context: Option<ContextSize>, cx: &App) -> Option<AnyElement> {
     let c = cx.theme().colors.clone();
+    let context = context.filter(|context| context.window.is_some_and(|window| window > 0))?;
     let slot = div().id("composer-status").debug_selector(|| "composer-status".into()).flex_none().w(px(32.)).h(px(28.)).flex().items_center().justify_center();
-    if working {
-        return slot.child(kuvo_ui::small::spinner("composer-working", IconSize::Medium, c.text_muted)).tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("Working").build(cx)).into_any_element();
-    }
-    let Some(context) = context.filter(|context| context.window.is_some_and(|window| window > 0)) else { return slot.into_any_element() };
     let window = context.window.unwrap_or(1) as f32;
     let share = context.used as f32 / window;
     let near = crate::work_bars::context_near(&context);
@@ -3089,15 +3089,17 @@ pub fn status_slot(working: bool, context: Option<ContextSize>, cx: &App) -> Any
         words.push_str(&format!(" · summarizes at {}", short_tokens(at)));
     }
     let selector = format!("composer-context-{}", (share * 100.).round() as u32);
-    slot.child(
-        div()
-            .debug_selector(move || selector)
-            .relative()
-            .size(px(16.))
-            .child(kuvo_ui::small::ring(px(16.), px(2.), share, if near { c.warning } else { c.text_muted }, c.text.opacity(0.12))),
+    Some(
+        slot.child(
+            div()
+                .debug_selector(move || selector)
+                .relative()
+                .size(px(16.))
+                .child(kuvo_ui::small::ring(px(16.), px(2.), share, if near { c.warning } else { c.text_muted }, c.text.opacity(0.12))),
+        )
+        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
+        .into_any_element(),
     )
-    .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx))
-    .into_any_element()
 }
 
 impl Render for Composer {
@@ -3220,9 +3222,8 @@ impl Composer {
         left.extend(self.runs_on_chip(cx));
         left.extend(self.worktree_chip(cx));
         let right: Vec<AnyElement> = self.model_chip(cx).into_iter().chain(self.mode_chip(cx)).collect();
-        let working = self.running || (self.sending && !matches!(self.target, Target::Session { .. }));
         let context = (!group).then_some(self.context).flatten();
-        row(left, right, status_slot(working, context, cx)).into_any_element()
+        row(left, right, status_slot(context, cx)).into_any_element()
     }
 
     /// Says its notices with its conversation's, in one slot over the queue, instead of over
