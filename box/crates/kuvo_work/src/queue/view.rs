@@ -61,7 +61,7 @@ impl Query {
                         .take(20)
                         .collect();
                 }
-                "computers" | "sources" | "owners" | "labels" => {
+                "computers" | "sources" | "owners" | "labels" | "statuses" => {
                     let mut names = HashSet::new();
                     let values = value
                         .split(',')
@@ -171,6 +171,10 @@ impl Query {
                 _ => true,
             }
         })
+    }
+
+    fn includes_status(&self, status: &str) -> bool {
+        self.filters.get("statuses").is_none_or(|names| names.iter().any(|name| name == status))
     }
 
     fn finds_told(&self, item: &Value, labels: &[Label]) -> bool {
@@ -303,6 +307,48 @@ pub(super) fn list(
         count.0 += usize::from(done);
         count.1 += 1;
     }
+    // Sidebar counts are of the owner's whole queue, not the current search or filters.
+    let mut labels_open: BTreeMap<&str, usize> =
+        labels.iter().map(|label| (label.id.as_str(), 0)).collect();
+    let mut open_total = 0;
+    if query.counts {
+        for item in &visible {
+            if item.removed.is_some() {
+                continue;
+            }
+            // Use the effective status, including a closure read from GitHub.
+            let open = if let Some(source) = item.source() {
+                let mut row = json!({"status": item.status, "source": source});
+                seen.apply(references, &mut row);
+                row["status"].as_str().is_some_and(|id| !status::closed(id))
+            } else {
+                !status::closed(&item.status)
+            };
+            if open {
+                open_total += 1;
+                for id in &item.labels {
+                    if let Some(count) = labels_open.get_mut(id.as_str()) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        // Only pre-migration computers can still have a separate, last-told list.
+        for row in &elsewhere.items {
+            let mut row = row.clone();
+            seen.apply(references, &mut row);
+            if row["status"].as_str().is_some_and(|id| !status::closed(id)) {
+                open_total += 1;
+                for id in array(row.get("labels")).iter().filter_map(Value::as_str) {
+                    if let Some(count) = labels_open.get_mut(id) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+    }
+    let complete_open = elsewhere.computers.iter().all(|computer|
+        computer["untold"].as_u64().unwrap_or_default() == 0);
     let mut items = Vec::new();
     let mut removed = Vec::new();
     for item in visible
@@ -367,6 +413,23 @@ pub(super) fn list(
             .map(remote)
             .map(|row| (row["removed"]["at"].as_f64().unwrap_or_default(), row)),
     );
+    // Count chips before the status narrowing, and everything else after it.
+    let mut chip_statuses: BTreeMap<&str, usize> =
+        STATUSES.iter().map(|status| (status.id, 0)).collect();
+    for row in &items {
+        if let Some(id) = row["status"].as_str() {
+            *chip_statuses.entry(id).or_default() += 1;
+        }
+    }
+    let open_matching: usize = chip_statuses.iter()
+        .filter(|(id, _)| !status::closed(id))
+        .map(|(_, count)| count)
+        .sum();
+    let chip_statuses = json!(chip_statuses);
+    items.retain(|row| query.includes_status(row["status"].as_str().unwrap_or_default()));
+    if !query.includes_status("removed") {
+        removed.clear();
+    }
     let place = |item: &Value| {
         STATUSES
             .iter()
@@ -430,6 +493,13 @@ pub(super) fn list(
         if left > 0 {
             more.insert(status.clone(), left);
         }
+    }
+    counted["selected_statuses"] = counted["statuses"].clone();
+    counted["statuses"] = chip_statuses;
+    counted["open_matching"] = json!(open_matching);
+    if complete_open {
+        counted["labels_open"] = json!(labels_open);
+        counted["open_total"] = json!(open_total);
     }
     let deleted = (counted["removed"].as_u64().unwrap_or_default() as usize)
         .saturating_sub(removed.len());
