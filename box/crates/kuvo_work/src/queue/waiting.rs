@@ -1,5 +1,6 @@
 //! Publish the Work Queue's waiting candidates to setup lists. The list resident
-//! joins their session IDs with current asking facts, without reading queue files.
+//! joins their session IDs with current asking facts, without reading queue files. Each computer
+//! counts the whole queue: the main's, or its copy of it (#5340).
 
 use super::{
     sessions::Sessions,
@@ -39,7 +40,7 @@ fn read(
     view: &View,
     now: i64,
 ) -> Result<QueueWaiting, Error> {
-    let local = store.seen_items()?;
+    let local = store.items()?;
     let elsewhere = told::items_elsewhere(
         store,
         &local,
@@ -62,12 +63,13 @@ fn read(
         .collect();
     // Only what can change the count is published, in a stable order.
     items.sort();
+    // (Counted here whole: the main's items, and each computer's that hasn't sent its own to the
+    // main yet, as it last told them. A computer on this version keeps none of its own.)
     let copies = elsewhere
         .computers
         .iter()
         .filter_map(|computer| kuvo_wire::keys::decode_exact(computer["key"].as_str()?))
-        // (The main's items are here whole, in this computer's copy of them: #5340.)
-        .chain(super::copies::files::read_mark(store).and_then(|mark| kuvo_wire::keys::decode_exact(&mark.main)))
+        .chain(view.roster.members.iter().filter(|member| view.advertises(&member.key, super::items::MOVE_FEATURE)).map(|member| member.key))
         .collect();
     Ok(QueueWaiting { items, copies })
 }

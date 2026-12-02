@@ -39,16 +39,12 @@ pub const FEATURES: &[&str] = &[
     "notices",
     "phones",
     "sessions.location",
-    crate::WORK_QUEUE_SNAPSHOTS,
-    crate::WORK_QUEUE_PAGES,
     crate::WORK_QUEUE_MAIN,
     crate::WORK_QUEUE_MOVE,
     "work-queue.forward",
-    "work-queue.forward.agent",
     "work-queue.attachments",
     "work-queue.labels.restore",
     "work-queue.labels.restore.preview",
-    "data.offline-edits",
 ];
 
 const NOT_READY: &str = "The session list isn’t ready.";

@@ -6,7 +6,7 @@
 use super::*;
 use crate::queue::{
     copies::{self, Role, waiting::{self, Shown, Waiting}},
-    forward::records::{Act, Reply},
+    acts::records::{Act, Reply},
 };
 use kuvo_engine::ActiveTool;
 use kuvo_peers::directory::ComputerKey;
@@ -100,7 +100,7 @@ impl Writer {
             let Some(parsed) = writer.refs.parse(&reference) else {
                 return Ok(None);
             };
-            let seen = writer.store.seen_items()?;
+            let seen = writer.store.items()?;
             let Some(item) = writer.refs.find(&seen, &parsed) else {
                 return Ok(None);
             };
@@ -205,7 +205,7 @@ impl Writer {
         };
         let writer = self.clone();
         blocking(move || {
-            let seen = writer.store.seen_items()?;
+            let seen = writer.store.items()?;
             Ok(writer.refs.parse(&reference).and_then(|parsed| writer.refs.find(&seen, &parsed)).map(|item| item.id.clone()))
         })
         .await
@@ -364,7 +364,6 @@ impl Writer {
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
         let (store, kept) = (self.store.clone(), entry.clone());
         blocking(move || waiting::stage(&store, &kept)).await?;
-        self.retell.again();
         self.waiting_changed.notify_one();
         match kind {
             Kind::Tool => {
@@ -382,7 +381,7 @@ impl Writer {
                 let writer = self.clone();
                 let item = entry.shown.item.clone();
                 blocking(move || {
-                    let seen = writer.store.seen_items()?;
+                    let seen = writer.store.items()?;
                     let assignees = Assignees::read(&writer.store);
                     Ok(seen.iter().find(|row| row.id == item).map(|row| view::mutation(row, &assignees)).unwrap_or(Value::Null))
                 })
@@ -563,7 +562,6 @@ impl Writer {
             };
             let (store, id) = (self.store.clone(), entry.id.clone());
             tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
-            self.retell.again();
             if let Some(message) = refusal {
                 self.tell_refused(&entry, &message).await;
             }

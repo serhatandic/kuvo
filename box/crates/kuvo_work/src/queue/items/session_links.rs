@@ -150,7 +150,6 @@ impl StartLink {
             });
             if let Some(item) = found
                 && writer.admit(&item.owner).is_ok()
-                && edit::refuse_handing(&item).is_ok()
                 && !item
                     .sessions
                     .iter()

@@ -180,13 +180,8 @@ pub async fn run(
             while setup.changed().await { yield (); }
         })
     });
-    peers
-        .attach_moves_with_queue(
-            engine.clone(),
-            owners.clone(),
-            Some(kuvo_work::queue::move_transfer(home, setup.handle())),
-        )
-        .await?;
+    // (A conversation that moves leaves its Work Queue items where they are: on the main, #5340.)
+    peers.attach_moves(engine.clone(), owners.clone()).await?;
     // Work for leads on your other computers: taken once this box's work is there (below).
     let elsewhere = kuvo_work::work::elsewhere::Elsewhere::new();
     let work_calls = match peers.attach_work(Arc::new(elsewhere.clone())).await {
@@ -447,7 +442,7 @@ pub async fn run(
     )
     .await?;
     engine.attach_session_writes(work_queue.session_write_forward());
-    let queue_reads = work_queue.peer_reads();
+    let queue_reads = work_queue.reads();
     let search_engine = engine.clone();
     let read_owner = kuvo_peers::owner_read::Service::new(
         peers.reader(),
