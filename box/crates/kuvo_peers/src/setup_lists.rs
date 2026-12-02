@@ -43,7 +43,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
-pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE};
+pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_WHATS_NEW};
 pub use view::*;
 mod publish;
 mod delta;

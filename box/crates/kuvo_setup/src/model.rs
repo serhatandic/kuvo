@@ -37,6 +37,8 @@ pub enum SharedKind {
     SetupInstructions,
     /// Whether agents use the Work Queue by default.
     SetupQueueUse,
+    /// Releases whose What’s New has been seen anywhere in the setup.
+    SetupWhatsNewSeen,
 }
 
 impl SharedKind {

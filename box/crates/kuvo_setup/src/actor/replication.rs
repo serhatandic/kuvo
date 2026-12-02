@@ -411,7 +411,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "whatsNewSeen"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
@@ -559,6 +559,7 @@ impl Owner {
                     (!carries("setupAnalytics") || self.knows_analytics(&peer.key))
                         && (!carries("setupInstructions") || self.knows_feature(&peer.key, super::instructions::FEATURE))
                         && (!carries("setupQueueUse") || self.knows_feature(&peer.key, super::queue_use::FEATURE))
+                        && (!carries("setupWhatsNewSeen") || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
                 })
             {
                 self.send_doc(&peer, doc.envelope).await;
@@ -768,6 +769,7 @@ impl Owner {
                 .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
                 .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))
+                .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
                 .map(|(kind, value)| (*kind, value.clone()))
                 .collect();
             let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
