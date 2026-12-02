@@ -43,7 +43,7 @@ const chunk = (delta, finish = null) => ({
  * set (a step as the others; `wait` holds the title), else "Scripted title". Each request is kept in
  * `requests`.
  */
-export async function standInModel(script = []) {
+export async function standInModel(script = [], { authorize = () => true } = {}) {
   const requests = [];
   const gates = new Map();
   const gate = name => {
@@ -60,6 +60,10 @@ export async function standInModel(script = []) {
       return;
     }
     const asked = JSON.parse(body || "{}");
+    if (!authorize(asked, req.headers.authorization)) {
+      res.writeHead(401).end();
+      return;
+    }
     requests.push(asked);
     // OpenCode's own small requests (titles), which offer no tools, aren't the conversation's turns.
     const titling = !asked.tools?.length;

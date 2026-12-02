@@ -122,9 +122,7 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
             return Reply::json(StatusCode::OK, json!({"data": []}));
         }
         if listing {
-            let home = engine.home.clone();
-            let kept = tokio::task::spawn_blocking(move || crate::models::kept::read(&home)).await;
-            if let Ok(Some((_, raw))) = kept {
+            if let Some(raw) = engine.catalogs.kept(&engine).await {
                 return Reply::json(StatusCode::OK, json!({"data": raw.accounts}));
             }
         }
