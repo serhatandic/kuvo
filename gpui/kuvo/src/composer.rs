@@ -2514,8 +2514,16 @@ impl Composer {
         let c = &theme.colors;
         let rows = offers.iter().enumerate().map(|(ix, offer)| {
             let selected = ix == self.list_at;
+            let row_bg = selected.then(|| c.elevated.blend(c.selected));
+            let hover_bg = c.elevated.blend(c.hover);
+            let name_color = row_bg.map_or(c.text, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text, bg, kuvo_ui::theme::APCA_BODY));
+            let muted_color = row_bg.map_or(c.text_muted, |bg| kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, bg, kuvo_ui::theme::APCA_MUTED));
+            let hover_name = kuvo_ui::theme::ensure_minimum_contrast(c.text, hover_bg, kuvo_ui::theme::APCA_BODY);
+            let hover_muted = kuvo_ui::theme::ensure_minimum_contrast(c.text_muted, hover_bg, kuvo_ui::theme::APCA_MUTED);
+            let row_group: SharedString = format!("mention-row-{ix}").into();
             div()
                 .id(("mention", ix))
+                .group(row_group.clone())
                 .flex()
                 .items_center()
                 .gap(space::S3)
@@ -2526,9 +2534,9 @@ impl Composer {
                 .when(selected, |d| d.bg(c.selected))
                 .hover(|s| s.bg(c.hover))
                 .on_click(cx.listener(move |this, _, window, cx| this.list_pick(ix, window, cx)))
-                .children(offer.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.text_muted)))
-                .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(c.text).child(offer.name.clone()))
-                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(offer.summary.clone()))
+                .children(offer.icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(muted_color)))
+                .child(div().flex_none().text_ui(TypeSize::Small).medium().text_color(name_color).when(!selected && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(offer.name.clone()))
+                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(muted_color).when(!selected && hover_muted != muted_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_muted))).child(offer.summary.clone()))
         });
         div()
             .id("mention-list")
@@ -2989,6 +2997,14 @@ impl Composer {
     /// Opens the menu beside Send (for shots).
     pub fn open_send_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let menu = Self::send_menu(cx.entity(), self.can_queue(), cx);
+        self.send_menu.open(menu, window, cx);
+        cx.notify();
+    }
+
+    /// Opens the menu beside Send with its first row highlighted (for shots).
+    pub fn open_send_menu_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = Self::send_menu(cx.entity(), self.can_queue(), cx);
+        menu.update(cx, |menu, cx| menu.highlight_first(cx));
         self.send_menu.open(menu, window, cx);
         cx.notify();
     }

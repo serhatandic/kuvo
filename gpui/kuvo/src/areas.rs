@@ -23,7 +23,7 @@ use kuvo_ui::{
     row::{NavRow, SectionHeader},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu, Tooltip},
     small::{spinner, status_words},
-    theme::{radius, space},
+    theme::{APCA_FAINT, APCA_MARK, APCA_MUTED, ensure_minimum_contrast, radius, space},
 };
 
 use crate::area::Area;
@@ -1176,14 +1176,17 @@ impl AreaView {
         for bot in &bots.bots {
             let key = format!("bot:{}", bot.id);
             let selected = self.is_selected(&key);
+            let row_bg = selected.then(|| c.sidebar.blend(c.selected));
             let now = self.now();
             let status = SidebarMark::of(bot, self.has_fresh_bots(), now);
             let detail_color = status.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
             let waking = self.has_fresh_bots() && bot.now.waking;
             let detail = if waking && bot.now.asking == 0 && bot.now.state != kuvo_box::areas::BotState::Blocked {
+                let muted = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
+                let dot = row_bg.map_or(c.accent, |bg| ensure_minimum_contrast(c.accent, bg, APCA_MARK));
                 div().flex().items_center().gap(space::S1).text_role(TextRole::RowDetail)
-                    .text_color(c.text_muted)
-                    .child(div().size(px(5.)).flex_none().rounded(radius::PILL).bg(c.accent))
+                    .text_color(muted)
+                    .child(div().size(px(5.)).flex_none().rounded(radius::PILL).bg(dot))
                     .child("Waking up…")
             } else {
                 // What it's doing as the box last said, while the box can't be heard (restarting,
@@ -1195,7 +1198,11 @@ impl AreaView {
                     Some(doing) => doing.into_parts(),
                     None => (bot.job.clone(), None),
                 };
-                let (waiting, detail_color) = if fresh { (waiting, detail_color) } else { (None, c.text_faint) };
+                let (waiting, detail_color) = if fresh {
+                    (waiting, row_bg.map_or(detail_color, |bg| ensure_minimum_contrast(detail_color, bg, APCA_MUTED)))
+                } else {
+                    (None, row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT)))
+                };
                 // (What it says, for tests, where it's one whose making never finished.)
                 let said = bot.unfinished.then(|| format!("bot-line-{}-Unfinished", bot.id));
                 div().when_some(said, |d, said| d.debug_selector(move || said)).truncate().text_role(TextRole::RowDetail).text_color(detail_color).child(status_words(words, waiting, cx))
@@ -1210,7 +1217,7 @@ impl AreaView {
                 bot_face(&bot.id, &bot.look, px(BOT_FACE))
             };
             let avatar = crate::bot_face::sidebar_avatar(&bot.id, &bot.name, face, status.as_ref());
-            let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, cx));
+            let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, row_bg, cx));
             let detail = move_status.unwrap_or_else(|| detail.into_any_element());
             let row = div()
                     .id(SharedString::from(selector.clone()))
@@ -1262,9 +1269,11 @@ impl AreaView {
                     None => div().flex().flex_none().items_center().justify_center().size(px(BOT_FACE)).rounded(radius::PILL).bg(c.sunken).child(Icon::new(kuvo_ui::IconName::Bot).color(c.icon)).into_any_element(),
                 };
                 let mark = self.elsewhere_mark(listed, &there, self.now());
-                let detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
+                let raw_detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
+                let there_row_bg = selected.then(|| c.sidebar.blend(selected_bg));
+                let detail_color = there_row_bg.map_or(raw_detail_color, |bg| ensure_minimum_contrast(raw_detail_color, bg, APCA_MUTED));
                 let avatar = crate::bot_face::sidebar_avatar(&there.id, &there.name, face, mark.as_ref());
-                let trailing = mark.as_ref().map(|mark| mark.trailing(&there.id, &c, cx));
+                let trailing = mark.as_ref().map(|mark| mark.trailing(&there.id, &c, there_row_bg, cx));
                 let detail = move_status.unwrap_or_else(|| {
                     div().min_w_0().flex().items_center().gap(px(4.))
                         .child({
@@ -1316,16 +1325,28 @@ impl AreaView {
             let selector = format!("group-{}", group.id);
             let when_selector = format!("group-{}-when-{when}", group.id);
             let selected = self.is_selected(&key) || self.is_selected(&format!("edit-group:{}", group.id));
-            let faces = crate::groups::avatars::faces(group, bots, if selected { c.sidebar.blend(c.selected) } else { c.sidebar }, cx);
+            let row_bg = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
+            let faces = crate::groups::avatars::faces(group, bots, row_bg, cx);
+            let when_color = if selected {
+                ensure_minimum_contrast(c.text_faint, row_bg, APCA_FAINT)
+            } else {
+                c.text_faint
+            };
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
             let trailing = detail.unwrap_or_else(|| {
                 let unread = group.unread.then(|| {
+                    let dot = if selected {
+                        let color = ensure_minimum_contrast(c.accent, row_bg, APCA_MARK);
+                        div().flex_none().size(px(6.)).rounded(radius::PILL).bg(color).into_any_element()
+                    } else {
+                        crate::dots::Dot::New.row(cx)
+                    };
                     div().id(SharedString::from(format!("group-{}-unread-mark", group.id))).debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") })
                         .tooltip(|_, cx| Tooltip::new("New reply").build(cx))
-                        .child(crate::dots::Dot::New.row(cx))
+                        .child(dot)
                 });
-                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when)).children(unread).into_any_element()
+                div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(when_color).child(when)).children(unread).into_any_element()
             });
             let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
                 .leading(faces)
@@ -1346,10 +1367,18 @@ impl AreaView {
         };
         // The counts are the box's (`counts`, across your computers): none is counted here.
         let counts = &queue.counts;
-        let count = |n: usize| div().text_role(TextRole::Meta).text_color(c.text_faint).child(n.to_string());
+        let faint_on = |selected: bool| {
+            if selected {
+                ensure_minimum_contrast(c.text_faint, c.sidebar.blend(c.selected), APCA_FAINT)
+            } else {
+                c.text_faint
+            }
+        };
+        let count = |n: usize, selected: bool| div().text_role(TextRole::Meta).text_color(faint_on(selected)).child(n.to_string());
         let mut rows = Vec::new();
         let open = counts.open;
-        let all = NavRow::new("queue-all", "All Items").icon(kuvo_ui::IconName::Queue).trailing(div().debug_selector(move || format!("queue-open-{open}")).text_role(TextRole::Meta).text_color(c.text_faint).child(format!("{open} open"))).selected(self.selected.is_none()).on_click(cx.listener(|this, _, _, cx| {
+        let all_selected = self.selected.is_none();
+        let all = NavRow::new("queue-all", "All Items").icon(kuvo_ui::IconName::Queue).trailing(div().debug_selector(move || format!("queue-open-{open}")).text_role(TextRole::Meta).text_color(faint_on(all_selected)).child(format!("{open} open"))).selected(all_selected).on_click(cx.listener(|this, _, _, cx| {
             this.select(None, cx);
             cx.emit(Picked);
         }));
@@ -1361,10 +1390,11 @@ impl AreaView {
             let selector = format!("status-{}", status.id);
             let counted = counts.statuses.get(&status.id).copied().unwrap_or(0);
             let count_selector = format!("status-{}-count-{counted}", status.id);
+            let selected = self.is_selected(&key);
             let row = NavRow::new(SharedString::from(selector.clone()), status.name.clone())
                 .leading(status_mark(&status.id, cx))
-                .trailing(div().debug_selector(move || count_selector).child(count(counted)))
-                .selected(self.is_selected(&key))
+                .trailing(div().debug_selector(move || count_selector).child(count(counted, selected)))
+                .selected(selected)
                 .on_click(self.row_click(key, cx));
             rows.push(div().debug_selector(move || selector).pb(space::S0_5).child(row).into_any_element());
         }
@@ -1385,10 +1415,11 @@ impl AreaView {
             let selector = format!("label-{}", label.id);
             let counted = counts.labels.get(&label.id).copied().unwrap_or(0);
             let count_selector = format!("label-{}-count-{counted}", label.id);
+            let selected = self.is_selected(&key);
             let row = NavRow::new(SharedString::from(selector.clone()), label.name.clone())
                 .leading(div().flex().items_center().justify_center().size(px(16.)).child(label_dot(&label.color)))
-                .trailing(div().debug_selector(move || count_selector).child(count(counted)))
-                .selected(self.is_selected(&key))
+                .trailing(div().debug_selector(move || count_selector).child(count(counted, selected)))
+                .selected(selected)
                 .on_click(self.row_click(key, cx));
             // Its menu: from a ••• that shows under the pointer, and from a right-click.
             let (page, id) = (self.queue_page.clone(), label.id.clone());
@@ -1488,15 +1519,18 @@ impl AreaView {
         let (key, id, name) = if computer.here { ("this".to_owned(), "this".to_owned(), self.this_box.to_string()) } else { (computer_key(computer), computer.key.clone(), computer.name.clone()) };
         let selected = self.is_selected(&key);
         let (hover, selected_bg) = (c.hover, c.selected);
+        let row_bg = selected.then(|| c.sidebar.blend(selected_bg));
         let selector = format!("computer-{id}");
         let working = computer.working.filter(|working| *working > 0).map(|working| {
+            let spin_color = row_bg.map_or(c.text_muted, |bg| ensure_minimum_contrast(c.text_muted, bg, APCA_MUTED));
+            let count_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(space::S1)
-                .child(spinner(SharedString::from(format!("computer-spin-{id}")), IconSize::Nav, c.text_muted))
-                .child(div().text_role(TextRole::Meta).text_color(c.text_faint).child(working.to_string()))
+                .child(spinner(SharedString::from(format!("computer-spin-{id}")), IconSize::Nav, spin_color))
+                .child(div().text_role(TextRole::Meta).text_color(count_color).child(working.to_string()))
         });
         div()
             .id(SharedString::from(selector.clone()))
@@ -1522,6 +1556,7 @@ impl AreaView {
                     Some((words, color)) => (words.to_owned(), color),
                     None => (computer_line(computer), if computer.is_older() { c.warning } else { c.text_muted }),
                 };
+                let color = row_bg.map_or(color, |bg| ensure_minimum_contrast(color, bg, APCA_MUTED));
                 div().truncate().text_role(TextRole::RowDetail).text_color(color).child(line)
             }, &c))
             .children(working)
