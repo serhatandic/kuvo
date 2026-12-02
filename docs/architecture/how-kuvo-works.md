@@ -111,11 +111,14 @@ Google's list publishes versions and URLs, not cryptographic release digests.
 The installer requires the exact HTTPS Google Cloud Storage URL constructed
 from the four-part Stable version and the computer's platform, with no redirects.
 The storage object's [published checksums](https://cloud.google.com/storage/docs/xml-api/reference-headers#x-goog-hash)
-are verified (CRC32C, and MD5 when supplied), along with its length, a bounded
+must both be present and verified (CRC32C and MD5), along with its length, a bounded
 archive, its expected top-level directory and executable, and in-tree links.
 These storage checksums detect corruption, not publisher forgery: HTTPS
-authenticates the source, and on Mac the real Google application must also pass
-strict, deep code-signature verification against Google's Apple team identity.
+authenticates the source. Chrome for Testing on macOS is ad-hoc linker-signed,
+with no Google developer identity signature and no bundle resource seal (see
+[upstream CfT issue 227](https://github.com/GoogleChromeLabs/chrome-for-testing/issues/227)).
+Strict, deep code-signature verification is run and logged for information, not
+used as an installation gate: it fails on the unchanged official archive.
 Extraction keeps the existing no-quarantine handling: no quarantine attributes
 are removed and no system security checks are disabled. Pinned downloads retain
 their repository SHA-256 checks.

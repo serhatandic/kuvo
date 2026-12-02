@@ -935,27 +935,35 @@ fn put_build(
         ));
     }
     archive::links_inside(&bundle)?;
-    if stable_platform.is_some() {
-        if system == BrowserSystem::Mac
-            && kuvo_os::platform::ON_MAC
-            && real_home(folder.parent().unwrap_or(folder))
+    if stable_platform.is_some() && system == BrowserSystem::Mac && kuvo_os::platform::ON_MAC {
+        // Trust the exact Google HTTPS object plus both GCS checksums, layout
+        // and the version reported at launch. CfT's macOS bundle has an ad-hoc
+        // linker signature, not Google's developer identity or a resource seal
+        // (https://github.com/GoogleChromeLabs/chrome-for-testing/issues/227).
+        // Full strict verification is informative only. Never modify the
+        // signature, quarantine attributes or the OS's own security checks.
+        let app = bundle.join("Google Chrome for Testing.app");
+        match std::process::Command::new("/usr/bin/codesign")
+            .args(["--verify", "--deep", "--strict"])
+            .arg(app)
+            .output()
         {
-            let app = bundle.join("Google Chrome for Testing.app");
-            let verified = std::process::Command::new("/usr/bin/codesign")
-                .args([
-                    "--verify",
-                    "--deep",
-                    "--strict",
-                    "-R",
-                    "anchor apple generic and certificate leaf[subject.OU] = \"EQHXZ8M8AV\"",
-                ])
-                .arg(app)
-                .status()?;
-            if !verified.success() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Chrome's Google signature did not verify.",
-                ));
+            Ok(result) if result.status.success() => {
+                eprintln!(
+                    "Chrome Stable {version}: macOS strict code signature verification passed."
+                );
+            }
+            Ok(result) => {
+                let detail = String::from_utf8_lossy(&result.stderr);
+                eprintln!(
+                    "Chrome Stable {version}: macOS strict code signature verification failed (informational): {}",
+                    detail.trim()
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "Chrome Stable {version}: macOS strict code signature verification could not run (informational): {error}"
+                );
             }
         }
     }

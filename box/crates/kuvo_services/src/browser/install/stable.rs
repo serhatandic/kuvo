@@ -243,8 +243,8 @@ fn pin_system(platform: &str) -> BrowserSystem {
     }
 }
 
-// CfT has no release digest manifest. Cloud Storage provides a CRC32C object
-// checksum; require it alongside HTTPS, length and the archive checks.
+// CfT has no release digest manifest. Require both Cloud Storage object
+// checksums (CRC32C and MD5) alongside HTTPS, length and archive checks.
 async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result<()> {
     let mut response = setup
         .client
@@ -276,10 +276,12 @@ async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result
         .flat_map(|v| v.split(','))
         .map(str::trim)
         .collect();
-    let digest = |name: &str, size: usize| -> io::Result<Option<Vec<u8>>> {
+    let digest = |name: &str, size: usize| -> io::Result<Vec<u8>> {
         let mut values = hashes.iter().filter_map(|v| v.strip_prefix(name));
         let Some(value) = values.next() else {
-            return Ok(None);
+            return Err(io::Error::other(format!(
+                "Missing Chrome object checksum: {name}"
+            )));
         };
         if values.next().is_some() {
             return Err(io::Error::other("Duplicate Google object checksum."));
@@ -288,11 +290,9 @@ async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result
             .decode(value)
             .ok()
             .filter(|v| v.len() == size)
-            .map(Some)
             .ok_or_else(|| io::Error::other("Invalid Google object checksum."))
     };
-    let hash =
-        digest("crc32c=", 4)?.ok_or_else(|| io::Error::other("Missing Chrome object checksum."))?;
+    let hash = digest("crc32c=", 4)?;
     let expected_md5 = digest("md5=", 16)?;
     let mut md5 = md5::Md5::new();
     let mut table = [0u32; 256];
@@ -319,7 +319,7 @@ async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result
     }
     if count != size
         || (!crc).to_be_bytes().as_slice() != hash.as_slice()
-        || expected_md5.is_some_and(|expected| md5.finalize().as_slice() != expected.as_slice())
+        || md5.finalize().as_slice() != expected_md5.as_slice()
     {
         return Err(io::Error::other("Chrome archive checksum mismatch."));
     }

@@ -1015,6 +1015,66 @@ function googleCrc32c(bytes) {
   return result.toString("base64");
 }
 
+// A real ad-hoc-signed Mach-O app, not a script masquerading as one: the
+// signed launcher runs the same CDP fixture in a sealed resource. ZIP keeps
+// the executable signature and CodeResources; official CfT has no resource seal.
+async function macStableZip(t,platform,version,broken,tampered,makeZip) {
+  const fs=await import("node:fs"),{scratch,write}=await import("./adapter.mjs");
+  const {execFileSync}=await import("node:child_process");
+  const folder=scratch();
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  const top=path.join(folder,"chrome-"+platform);
+  const app=path.join(top,"Google Chrome for Testing.app");
+  const executable=path.join(app,"Contents","MacOS","Google Chrome for Testing");
+  const script=path.join(app,"Contents","Resources","chrome.js");
+  write(script,chromeScript(version,broken));
+  write(path.join(app,"Contents","Info.plist"),`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Google Chrome for Testing</string>
+<key>CFBundleIdentifier</key><string>run.kuvo.chrome-fixture</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>${version}</string>
+</dict></plist>`);
+  const source=path.join(folder,"launcher.c");
+  write(source,`#include <unistd.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <limits.h>
+int main(int argc, char **argv) {
+  char file[PATH_MAX];
+  if (!realpath(argv[0], file)) return 1;
+  char *slash = strrchr(file, '/');
+  if (!slash) return 1;
+  *slash = 0;
+  char script[PATH_MAX];
+  if (snprintf(script, sizeof(script), "%s/../Resources/chrome.js", file) >= sizeof(script)) return 1;
+  char **args = calloc(argc + 2, sizeof(char *));
+  if (!args) return 1;
+  args[0] = ${JSON.stringify(process.execPath)};
+  args[1] = script;
+  for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+  execv(args[0], args);
+  return 1;
+}`);
+  fs.mkdirSync(path.dirname(executable),{recursive:true});
+  execFileSync("/usr/bin/clang",[source,"-o",executable]);
+  execFileSync("/usr/bin/codesign",["--force","--sign","-",app]);
+  execFileSync("/usr/bin/codesign",["--verify","--deep","--strict",app]);
+  if(tampered)fs.appendFileSync(script,"\n// Changed after signing.\n");
+  const entries=[];
+  function collect(dir){
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+      const file=path.join(dir,entry.name);
+      if(entry.isDirectory())collect(file);
+      else entries.push({name:path.relative(folder,file),data:fs.readFileSync(file),mode:fs.statSync(file).mode&0o777});
+    }
+  }
+  collect(top);
+  return makeZip(entries);
+}
+
 async function stableBrowser(t,{outcome="success",older=false,holdList=false,legacy=false}={}) {
   const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs");
   const {createHash}=await import("node:crypto");
@@ -1029,7 +1089,10 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   const stableUrl=`https://storage.googleapis.com/chrome-for-testing-public/${stableVersion}/${platform}/chrome-${platform}.zip`;
   const advertisedUrl=outcome==="foreign"?stableUrl.replace("storage.googleapis.com","example.test"):stableUrl;
   const manifest=Buffer.from(JSON.stringify({timestamp:"2026-11-30T00:00:00Z",channels:{Stable:{channel:"Stable",version:stableVersion,revision:"12345",downloads:{chrome:[{platform,url:advertisedUrl}]}}}}));
-  const archive=outcome==="badLayout"?makeZip([{name:"other/not-chrome",data:"bad layout"}]):zip(outcome==="wrongVersion"?"159.0.0.11":stableVersion,outcome==="failedStart");
+  const releaseVersion=outcome==="wrongVersion"?"159.0.0.11":stableVersion;
+  const archive=outcome==="badLayout"?makeZip([{name:"other/not-chrome",data:"bad layout"}]):
+    mac?await macStableZip(t,platform,releaseVersion,outcome==="failedStart",outcome==="badSeal",makeZip):
+    zip(releaseVersion,outcome==="failedStart");
   const corrupted=Buffer.from(archive);
   corrupted[0]^=1;
   let release;
@@ -1040,7 +1103,10 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
       return outcome==="offline"?{disconnect:true}:{status:200,headers:{"content-type":"application/json","content-length":manifest.length},body:manifest};
     }
     if(address===stableUrl||address===advertisedUrl){
-      return {status:200,headers:{"content-type":"application/zip","content-length":archive.length,"x-goog-hash":`crc32c=${googleCrc32c(archive)},md5=${createHash("md5").update(outcome==="badMd5"?corrupted:archive).digest("base64")}`},body:outcome==="badHash"?corrupted:archive};
+      const hashes=[];
+      if(outcome!=="missingCrc")hashes.push(`crc32c=${googleCrc32c(archive)}`);
+      if(outcome!=="missingMd5")hashes.push(`md5=${createHash("md5").update(outcome==="badMd5"?corrupted:archive).digest("base64")}`);
+      return {status:200,headers:{"content-type":"application/zip","content-length":archive.length,"x-goog-hash":hashes.join(",")},body:outcome==="badHash"?corrupted:archive};
     }
     return null;
   });
@@ -1072,7 +1138,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   }
   const url=await webPage(t);
   conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
-  const record=await box.start().ready(),ask=box.connect(record);
+  const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
   assert.equal((await ask("GET","kuvo/info")).status,200);
   const mcp=await browserMcp(box,record,relay);
   const status=async()=>{const reply=await ask("GET","kuvo/browser");assert.equal(reply.status,200);return reply.json;};
@@ -1082,7 +1148,7 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
   const checked=()=>until(async()=>{const state=await status();return state.lastChecked!=null&&state;}, "Stable was not checked",30000);
   const staged=()=>until(()=>fs.readdirSync(browser).filter(name=>name.startsWith(stableVersion+"-")).map(name=>path.join(browser,name)).find(folder=>fs.existsSync(path.join(folder,"chromium-version"))),"The Stable build was not prepared",30000);
   const asleep=()=>until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome did not sleep",15000);
-  return {box,ask,mcp,url,source,record,status,current,oldBuild,retired,launches,checked,staged,asleep,release,stableUrl,advertisedUrl,fs};
+  return {box,ask,mcp,url,source,record,resident,status,current,oldBuild,retired,launches,checked,staged,asleep,release,stableUrl,advertisedUrl,fs};
 }
 
 // Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
@@ -1090,7 +1156,7 @@ const stableCases={timeout:90000,skip:!rust||process.platform==="win32"};
 
 test("a Stable update downloads during an agent's browser task and switches at the next idle launch",stableCases,async t=>{
   const fixture=await stableBrowser(t,{holdList:true});
-  const {ask,mcp,url,source,oldBuild,retired,current,launches,release,staged,checked,asleep,status,fs,stableUrl}=fixture;
+  const {ask,mcp,url,source,oldBuild,retired,current,launches,release,staged,checked,asleep,status,fs,stableUrl,resident}=fixture;
   let waiting;
   try{
     assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
@@ -1100,6 +1166,7 @@ test("a Stable update downloads during an agent's browser task and switches at t
     release();
     const candidate=await staged();
     assert.ok(Number.isFinite((await checked()).lastChecked));
+    if(process.platform==="darwin")await until(()=>resident.log().includes("macOS strict code signature verification passed"),()=>resident.log(),10000);
     assert.equal((await status()).installed,floorVersion);
     assert.equal(current(),oldBuild);
     assert.deepEqual(launches(),[floorVersion],"The agent's browsing process hasn't been replaced");
@@ -1143,9 +1210,11 @@ for(const outcome of ["failedStart","wrongVersion"])test(
     }finally{await mcp.close();await asleep();}
   });
 
-for(const outcome of ["badHash","badMd5","badLayout","foreign","offline"])test({
+for(const outcome of ["badHash","badMd5","missingCrc","missingMd5","badLayout","foreign","offline"])test({
   badHash:"a Stable archive with an incorrect Google checksum is refused",
   badMd5:"a Stable archive with an incorrect Google MD5 is refused",
+  missingCrc:"a Stable archive without a Google CRC32C is refused",
+  missingMd5:"a Stable archive without a Google MD5 is refused",
   badLayout:"a Stable archive with the wrong layout is refused",
   foreign:"a Stable download off Google's storage host is refused",
   offline:"an unavailable Stable list leaves the installed browser alone",
@@ -1162,7 +1231,7 @@ for(const outcome of ["badHash","badMd5","badLayout","foreign","offline"])test({
     assert.ok(fs.existsSync(oldBuild));
     if(outcome==="foreign")assert.ok(!source.asked.includes(advertisedUrl),"The foreign storage host must not even be contacted");
     if(outcome==="offline")assert.deepEqual(downloads(source),[]);
-    if(["badHash","badMd5","badLayout"].includes(outcome))assert.ok(source.asked.includes(advertisedUrl),"The invalid archive was actually downloaded");
+    if(["badHash","badMd5","missingCrc","missingMd5","badLayout"].includes(outcome))assert.ok(source.asked.includes(advertisedUrl),"The invalid archive was actually downloaded");
   }finally{await mcp.close();await asleep();}
 });
 
@@ -1191,3 +1260,18 @@ test("a Stable switch preserves a legacy current directory as the previous build
     assert.equal(fs.readFileSync(path.join(browser,previous,"chromium-version"),"utf8").trim(),floorVersion);
   }finally{await mcp.close();await asleep();}
 });
+
+test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts verified download bytes",
+  {...stableCases,skip:!rust||process.platform!=="darwin"},async t=>{
+    const {mcp,url,source,current,launches,staged,checked,asleep,status,stableUrl,resident}=await stableBrowser(t,{outcome:"badSeal"});
+    try{
+      const candidate=await staged();await checked();
+      const {until}=await import("./adapter.mjs");
+      await until(()=>resident.log().includes("macOS strict code signature verification failed (informational)"),()=>resident.log(),10000);
+      assert.ok(source.asked.includes(stableUrl),"The changed archive was downloaded");
+      assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+      assert.equal((await status()).installed,stableVersion);
+      assert.equal(current(),candidate);
+      assert.deepEqual(launches(),[stableVersion]);
+    }finally{await mcp.close();await asleep();}
+  });
