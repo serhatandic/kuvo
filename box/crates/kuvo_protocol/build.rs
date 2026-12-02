@@ -145,7 +145,7 @@ fn extend_send_result(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         .ok_or_else(mismatch)?;
     let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
         else { return Err(mismatch().into()); };
-    let send_result: Child = serde_json::from_str(r#"{"object":{"outcome":{"oneOf":[{"literal":"refused"},{"literal":"sent"},{"literal":"failed"}]},"target":"string","words":"string"}}"#)?;
+    let send_result: Child = serde_json::from_str(include_str!("send-result-shape.json"))?;
     fields.0.to_mut().push(shape::Field {
         name: "sendResult".into(),
         optional: true,

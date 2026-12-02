@@ -119,8 +119,10 @@ async function run(t, scenario, kind, features, worktrees) {
         const omitted = new Set([...Object.keys(cut), ...Object.keys(pending), ...Object.entries(conditional)
           .filter(([, entry]) => entry.kinds.includes(kind)).map(([name]) => name)]);
         const reference = expect.json.features;
-        expect.json.features = [...(Array.isArray(reference) ? reference : reference["<includes>"])
-          .filter(name => !omitted.has(name)), ...rustOnlyFeatures].sort();
+        const names = [...(Array.isArray(reference) ? reference : reference["<includes>"]), ...rustOnlyFeatures];
+        // The Rust resident runs its browser on a Mac too; the reference's Mac app did that.
+        if (mac) names.push("browser", "browser.view");
+        expect.json.features = names.filter(name => !omitted.has(name)).sort();
       }
       // The fixture spells the subfolder with a slash; the worktree folder
       // is a native path assembled by the resident, not the supplied spelling.
@@ -142,6 +144,7 @@ async function run(t, scenario, kind, features, worktrees) {
       // Wait for the expected projection once it can answer, without replaying mutations.
       // (An agent's tool that only reads, too.)
       const projection = method === "GET" && ["kuvo/named", "kuvo/groups/joinable", "kuvo/worktrees", "kuvo/work/unanswering", "kuvo/work/background", "kuvo/notices"].includes(route.split("?")[0])
+        || !binary.typescript && method === "GET" && route === "kuvo/setup/ready"
         || route === "kuvo/agent-tools" && ["list_sessions", "list_projects", "list_models", "list_agents", "read_conversation", "list_wake_ups"].includes(step.body?.name);
       if (projection && answer.status === expect.status && mismatch(expect.json, answer.json)) {
         await until(async () => {
@@ -167,7 +170,7 @@ async function run(t, scenario, kind, features, worktrees) {
         });
         shapeProblem = offShape(method, route, { ...answer, json: { ...answer.json, worktrees } });
       }
-      assert.equal(shapeProblem, null, where);
+      assert.equal(shapeProblem, null, `${where}: ${answer.text.slice(0, 600)}`);
       if (expect.type) assert.ok(answer.type.startsWith(expect.type), `${where}: content-type ${answer.type}`);
       if (expect.text !== undefined) assert.equal(answer.text, expect.text, where);
       if (method.toUpperCase() === "HEAD") {
