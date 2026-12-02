@@ -772,13 +772,7 @@ impl SettingsView {
             // (Each page opens where it was scrolled to as it was left, once it's drawn again.)
             self.list.scroll_to(gpui::ListOffset::default());
             self.scroll_back = self.scrolled.get(&self.place()).copied().filter(|offset| offset.item_ix > 0 || offset.offset_in_item > px(0.));
-            let followed = self.followed();
-            let tasks = &mut self.tasks;
-            self.follow.retain(|section, _| {
-                let keep = followed.contains(section);
-                if !keep { tasks.remove(&format!("follow-{section}")); }
-                keep
-            });
+            self.stop_unshown_follows();
         }
         if !self.refreshing_accounts() {
             self.stop_account_refresh();
@@ -1400,6 +1394,7 @@ impl SettingsView {
 
     /// Reads the sections of the page open.
     fn read_shown(&mut self, cx: &mut Context<Self>) {
+        self.stop_unshown_follows();
         let open = self.section().to_owned();
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
@@ -1414,6 +1409,18 @@ impl SettingsView {
         let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == self.section()) else { return Vec::new() };
         let mut described = entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described);
         described.next().into_iter().chain(described.filter(|section| section.id == "custom-auto")).map(|section| section.id).collect()
+    }
+
+    /// Don't keep a follow whose section is no longer shown, including after its box relists
+    /// the sections on this tab.
+    fn stop_unshown_follows(&mut self) {
+        let followed = self.followed();
+        let tasks = &mut self.tasks;
+        self.follow.retain(|section, _| {
+            let keep = followed.contains(section);
+            if !keep { tasks.remove(&format!("follow-{section}")); }
+            keep
+        });
     }
 
     /// Reads the section `id` of the computer shown (one it hasn't, nothing).
