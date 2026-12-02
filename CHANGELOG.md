@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
+
 - Linked Work Queue items move to In progress when their sessions start working, and to In review with a session note when they finish or stop, unless the item already has a different status. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
 - A move to a computer that is still starting waits briefly or asks you to try again, rather than saying it needs a newer Kuvo Code.
 

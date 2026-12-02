@@ -818,8 +818,12 @@ impl Resident {
                                         if let (Some((host, reply)), Some(relay)) = (received.list_reply, &relay) {
                                             let _ = relay.sender.mail(host, reply).await;
                                         }
-                                        if let (Some(key), Some(publisher)) = (received.refresh, &mut publisher) {
-                                            publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
+                                        if let Some(publisher) = &mut publisher {
+                                            if let Some(key) = received.refresh {
+                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
+                                            } else if received.bot_names_changed {
+                                                publisher.request(self.view.clone(), now, Refresh::None);
+                                            }
                                         }
                                         if let (Some((host, reply)), Some(relay)) = (received.reply, &relay) {
                                             let _ = relay.sender.mail(host, reply).await;
@@ -971,6 +975,14 @@ impl Resident {
                     .remove("agents")
                     .and_then(|value| Announcement::received(value, peer, now))
                     .filter(|entry| entry.at > before.map_or(0, |entry| entry.at));
+                // A fresh bot name may change our at-work rows for its linked conversations.
+                // Ignore agent order and ordinary session title changes to keep peer mail quiet.
+                fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {
+                    entry.list.iter().filter_map(AnnouncedAgent::work_bot).collect()
+                }
+                let bot_names_changed = announced.as_ref().is_some_and(|entry| {
+                    bot_names(entry) != before.map(bot_names).unwrap_or_default()
+                });
                 if let Some(entry) = announced.or_else(|| {
                     let before = before?;
                     if !back && !needs_heard_stamp {
@@ -1061,6 +1073,7 @@ impl Resident {
                 };
                 return Ok(Received {
                     refresh: (back || was_quiet || ask || list_ack == Some((key, 0))).then_some(key),
+                    bot_names_changed,
                     ask,
                     reply,
                     list_reply,

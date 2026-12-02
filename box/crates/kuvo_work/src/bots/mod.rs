@@ -371,7 +371,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "now", "paused", "wakes", "look", "job", "unfinished"] {
+                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

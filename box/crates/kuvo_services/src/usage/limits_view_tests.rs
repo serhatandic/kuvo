@@ -701,3 +701,63 @@ fn a_card_and_its_lines_use_the_existing_as_of_threshold() {
         assert_eq!(card.get("asOf").is_some(), stale);
     }
 }
+
+#[test]
+fn menu_rings_reuse_the_card_for_here_and_peer_accounts() {
+    let menu = crate::limits_menu::MenuLimits::default();
+    let mut rows = vec![];
+    for (key, name, here) in [("studio", "Studio", true), ("build", "Build", false)] {
+        let m = member(
+            name,
+            vec![
+                window("five", 300, 0.8, NOW, Some(NOW + MINUTE)),
+                window("weekly", 10080, 1., NOW, Some(NOW + 60 * MINUTE)),
+            ],
+            Facts::default(),
+        );
+        let (_, mut row) = super::super::project(&m.entry, key, name, NOW);
+        row["boxes"][0]["here"] = json!(here);
+        row["card"] = card(&m.entry, &row, NOW, 1, 1);
+        rows.push(row);
+    }
+    menu.publish(&rows, NOW);
+    let rings = menu.rings();
+    for (key, here, row) in [("studio", true, &rows[0]), ("build", false, &rows[1])] {
+        let shown = rings.iter().find(|r| r.on(key, here)).unwrap();
+        let actual = serde_json::to_value(&shown.rings).unwrap();
+        assert_eq!(actual["tone"], row["card"]["tone"]);
+        assert_eq!(actual["short"]["level"], "near");
+        assert_eq!(actual["short"]["tone"], "calm");
+        assert_eq!(actual["long"]["tone"], "danger");
+        for (span, reset) in [("short", NOW + MINUTE), ("long", NOW + 60 * MINUTE)] {
+            let zone = jiff::tz::TimeZone::system();
+            let now = jiff::Timestamp::from_millisecond(NOW as i64).unwrap().to_zoned(zone.clone());
+            let reset = jiff::Timestamp::from_millisecond(reset as i64).unwrap().to_zoned(zone);
+            let expected = reset.strftime(if reset.date() == now.date() { "%H:%M" } else { "%a %H:%M" }).to_string();
+            assert_eq!(actual[span]["reset"], expected);
+        }
+        assert_eq!(actual["reset"], actual["long"]["reset"]);
+    }
+}
+
+#[test]
+fn menu_does_not_borrow_another_windows_reset() {
+    let m = member(
+        "Studio",
+        vec![
+            window("five", 300, 0.95, NOW, None),
+            window("weekly", 10080, 0.2, NOW, Some(NOW + 60 * MINUTE)),
+        ],
+        Facts::default(),
+    );
+    let (_, mut row) = super::super::project(&m.entry, "studio", "Studio", NOW);
+    row["card"] = card(&m.entry, &row, NOW, 1, 1);
+    let menu = crate::limits_menu::MenuLimits::default();
+    menu.publish(&[row], NOW);
+    let rows = menu.rings();
+    let actual = serde_json::to_value(&rows[0].rings).unwrap();
+    assert_eq!(actual["short"]["tone"], "warning");
+    assert!(actual["short"].get("reset").is_none());
+    assert!(actual["long"]["reset"].is_string());
+    assert!(actual.get("reset").is_none());
+}
