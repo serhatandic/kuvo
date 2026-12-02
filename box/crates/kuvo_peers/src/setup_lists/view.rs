@@ -6,6 +6,7 @@ use super::*;
 pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
 pub const SETUP_QUEUE_USE: &str = "queueUse";
+pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
 const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
 
 #[derive(Clone)]
@@ -271,6 +272,26 @@ impl View {
             .is_some_and(|features| !features.iter().any(|name| name == feature))
     }
 
+    /// A computer has told us that its conversation directory is still being read.
+    pub fn sessions_starting(&self, now: Millis) -> bool {
+        self.relay_connected && self.roster.members.iter().any(|peer| {
+            let key = encode(&peer.key);
+            self.announced.get(&key).is_some_and(|entry| {
+                entry.supports(SESSIONS_STARTING)
+                    && !self.reach.peer_is_away(&key, entry.heard, now)
+            })
+        })
+    }
+
+    /// Why a conversation with no confirmed owner cannot be located yet.
+    pub fn unconfirmed_session_location(&self, now: Millis) -> &'static str {
+        if self.sessions_starting(now) {
+            "Another computer is still starting and reading its conversations. Try again shortly."
+        } else {
+            "No computer has confirmed where this conversation is. Check its address with list_agents."
+        }
+    }
+
     pub fn announcing(&self, scope: RecordScope, id: &str) -> Vec<ComputerKey> {
         self.roster
             .members
@@ -516,6 +537,9 @@ impl View {
         }
         if self.agent_moves_starting() {
             features.push(crate::moves::AGENTS_STARTING);
+        }
+        if !self.local.knows_its_own() {
+            features.push(SESSIONS_STARTING);
         }
         features.sort_unstable();
         features.dedup();

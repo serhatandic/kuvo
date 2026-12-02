@@ -973,7 +973,21 @@ impl Resident {
                     .is_some_and(|heard| self.view.reach.peer_is_away(&id, Some(heard), now));
                 let announced = payload
                     .remove("agents")
-                    .and_then(|value| Announcement::received(value, peer, now))
+                    .and_then(|mut value| {
+                        // A metadata-only startup announcement must not replace the last good
+                        // directory. Older releases ignore this form, which also keeps theirs.
+                        let starting = value.get("list").is_none() && value["features"]
+                            .as_array().is_some_and(|names| names.iter().any(|name| name == view::SESSIONS_STARTING));
+                        if starting {
+                            value["list"] = before.map_or_else(|| json!([]), |entry| json!(entry.list));
+                            if let Some(entry) = before {
+                                value["owns"] = json!(entry.owns);
+                                value["groups"] = json!(entry.groups);
+                                value["moved"] = json!(entry.moved);
+                            }
+                        }
+                        Announcement::received(value, peer, now)
+                    })
                     .filter(|entry| entry.at > before.map_or(0, |entry| entry.at));
                 // A fresh bot name may change our at-work rows for its linked conversations.
                 // Ignore agent order and ordinary session title changes to keep peer mail quiet.

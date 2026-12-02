@@ -120,7 +120,7 @@ impl Publisher {
                             if !repeat && !refresh.plain && !refresh.moves && !refresh.all
                                 && refresh.peers.is_empty() && refresh.reach.is_empty()
                             {
-                                if let Some(lists) = view.local_lists.as_ref().filter(|lists| lists.bots.is_some()) {
+                                if let Some(lists) = view.local_lists.as_ref().filter(|lists| view.local.knows_its_own() && lists.bots.is_some()) {
                                     for key in acknowledged {
                                         if !view.announced.get(&encode(&key)).is_some_and(|known| known.supports(delta::FEATURE) && known.supports(lists::BOT_FEATURE)) {
                                             continue;
@@ -201,7 +201,9 @@ pub(super) async fn publish_round(
     sent_agents: &watch::Sender<AgentMail>,
     digests: &mut HashMap<String, String>,
 ) {
-    let lists = &view.local_lists;
+    // The saved list is useful here, but must not replace a peer's last complete copy.
+    let ready = view.local.knows_its_own();
+    let lists = view.local_lists.as_ref().filter(|_| ready);
     let mut older_lists = None;
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
@@ -253,7 +255,7 @@ pub(super) async fn publish_round(
     }
     let owns: String = owned.iter().map(|id| digests[*id].as_str()).collect();
     let features = view.features();
-    let agents = view.announced_agents();
+    let agents = if ready { view.announced_agents() } else { Vec::new() };
     let sessions = Arc::new(
         agents
             .iter()
@@ -271,6 +273,13 @@ pub(super) async fn publish_round(
     let mut state = json!({"list": agents, "owns": owns, "features": features, "trash": "kuvo", "computer": {
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,
     }});
+    // A starting announcement has metadata but no new directory. Older readers reject
+    // announcements without a list, preserving their last good copy as well.
+    if !ready {
+        let state = state.as_object_mut().expect("announcement object");
+        state.remove("list");
+        state.remove("owns");
+    }
     let destinations = kuvo_os::ssh_address::Destinations::here();
     state["computer"]["addresses"] = json!(destinations.addresses);
     if let Some(wsl) = destinations.wsl {

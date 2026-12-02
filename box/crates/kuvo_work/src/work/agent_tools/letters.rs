@@ -55,8 +55,8 @@ fn cut(text: &str, most: usize) -> String {
 impl Work {
     /// Everyone, as they are now: this computer's bots, then its latest conversations (not a
     /// subagent's, a seat, nor one put away), then each other computer's it alone lists; and
-    /// whether this computer's own could be listed now.
-    pub(super) async fn everyone(&self, engine: Option<&BotEngine>) -> (Vec<Agent>, bool) {
+    /// whether this computer's own could be listed now and another is still reading its list.
+    pub(super) async fn everyone(&self, engine: Option<&BotEngine>) -> (Vec<Agent>, bool, bool) {
         let bots: Vec<_> = crate::wakes::folder::names(&self.bots)
             .into_iter()
             .filter_map(|id| crate::bots::here::BotHere::read(&self.bots, &id))
@@ -169,7 +169,7 @@ impl Work {
                 });
             }
         }
-        (agents, fresh)
+        (agents, fresh, view.sessions_starting(self.peers.now()))
     }
 
     /// What an agent is, for one here to read: "bot, on the Mac", "session, here, in api",
@@ -235,7 +235,7 @@ impl Work {
         engine: Option<&BotEngine>,
         wanted: &str,
         caller: Option<&str>,
-        (agents, fresh): &(Vec<Agent>, bool),
+        (agents, fresh, starting): &(Vec<Agent>, bool, bool),
         reading: bool,
     ) -> Result<(Agent, Place), Said> {
         let mut name = wanted.trim();
@@ -264,6 +264,11 @@ impl Work {
             if !fresh {
                 return Err(refused(format!(
                     "Couldn't look up {name}: this computer's agents didn't finish listing their conversations. Try again, or use the conversation's address."
+                )));
+            }
+            if *starting {
+                return Err(refused(format!(
+                    "Couldn't look up {name}: another computer is still starting and reading its conversations. Try again shortly."
                 )));
             }
             // Part of a name ("Release" for "Release notes"): those it could be.
@@ -318,10 +323,9 @@ impl Work {
             None => None,
         };
         let Some(data) = data else {
-            let Some(peer) = self.box_of(&session) else {
-                return Err(denied(
-                    "No computer has confirmed where this conversation is. Check its address with list_agents.",
-                ));
+            let view = self.peers.view();
+            let Some(peer) = self.box_of(&session, &view) else {
+                return Err(denied(view.unconfirmed_session_location(self.peers.now())));
             };
             let agent = listed.unwrap_or(Agent {
                 session: session.clone(),

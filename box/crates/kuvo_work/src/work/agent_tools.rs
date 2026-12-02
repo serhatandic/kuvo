@@ -546,7 +546,7 @@ impl Work {
                 Some(caller) => self.notify_user_tool(caller, args).await,
             },
             "list_agents" => {
-                let (agents, _) = self.everyone(Some(&finder)).await;
+                let (agents, _, _) = self.everyone(Some(&finder)).await;
                 said(self.describe_agents(
                     &agents,
                     caller.as_ref().map(|caller| caller.session.as_str()),
