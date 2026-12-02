@@ -316,16 +316,15 @@ impl StandIn {
     }
 
     /// One of your machines' boxes, as this app reaches it from another computer: a Linux
-    /// machine with settings of its own (its sandbox, its folders, one account).
+    /// machine with settings of its own (its browser's, one account).
     fn machine(replies: Replies, name: &str) -> StandIn {
         let stand_in = Self::empty(replies);
         {
             let mut state = stand_in.state();
             state.elsewhere = true;
             state.name = Some(name.to_owned());
-            state.settings.set_allowed(vec![json!({ "id": "alw_srv", "kind": "write", "path": "/srv/cache/billing", "at": 1_794_000_000_000.0_f64 }), json!({ "id": "alw_notes", "kind": "write", "path": "/home/sam/notes", "gone": true, "at": 1_793_000_000_000.0_f64 })]);
             state.settings.set_browser("searchEngine", json!("google"));
-            state.settings.set_browser("never", json!([]));
+            state.settings.set_browser("never", json!(["staging.example"]));
         }
         stand_in
     }
@@ -1060,11 +1059,6 @@ impl StandIn {
     /// The computer's name as reported by the stand-in.
     pub fn set_computer_name(&self, name: &str) {
         self.state().name = Some(name.to_owned());
-    }
-
-    /// From now on, it says this of its sandbox (`kuvo/sandbox`).
-    pub fn set_sandbox(&self, sandbox: Value) {
-        self.state().settings.set_sandbox(sandbox);
     }
 
     /// The Library's sample: draft A's five bots, here, and what they handed over across two
@@ -1929,22 +1923,6 @@ pub fn redis_permission() -> Value {
             { "answer": "always", "title": "Always Allow", "named": "npm install", "placeholder": null },
             { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null },
             { "answer": "instead", "title": "Tell It What to Do Instead…", "named": null, "placeholder": "Tell it what to do instead…" }
-        ]
-    })
-}
-
-/// A command the sandbox stopped in the rate limits' conversation, which its agent asks to run
-/// outside it: Always names the one folder it was stopped writing in.
-pub fn sandbox_ask() -> Value {
-    json!({
-        "id": "sq_redis", "kind": "sandbox", "session": "ses_limits", "title": "Scout wants to run a command outside the sandbox",
-        "message": "The sandbox stopped it from changing a file outside api.", "command": "brew install redis",
-        "stopped": [{ "label": "Write", "detail": "/opt/homebrew/Cellar/redis" }], "error": null,
-        "asker": "Scout", "why": "The rate limiter's tests need a local Redis server.",
-        "choices": [
-            { "answer": "once", "title": "Allow Once", "named": null, "placeholder": null, "help": "Runs it outside the sandbox this once", "spoken": "Allow once: run it outside the sandbox" },
-            { "answer": "always", "title": "Always Allow", "named": "/opt/homebrew/Cellar", "placeholder": null, "help": "Runs it, and from now on lets api’s commands write in /opt/homebrew/Cellar too, in the sandbox.", "spoken": "Always Allow /opt/homebrew/Cellar" },
-            { "answer": "reject", "title": "Don’t Allow", "named": null, "placeholder": null, "help": "It goes on without running it", "spoken": null }
         ]
     })
 }

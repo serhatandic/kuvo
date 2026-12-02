@@ -950,6 +950,73 @@ async fn owner_forwarding_binds_the_peer_to_the_accepted_setup_and_operation() {
     }
 }
 
+/// (#5343) A computer started again first knows its conversations from the list it kept, which may
+/// be older than its newest one (it's kept every few seconds at most, and it was switched off
+/// before the next). A message for that one, held on your other computer while this one was off,
+/// isn't refused as having moved (for good: it would be dropped) but is asked for again, until
+/// this computer has read its conversations as they are now. Then it's taken, and one that really
+/// isn't here is still refused.
+#[tokio::test]
+async fn a_computer_just_started_asks_again_for_a_message_its_kept_list_is_too_old_to_place() {
+    use kuvo_peers::{
+        devices::Devices,
+        directory::{Member, Roster},
+        lists::Local,
+        ownership::{Admission, Handle, SetupState},
+        setup_lists::ResidentPeers,
+    };
+    use kuvo_store::files;
+    use kuvo_wire::keys::encode;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        let setup = format!("set_{}", encode(&[1; 16]));
+        let session = "ses_cameSince";
+        let list = |sessions: serde_json::Value| json!({"epoch":"e","seq":2,"sessions":sessions,"projects":{},"gone":{},"needsYou":[]});
+        // Kept before the conversation came.
+        files::write_atomic(&run.join("lists/sessions.json"), &serde_json::to_vec(&list(json!({}))).unwrap()).unwrap();
+        let (relay, mut test) = TestRelay::connect().await;
+        let resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(here), name: "B".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, false, Arc::new(|| 12)).await.unwrap();
+        let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
+        let accepted = SetupState { id: Some(setup.clone()), replacements: BTreeMap::new(), grants_current: true, grants_disabled: false };
+        let owner = Handle::new(resident.reader(), resident.relay_handle(), devices, move || accepted.clone());
+        let mut incoming = owner.incoming().unwrap();
+        // A's owner request for a message held for `record`, as it reaches this computer.
+        macro_rules! from_a {
+            ($record:expr, $n:expr) => {{
+                let packet = json!({"at":12,"ownerRequest":{"to":encode(&here),"nonce":encode(&[$n; 16]),"request":{
+                    "setup":setup,"session":$record,"operation":encode(&[$n; 32]),"submitter":{"kind":"computer"},
+                    "action":{"kind":"submit","draft":{"id":"msg_heldOnA"}},
+                }}});
+                let bytes = Envelope(packet.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+                test.send(frames::relay_send(&PEER_ADDRESS, &bytes)).await;
+                incoming.recv().await.unwrap()
+            }};
+        }
+
+        assert_eq!(owner.admit(&from_a!(session, 1)).unwrap(), Admission::Listing, "asked again, not refused as moved");
+        // Its sessions' list hands the kept one over first, its coding agents' conversations still
+        // to be read: the same.
+        let mut kept = list(json!({}));
+        kept["pending"] = json!(["bridge"]);
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(kept).unwrap()))).await;
+        assert_eq!(owner.admit(&from_a!(session, 2)).unwrap(), Admission::Listing, "asked again while its agents' conversations are read");
+
+        // Its conversations read as they are now.
+        let now = list(json!({ (session): { "facts": { "kind":"chat","directory":"/scratch","title":"Came since","created":1,"updated":1 }, "place":"bridge" } }));
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(now).unwrap()))).await;
+        assert_eq!(owner.admit(&from_a!(session, 3)).unwrap(), Admission::Allowed);
+        assert_eq!(owner.admit(&from_a!("ses_notHere", 4)).unwrap(), Admission::OwnerChanged, "one that isn't here is refused for good");
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn owner_submission_recovery_is_advertised_when_attached() {
     use kuvo_peers::{

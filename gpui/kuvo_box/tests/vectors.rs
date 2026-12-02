@@ -147,11 +147,17 @@ fn a_box_of_this_version_passes_the_gate() {
         let said = &expect[kind]["json"]["features"];
         let names: Vec<String> = serde_json::from_value(said.get("<includes>").unwrap_or(said).clone()).unwrap();
         if kind == "machine" {
-            assert_eq!(kuvo_box::FEATURES, names, "all advertised machine features");
+            // The vector is the TypeScript box's list. The Rust box names all of it, and its own
+            // besides (box/crates/kuvo_protocol/FEATURES), so this list is never equal to it.
+            let unnamed: Vec<&String> = names.iter().filter(|name| !kuvo_box::FEATURES.contains(&name.as_str())).collect();
+            assert_eq!(unnamed, Vec::<&String>::new(), "machine features the Rust box doesn't name");
         }
         let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !names.iter().any(|has| has == name)).collect();
         assert_eq!(missing, Vec::<&str>::new(), "{kind}");
     }
+    // And the list the Rust box advertises passes the gate itself.
+    let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !kuvo_box::FEATURES.contains(name)).collect();
+    assert_eq!(missing, Vec::<&str>::new(), "the Rust box");
 }
 
 /// The names in a list kept one a line, in order: each once, sorted, as union merges may leave two
@@ -281,7 +287,8 @@ fn sample(shape: &Value) -> Value {
     }
 }
 
-/// Every kind of ask the box words reads as that kind; one missing any field doesn't keep the rest
+/// Every kind of ask the box words reads as that kind (the sandbox card the TypeScript box still
+/// words, which this app no longer draws, is left out as any unknown kind is); one missing any field doesn't keep the rest
 /// from showing.
 #[test]
 fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
@@ -292,7 +299,7 @@ fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
     let samples: Vec<Value> = kinds.iter().map(sample).collect();
     assert_eq!(samples.len(), 5, "permission, question, sandbox, vault, other");
     let asks: Asks = serde_json::from_value(serde_json::json!({ "asks": samples })).unwrap();
-    assert!(matches!(asks.asks.as_slice(), [Ask::Permission(_), Ask::Question(_), Ask::Sandbox(_), Ask::Vault(_), Ask::Other { .. }]), "{asks:?}");
+    assert!(matches!(asks.asks.as_slice(), [Ask::Permission(_), Ask::Question(_), Ask::Unknown, Ask::Vault(_), Ask::Other { .. }]), "{asks:?}");
     for (n, kind) in samples.iter().enumerate() {
         for field in kind.as_object().unwrap().keys().filter(|field| *field != "kind") {
             let mut amiss = samples.clone();
@@ -300,7 +307,7 @@ fn every_ask_the_box_words_is_read_and_one_amiss_spoils_none_of_the_rest() {
             let asks: Asks = serde_json::from_value(serde_json::json!({ "asks": amiss })).unwrap();
             assert_eq!(asks.asks.len(), 5);
             let read = asks.asks.iter().filter(|ask| **ask != Ask::Unknown).count();
-            assert!(read >= 4, "without {field}, one ask spoiled the others: {asks:?}");
+            assert!(read >= 3, "without {field}, one ask spoiled the others: {asks:?}");
         }
     }
 }

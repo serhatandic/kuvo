@@ -22,6 +22,9 @@ impl Writer {
                 if !work_queue_client(&call.request.caller) {
                     return Err(Refusal::new(StatusCode::FORBIDDEN, CLIENT));
                 }
+                if let Some(answer) = writer.app_to_main(&call.request, None).await? {
+                    return typed(answer);
+                }
                 let body: Value = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
                 let owner = body["owner"]
                     .as_str()
@@ -39,7 +42,9 @@ impl Writer {
                 })
                 .await
                 .map_err(internal)??;
-                typed(writer.import(owner, parsed, json!({"user":true})).await?)
+                let answer = writer.import(owner, parsed, json!({"user":true})).await?;
+                writer.copies.confirm().await;
+                typed(answer)
             }
         });
     }

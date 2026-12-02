@@ -5,6 +5,8 @@ mod edit;
 mod fences;
 mod hand;
 mod importing;
+mod main_writes;
+pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 mod offline;
 mod peer_actions;
 mod review;
@@ -15,6 +17,7 @@ mod tools;
 
 use kuvo_os::timer_fires::{self, Timer};
 use super::{
+    copies::{Copies, Role},
     assignees::Assignees,
     attachments::staging::{ClientFiles, Staged},
     forward::{Forward, records::Act},
@@ -110,6 +113,14 @@ struct Writer {
     revisions: Arc<offline::Revisions>,
     retell: told::Retell,
     tool_operations: tools::InFlight,
+    /// The Work Queue on the main (#5340): its copies, and the writes waiting for it.
+    copies: Copies,
+    waiting_changed: Arc<tokio::sync::Notify>,
+    /// Writes from other computers being made here now, by sender and act: a resend waits.
+    main_acts: Arc<std::sync::Mutex<HashSet<String>>>,
+    /// The computer each conversation that wrote from another computer is on.
+    session_computers: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    sending_waiting: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(super) fn register(
@@ -129,7 +140,14 @@ pub(super) fn register(
         sessions,
         ..
     } = &reads;
+    let root = store.root.clone();
+    let copies = Copies::new(store.clone(), setup.clone(), peers.clone(), relay.clone(), move || lock_queue(&root));
     let writer = Writer {
+        copies,
+        waiting_changed: Default::default(),
+        sending_waiting: Default::default(),
+        main_acts: Default::default(),
+        session_computers: Default::default(),
         retell,
         tool_operations: Default::default(),
         revisions: Arc::new(offline::Revisions::new()),
@@ -170,9 +188,13 @@ pub(super) fn register(
                     .await?,
                 );
             }
+            if let Some(answer) = here.app_to_main(&call.request, None).await? {
+                return typed(answer);
+            }
             let created = here
                 .create(&call.request.headers, body, local_work_queue_app(&call.request.caller))
                 .await?;
+            here.copies.confirm().await;
             kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
                 feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
             });
@@ -201,11 +223,13 @@ pub(super) fn register(
                     .await?,
                 );
             }
+            if let Some(answer) = here.app_to_main(&call.request, Some(&name)).await? {
+                return typed(answer);
+            }
             let client = here.client(&call.request.caller, &call.request.headers, Some(&body));
-            typed(
-                here.change_for_client(name, Removal::Delete, client)
-                .await?,
-            )
+            let answer = here.change_for_client(name, Removal::Delete, client).await?;
+            here.copies.confirm().await;
+            typed(answer)
         }
     });
     let here = writer.clone();
@@ -217,11 +241,13 @@ pub(super) fn register(
                 return Err(Refusal::new(StatusCode::FORBIDDEN, CLIENT));
             }
             let body: Value = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
+            if let Some(answer) = here.app_to_main(&call.request, Some(&name)).await? {
+                return typed(answer);
+            }
             let client = here.client(&call.request.caller, &call.request.headers, Some(&body));
-            typed(
-                here.change_for_client(name, Removal::Restore, client)
-                .await?,
-            )
+            let answer = here.change_for_client(name, Removal::Restore, client).await?;
+            here.copies.confirm().await;
+            typed(answer)
         }
     });
     writer.register_edits(registry);
@@ -321,6 +347,7 @@ impl Writer {
                         true
                     }
                     _ = self.retell.changed() => { exchange.snapshots.invalidate(); true }
+                    _ = self.waiting_changed.notified() => true,
                     changed = setup.changed() => {
                         if !changed { return; }
                         exchange.snapshots.invalidate();
@@ -450,6 +477,18 @@ impl Writer {
         if self.retell.take() {
             exchange.snapshots.again();
         }
+        match self.copies.round().await {
+            Ok(Some(at)) => earlier(&mut next, at),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("Work Queue copies: {error}");
+                earlier(&mut next, now.saturating_add(5_000));
+            }
+        }
+        self.send_waiting_soon();
+        if fs::read_dir(self.store.root.join("to-main")).is_ok_and(|mut entries| entries.next().is_some()) {
+            earlier(&mut next, now.saturating_add(5_000));
+        }
         if let Some(relay) = relay {
             let view = self.peers.view();
             let main = self.setup.queue_setup().filter(|setup| !setup.main_here && !setup.merging)
@@ -502,6 +541,9 @@ impl Writer {
         else {
             return Ok(());
         };
+        if self.copies.received(*key, queue).await? {
+            return Ok(());
+        }
         let by = kuvo_wire::keys::encode(key);
         let now = Timestamp::now().as_millisecond();
         self.receive_offline(relay, &peer, &by, queue, now).await?;
@@ -520,6 +562,30 @@ impl Writer {
             && self.forward.admits(*key)
             && let Some(act) = queue.get("act").and_then(Act::parse)
         {
+            if act.area.as_deref() == Some(MAIN_AREA) {
+                // (Made off the exchange: the main's answer waits for another computer to hold the
+                // change, which this loop takes in. A resend while it's being made is left
+                // unanswered: the sender waits for the first's answer.)
+                let running = format!("{by} {}", act.id);
+                if !self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).insert(running.clone()) {
+                    return Ok(());
+                }
+                let (writer, relay, peer, by) = (self.clone(), relay.clone(), peer.clone(), by.clone());
+                tokio::spawn(async move {
+                    let id = act.id.clone();
+                    let answer = writer.respond_to_act(&by, act, now, None).await.unwrap_or_else(|error| {
+                        eprintln!("Work Queue write from another computer: {error}");
+                        super::forward::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
+                    });
+                    if let Some(mails) = kuvo_peers::work_queue_mails(json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}), now) {
+                        for mail in mails {
+                            let _ = relay.sender.mail(peer.clone(), mail).await;
+                        }
+                    }
+                    writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
+                });
+                return Ok(());
+            }
             let id = act.id.clone();
             let answer = match self.respond_to_act(&by, act, now, None).await {
                 Ok(answer) => answer,
@@ -602,6 +668,21 @@ impl Writer {
             }
         }
         Ok(())
+    }
+
+    /// Sends the writes waiting for the main, off the exchange (each waits for the main's answer).
+    fn send_waiting_soon(&self) {
+        use std::sync::atomic::Ordering;
+        if !self.store.root.join("to-main").exists() || self.sending_waiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let writer = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = writer.send_waiting().await {
+                eprintln!("Work Queue: what waited for the main couldn't be sent: {error}");
+            }
+            writer.sending_waiting.store(false, Ordering::Release);
+        });
     }
 
     async fn local_max(&self) -> Result<u64, Error> {
@@ -1058,9 +1139,15 @@ impl Writer {
     }
 
     fn admit(&self, owner: &str) -> Result<(), Refusal> {
+        // The main keeps every queue, whichever computer its conversation is on (#5340): only a
+        // queue held while its owner changes waits.
+        let main = matches!(self.copies.role(), Role::Main { .. });
+        if main && let Some(refusal) = self.copies.refusal() {
+            return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, refusal));
+        }
         if owner.starts_with("ses_") {
             let scope = self.session_scope(owner)?;
-            if let Some(other) = scope.owner.filter(|owner| !owner.local) {
+            if let Some(other) = scope.owner.filter(|owner| !owner.local && !main) {
                 return Err(bad(format!(
                     "Open this queue on {} to change it.",
                     other.name
@@ -1074,7 +1161,7 @@ impl Writer {
             let view = self.peers.view();
             if let Some(other) = view
                 .owner_of(RecordScope::Group, owner, self.peers.now())
-                .filter(|owner| !owner.local)
+                .filter(|owner| !owner.local && !main)
             {
                 return Err(bad(format!(
                     "Open this queue on {} to change it.",
@@ -1235,7 +1322,7 @@ pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bo
         view.roster.members.iter().map(|member| {
             let caps = [
                 told::FEATURE, "data.offline-edits", "data.queued-device-authority",
-                hand::MOVE_FEATURE, "data.forward-evidence",
+                hand::MOVE_FEATURE, "data.forward-evidence", super::copies::FEATURE,
             ].map(|feature| view.advertises(&member.key, feature));
             (member.key, member.address, member.name.clone(), member.kind,
                 view.away(&member.key), view.standing(member.key, now),
