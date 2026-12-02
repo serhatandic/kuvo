@@ -1,5 +1,6 @@
 agents.edit-resend
 agents.undo.status
+file.preview
 outputs.pages
 projects.remove
 sessions.read.project

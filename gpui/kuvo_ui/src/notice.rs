@@ -224,6 +224,100 @@ impl RenderOnce for Notice {
     }
 }
 
+/// One of a conversation's notices, for its slot ([`NoticeSlot`]): said as one sentence
+/// ([`Notice::said`]), with its own action where it has one.
+pub struct Said {
+    pub id: SharedString,
+    pub tone: Tone,
+    pub words: SharedString,
+    pub trailing: Option<AnyElement>,
+}
+
+impl Said {
+    pub fn new(id: impl Into<SharedString>, tone: Tone, words: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), tone, words: words.into(), trailing: None }
+    }
+
+    pub fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+        self
+    }
+}
+
+/// The one place a conversation's warnings and errors are said, over its composer (#5103): its
+/// computer not answering, what couldn't go or stop, a read that failed. The most serious first
+/// (errors, then warnings, then the rest, each in the order given); the others fold behind "+N",
+/// which opens them all. Each goes as soon as whoever said it stops saying it. Found as `{id}`;
+/// the fold as `{id}-more`.
+#[derive(IntoElement)]
+pub struct NoticeSlot {
+    id: SharedString,
+    notices: Vec<Said>,
+}
+
+impl NoticeSlot {
+    pub fn new(id: impl Into<SharedString>, notices: Vec<Said>) -> Self {
+        Self { id: id.into(), notices }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notices.is_empty()
+    }
+}
+
+fn rank(tone: Tone) -> u8 {
+    match tone {
+        Tone::Error => 0,
+        Tone::Warning => 1,
+        Tone::Info => 2,
+    }
+}
+
+impl RenderOnce for NoticeSlot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let root = self.id.clone();
+        let mut notices = self.notices;
+        notices.sort_by_key(|said| rank(said.tone));
+        let open_state = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
+        let open = *open_state.read(cx) && notices.len() > 1;
+        let more = notices.len().saturating_sub(1);
+        let fold_selector = SharedString::from(format!("{}-more", self.id));
+        let fold = (more > 0).then(|| {
+            let state = open_state.clone();
+            let selector = fold_selector.clone();
+            div()
+                .debug_selector(move || selector.to_string())
+                .flex_none()
+                .child(
+                    Button::new(fold_selector.clone(), if open { "Show Less".to_owned() } else { format!("+{more}") })
+                        .ghost()
+                        .size(ButtonSize::Small)
+                        .tooltip(if open { "Show only the first" } else { "Show every notice" })
+                        .on_click(move |_, _, cx| state.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        });
+        let shown = if open { notices.len() } else { notices.len().min(1) };
+        let mut rows = Vec::new();
+        let mut fold = fold;
+        for (at, said) in notices.into_iter().take(shown).enumerate() {
+            let notice = Notice::said(said.id, said.tone, said.words);
+            let trailing: Vec<AnyElement> = said.trailing.into_iter().chain(if at == 0 { fold.take() } else { None }).collect();
+            let notice = if trailing.is_empty() { notice } else { notice.trailing(div().flex().items_center().gap(space::S1).children(trailing)) };
+            rows.push(notice.into_any_element());
+        }
+        div()
+            .debug_selector(move || root.to_string())
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(rows)
+    }
+}
+
 /// A computer's state on its name, in its own words ("Off"): muted text after a dot, never a pill.
 pub fn on_name(words: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     let words = words.into();
