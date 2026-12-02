@@ -1,6 +1,7 @@
 //! A sheet's first cells for a tile: the first four rows by four columns of a CSV or TSV file,
 //! or of an XLSX workbook's first worksheet. Other sheets (xls, numbers, ods) show none.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -123,26 +124,26 @@ fn workbook(mut file: &File) -> Option<Vec<Vec<String>>> {
     let mut zip = zip::ZipArchive::new(file).ok()?;
     let sheet = first_sheet(&mut zip).unwrap_or_else(|| "xl/worksheets/sheet1.xml".to_owned());
     let found = worksheet(BufReader::new(zip.by_name(&sheet).ok()?.take(PART_LIMIT)))?;
-    let needed = found
+    let needed: BTreeSet<usize> = found
         .iter()
         .filter_map(|(.., value)| match value {
             Value::Shared(index) => Some(*index),
             Value::Own(_) => None,
         })
-        .max();
-    let shared = match needed {
-        Some(most) => zip
+        .collect();
+    let shared = match needed.is_empty() {
+        false => zip
             .by_name("xl/sharedStrings.xml")
             .ok()
-            .map(|part| shared_strings(BufReader::new(part.take(PART_LIMIT)), most))
+            .map(|part| shared_strings(BufReader::new(part.take(PART_LIMIT)), &needed))
             .unwrap_or_default(),
-        None => Vec::new(),
+        true => HashMap::new(),
     };
     let mut rows = vec![vec![String::new(); COLUMNS]; ROWS];
     let (mut height, mut width) = (0, 0);
     for (row, column, value) in found {
         let text = match value {
-            Value::Shared(index) => shared.get(index).cloned().unwrap_or_default(),
+            Value::Shared(index) => shared.get(&index).cloned().unwrap_or_default(),
             Value::Own(text) => text,
         };
         if text.is_empty() {
@@ -312,11 +313,15 @@ fn place(reference: &str) -> Option<(usize, usize)> {
     Some((row.checked_sub(1)?, column - 1))
 }
 
-/// The shared strings up to and including `most`.
-fn shared_strings(part: impl std::io::BufRead, most: usize) -> Vec<String> {
+/// The shared strings the cells shown need, by their place in the list.
+fn shared_strings(part: impl std::io::BufRead, needed: &BTreeSet<usize>) -> HashMap<usize, String> {
+    let Some(&last) = needed.last() else {
+        return HashMap::new();
+    };
     let mut reader = quick_xml::Reader::from_reader(part);
     let mut buffer = Vec::new();
-    let mut strings = Vec::new();
+    let mut strings = HashMap::new();
+    let mut index = 0;
     let (mut current, mut in_text, mut phonetic) = (None::<String>, false, false);
     loop {
         let Ok(event) = reader.read_event_into(&mut buffer) else {
@@ -324,18 +329,24 @@ fn shared_strings(part: impl std::io::BufRead, most: usize) -> Vec<String> {
         };
         match event {
             Event::Start(element) => match element.local_name().into_inner() {
-                "si" => current = Some(String::new()),
+                "si" => current = needed.contains(&index).then(String::new),
                 "t" => in_text = true,
                 "rPh" => phonetic = true,
                 _ => {}
             },
             Event::Empty(element) if element.local_name().into_inner() == "si" => {
-                strings.push(String::new());
+                index += 1;
+                if index > last {
+                    break;
+                }
             }
             Event::End(element) => match element.local_name().into_inner() {
                 "si" => {
-                    strings.push(current.take().unwrap_or_default());
-                    if strings.len() > most {
+                    if let Some(text) = current.take() {
+                        strings.insert(index, text);
+                    }
+                    index += 1;
+                    if index > last {
                         break;
                     }
                 }

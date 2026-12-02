@@ -38,7 +38,7 @@ use tokio::io::AsyncReadExt;
 
 use address::{Query, named_file};
 use opened::{FileKind, Opened, Unopened, mime_of, open_regular};
-use picture::{DEFAULT_HEIGHT, DEFAULT_WIDTH, Maker, Previews, SIDES};
+use picture::{DEFAULT_HEIGHT, DEFAULT_WIDTH, Previews, SIDES};
 use preview::{Kind, Preview, kind_of, preview_of, reference};
 
 /// The features these routes answer.
@@ -67,11 +67,10 @@ pub fn register(registry: &mut Registry, places: Places, sessions: kuvo_engine::
 /// The routes of a single file: its bytes, text, name, size and kind, and its tile's picture
 /// (made in `library/previews` in the box's folder).
 pub fn register_files(registry: &mut Registry, places: &Places) {
-    let maker = match places.platform {
-        kuvo_os::platform::Platform::Mac => Maker::Mac,
-        _ => Maker::AsItIs,
-    };
-    let previews = Previews::new(places.box_home.join("library/previews"), maker);
+    let previews = Previews::new(
+        places.box_home.join("library/previews"),
+        crate::pictures::ThumbnailPlatform::of(places.platform),
+    );
     let here = previews.clone();
     registry.register::<get_kuvo_file_info::Spec, _, _>(Access::Any, move |call| {
         let (previews, query) = (here.clone(), Query::of(&call.request.path));
@@ -332,24 +331,24 @@ fn info(query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_i
     typed::<_, 200>(answer)
 }
 
-/// `kuvo/file/preview?uri=…&w=176&h=120`: the picture on a file's tile, covering the size asked.
+/// `kuvo/file/preview?uri=…&w=176&h=120`: the picture on a file’s tile, of the size asked.
 async fn preview_picture(
     previews: &Previews,
     query: &Query,
 ) -> Result<RouteReply<get_kuvo_file_preview::Spec>, Refusal> {
-    let file = file_named(query, true)?;
+    let file = file_named(query, false)?;
     let size = (
         side(query, "w", DEFAULT_WIDTH)?,
         side(query, "h", DEFAULT_HEIGHT)?,
     );
-    let (file, metadata, kind) = blocking(move || {
+    let (file, opened, kind) = blocking(move || {
         let opened = open_regular(&file).map_err(unopened)?;
         let kind = kind_of(&name_of(&file), &opened.file).kind;
-        Ok((file, opened.metadata, kind))
+        Ok((file, (opened.file, opened.metadata), kind))
     })
     .await?;
     let picture = previews
-        .of(&file, &metadata, kind, size)
+        .of(&file, opened, kind, size)
         .await
         .ok_or_else(|| Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "This file has no preview."))?;
     Ok(RouteReply::bytes::<200>(picture.mime, picture.bytes))

@@ -2,9 +2,10 @@
 //! `kuvo/file/info?preview=1` (each kind and the words under its name, a code file's, log's and
 //! Markdown's first lines, a CSV's and an XLSX's first cells, a PDF's pages, the name a message
 //! calls an attachment by when another took it), an older app's answer without `preview=1`, and
-//! `kuvo/file/preview` (a Mac's PNG that covers the tile, made once and kept; elsewhere a
-//! picture as it is; the refusals). Everything is real: files in a temporary folder, the box's
-//! own routes, and on a Mac its `sips` and Quick Look.
+//! `kuvo/file/preview` (a Mac's PNG of exactly the tile's size, made once and kept, a failed
+//! making remembered; elsewhere a picture as it is; the refusals). How one making is shared and
+//! what's pruned are covered beside them, in `src/pictures.rs`. Everything is real: files in a
+//! temporary folder, the box's own routes, and on a Mac its `sips` and Quick Look.
 
 use std::fs;
 use std::io::Write;
@@ -114,8 +115,31 @@ fn encoded(text: &str) -> String {
     form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
+/// A tile's picture address, its `uri` encoded as JavaScript's `encodeURIComponent` does.
 fn preview_address(file: &Path) -> String {
-    format!("kuvo/file/preview?uri={}&w=176&h=120", encoded(&uri(file)))
+    const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'!')
+        .remove(b'~')
+        .remove(b'*')
+        .remove(b'\'')
+        .remove(b'(')
+        .remove(b')');
+    format!(
+        "kuvo/file/preview?uri={}&w=176&h=120",
+        percent_encoding::utf8_percent_encode(&uri(file), COMPONENT)
+    )
+}
+
+/// The pictures kept in the box's folder.
+fn kept_pictures(folder: &Path, extension: &str) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
+        .collect()
 }
 
 /// A PNG of one colour, `width` by `height`.
@@ -478,8 +502,19 @@ async fn the_preview_route_refuses_what_it_cant_show() {
             "{size}"
         );
     }
-    let not_an_address = computer.ask("kuvo/file/preview?uri=https%3A%2F%2Fexample.com").await;
-    assert_eq!(not_an_address.status, StatusCode::BAD_REQUEST);
+    use base64::Engine as _;
+    let path64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(file.to_string_lossy().as_bytes());
+    for asked in [
+        "kuvo/file/preview?uri=https%3A%2F%2Fexample.com".to_owned(),
+        format!("kuvo/file/preview?path64={path64}"),
+    ] {
+        let refused = computer.ask(&asked).await;
+        assert_eq!(
+            (refused.status, refused.json()),
+            (StatusCode::BAD_REQUEST, json!({ "message": "That isn’t a file:// address." })),
+            "{asked}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -505,7 +540,7 @@ async fn without_a_mac_a_common_picture_is_sent_as_it_is_and_a_pdf_has_none() {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn on_a_mac_a_picture_is_a_png_covering_the_tile_made_once() {
+async fn on_a_mac_a_picture_is_a_png_of_the_tiles_size_made_once() {
     let computer = Box::on(Platform::Mac);
     let file = computer.file("wide photo #1.png", png(400, 300));
     let answer = computer.described(&file).await;
@@ -513,13 +548,10 @@ async fn on_a_mac_a_picture_is_a_png_covering_the_tile_made_once() {
 
     let made = computer.ask(&preview_address(&file)).await;
     assert_eq!((made.status, made.content_type.as_str()), (StatusCode::OK, "image/png"));
-    assert_eq!(png_size(&made.bytes), (176, 132));
+    assert_eq!(png_size(&made.bytes), (176, 120));
 
     // Kept: the second ask is the kept picture's, not made again.
-    let kept: Vec<PathBuf> = fs::read_dir(computer.previews())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let kept = kept_pictures(&computer.previews(), "png");
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(fs::read(&kept[0]).unwrap() == made.bytes, "the kept picture isn't the one sent");
     let marked = png(200, 150);
@@ -530,7 +562,28 @@ async fn on_a_mac_a_picture_is_a_png_covering_the_tile_made_once() {
     // Another size is another picture.
     let path = format!("kuvo/file/preview?uri={}&w=64&h=64", encoded(&uri(&file)));
     let small = computer.ask(&path).await;
-    assert_eq!(png_size(&small.bytes), (85, 64));
+    assert_eq!(png_size(&small.bytes), (64, 64));
+
+    // A tall screenshot is cut to the tile, not sent 176 wide and thousands high.
+    let tall = computer.file("screenshot.png", png(300, 2000));
+    let made = computer.ask(&preview_address(&tall)).await;
+    assert_eq!((made.status, png_size(&made.bytes)), (StatusCode::OK, (176, 120)));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn on_a_mac_a_picture_that_cant_be_made_is_remembered() {
+    let computer = Box::on(Platform::Mac);
+    let file = computer.file("broken.png", b"not a picture at all");
+    for _ in 0..2 {
+        let refused = computer.ask(&preview_address(&file)).await;
+        assert_eq!(
+            (refused.status, refused.json()),
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, json!({ "message": "This file has no preview." }))
+        );
+    }
+    assert_eq!(kept_pictures(&computer.previews(), "none").len(), 1);
+    assert_eq!(kept_pictures(&computer.previews(), "png").len(), 0);
 }
 
 #[cfg(target_os = "macos")]
@@ -544,7 +597,5 @@ async fn on_a_mac_a_pdf_shows_its_first_page() {
 
     let made = computer.ask(&preview_address(&file)).await;
     assert_eq!((made.status, made.content_type.as_str()), (StatusCode::OK, "image/png"));
-    let (width, height) = png_size(&made.bytes);
-    assert!(width >= 176 && height >= 120, "{width}×{height}");
-    assert!(width == 176 || height == 120, "{width}×{height}: bigger than it needs");
+    assert_eq!(png_size(&made.bytes), (176, 120));
 }

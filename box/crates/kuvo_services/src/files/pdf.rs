@@ -1,6 +1,6 @@
 //! A PDF's page count, read well enough for a tile: the largest `/Count` of a `/Type /Pages`
-//! dictionary, or else the `/Type /Page` dictionaries counted, in the file's own bytes or in its
-//! compressed object streams.
+//! dictionary in the file's own bytes or its compressed object streams; where neither has one,
+//! the `/Type /Page` dictionaries counted. Every scan is bounded.
 
 use std::fs::File;
 use std::io::Read;
@@ -10,35 +10,62 @@ use super::preview::read_start;
 
 /// The most an object stream may inflate to; the whole of them together.
 const INFLATED_LIMIT: u64 = 16 * 1024 * 1024;
+/// How far back from a `/Type` its dictionary's start is looked for.
+const BACK_LIMIT: usize = 16 * 1024;
+/// How far a dictionary's end is looked for.
+const AHEAD_LIMIT: usize = 256 * 1024;
+/// The most `/Type /Pages` dictionaries, and object streams, looked into.
+const DICTIONARIES: usize = 4096;
+/// The most `/Type` names looked at.
+const NAMES: usize = 1_000_000;
 
 pub(crate) fn pages(file: &File) -> Option<u64> {
     let bytes = read_start(file, FILE_LIMIT)?;
     if !bytes.starts_with(b"%PDF") {
         return None;
     }
-    counted(&bytes).or_else(|| counted(&object_streams(&bytes)))
+    let raw = Pages::in_bytes(&bytes);
+    let packed = Pages::in_bytes(&object_streams(&bytes));
+    match raw.counted.max(packed.counted) {
+        Some(count) => Some(count),
+        None => Some(raw.leaves + packed.leaves).filter(|leaves| *leaves > 0),
+    }
 }
 
-fn counted(bytes: &[u8]) -> Option<u64> {
-    let mut largest: Option<u64> = None;
-    let mut leaves = 0;
-    for at in find_all(bytes, b"/Type") {
-        let mut next = at + b"/Type".len();
-        while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
-            next += 1;
-        }
-        let rest = &bytes[next..];
-        if name_is(rest, b"/Pages") {
-            if let Some(count) = dictionary_around(bytes, at).and_then(|(start, end)| {
-                count_in(&bytes[start..end])
-            }) {
-                largest = Some(largest.map_or(count, |seen| seen.max(count)));
+/// What a PDF's bytes say of its pages.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Pages {
+    /// The largest `/Count` of a page tree's node.
+    counted: Option<u64>,
+    /// The pages, one by one.
+    leaves: u64,
+}
+
+impl Pages {
+    fn in_bytes(bytes: &[u8]) -> Self {
+        let mut pages = Self::default();
+        let mut trees = 0;
+        for at in find_all(bytes, b"/Type").take(NAMES) {
+            let mut next = at + b"/Type".len();
+            while bytes.get(next).is_some_and(u8::is_ascii_whitespace) {
+                next += 1;
             }
-        } else if name_is(rest, b"/Page") {
-            leaves += 1;
+            let rest = &bytes[next..];
+            if name_is(rest, b"/Pages") {
+                if trees == DICTIONARIES {
+                    continue;
+                }
+                trees += 1;
+                let count = dictionary_around(bytes, at)
+                    .and_then(|(start, end)| count_in(&bytes[start..end]))
+                    .filter(|count| *count > 0);
+                pages.counted = pages.counted.max(count);
+            } else if name_is(rest, b"/Page") {
+                pages.leaves += 1;
+            }
         }
+        pages
     }
-    largest.filter(|count| *count > 0).or((leaves > 0).then_some(leaves))
 }
 
 /// Whether `bytes` start with the PDF name `name` and nothing more of it.
@@ -57,12 +84,14 @@ fn find_all<'a>(bytes: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize
         .map(|(at, _)| at)
 }
 
-/// The `<<` … `>>` dictionary `at` is directly inside: where it starts and where it ends.
+/// The `<<` … `>>` dictionary `at` is directly inside, where it starts and ends, within
+/// `BACK_LIMIT` before it and `AHEAD_LIMIT` after.
 fn dictionary_around(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let floor = at.saturating_sub(BACK_LIMIT);
     let mut depth = 0;
     let mut start = None;
     let mut index = at;
-    while index >= 2 {
+    while index >= floor + 2 {
         index -= 1;
         match &bytes[index - 1..=index] {
             b">>" => {
@@ -81,9 +110,10 @@ fn dictionary_around(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
         }
     }
     let start = start?;
+    let ceiling = bytes.len().min(start + AHEAD_LIMIT);
     let mut depth = 0;
     let mut index = start;
-    while index + 1 < bytes.len() {
+    while index + 1 < ceiling {
         match &bytes[index..index + 2] {
             b"<<" => {
                 depth += 1;
@@ -125,6 +155,7 @@ fn count_in(dictionary: &[u8]) -> Option<u64> {
                 .iter()
                 .skip_while(|byte| byte.is_ascii_whitespace())
                 .take_while(|byte| byte.is_ascii_digit())
+                .take(18)
                 .copied()
                 .collect();
             return std::str::from_utf8(&digits).ok()?.parse().ok();
@@ -137,15 +168,16 @@ fn count_in(dictionary: &[u8]) -> Option<u64> {
 /// The inflated contents of a PDF's `/ObjStm` streams, one after another.
 fn object_streams(bytes: &[u8]) -> Vec<u8> {
     let mut inflated = Vec::new();
-    for at in find_all(bytes, b"/ObjStm") {
+    for at in find_all(bytes, b"/ObjStm").take(DICTIONARIES) {
         let Some((_, end)) = dictionary_around(bytes, at) else {
             continue;
         };
         let after = &bytes[end..];
         let mut start = after
             .iter()
+            .take(64)
             .position(|byte| !byte.is_ascii_whitespace())
-            .unwrap_or(after.len());
+            .unwrap_or(after.len().min(64));
         if !after[start..].starts_with(b"stream") {
             continue;
         }
@@ -173,6 +205,13 @@ fn object_streams(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn pages_of(bytes: &[u8]) -> Option<u64> {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        pages(&file)
+    }
 
     #[test]
     fn pages_by_their_count_or_one_by_one() {
@@ -180,15 +219,14 @@ mod tests {
             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 2 >> endobj \
             5 0 obj << /Type /Outlines /Count 9 >> endobj \
             3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Count 7 >> >> endobj";
-        assert_eq!(counted(tree), Some(2));
-        let leaves = b"<</Type/Page>> <</Type /Page /X 1>> <</Type /PageLabel>>";
-        assert_eq!(counted(leaves), Some(2));
-        assert_eq!(counted(b"nothing"), None);
+        assert_eq!(pages_of(tree), Some(2));
+        let leaves = b"%PDF-1.4 <</Type/Page>> <</Type /Page /X 1>> <</Type /PageLabel>>";
+        assert_eq!(pages_of(leaves), Some(2));
+        assert_eq!(pages_of(b"%PDF-1.4 nothing"), None);
     }
 
     #[test]
-    fn pages_inside_a_compressed_object_stream() {
-        use std::io::Write;
+    fn a_page_tree_in_an_object_stream_counts_over_pages_outside_it() {
         let kids = "3 0 R ".repeat(12);
         let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
         packed
@@ -200,7 +238,16 @@ mod tests {
         pdf.extend(packed);
         pdf.extend(b"\nendstream\nendobj\n");
         assert!(find_all(&pdf, b"/Pages").next().is_none(), "compressed");
-        assert_eq!(counted(&pdf), None);
-        assert_eq!(counted(&object_streams(&pdf)), Some(12));
+        // An incremental update's page, written plainly after the stream.
+        pdf.extend(b"9 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n");
+        assert_eq!(pages_of(&pdf), Some(12));
+    }
+
+    #[test]
+    fn a_dictionary_far_before_its_type_is_not_looked_for() {
+        let mut far = b"%PDF-1.4 << /Kids [".to_vec();
+        far.extend(vec![b' '; BACK_LIMIT + 10]);
+        far.extend(b"] /Type /Pages /Count 5 >>");
+        assert_eq!(Pages::in_bytes(&far), Pages::default());
     }
 }

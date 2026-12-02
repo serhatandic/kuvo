@@ -11,7 +11,8 @@ use std::error::Error;
 /// code's language id; `cells`: a sheet's first 4 rows by 4 columns) and the name the message's
 /// words call it by (`reference`: its name, or `stem (2).ext` where `taken` has it). Without
 /// preview=1, and for a missing file, the answer is today's.
-/// GET kuvo/file/preview?uri=…&w=176&h=120: the tile's picture, covering w by h (16 to 1024);
+/// GET kuvo/file/preview?uri=…&w=176&h=120: the tile's picture, on a Mac a PNG of exactly w by h
+/// (16 to 1024; scaled to cover, then cropped), elsewhere a common picture as it is;
 /// 400 for another size, 404 for a missing file, 415 where there's no picture to be had.
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     let mismatch = || "The exported kuvo/file/info shape has changed";
