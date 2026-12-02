@@ -810,7 +810,8 @@ mod tests {
         store.change(Change::TextSize(TextSize::Large));
         store.change(Change::Theme(Theme::Light));
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large"}));
+        // (The rail's hidden areas are always written, none hidden here: see `hidden_areas`.)
+        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large", "hiddenAreas": []}));
         store.change(Change::Theme(Theme::System));
         let again = Store::read(Some(path.clone())).now().appearance.clone();
         assert!(again.follows_system() && again.text_size == TextSize::Large);
