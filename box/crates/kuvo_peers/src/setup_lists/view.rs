@@ -317,6 +317,27 @@ impl View {
             .then_some(found)
     }
 
+    /// A linked bot that lives on another one of your computers, named in its own announcement.
+    /// The id (not a possibly shared name) identifies it. An ambiguous handover is left unnamed.
+    pub fn peer_work_bot(&self, facts: &lists::Facts) -> Option<String> {
+        let id = facts.bot.as_deref()?;
+        let mut candidates = self
+            .roster
+            .members
+            .iter()
+            .filter_map(|member| self.announced.get(&encode(&member.key)))
+            .flat_map(|copy| &copy.list)
+            .filter_map(AnnouncedAgent::work_bot)
+            .filter(|(bot, _, _)| *bot == id);
+        let (_, session, name) = candidates.next()?;
+        if !candidates
+            .all(|(_, other_session, other_name)| other_session == session && other_name == name)
+        {
+            return None;
+        }
+        crate::directory::work_title(name)
+    }
+
     pub fn announced_sessions(&self) -> Vec<String> {
         self.roster
             .members
@@ -501,22 +522,34 @@ impl View {
         features
     }
 
+    fn work_bot(&self, id: &str, facts: &lists::Facts) -> Option<String> {
+        lists::LocalList::work_bot(
+            id,
+            facts,
+            self.local.bots.iter().flatten().filter_map(|(id, bot)| {
+                if bot.unfinished == Some(true) {
+                    return None;
+                }
+                Some((id.as_str(), bot.session.as_str(), bot.name.as_deref()?))
+            }),
+        )
+        .or_else(|| self.peer_work_bot(facts))
+    }
+
     pub(crate) fn at_work(&self) -> Vec<GetKuvoComputersStatus200ComputersItemAtWorkItem> {
-        self.local
-            .list
-            .as_ref()
+        let Some(list) = &self.local.list else {
+            return vec![];
+        };
+        list.working()
             .into_iter()
-            .flat_map(lists::LocalList::working)
-            .map(
-                |(id, facts)| GetKuvoComputersStatus200ComputersItemAtWorkItem {
-                    id: id.clone(),
-                    title: facts
-                        .title
-                        .as_deref()
-                        .and_then(crate::directory::work_title),
-                },
-            )
+            .map(|(id, facts)| list.work_session(id, facts, self.work_bot(id, facts)))
             .collect()
+    }
+
+    pub(crate) fn asking(&self) -> Vec<kuvo_protocol::routes::types::GetKuvoBoxAtWorkStatus200AskingItem> {
+        self.local.list.as_ref().map_or_else(Vec::new, |list| {
+            list.asking(|id, facts| self.work_bot(id, facts))
+        })
     }
 
     pub(crate) fn announced_agents(&self) -> Vec<AnnouncedAgent> {
@@ -560,8 +593,8 @@ impl View {
                     let is_bot = row.facts.kind == lists::Kind::Bot;
                     Some(AnnouncedAgent {
                         session: row.id.clone(),
-                        name: match &row.facts.title {
-                            Some(title) => title.clone(),
+                        name: match bot.and_then(|bot| bot.name.as_ref()).or(row.facts.title.as_ref()) {
+                            Some(name) => name.clone(),
                             None if is_bot => return None,
                             None => "New session".into(),
                         },
