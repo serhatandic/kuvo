@@ -937,6 +937,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_code) },
     Screen { slug: "sign-in-by-itself", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
     Screen { slug: "sign-in-paste", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_paste) },
+    Screen { slug: "sign-in-elsewhere-waits", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
+    Screen { slug: "sign-in-elsewhere-busy", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
+    Screen { slug: "sign-in-elsewhere-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_printed_code) },
     Screen { slug: "sign-in-done", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_done) },
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_failed) },
     Screen { slug: "sign-in-disconnect", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(disconnect) },
@@ -2135,6 +2138,10 @@ fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
     });
+}
+/// Antigravity's on another computer, which always ends on a code its page prints.
+fn sign_in_printed_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    signing_in(w, Side::Agents, "antigravity", "Antigravity", window, cx);
 }
 /// Claude Code's, which ends on a code to paste back: a code turned down.
 fn sign_in_paste(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3735,6 +3742,16 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "warn-bot-away" {
                 stand_in.set_elsewhere(true);
+            }
+            // A sign-in on another computer, its page passed back by this one (#5362): waiting on a
+            // free port; another app holding its port (one held here, for the rest of this run);
+            // Antigravity's, which always prints a code.
+            if screen.slug.starts_with("sign-in-elsewhere-") {
+                stand_in.set_elsewhere(true);
+                let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port on this computer");
+                let port = held.local_addr().expect("its port").port();
+                if screen.slug == "sign-in-elsewhere-busy" { std::mem::forget(held) } else { drop(held) }
+                stand_in.set_sign_in_return_port(port);
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");

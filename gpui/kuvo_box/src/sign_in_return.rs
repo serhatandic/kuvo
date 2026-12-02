@@ -14,6 +14,28 @@ use crate::BoxClient;
 const LIFETIME: Duration = Duration::from_secs(5 * 60);
 const REQUEST_LIMIT: usize = 8192;
 
+/// Whether this computer is waiting for a sign-in page's return, to pass it on to the computer
+/// being signed in: what a sign-in dialog needs to know whether it finishes by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserReturn {
+    /// Listening (or already passed on): the page finishes the sign-in by itself.
+    Waiting,
+    /// Another program on this computer holds the port the page returns to.
+    PortBusy(u16),
+    /// This computer couldn't listen for the page.
+    CantListen,
+    /// It stopped waiting after five minutes.
+    TimedOut,
+    /// The page came back, but the computer being signed in didn't take it.
+    NotTaken,
+}
+
+impl BrowserReturn {
+    pub fn finishes_by_itself(self) -> bool {
+        self == BrowserReturn::Waiting
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Forwarding(Mutex<HashMap<String, Armed>>);
 
@@ -22,6 +44,14 @@ struct Armed {
     cancel: Arc<AtomicBool>,
     until: Instant,
     listener: Arc<Mutex<Option<TcpListener>>>,
+    state: Arc<Mutex<BrowserReturn>>,
+}
+
+impl Armed {
+    fn state(&self) -> BrowserReturn {
+        let state = *self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state == BrowserReturn::Waiting && self.until <= Instant::now() { BrowserReturn::TimedOut } else { state }
+    }
 }
 
 impl Armed {
@@ -36,10 +66,10 @@ impl Drop for Armed {
 }
 
 impl BoxClient {
-    pub(crate) fn arm_sign_in_return(&self, key: String, page: &str, forward: impl Fn(&str) -> bool + Send + 'static) {
-        if !self.here() {
-            self.sign_in_returns.arm(key, page, LIFETIME, forward);
-        }
+    /// Listens for a sign-in page's return on this computer, for a box elsewhere; how that stands.
+    /// Nothing for this computer's own box, whose sign-in listens for itself.
+    pub(crate) fn arm_sign_in_return(&self, key: String, page: &str, forward: impl Fn(&str) -> bool + Send + 'static) -> Option<BrowserReturn> {
+        (!self.here()).then(|| self.sign_in_returns.arm(key, page, LIFETIME, forward))
     }
 
     pub(crate) fn stop_missing_sign_in_returns(&self, prefix: &str, active: impl Fn(&str) -> bool) {
@@ -56,30 +86,36 @@ impl BoxClient {
 }
 
 impl Forwarding {
-    fn arm(&self, key: String, page: &str, lifetime: Duration, forward: impl Fn(&str) -> bool + Send + 'static) {
-        let Some((callback, state)) = callback_of(page) else { return };
-        if !matches!(callback.host_str(), Some("127.0.0.1" | "localhost")) { return; }
-        let Some(port) = callback.port() else { return };
+    fn arm(&self, key: String, page: &str, lifetime: Duration, forward: impl Fn(&str) -> bool + Send + 'static) -> BrowserReturn {
+        let Some((callback, state)) = callback_of(page) else { return BrowserReturn::CantListen };
+        if !matches!(callback.host_str(), Some("127.0.0.1" | "localhost")) { return BrowserReturn::CantListen; }
+        let Some(port) = callback.port() else { return BrowserReturn::CantListen };
         let mut armed = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if armed.get(&key).is_some_and(|old| old.page == page) { return; }
+        if let Some(old) = armed.get(&key).filter(|old| old.page == page) { return old.state(); }
         // Keep an expired attempt's marker until the box's sign-in itself could have expired;
         // status polling must not re-arm the same attempt after our shorter browser timeout.
         let now = Instant::now();
         armed.retain(|_, old| old.until + Duration::from_secs(30 * 60) > now);
         let until = armed.get(&key).map_or(now + lifetime, |old| old.until);
-        if until < now { return; }
+        if until < now { return BrowserReturn::TimedOut; }
         armed.remove(&key);
         let cancel = Arc::new(AtomicBool::new(false));
         // A port held by another program is never taken over. The ordinary paste remains available.
-        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
-            // Do not take over a busy port later during this same sign-in.
-            armed.insert(key, Armed { page: page.into(), cancel, until, listener: Arc::default() });
-            return;
+        let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(listener) => listener,
+            Err(error) => {
+                let refused = if error.kind() == std::io::ErrorKind::AddrInUse { BrowserReturn::PortBusy(port) } else { BrowserReturn::CantListen };
+                // Do not take over a busy port later during this same sign-in.
+                armed.insert(key, Armed { page: page.into(), cancel, until, listener: Arc::default(), state: Arc::new(Mutex::new(refused)) });
+                return refused;
+            }
         };
-        if listener.set_nonblocking(true).is_err() { return; }
+        if listener.set_nonblocking(true).is_err() { return BrowserReturn::CantListen; }
         let stopped = cancel.clone();
         let listener = Arc::new(Mutex::new(Some(listener)));
-        armed.insert(key.clone(), Armed { page: page.into(), cancel, until, listener: listener.clone() });
+        let shared = Arc::new(Mutex::new(BrowserReturn::Waiting));
+        let told = shared.clone();
+        armed.insert(key.clone(), Armed { page: page.into(), cancel, until, listener: listener.clone(), state: shared });
         let started = std::thread::Builder::new().name("sign-in-return".into()).spawn(move || {
             let active = || !stopped.load(Ordering::Acquire) && Instant::now() < until;
             while active() {
@@ -96,6 +132,7 @@ impl Forwarding {
                             // a possibly slow remote request. A refusal leaves manual paste.
                             listener.lock().unwrap_or_else(|e| e.into_inner()).take();
                             let done = active() && forward(&address);
+                            if !done { *told.lock().unwrap_or_else(|e| e.into_inner()) = BrowserReturn::NotTaken; }
                             respond(&mut socket, if done { "200 OK" } else { "400 Bad Request" });
                             break;
                         }
@@ -107,7 +144,11 @@ impl Forwarding {
             }
             listener.lock().unwrap_or_else(|e| e.into_inner()).take();
         });
-        if started.is_err() { armed.remove(&key); }
+        if started.is_err() {
+            armed.remove(&key);
+            return BrowserReturn::CantListen;
+        }
+        BrowserReturn::Waiting
     }
 }
 
@@ -169,7 +210,8 @@ mod tests {
         let forwarding = Forwarding::default();
         let port = available_port();
         let (send, received) = mpsc::channel();
-        forwarding.arm("test".into(), &page(port), LIFETIME, move |url| send.send(url.to_owned()).is_ok());
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, move |url| send.send(url.to_owned()).is_ok()), BrowserReturn::Waiting);
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("armed once")), BrowserReturn::Waiting, "a later poll hears it's still waiting");
         for target in ["/wrong?state=fixture&code=synthetic", "/other/../callback?state=fixture&code=synthetic", "/callback?state=wrong&code=synthetic", "/callback?state=fixture&state=fixture&code=synthetic"] {
             assert!(browser(port, target).starts_with("HTTP/1.1 400"));
             assert!(received.try_recv().is_err());
@@ -183,10 +225,10 @@ mod tests {
         let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = occupied.local_addr().unwrap().port();
         let forwarding = Forwarding::default();
-        forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("a busy port must not forward"));
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("a busy port must not forward")), BrowserReturn::PortBusy(port));
         drop(occupied);
         // A later poll cannot silently turn a busy-port paste flow into a new listener.
-        forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("must not forward"));
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("must not forward")), BrowserReturn::PortBusy(port), "still said, for the dialog");
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
 
@@ -210,6 +252,22 @@ mod tests {
     }
 
     #[test]
+    fn a_return_the_other_computer_turns_down_is_said() {
+        let forwarding = Forwarding::default();
+        let port = available_port();
+        forwarding.arm("test".into(), &page(port), LIFETIME, |_| false);
+        assert!(browser(port, "/callback?state=fixture&code=synthetic").starts_with("HTTP/1.1 400"));
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("not again")), BrowserReturn::NotTaken);
+    }
+
+    #[test]
+    fn a_page_that_returns_nowhere_on_this_computer_cant_be_waited_for() {
+        let forwarding = Forwarding::default();
+        let elsewhere = "https://example.test/authorize?redirect_uri=https%3A%2F%2Fexample.test%2Fcallback&state=fixture";
+        assert_eq!(forwarding.arm("test".into(), elsewhere, LIFETIME, |_| panic!("nothing to forward")), BrowserReturn::CantListen);
+    }
+
+    #[test]
     fn a_cancelled_sign_in_releases_its_port_even_before_the_worker_wakes() {
         let forwarding = Forwarding::default();
         let port = available_port();
@@ -229,8 +287,9 @@ mod tests {
             assert!(Instant::now() < deadline, "the expired sign-in still holds its port");
             std::thread::yield_now();
         }
+        assert_eq!(forwarding.arm("test".into(), &page(port), LIFETIME, |_| panic!("must not re-arm")), BrowserReturn::TimedOut);
         let changed = page(port).replace("state=fixture", "state=new");
-        forwarding.arm("test".into(), &changed, LIFETIME, |_| panic!("must not re-arm"));
+        assert_eq!(forwarding.arm("test".into(), &changed, LIFETIME, |_| panic!("must not re-arm")), BrowserReturn::TimedOut);
         forwarding.arm("test".into(), &changed, LIFETIME, |_| panic!("must not re-arm"));
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
     }
