@@ -1088,6 +1088,11 @@ impl Service {
     /// there to read.
     pub(super) async fn delivered(&self, session: &str, id: &str, mut row: Value) {
         if row["type"] == "user" {
+            if row.pointer("/metadata/kuvo/note").is_none()
+                && let Some(text) = row["text"].as_str()
+            {
+                self.queue_choice(session, text).await;
+            }
             row["canEdit"] = serde_json::json!(
                 self.store
                     .edit_available(session, id, true)
@@ -1100,6 +1105,19 @@ impl Service {
             id: id.to_owned(),
             row,
         });
+    }
+
+    /// Remember an explicit user instruction before its turn starts (or as a
+    /// steer is delivered). The marker goes with the conversation when moved.
+    async fn queue_choice(&self, session: &str, text: &str) {
+        use kuvo_store::queue_session::{self, KEY, DISABLED};
+        if let Some(enabled) = queue_session::choice(text) {
+            if let Err(error) = self.store.set_instruction(
+                session, KEY, (!enabled).then(|| DISABLED.to_owned())
+            ).await {
+                eprintln!("Kuvo could not save the conversation's Work Queue choice: {error}");
+            }
+        }
     }
 
     fn check_steers_soon(&self, state: &mut State, session: &str) {
@@ -1851,6 +1869,11 @@ impl Service {
                 .start_compaction(state, session, folder, header.into_fields(), input)
                 .await;
         }
+        if input.synthetic.is_none()
+            && !input.metadata.as_ref().is_some_and(|metadata| metadata.get("kuvo").is_some_and(|kuvo| kuvo.get("note").is_some()))
+        {
+            self.queue_choice(session, &input.text).await;
+        }
         let note = input.row_details();
         let setup = turn_setup(
             &self.settings.home,
@@ -2062,8 +2085,14 @@ impl Service {
 /// What an agent is told as its turn starts: your instructions for every session (kept for all
 /// your computers), then Kuvo Code's own for its conversation, a paragraph apart.
 fn with_yours(home: &std::path::Path, conversation: String) -> String {
-    let queue = kuvo_store::queue_preferences::instructions(home);
-    let yours = kuvo_store::your_instructions::told(&kuvo_store::your_instructions::read(home));
+    let given = kuvo_store::your_instructions::read(home);
+    let queue = if [conversation.as_str(), given.as_str()].iter()
+        .any(|text| kuvo_store::queue_session::choice(text) == Some(false)) {
+        kuvo_store::queue_session::INSTRUCTIONS
+    } else {
+        kuvo_store::queue_preferences::instructions(home)
+    };
+    let yours = kuvo_store::your_instructions::told(&given);
     [yours.as_deref().unwrap_or_default(), &conversation, queue]
         .into_iter()
         .filter(|text| !text.is_empty())

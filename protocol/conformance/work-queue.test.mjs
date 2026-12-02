@@ -23,6 +23,16 @@ function seedSessions(computer, ...sessions) {
   }
 }
 const hasSession = (computer, id) => existsSync(path.join(computer.home, "agents", "sessions", id, "session.json"));
+// These manual-history scenarios hold a fresh turn for each tool call. Keep
+// that artificial turn boundary from inserting automatic review moves between
+// the explicit tool operations under test.
+async function manualQueue(ask) {
+  if (boxBinary().typescript) return;
+  const answer = await ask("PATCH", "kuvo/work-queue/preferences", { useWorkQueue: false }, { "x-kuvo-from": "app" });
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.useWorkQueue, false);
+}
+
 
 async function withQueue(run) {
   const root = scratch();
@@ -1932,6 +1942,7 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   assert.equal(shown.status, 200, shown.text);
   assert.deepEqual(shown.json.tools.map(tool => tool.name), [
     "queue_list", "queue_show", "queue_add", "queue_update", "queue_hand", "queue_remove", "queue_labels", "queue_import",
+    ...(!boxBinary().typescript ? ["queue_use"] : []),
   ]);
   assert.equal(shown.json.tools.find(tool => tool.name === "queue_add").title, "Add to the Work Queue");
   const call = async (name, args, operation) => {
@@ -1958,18 +1969,26 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   const replay = await ask("POST", route, { name: "queue_add", arguments: add, session: session.id, operation: "agent-ordinary-create" });
   assert.deepEqual(replay.json, added.json);
 
-  const listed = await call("queue_list", { query: "decision text", status: "in progress" });
+  const status = boxBinary().typescript ? "In progress" : "In review";
+  if (!boxBinary().typescript) {
+    const ended = await until(async () => {
+      const item = (await ask("GET", "kuvo/work-queue/items/" + number)).json?.item;
+      return item?.status === "in-review" && item;
+    }, "The finished turn didn't reach the Work Queue.");
+    assert.equal(ended.notes.at(-1).text, 'Session "Author" ended its turn.');
+  }
+  const listed = await call("queue_list", { query: "decision text", status });
   assert.equal(listed.status, 200, listed.text);
   assert.equal(listed.json.isError, false, listed.text);
-  assert.match(listed.json.text, /^Work Queue \(1 open\):\n\nIn progress:\n- #\d+ "Write down the decision" · High · .*Reviewing the draft 50% · updated just now$/);
+  assert.match(listed.json.text, new RegExp(`^Work Queue \\(1 open\\):\n\n${status}:\n- #\\d+ "Write down the decision" · High · .*Reviewing the draft 50% · updated just now$`));
   const read = await call("queue_show", { item: Number(number) });
   assert.equal(read.status, 200, read.text);
   assert.equal(read.json.isError, false, read.text);
-  assert.match(read.json.text, /^#\d+ "Write down the decision" · In progress · High\nAdded just now by Author; updated just now\./);
+  assert.match(read.json.text, new RegExp(`^#\\d+ "Write down the decision" · ${status} · High\nAdded just now by Author; updated just now\\.`));
   assert.match(read.json.text, /Progress: 50% · Reviewing the draft/);
   assert.match(read.json.text, /- https:\/\/example\.test\/notes/);
   assert.match(read.json.text, /Files: readme\.txt/);
-  assert.match(read.json.text, /History:\n- just now, Author \(ses_QueueAuthor\): started/);
+  assert.match(read.json.text, /- just now, Author \(ses_QueueAuthor\): started/);
   const existing = await ask("GET", "kuvo/work-queue/items/" + number);
   assert.equal(existing.status, 200, existing.text);
   assert.equal(existing.json.item.files[0].anchor, undefined);
@@ -1999,6 +2018,7 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   const session = { id: "ses_QueueEditor", title: "Editor", time: { created: 1, updated: 2 } };
   seedSessions(lab, session);
   const ask = lab.connect(await lab.start().ready());
+  await manualQueue(ask);
   const app = { "x-kuvo-from": "app" };
   const added = await ask("POST", "kuvo/work-queue/items", { operation: "tool-update-fixture", title: "Plan the change" }, app);
   assert.equal(added.status, 200, added.text);
@@ -2599,6 +2619,7 @@ test("starting fourth item work drops the oldest session link with a stop event"
   const session = { id: "ses_FourthWorkLink", title: "Cap links", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
   seedSessions(studio, session);
   const ask = studio.connect(await studio.start().ready());
+  await manualQueue(ask);
   const setup = await ask("GET", "kuvo/setup");
   if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const call = async (name, args, index) => {
@@ -4163,6 +4184,7 @@ test("work starts again after reopening and its history never folds across notes
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(file, JSON.stringify({ formatVersion: 1, owner, items: [{ id, number: 1, owner, title: "Work again", status: "todo", order: 1, created: stamp, updated: stamp }] }));
   const ask = lab.connect(await lab.start().ready());
+  await manualQueue(ask);
   const update = async fields => {
     const args = { item: 1, ...fields };
     await lab.agents.holdTurn(owner, { name: "queue_update", args });
@@ -6128,7 +6150,7 @@ test("a lead sees delegated work, and a subagent writes in the lead's own queue"
   assert.equal((await view("all")).items.filter(row=>row.id===item.id).length,1);
 });
 
-test("live session links do not set status; an agent can start, stop and close linked work", { timeout: 65000 }, async t => {
+test("with automatic Work Queue use off, links do not set status; an agent can start, stop and close linked work", { timeout: 65000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const worker = { id: "ses_QueueStatusWorker", title: "Worker", location: { directory: studio.home }, time: { created: 1, updated: 2 } };
@@ -6138,6 +6160,7 @@ test("live session links do not set status; an agent can start, stop and close l
   write(path.join(bot,"session"),"ses_Scout");
   const record = await studio.start().ready();
   const ask = studio.connect(record);
+  await manualQueue(ask);
   const setup = await ask("GET","kuvo/setup");
   if (boxBinary().typescript || setup.json.computers.length > 1) await until(() => leases.leaseFor(setup.json.setup),"No number lease.");
   const tool = async (name,args) => {
@@ -6725,6 +6748,7 @@ test("the work history records the complete attributed sequence and a different 
   const [lead,child,other]=["Lead","Child","Other"].map(title=>({id:"ses_History"+title,title,location:{directory:studio.home},time:{created:1,updated:2}}));
   seedSessions(studio, lead,child,other);
   const ask=studio.connect(await studio.start().ready()), app={"x-kuvo-from":"app"}, route="kuvo/work-queue/items/";
+  await manualQueue(ask);
   const call=async(who,name,args)=>{await studio.agents.holdTurn(who.id, { name, args });const reply=await ask("POST","kuvo/work-queue/tools",{name,session:who.id,arguments:args});assert.equal(reply.status,200,reply.text);assert.equal(reply.json.isError,false,reply.text);return reply.json.text;};
   const added=async(who,title,working=false)=>{await call(who,"queue_add",{title,working});const view=await ask("GET","kuvo/work-queue?owner=all&glance=1");return view.json.items.find(row=>row.title===title).id;};
   const before=Date.now(), id=await added(lead,"Write the tests",true), second=await added(lead,"Other work");

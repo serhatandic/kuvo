@@ -1167,6 +1167,22 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "setupQueueUse",
+        owner: Authority::Fixed(Owner::Primary),
+        conflict: Conflict::Fields,
+        backup: Backup::Via {
+            policy: BackupVia::AcceptedSetup,
+            storage: &[],
+        },
+        restore: Restore::Portable,
+        families: &["Computer settings and local tools"],
+        shared: Some(SharedPolicy {
+            publish: true,
+            ..SharedPolicy::DEFAULT
+        }),
+        external: None,
+    },
+    DataDeclaration {
         kind: "setupStarredModels",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::Fields,
@@ -1202,7 +1218,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "localWorkQueuePreferences",
         owner: Authority::Fixed(Owner::LocalComputer),
         conflict: Conflict::Fields,
-        backup: Backup::Excluded("The local app mirrors its own appearance preference."),
+        backup: Backup::Storage(&[Location::bytes("home/box/work-queue-preferences.json")]),
         restore: Restore::MachineLocal,
         families: &["Computer settings and local tools"],
         shared: None,
