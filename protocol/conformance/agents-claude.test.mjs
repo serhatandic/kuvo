@@ -423,8 +423,9 @@ test("a saved Claude session in each agent's slot resumes its own conversation",
   const session = "ses_claude_slots";
   const native = "6f1c2a4e-8b3d-4c5a-9e7f-0a1b2c3d4e5f";
   const route = `kuvo/agents/api/session/${session}`;
+  const instruction = "Fixture-only instruction: use the seashell vocabulary.";
   const codex = { state: { codexThread: "thread-kept" } };
-  await withClaude(t, { turns: true }, async (listener, home) => {
+  await withClaude(t, { turns: true, nativeHistory: true }, async (listener, home, env) => {
     const started = await request(listener, "POST", route + "/prompt", {
       id: "msg_fixture_resumed", text: "hello again",
     }, headers, 45000);
@@ -433,8 +434,41 @@ test("a saved Claude session in each agent's slot resumes its own conversation",
       const rows = await transcript(listener, route);
       return rows.at(-1)?.type === "idle" && rows;
     }, "The Claude fixture did not finish its turn.");
+    // The native log must retain the reminder sent to Claude; Kuvo displays its separately
+    // saved user row instead. The stand-in writes the real-shaped JSONL prompt as received.
+    const projects = path.join(env.HOME, ".claude", "projects");
+    const nativeFiles = fs.readdirSync(projects).map(folder => path.join(projects, folder, native + ".jsonl")).filter(file => fs.existsSync(file));
+    assert.equal(nativeFiles.length, 1);
+    const entries = fs.readFileSync(nativeFiles[0], "utf8").trim().split("\n").map(JSON.parse);
+    const nativePrompt = entries[0];
+    assert.equal(nativePrompt.type, "user");
+    assert.equal(nativePrompt.sessionId, native);
+    const nativeText = nativePrompt.message.content.find(block => block.type === "text").text;
+    assert.ok(nativeText.startsWith("<system-reminder>"), nativeText);
+    assert.ok(nativeText.includes(instruction), nativeText);
+    assert.ok(nativeText.endsWith("</system-reminder>\n\nhello again"), nativeText);
+
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => [row.id, row.text]),
+      [["msg_fixture_resumed", "hello again"]]);
     assert.equal(rows.find(row => row.type === "assistant")?.content[0].text,
       `Claude fixture received hello again in ${native}`);
+    // A saved title stays the same; the search preview is the original user's words, not
+    // the instructions. A search for the fixture-only instruction must find nothing.
+    const listing = await until(async () => {
+      const answer = await request(listener, "GET", "kuvo/sessions/list", undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.sessions?.[session];
+    }, "The resumed session was not listed.");
+    assert.equal(listing.title, "Claude fixture");
+    const search = async text => {
+      const answer = await request(listener, "GET", "kuvo/search?q=" + encodeURIComponent(text), undefined, headers);
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json.results;
+    };
+    const found = await search("hello again");
+    assert.deepEqual(found.map(row => [row.session, row.info.title, row.snippet]),
+      [[session, "Claude fixture", "hello again"]]);
+    assert.deepEqual(await search("seashell vocabulary"), []);
     const saved = readJSON(path.join(home, "agents/sessions", session, "agent.json"));
     assert.equal(saved.threads[provider].state.claudeSession, native);
     assert.equal(saved.threads[provider].state.claudeStarted, true);
@@ -443,6 +477,7 @@ test("a saved Claude session in each agent's slot resumes its own conversation",
     seedSession(home, session);
     write(path.join(home, "agents/sessions", session, "agent.json"), JSON.stringify({
       threads: { [provider]: { state: { claudeSession: native, claudeStarted: true } }, codex },
+      kuvoInstructions: { "kuvo.worktree": instruction },
     }));
   });
 });
