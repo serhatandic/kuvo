@@ -214,6 +214,9 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
         };
     }
     let events = status.is_success() && request.method == Method::GET && path == "api/event";
+    // (Following its events holds nothing: with nothing else using it, OpenCode still stops
+    // after its grace, and the feed ends with it.)
+    let lease = (!events).then_some(lease);
     let stream = async_stream::try_stream! {
         let _lease = lease;
         let mut stream = response.bytes_stream();
@@ -271,3 +274,7 @@ async fn down(engine: &Engine) -> Refusal {
         format!("{name} is starting. Try again in a moment."),
     )
 }
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;
