@@ -83,13 +83,15 @@ pub(super) fn offered(home: &Path) -> Value {
     let update = tool(
         "queue_update",
         "Update a Work Queue item",
-        "Change supplied fields. note appends a note; issue sets the GitHub issue or PR; parent, relate and unrelate link it to other items.",
+        "Change supplied fields. note appends a note, or replaces it with edit_note; delete_note removes your note. issue sets the GitHub issue or PR; parent, relate and unrelate link it to other items.",
         json!({
             "item":item,"issue":string,"title":string,"body":field(json!("string"),"Replaces the description."),
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,"top":top,
             "before":field(json!(["string","integer"]),"Just before this item."),
             "after":field(json!(["string","integer"]),"Just after this item."),
-            "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_read: note answers it."),"links":links,"files":files,
+            "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_show (queue_read): note answers it."),
+            "edit_note":field(json!("integer"),"Your note's number in queue_show. Give note with the replacement text."),
+            "delete_note":field(json!("integer"),"Your note's number in queue_show, to remove it."),"links":links,"files":files,
             "remove":array("Links or files to take away."),"working":working,"sessions":array("Sessions to link, by address."),
             "unlink":json!({"type":"array","items":{"type":"string"}}),
             "parent":parent,"relate":relate,"unrelate":unrelate,

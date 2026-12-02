@@ -61,7 +61,7 @@ impl Operation {
     pub fn claim(&self, store: &Store) -> Result<Option<Value>, Refusal> {
         let _lock = lock(store).map_err(storage_refusal)?;
         let path = self.path(store);
-        if let Some(previous) = store::read(&path, RECEIPT).map_err(storage_refusal)? {
+        if let Some(mut previous) = store::read(&path, RECEIPT).map_err(storage_refusal)? {
             if previous.get("digest").and_then(Value::as_str) != Some(&self.digest) {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
@@ -79,10 +79,18 @@ impl Operation {
                 }
                 return Ok(Some(answer["value"].clone()));
             }
-            return Ok(kept_answer(
-                &store.kept().map_err(storage_refusal)?,
-                &self.id,
-            ));
+            let mut kept = kept_answer(&store.kept().map_err(storage_refusal)?, &self.id);
+            if kept.is_none() {
+                // The main may have completed a member's call just before it
+                // lost its connection. Its receipt comes back in the read copy.
+                kept = kept_answer(&store.copy_items().map_err(storage_refusal)?, &self.id);
+            }
+            if let Some(answer) = &kept {
+                previous.insert("answer".into(), json!({"status":200,"value":answer}));
+                previous.insert("at".into(), Timestamp::now().as_millisecond().into());
+                store::write(&path, RECEIPT, previous).map_err(|error| storage_refusal(error.into()))?;
+            }
+            return Ok(kept);
         }
         let fields = Fields::from_iter([("digest".into(), self.digest.clone().into())]);
         store::write(&path, RECEIPT, fields).map_err(|error| storage_refusal(error.into()))?;

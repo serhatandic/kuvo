@@ -14,6 +14,7 @@ impl Writer {
                 }
                 let fields: Value =
                     serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
+                super::notes::validate(&fields)?;
                 if store::item_id(&reference) && fields.get("baseRevision").is_some() {
                     return offline::reply(
                         writer
@@ -233,6 +234,7 @@ impl Writer {
             now,
             who,
         } = context;
+        super::notes::change(&mut row, fields, who, now)?;
         let mut documents = std::collections::BTreeMap::<String, Document>::new();
         let previous = item.status.as_str();
         let new_status = fields
@@ -263,6 +265,7 @@ impl Writer {
                 )));
             }
             if projection.get("keptIn").is_some()
+                && !super::notes::changing(fields)
                 && (who["user"] == true || fields.get("status").is_some())
             {
                 return Err(bad(if projection["seen"]["gone"] == true {
