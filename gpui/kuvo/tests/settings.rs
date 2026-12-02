@@ -2608,7 +2608,8 @@ fn storage_shows_its_parts_a_breakdown_and_opens_the_pages_that_clear_the_rest(c
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "storage");
     assert!(shown(cx, "row-used-bar"));
-    for ix in 0..5 {
+    // Sessions, Worktrees, What agents made, Browser, the Library's copies (with their limit), Logs, Other.
+    for ix in 0..7 {
         assert!(shown(cx, &format!("row-used-part-{ix}")), "part {ix}");
     }
     assert!(!shown(cx, "row-used-breakdown-list"));
