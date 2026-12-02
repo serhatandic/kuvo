@@ -126,7 +126,7 @@ impl Living {
         asks: BrowserAsks,
         events: broadcast::Sender<Value>,
     ) -> io::Result<Arc<Self>> {
-        let build = installer.ensure().await?;
+        let (build, starting) = installer.starting().await?;
         let profile_lock = home.join("browser/.profile-editing");
         let profile_lock = tokio::task::spawn_blocking(move || {
             kuvo_store::locks::OwnedLock::acquire(&profile_lock, Duration::from_secs(10))
@@ -149,6 +149,22 @@ impl Living {
             }
             Err(error) => return Err(error),
         };
+        drop(starting);
+        // Reject sensitive permissions for all origins in the default browser
+        // context, before opening any of the user's saved pages.
+        for name in ["camera", "microphone", "geolocation", "notifications"] {
+            if let Err(error) = pipe
+                .call(
+                    "Browser.setPermission",
+                    json!({"permission":{"name":name},"setting":"denied"}),
+                    None,
+                )
+                .await
+            {
+                pipe.stop_and_wait().await;
+                return Err(error);
+            }
+        }
         let download_folder = home.join("browser").join("downloads");
         files::create_private_dirs(&download_folder)?;
         // A machine browser has no previous Mac panel to take in.

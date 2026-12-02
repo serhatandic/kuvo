@@ -20,6 +20,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The model choices in Settings › Agents and Custom Auto list models that came since they were last read.
 - Bots are told again when a personality they have changes.
 - Marketplace never restores a skill under a name another tool's skill already has, and never edits a skill that came from GitHub.
+- Agents on a Mac can download and use the built-in browser without opening the desktop app.
+
 - The Library keeps its own copies of images so removing the original files need not break them.
 
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
