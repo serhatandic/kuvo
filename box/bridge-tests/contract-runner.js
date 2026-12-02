@@ -647,41 +647,45 @@ export function contract({ box: as, root: folder, files }) {
 
   // So a scenario can't pass by checking nothing: each has a name of its own, each step does one
   // thing, each request says what it expects of both boxes, and each difference says why.
-  test("every scenario is written so both runners check it, and says why where the boxes differ on purpose", () => {
+  for (const file of scenarioFiles()) test(`${file}: every scenario is written so both runners check it, and says why where the boxes differ on purpose`, () => {
     const names = new Set();
     const boxes = ["mac", "machine"];
     const only = (keys, allowed, where) => keys.forEach(key => assert.ok(allowed.includes(key), `${where}: “${key}” isn't something a runner reads`));
-    for (const file of scenarioFiles()) {
-      for (const scenario of readScenarios(file).scenarios) {
-        const named = `${file}: ${scenario.name}`;
-        assert.ok(scenario.name && !names.has(named), `${named}: a scenario needs a name of its own`);
-        names.add(named);
-        only(Object.keys(scenario), ["name", "only", "why", "steps"], named);
-        if (scenario.only) assert.ok(boxes.includes(scenario.only) && scenario.why, `${named} is one box's only, without why`);
-        assert.ok(scenario.steps?.length, `${named} has no steps`);
-        for (const [index, step] of scenario.steps.entries()) {
-          const where = `${named}, step ${index + 1}`;
-          assert.equal(["given", "send", "engineGot"].filter(key => key in step).length, 1, `${where}: a step gives, sends or checks what the engine got`);
-          if (step.only) assert.ok(boxes.includes(step.only) && step.why, `${where} is one box's only, without why`);
-          if (step.given) {
-            only(Object.keys(step), ["given", "only", "why"], where);
-            assert.equal(Object.keys(step.given).length, 1, `${where}: one fixture a step, so both runners give them in the same order`);
-            assert.ok(fixtures[Object.keys(step.given)[0]], `${where}: no fixture “${Object.keys(step.given)[0]}”`);
+    for (const scenario of readScenarios(file).scenarios) {
+      const named = `${file}: ${scenario.name}`;
+      assert.ok(scenario.name && !names.has(named), `${named}: a scenario needs a name of its own`);
+      names.add(named);
+      only(Object.keys(scenario), ["name", "only", "why", "steps"], named);
+      if (scenario.only) assert.ok(boxes.includes(scenario.only) && scenario.why, `${named} is one box's only, without why`);
+      assert.ok(scenario.steps?.length, `${named} has no steps`);
+      for (const [index, step] of scenario.steps.entries()) {
+        const where = `${named}, step ${index + 1}`;
+        assert.equal(["given", "send", "engineGot"].filter(key => key in step).length, 1, `${where}: a step gives, sends or checks what the engine got`);
+        if (step.only) assert.ok(boxes.includes(step.only) && step.why, `${where} is one box's only, without why`);
+        if (step.given) {
+          only(Object.keys(step), ["given", "only", "why"], where);
+          assert.equal(Object.keys(step.given).length, 1, `${where}: one fixture a step, so both runners give them in the same order`);
+          assert.ok(fixtures[Object.keys(step.given)[0]], `${where}: no fixture “${Object.keys(step.given)[0]}”`);
+        }
+        if (step.engineGot) only(Object.keys(step), ["engineGot", "only", "why", "rust"], where);
+        if (step.send) {
+          only(Object.keys(step), ["send", "body", "expect", "save", "only", "why"], where);
+          assert.match(step.send, /^[A-Za-z]+ \S+$/, `${where}: send is "METHOD path"`);
+          const { rust, ...reference } = step.expect ?? {};
+          const perBox = boxes.some(box => box in reference);
+          if (perBox) {
+            only(Object.keys(reference), boxes, where);
+            assert.ok(step.why, `${where} differs by box without why`);
           }
-          if (step.engineGot) only(Object.keys(step), ["engineGot", "only", "why", "rust"], where);
-          if (step.send) {
-            only(Object.keys(step), ["send", "body", "expect", "save", "only", "why"], where);
-            assert.match(step.send, /^[A-Za-z]+ \S+$/, `${where}: send is "METHOD path"`);
-            const perBox = step.expect && boxes.some(box => box in step.expect);
-            if (perBox) {
-              only(Object.keys(step.expect), boxes, where);
-              assert.ok(step.why, `${where} differs by box without why`);
-            }
-            for (const expect of perBox ? boxes.map(box => step.expect[box]) : [step.expect]) {
-              assert.ok(Number.isInteger(expect?.status), `${where}: says what status it expects${perBox ? " of each box" : ""}`);
-              only(Object.keys(expect), ["status", "json", "type", "text", "whole"], where);
-              if (expect.whole) assert.ok(expect.json !== undefined, `${where}: a whole answer names its json`);
-            }
+          const expectations = perBox ? boxes.map(box => reference[box]) : [reference];
+          if (step.expect && "rust" in step.expect) {
+            assert.ok(step.why, `${where} differs in Rust without why`);
+            expectations.push(rust);
+          }
+          for (const expect of expectations) {
+            assert.ok(Number.isInteger(expect?.status), `${where}: says what status it expects${perBox ? " of each box" : ""}`);
+            only(Object.keys(expect), ["status", "json", "type", "text", "whole"], where);
+            if (expect.whole) assert.ok(expect.json !== undefined, `${where}: a whole answer names its json`);
           }
         }
       }

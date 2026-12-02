@@ -16,6 +16,7 @@
     "computers.wipe-preparation": "Prepared removal choices intentionally left out (rust-adding-coverage.md).",
     "config.apply": "No desktop caller of Also Apply; receipts are still recorded.",
     "config.apply.from": "No desktop caller of the change-set/plan routes.",
+    "data.offline-edits": "The Work Queue's older per-computer edit transport was retired when it moved to the main computer (#5340); its writes now go through the main.",
     "git.backups": "Old unreachable backup and restore routes; see rust-git-coverage.md.",
     "hosts": "Retired Swift app phone-host front (rust-box.md §5).",
     "mac": "Retired Swift app Mac front (rust-box.md §5).",
@@ -33,7 +34,9 @@
     "sandbox.words": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
     "sessions.agents": "Old engine-to-bridge conversion route has no desktop caller; agent conversations and carry are native (4.6).",
     "sessions.glance": "No desktop caller.",
-    "setup.merge": "Setup merge was never offered; not ported (rust-box.md §5)."
+    "setup.merge": "Setup merge was never offered; not ported (rust-box.md §5).",
+    "work-queue.forward.agent": "Per-computer agent forwarding retired with the Work Queue's main-computer writes (#5340).",
+    "work-queue.pages": "Per-computer Work Queue pages retired when every computer started reading the main computer's copy (#5340). Keep the name recognized for older Rust computers."
   },
   "pending": {
     "agents.voice": {

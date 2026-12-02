@@ -621,12 +621,20 @@
       },
       "session": "ses_sub"
      },
-     "why": "A subagent writes as its conversation.",
+     "why": "A subagent writes as its conversation; Rust also names the delivery for the user's conversation card.",
      "expect": {
       "status": 200,
       "json": {
        "isError": false,
        "text": "Sent to Other. Its answer, if it writes one, comes to you as a message."
+      },
+      "rust": {
+       "status": 200,
+       "json": {
+        "isError": false,
+        "text": "Sent to Other. Its answer, if it writes one, comes to you as a message.",
+        "sendResult": {"outcome": "sent", "target": "Other", "words": "Sent."}
+       }
       }
      }
     },
@@ -783,10 +791,18 @@
       },
       "session": "ses_lead"
      },
+     "why": "Rust also names the accepted delivery for the user's conversation card.",
      "expect": {
       "status": 200,
       "json": {
        "isError": false
+      },
+      "rust": {
+       "status": 200,
+       "json": {
+        "isError": false,
+        "sendResult": {"outcome": "sent", "target": "Other", "words": "Sent."}
+       }
       }
      }
     },
@@ -1123,12 +1139,20 @@
       },
       "session": "ses_lead"
      },
-     "why": "Two agents shouldn't keep writing to each other unattended.",
+     "why": "Two agents shouldn't keep writing to each other unattended; Rust names this as a refusal, not a delivery failure.",
      "expect": {
       "status": 200,
       "json": {
        "isError": true,
        "text": "You've sent a lot of messages in the last few minutes. Wait a while, or ask the user how to go on."
+      },
+      "rust": {
+       "status": 200,
+       "json": {
+        "isError": true,
+        "text": "You've sent a lot of messages in the last few minutes. Wait a while, or ask the user how to go on.",
+        "sendResult": {"outcome": "refused", "target": "ses_other", "words": "The message wasn't accepted."}
+       }
       }
      }
     }
