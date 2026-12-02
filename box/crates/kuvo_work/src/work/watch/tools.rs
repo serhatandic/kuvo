@@ -421,8 +421,12 @@ impl Work {
                 })
             })
             .await;
-        if archived.is_ok() {
-            crate::wakes::folder::hold_archived(&self.home.join("wakes"), id, true);
+        if archived.is_err() {
+            return refused(format!("Couldn't archive \"{title}\"."));
+        }
+        if let Err(error) = crate::wakes::folder::hold_archived(&self.home.join("wakes"), id, true)
+        {
+            return refused(format!("Couldn't keep the wake-ups paused for \"{title}\": {error}"));
         }
         said(format!("Stopped and archived \"{title}\"."))
     }

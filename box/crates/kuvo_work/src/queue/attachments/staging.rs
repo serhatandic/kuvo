@@ -274,7 +274,7 @@ impl ClientFiles {
                 if destination.parent() != Some(folder.as_path()) {
                     return Err(saving_failed());
                 }
-                match fs::hard_link(&entry.path, &destination) {
+                match files::link_synced(&entry.path, &destination) {
                     Ok(()) => {
                         published.paths.push(destination);
                         names.insert(key);
@@ -668,6 +668,8 @@ pub(in crate::queue) struct Published {
 }
 
 impl Published {
+    /// From the first attempted owner-document write the blob may be referenced
+    /// on disk even if the final directory barrier reports failure.
     pub fn commit(mut self) {
         self.paths.clear();
     }

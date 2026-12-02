@@ -524,11 +524,11 @@ impl StoreInner {
 
     fn keep_copy(&self, hash: &str, bytes: &[u8]) -> io::Result<()> {
         let file = self.copy_path(hash);
-        if file.exists() { return Ok(()); }
-        if let Some(parent) = file.parent() { fs::create_dir_all(parent)?; }
-        let tmp = PathBuf::from(format!("{}.new", file.display()));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &file)
+        if let Some(saved) = kuvo_store::files::read(&file)? {
+            if saved != bytes { return Err(io::Error::new(io::ErrorKind::InvalidData, "Artifact copy does not match its saved hash")); }
+            return kuvo_store::files::seal_file(&file);
+        }
+        kuvo_store::files::write_secret(&file, bytes)
     }
 
     fn use_copy(&mut self, hash: &str, size: u64, delta: i64) {
@@ -853,9 +853,7 @@ impl StoreInner {
         if let Some(latest) = &latest_before && latest.status != VersionStatus::Deleted && !latest.kept {
             return Err("What's there now can't be kept, so putting this back couldn't be undone.".to_owned());
         }
-        let tmp = PathBuf::from(format!("{}.kuvo-restore", artifact.path));
-        if let Err(err) = write_restore_file(Path::new(&artifact.path), &tmp, &bytes) {
-            let _ = fs::remove_file(&tmp);
+        if let Err(err) = write_restore_file(Path::new(&artifact.path), &bytes) {
             return Err(format!("It couldn't be written: {err}"));
         }
         let mut updated = self.change_now(&artifact.path, &you_made("restore"), None)
@@ -866,7 +864,7 @@ impl StoreInner {
         {
             restored.restored = Some(n);
             let snap = restored.clone();
-            let _ = self.write_entry(&updated, Some(&snap));
+            self.write_entry(&updated, Some(&snap)).map_err(|err| format!("The restored version could not be kept: {err}"))?;
         }
         Ok(updated)
     }
@@ -1020,19 +1018,19 @@ impl PendingVersion {
     }
 }
 
-fn write_restore_file(target: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = target.parent() { fs::create_dir_all(parent)?; }
-    let mode = fs::metadata(target).ok().and_then(|m| kuvo_os::files::mode(&m)).map(|mode| mode & 0o7777);
-    let _ = fs::remove_file(tmp);
-    let mut opts = OpenOptions::new();
-    kuvo_os::files::private_on_create(opts.write(true).create_new(true));
-    let mut file = opts.open(tmp)?;
-    file.write_all(bytes)?;
-    if let Some(mode) = mode {
-        kuvo_os::files::set_mode(&file, mode)?;
-    }
-    drop(file);
-    fs::rename(tmp, target)
+fn write_restore_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mode = match fs::metadata(target) {
+        Ok(meta) => kuvo_os::files::mode(&meta).map(|mode| mode & 0o7777),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    kuvo_store::files::write_generated(target, |file| {
+        file.write_all(bytes)?;
+        if let Some(mode) = mode {
+            kuvo_os::files::set_mode(file, mode)?;
+        }
+        Ok(())
+    })
 }
 
 fn hunks_of(patch: &str) -> &str { patch.find("@@").map_or(patch, |i| &patch[i..]) }

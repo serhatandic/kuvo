@@ -156,11 +156,9 @@ pub(crate) async fn was_sent(engine: &Engine, session: &str, id: &str) -> Result
 }
 
 pub(crate) async fn forget(engine: &Engine, session: &str, id: &str) -> Result<(), Refusal> {
-    match tokio::fs::remove_file(receipt_path(engine, session, id)).await {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(disk_failure(error)),
-    }
+    let path = receipt_path(engine, session, id);
+    tokio::task::spawn_blocking(move || kuvo_store::files::remove_file_synced(&path))
+        .await.map_err(io::Error::other).map_err(disk_failure)?.map_err(disk_failure)
 }
 
 struct Arrival {
@@ -396,6 +394,9 @@ async fn deliver(
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let path = receipt_path(engine, session, &arrival.id);
     let saved = read(engine, session, &arrival.id).await?;
+    if saved.is_some() {
+        disk::seal(path.clone()).await.map_err(disk_failure)?;
+    }
     if let Some(receipt) = &saved
         && let Some(answer) = &receipt.answer
     {
@@ -439,6 +440,9 @@ async fn deliver(
     let queue = engine.queues.get(session).await.map_err(disk_failure)?;
     let arriving = queue.arriving(id);
     let mut admitted = queue.contains(id);
+    if admitted {
+        engine.queues.seal_waiting(id).await.map_err(disk_failure)?;
+    }
     let mut delivered = false;
     let mut answer = json!({});
     if !admitted {
@@ -527,7 +531,7 @@ async fn deliver(
         value: answer.clone(),
         delivered,
     });
-    disk::noted(path, receipt).await.map_err(disk_failure)?;
+    disk::durable(path, receipt).await.map_err(disk_failure)?;
     if undo {
         queue::finish_undo(engine, session, &id)
             .await

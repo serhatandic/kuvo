@@ -491,6 +491,12 @@ impl Runner {
                 if self.kept.record.restore_review {
                     return self.active();
                 }
+                if self.kept.messages.iter().flat_map(|message| message.tasks.iter().flatten())
+                    .any(|task| task.state == super::store::TaskState::Working
+                        && task.prompt.as_deref().is_some_and(|prompt| prompt.starts_with("peer:")))
+                {
+                    return Err(conflict("Wait for the work on another computer to finish before moving this chat."));
+                }
                 self.quiesce().map_err(unavailable)?;
                 self.store
                     .save_messages(&self.kept.record.group.id, &self.kept.messages)
@@ -1579,20 +1585,25 @@ impl Runner {
             &from,
             &before,
         );
+        let former_peer = task.prompt.as_deref().and_then(|prompt| prompt.strip_prefix("peer:"))
+            .and_then(kuvo_wire::keys::decode_exact::<32>);
         if let Some(network) = self.network.clone()
-            && let Some(peer) = network.bot(&task.bot)
+            && let Some((key, peer)) = former_peer.map(|key| (key, None))
+                .or_else(|| network.bot(&task.bot).map(|peer| (peer.key, Some(peer))))
         {
-            if !peer.takes_seats {
+            if let Some(peer) = peer.filter(|peer| !peer.takes_seats) {
                 return Err(io::Error::other(format!(
                     "{} needs an update to take part",
                     peer.computer
                 )));
             }
-            if let Some(part) = self.task_mut(wrap_up, id) {
-                part.prompt = Some(format!("peer:{}", kuvo_wire::keys::encode(&peer.key)));
+            if former_peer.is_none() {
+                if let Some(part) = self.task_mut(wrap_up, id) {
+                    part.prompt = Some(format!("peer:{}", kuvo_wire::keys::encode(&key)));
+                }
             }
-            self.store
-                .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+            // A visible assignment may have survived an earlier failed barrier.
+            self.store.save_messages(&self.kept.record.group.id, &self.kept.messages)?;
             let Some(commands) = self.commands.upgrade() else {
                 return Ok(());
             };
@@ -1617,7 +1628,7 @@ impl Runner {
                 let task = given.task.clone();
                 let held_task = task.clone();
                 let result = network
-                    .work(peer.key, given, &cancel, move |stopped| {
+                    .work(key, given, &cancel, move |stopped| {
                         let _ = events.try_send(Command::Held {
                             task: held_task.clone(),
                             ticket,
@@ -1749,6 +1760,9 @@ impl Runner {
     }
     fn report(&mut self, wrap_up: &str, id: &str, result: io::Result<rules::Said>) -> io::Result<()> {
         use super::store::TaskState::*;
+        if result.as_ref().err().and_then(|error| error.get_ref()).is_some_and(|error| error.is::<super::peer::ReportStorageError>()) {
+            return result.map(|_| ());
+        }
         self.working.remove(id);
         let Some(task) = self
             .task_mut(wrap_up, id)
@@ -1756,15 +1770,15 @@ impl Runner {
         else {
             return Ok(());
         };
+        let peer = task.prompt.as_deref().and_then(|prompt| prompt.strip_prefix("peer:"))
+            .and_then(kuvo_wire::keys::decode_exact::<32>);
         task.finished = Some(stamp());
         let bot = task.bot.clone();
         match result {
             Ok(answer) => {
                 task.state = Done;
-                if !rules::is_pass_report(&answer.text)
-                    && let Ok(mut message) =
-                        Self::new_message(answer.text, Kind::Message, Some(bot), None)
-                {
+                if !rules::is_pass_report(&answer.text) {
+                    let mut message = Self::new_message(answer.text, Kind::Message, Some(bot), None)?;
                     message.report = Some(id.into());
                     let notice = self.notices.as_ref().map(|notices| {
                         (
@@ -1785,7 +1799,7 @@ impl Runner {
             }
             Err(error) => {
                 task.state = Failed;
-                if let Ok(message) = Self::new_message(
+                let message = Self::new_message(
                     format!(
                         "{} couldn’t finish its part: {error}",
                         self.name(Some(&bot))
@@ -1793,13 +1807,19 @@ impl Runner {
                     Kind::Note,
                     None,
                     None,
-                ) {
-                    self.append(message)?;
-                }
+                )?;
+                self.append(message)?;
             }
         }
         self.store
             .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
+        // Only the terminal transcript is authoritative now. If cleanup
+        // fails, a duplicate report can still be acknowledged safely.
+        if let Some((network, key)) = self.network.as_ref().zip(peer)
+            && let Err(error) = network.retire_report(key, &self.kept.record.group.id, id)
+        {
+            eprintln!("Kuvo could not retire a committed group report: {error}");
+        }
         self.start_ready(wrap_up)?;
         self.publish();
         Ok(())
