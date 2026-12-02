@@ -3,8 +3,8 @@
 //! every agent. OpenCode isn't started for it. Started as a server that asks for one is added, or
 //! from its row's Sign In; its page is opened by the client that started it, on its own computer.
 //! That page returns to an address the box listens on, on this computer, for as long as the flow
-//! waits: from another computer, the address it ended on is pasted back and loaded here. A flow is
-//! the box's while it runs, shown for a while once it ended.
+//! waits: from another computer, the address it ended on is forwarded or pasted back and loaded
+//! here. A flow is the box's while it runs, shown for a while once it ended.
 
 use std::{
     collections::HashMap,
@@ -53,9 +53,27 @@ pub(super) struct Flow {
     pub url: Option<String>,
     pub state: State,
     pub line: Option<String>,
+    owner: Option<Owner>,
     ended: Option<Instant>,
     /// Its page returned, and the code is being exchanged: taken once.
     finishing: bool,
+}
+
+/// Identity of the client that started a remote flow. Pairings come from the authenticated
+/// transport; over SSH the process's sign-in client ID distinguishes otherwise local callers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Owner {
+    Paired([u8; 32]),
+    Client(String),
+}
+
+fn owner(ctx: &Context) -> Option<Owner> {
+    if let Some(pairing) = ctx.request.caller.pairing() {
+        return Some(Owner::Paired(pairing.key));
+    }
+    let client = ctx.request.headers.get("x-kuvo-sign-in-client")?.to_str().ok()?;
+    (client.len() == 32 && client.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .then(|| Owner::Client(client.to_owned()))
 }
 
 /// The sign-ins this box leads, one a row, and what stops each one's return address.
@@ -208,6 +226,7 @@ pub(super) fn failed(settings: &Arc<Settings>, row: &str, name: &str, integratio
         url: None,
         state: State::Failed,
         line: Some(why.into()),
+        owner: None,
         ended: Some(Instant::now()),
         finishing: false,
     });
@@ -290,9 +309,11 @@ pub(super) async fn start(ctx: &Context, row: &str, name: &str, entry: &Value, w
         url: Some(pending.page.clone()),
         state: State::Waiting,
         line: None,
+        owner: owner(ctx),
         ended: None,
         finishing: false,
     });
+    *ctx.started_flow.lock().expect("started flow") = Some(id.clone());
     let returns = Returns { settings: ctx.settings.clone(), sign_ins, pending, path, integration, id, server: name.to_owned(), url: url.to_owned() };
     tokio::spawn(returns.listen(listener, stop));
     Ok(Started::Yes)
@@ -351,13 +372,15 @@ impl Returns {
 
     /// The browser back from the sign-in page: the code exchanged, and the flow ended.
     async fn answer(&self, request: http::Request<Incoming>) -> Response<Full<Bytes>> {
-        if request.uri().path() != self.path {
+        if request.method() != http::Method::GET || request.uri().path() != self.path {
             return page(StatusCode::NOT_FOUND, "Not found.");
         }
-        let query: HashMap<String, String> = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).into_owned().collect();
-        if query.get("state") != Some(&self.pending.state) {
+        let query = form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes());
+        let mut states = query.clone().filter(|(key, _)| key == "state");
+        if states.next().is_none_or(|(_, state)| state != self.pending.state) || states.next().is_some() {
             return page(StatusCode::BAD_REQUEST, "This page was from another sign-in. Return to Kuvo Code and try again.");
         }
+        let query: HashMap<String, String> = query.into_owned().collect();
         let flows = &self.settings.mcp_sign_ins;
         // (Taken once: loaded again, by the browser or pasted, it says how it stands.)
         if !flows.claim(&self.id) {
@@ -420,13 +443,20 @@ fn page(status: StatusCode, words: &'static str) -> Response<Full<Bytes>> {
     answer
 }
 
-/// The address a sign-in's page ended on, pasted from another computer: loaded here where it's
-/// this flow's own return, which finishes it.
-pub(super) async fn finish(ctx: &Context, row: &str, flow_id: &str, pasted: &str) -> Result<(), Refusal> {
+/// A forwarded or pasted address from another computer: loaded here where it's this flow's own
+/// return. Automatic forwarding additionally names the exact flow and its initiating client.
+pub(super) async fn finish(ctx: &Context, row: &str, flow_id: &str, pasted: &str, forwarded_flow: Option<&Value>) -> Result<(), Refusal> {
     if pasted.is_empty() {
         return Err(refused(StatusCode::BAD_REQUEST, "Paste the address the sign-in page ended on."));
     }
     let flow = ctx.settings.mcp_sign_ins.waiting(flow_id).filter(|flow| flow.row == row);
+    if let Some(forwarded) = forwarded_flow
+        && !flow.as_ref().is_some_and(|flow| {
+            forwarded.as_str() == Some(flow.id.as_str()) && flow.owner.is_some() && flow.owner == owner(ctx)
+        })
+    {
+        return Err(refused(StatusCode::BAD_REQUEST, "Paste the address from this sign-in, or start again."));
+    }
     let expected = flow.as_ref().and_then(|flow| flow.url.as_deref()).and_then(callback_of);
     if !expected.is_some_and(|(callback, state)| is_return(pasted, &callback, &state)) {
         return Err(refused(StatusCode::BAD_REQUEST, "Paste the address from this sign-in, or start again."));

@@ -201,7 +201,14 @@ impl Grok {
     }
 
     fn command(&self, request: &Request) -> io::Result<sign_in::Options> {
-        let env = self.environment();
+        self.command_with_environment(request, self.environment())
+    }
+
+    fn command_with_environment(
+        &self,
+        request: &Request,
+        env: Environment,
+    ) -> io::Result<sign_in::Options> {
         let executable = self.executable(&env).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -210,7 +217,8 @@ impl Grok {
         })?;
         let mut spawn = Spawn::new(executable.path(), env);
         spawn.executable = executable;
-        spawn.args = if request.remote {
+        let device = request.remote && !request.browser_return;
+        spawn.args = if device {
             vec!["login".into(), "--device-auth".into()]
         } else {
             vec!["login".into()]
@@ -230,9 +238,9 @@ impl Grok {
         Ok(sign_in::Options {
             spawn,
             temporary: scratch,
-            printed_page: request.remote,
+            printed_page: device,
             code_prompt: None,
-            instructions: if request.remote {
+            instructions: if device {
                 "Open Grok's page, sign in, and enter the code it shows here."
             } else {
                 "Finish signing in to Grok in your browser."
@@ -749,6 +757,52 @@ impl Flavour for Grok {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The stand-in CLI distinguishes the two real `login` invocations. Only a shell is
+    // stubbed, never Grok's actual sign-in or its credentials; this fixture is Unix-specific.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_remote_browser_return_uses_groks_native_browser_sign_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let executable = scratch.path().join("grok");
+        std::fs::write(&executable, b"#!/bin/sh\nif [ \"$2\" = --device-auth ]; then\n  printf 'https://auth.example.test/device\nABCD-1234\n'\nelse\n  \"$BROWSER\" 'https://auth.example.test/oauth?redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Fcallback&state=fixture'\nfi\nread line\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = Home::new(scratch.path().join("home")).unwrap();
+        let managed = scratch.path().join("grok-home");
+        let grok = Grok::new(home, "grok-fixture".into(), Some(managed.clone()), None);
+        let env = Environment::from([
+            ("HOME".into(), scratch.path().as_os_str().into()),
+            ("PATH".into(), scratch.path().as_os_str().into()),
+            ("GROK_HOME".into(), managed.as_os_str().into()),
+            ("KUVO_TEST_PATH_ONLY".into(), "1".into()),
+        ]);
+        let request = Request {
+            method: "oauth".into(),
+            remote: true,
+            browser_return: true,
+        };
+        let login = sign_in::start(grok.command_with_environment(&request, env).unwrap())
+            .await
+            .unwrap();
+        let page = login.status();
+        login.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while matches!(login.status(), crate::sign_in::Status::Pending { .. }) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stand-in stops when its sign-in is cancelled");
+        let crate::sign_in::Status::Pending { page } = page else {
+            panic!("stand-in must be waiting for browser sign-in")
+        };
+        assert_eq!(
+            page.url,
+            "https://auth.example.test/oauth?redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Fcallback&state=fixture"
+        );
+        assert_eq!(page.user_code, None);
+    }
 
     #[test]
     fn its_sign_in_is_the_environment_s_key_else_what_its_home_keeps() {
