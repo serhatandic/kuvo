@@ -1,7 +1,6 @@
 //! What a conversation waits on you for (PROTOCOL.md, "A conversation's asks", `sessions.asks`):
-//! permissions and the agent's questions, its subagents' too, and what the box asks you itself (a
-//! command outside the sandbox, something from the vault), each worded by the box, and answering
-//! them. A client draws an ask as the box says it and sends back the answer picked.
+//! permissions and the agent's questions, its subagents' too, and what the box asks you itself
+//! (something from the vault), each worded by the box, and answering them. A client draws an ask as the box says it and sends back the answer picked.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,8 +35,6 @@ impl<'de> Deserialize<'de> for Asks {
 pub enum Ask {
     Permission(Permission),
     Question(Question),
-    // COMPAT (2026-11-30): older computers can still send this card.
-    Sandbox(Sandbox),
     Vault(Vault),
     /// Anything else it waits on you for (a form a card can't take, an MCP server's), answered where
     /// it was asked; `dismiss`: whether it can be put away unanswered from here.
@@ -52,7 +49,6 @@ impl Ask {
         match self {
             Ask::Permission(permission) => &permission.id,
             Ask::Question(question) => &question.id,
-            Ask::Sandbox(sandbox) => &sandbox.id,
             Ask::Vault(vault) => &vault.id,
             Ask::Other { id, .. } => id,
             Ask::Unknown => "",
@@ -107,31 +103,6 @@ pub struct Choice {
     pub item: Option<String>,
     #[serde(default)]
     pub confirm: bool,
-}
-
-/// A command the sandbox stopped, which the agent asks to run outside it: what stopped it
-/// (`message`), the command, what the sandbox refused it, the error it got where that can't be
-/// said, who asks and why, and its answers.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Sandbox {
-    pub id: String,
-    pub session: String,
-    pub title: String,
-    pub message: String,
-    pub command: String,
-    #[serde(default)]
-    pub stopped: Vec<Stopped>,
-    pub error: Option<String>,
-    pub asker: String,
-    pub why: String,
-    pub choices: Vec<Choice>,
-}
-
-/// One thing the sandbox refused a command: its tag ("Write") and where, or in words.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Stopped {
-    pub label: String,
-    pub detail: String,
 }
 
 /// What the agent asks of the vault: to use an item (`need` "use") or an item it needs ("item"),
@@ -264,16 +235,12 @@ mod tests {
             ] },
             { "id": "frm_2", "kind": "other", "session": "ses_1", "title": "Linear", "message": "Needs your answer.", "dismiss": true },
             { "id": "zzz_1", "kind": "poll", "session": "ses_1", "anything": [1, 2] },
-            { "id": "sq_1", "kind": "sandbox", "session": "ses_1", "title": "Scout wants to run a command outside the sandbox", "message": "The sandbox stopped it.", "command": "npm i", "stopped": [{ "label": "Write", "detail": "~/.npm" }], "error": null, "asker": "Scout", "why": "To add it.", "choices": [
-                { "answer": "always", "title": "Always Allow", "named": "~/.npm", "placeholder": null, "help": "Runs it, and from now on…", "spoken": "Always Allow ~/.npm", "after": "in every chat" }
-            ] },
             { "id": "q_1", "kind": "vault", "session": "ses_1", "need": "item", "title": "Scout needs a key", "message": null, "site": null, "note": null, "choices": [
-                { "answer": "always", "title": "Always Give", "named": "OpenAI", "placeholder": null, "help": null, "spoken": null, "item": "itm_1", "confirm": true }
+                { "answer": "always", "title": "Always Give", "named": "OpenAI", "placeholder": null, "help": null, "spoken": null, "after": "for every chat", "item": "itm_1", "confirm": true }
             ] }
         ] })).unwrap();
         assert_eq!(asks.asks[3], Ask::Unknown, "a newer kind doesn't spoil the rest");
-        assert!(matches!(&asks.asks[4], Ask::Sandbox(sandbox) if sandbox.stopped[0].label == "Write" && sandbox.choices[0].after.as_deref() == Some("in every chat")));
-        assert!(matches!(&asks.asks[5], Ask::Vault(vault) if vault.choices[0].confirm && vault.choices[0].item.as_deref() == Some("itm_1")));
+        assert!(matches!(&asks.asks[4], Ask::Vault(vault) if vault.choices[0].confirm && vault.choices[0].item.as_deref() == Some("itm_1") && vault.choices[0].after.as_deref() == Some("for every chat")));
         assert!(matches!(&asks.asks[0], Ask::Permission(permission) if permission.choices[1].named.as_deref() == Some("git push")));
         assert!(matches!(&asks.asks[1], Ask::Question(question) if question.questions[0].options[0].label == "Postgres"));
         assert_eq!(asks.asks[2].id(), "frm_2");
