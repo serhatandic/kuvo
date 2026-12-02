@@ -540,7 +540,8 @@ impl Resets {
         if let Some(account) = &account {
             self.see(journal, account, row)?;
         }
-        let always = Self::allowed(journal, row);
+        // As the computer with its sign-in allows it, unless it was turned off here.
+        let always = reset["agents"] == true && journal.allowed.get(row).is_none_or(|d| d.on);
         let at = now();
         let confirm = format!("rsc_{}", random::<12>()?);
         inner

@@ -271,4 +271,57 @@ mod admission_tests {
         assert_eq!(maker.chose.load(Ordering::SeqCst), 0);
         assert_eq!(maker.used.load(Ordering::SeqCst), 0);
     }
+
+    /// An offer for an account held on another computer carries that computer's Always Allow,
+    /// unless it was turned off here.
+    #[tokio::test]
+    pub(super) async fn an_offer_held_elsewhere_carries_the_holders_always_allow() {
+        use crate::usage::limits_peers::{AccountMail, Reading};
+        let home = tempfile::tempdir().unwrap();
+        let limits = limits_at(home.path()).await;
+        let at = now();
+        limits.peer_roster(
+            &std::collections::BTreeMap::from([("fixture-peer".into(), "Studio".into())]),
+            None,
+            at,
+        );
+        let held = AccountMail {
+            provider: "codex-cli".into(),
+            service: Provider::Codex,
+            account: Some("default".into()),
+            agent: Some(Provider::Codex),
+            identity: Some("0123456789abcdef".into()),
+            label: None,
+            facts: with_a_reset(at),
+            windows: vec![five_hours(at)],
+            notices: vec![],
+            notice_state: Default::default(),
+            agents_reset: true,
+        };
+        let reading = Reading {
+            at,
+            accounts: vec![held],
+            ask: false,
+            refresh: vec![],
+            notice_setup: None,
+        };
+        let reading = Reading::from(&reading.wire(), at, None).unwrap();
+        limits.take_peer("fixture-peer", "Studio", reading, at);
+        let row = limits.answer(at)["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "codex-cli")
+            .and_then(|row| row["id"].as_str())
+            .unwrap()
+            .to_owned();
+        let directory = Arc::new(Directory(AtomicBool::new(true)));
+        let resets = Resets::new(home.path(), limits, Arc::new(Maker::default()))
+            .with_peers(directory);
+        let offered = granted(resets.offer(&row).await);
+        assert_eq!(offered["on"]["key"], "fixture-peer", "{offered}");
+        assert_eq!(offered["always"], true, "{offered}");
+        granted(resets.always(Some(&row), None, false).await);
+        assert_eq!(granted(resets.offer(&row).await)["always"], false);
+    }
 }
