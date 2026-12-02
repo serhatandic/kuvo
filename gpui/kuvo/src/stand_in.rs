@@ -2341,6 +2341,11 @@ impl State {
         } else {
             actions.push(if pinned { json!({ "id": "unpin", "label": "Unpin" }) } else { json!({ "id": "pin", "label": "Pin" }) });
             actions.push(json!({ "id": "rename", "label": "Rename" }));
+            // Into a project, as the box offers it: a chat of its own, not held, of an agent that
+            // can move one (a coding agent's keeps its folder).
+            if facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session) {
+                actions.push(json!({ "id": "move", "label": "Move to Project…" }));
+            }
             actions.push(json!({ "id": "archive", "label": "Archive" }));
             actions.push(delete);
         }

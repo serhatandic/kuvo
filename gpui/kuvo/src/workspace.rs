@@ -4296,11 +4296,11 @@ impl Workspace {
         }));
     }
 
-    /// Where a chat's menu offers to move it (none for a session in a project): into a project
-    /// only where this computer's box moves conversations (`sessions.move`).
+    /// Where a chat's menu offers to move it to another computer (none for a session in a
+    /// project). Into a project is the box's to offer (its `move` action).
     fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
         let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
-        session_menu::ChatMoves { elsewhere: chat, into_project: chat && self.client.drawn_gate().has("sessions.move") }
+        session_menu::ChatMoves { elsewhere: chat }
     }
 
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {
