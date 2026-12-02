@@ -61,6 +61,12 @@ export const QUEUE_ITEM = object({
   /** A sub-item's parent (by id), and a parent's sub-items, how many are done of all (a list's rows). */
   "parent?": string,
   "subItems?": object({ done: number, all: number }),
+  /** Where a list's row is drawn, as the box placed it: the listed row it sits under (by id), in
+   * that row's lane whatever its own status, and how far under (1, right under it). None: at the top
+   * of its own status's lane. A closed parent holds only sub-items in its own status; where parents
+   * go round in a ring, none of them is under another. */
+  "under?": string,
+  "depth?": number,
   "number?": number,
   "numberPending?": bool,
   "numberAliases?": NUMBER_ALIASES,
@@ -114,6 +120,7 @@ export const QUEUE_ITEM_WHOLE = object({
   body: string,
   notes: list(object({ ...NOTE.object, "mentions?": list(MENTION) })),
   "bodyMentions?": list(MENTION),
+  /** Its links to other items; a mention of one that's linked too, or mentioned already, is left out. */
   "itemRelations?": list(ITEM_RELATION),
   "canLinkItems?": bool,
   events: list(EVENT),
@@ -129,6 +136,9 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
  * of each status, priority and label (by its id, every one of the view's), from each outside source
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
 export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number,
+  /** Each status's lane as the list draws it: its sub-items under a parent in another lane are
+   * counted there (`under`), not in their own. */
+  "lanes?": map(number),
   /** When each Needs you item on the box asked last changed (ms), all of them: what a badge counts. */
   "needsYouAt?": list(number) });
 

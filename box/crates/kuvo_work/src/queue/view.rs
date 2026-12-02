@@ -16,6 +16,9 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+mod nesting;
+mod related;
+
 #[derive(Default)]
 pub(super) struct Query {
     pub owner: String,
@@ -412,7 +415,8 @@ pub(super) fn list(
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
     // Counted whole, before each status is cut to as far down as the view asks.
-    let counted = counts(&items, &removed, &labels, key, &elsewhere.computers);
+    let mut counted = counts(&items, &removed, &labels, key, &elsewhere.computers);
+    counted["lanes"] = nesting::lanes(&items, &counted["statuses"]);
     // Each status listed as far down as the view asks, and how many more it has.
     let mut more = BTreeMap::<String, usize>::new();
     let mut listed = BTreeMap::<String, usize>::new();
@@ -426,6 +430,7 @@ pub(super) fn list(
     if let Some(rows) = query.window("removed") {
         removed.truncate(rows);
     }
+    nesting::place(&mut items);
     for (status, all) in counted["statuses"].as_object().into_iter().flatten() {
         let left = (all.as_u64().unwrap_or_default() as usize)
             .saturating_sub(listed.get(status).copied().unwrap_or_default());
@@ -694,7 +699,7 @@ pub(super) fn detail(
     row["files"] = json!(item.files);
     row["links"] = json!(item.links);
     row["handed"] = json!(item.handed);
-    row["itemRelations"] = json!(refs::relations(item, all, far));
+    row["itemRelations"] = json!(related::once(refs::relations(item, all, far)));
     row["bodyMentions"] = json!(bound_mentions(&index["body"]));
     row["canLinkItems"] = (item.removed.is_none() && row.get("handing").is_none()).into();
     json!({"item": row})
