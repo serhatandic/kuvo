@@ -15,11 +15,10 @@ use sha2::{Digest, Sha256};
 use tar::{Archive, Builder, Header};
 
 use super::{
-    manifest::{self, Manifest, QueueFile, SessionFile},
+    manifest::{self, Manifest, SessionFile},
     session_files,
     transfer::MAX_BUNDLE_BYTES,
     wake_archive,
-    work_queue::ExpectedQueueFile,
 };
 
 const MANIFEST: &str = "move.json";
@@ -79,7 +78,7 @@ pub fn write_manifest_only(path: &Path, manifest: &Manifest) -> Result<(), Error
     if needs_files(manifest) {
         return Err(Error::RequiresFiles);
     }
-    write_chat(path, manifest, None, None, None, None)
+    write_chat(path, manifest, None, None, None)
 }
 
 pub(super) fn write_chat(
@@ -87,13 +86,9 @@ pub(super) fn write_chat(
     manifest: &Manifest,
     staged: Option<&Path>,
     wake: Option<&Path>,
-    work_queue: Option<(&Path, &[QueueFile])>,
     carry: Option<&Path>,
 ) -> Result<(), Error> {
-    if manifest.folder.is_some() != wake.is_some()
-        || manifest.lane.is_some() != carry.is_some()
-        || manifest.work_queue.is_some() != work_queue.is_some()
-    {
+    if manifest.folder.is_some() != wake.is_some() || manifest.lane.is_some() != carry.is_some() {
         return Err(Error::RequiresFiles);
     }
     let payloads = manifest.session_files.as_deref().unwrap_or_default();
@@ -101,11 +96,6 @@ pub(super) fn write_chat(
     let mut content = payloads
         .iter()
         .map(|file| file.proof.size)
-        .chain(
-            work_queue
-                .into_iter()
-                .flat_map(|(_, files)| files.iter().map(|file| file.proof.size)),
-        )
         .fold(bytes.len() as u64, u64::saturating_add);
     if content > MAX_BUNDLE_BYTES {
         return Err(Error::TooLarge);
@@ -145,20 +135,6 @@ pub(super) fn write_chat(
                 contents,
             )?;
         }
-        if let Some((root, files)) = work_queue {
-            for file in files {
-                let source = session_files::checked_path(root, &file.relative)?;
-                let contents = files::open_payload(&source)?;
-                let mut header = Header::new_gnu();
-                header.set_size(file.proof.size);
-                header.set_mode(0o600);
-                archive.append_data(
-                    &mut header,
-                    format!("work-queue/{}", file.relative),
-                    contents,
-                )?;
-            }
-        }
         for (relative, source, size) in &conversation {
             let mut header = Header::new_gnu();
             header.set_size(*size);
@@ -184,33 +160,18 @@ pub(super) fn unpack_chat_files(
     stage: &Path,
     payloads: &[SessionFile],
     wake: Option<(&str, &Path)>,
-    queue: Option<(&Path, Vec<ExpectedQueueFile>)>,
     carry: Option<&Path>,
-) -> Result<Vec<QueueFile>, Error> {
+) -> Result<(), Error> {
     let mut wake = wake.map(|(label, path)| wake_archive::Staging::new(label, path));
     let mut expected: BTreeMap<_, _> = payloads
         .iter()
-        .map(|file| {
-            (
-                format!("session-files/{}", file.relative),
-                Expected::Session(stage, file),
-            )
-        })
+        .map(|file| (format!("session-files/{}", file.relative), file))
         .collect();
-    if let Some((stage, queue)) = queue {
-        expected.extend(queue.into_iter().map(|file| {
-            (
-                format!("work-queue/{}", file.relative),
-                Expected::Queue(stage, file),
-            )
-        }));
-    }
     let dirs = expected
         .keys()
         .flat_map(|path| path.match_indices('/').map(move |(end, _)| &path[..end]))
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    let mut queue_files = Vec::new();
     let mut carried = BTreeSet::new();
     let mut archive = Archive::new(GzDecoder::new(File::open(path)?));
     for entry in archive.entries()? {
@@ -252,31 +213,12 @@ pub(super) fn unpack_chat_files(
         if kind.is_dir() && entry.size() == 0 && dirs.contains(&name) {
             continue;
         }
-        let expected = expected.remove(&name).ok_or(Error::Invalid)?;
-        let (stage, relative, size, sha256) = match &expected {
-            Expected::Session(stage, file) => (
-                *stage,
-                file.relative.as_str(),
-                file.proof.size,
-                Some(file.proof.sha256.as_str()),
-            ),
-            Expected::Queue(stage, file) => (
-                *stage,
-                file.relative.as_str(),
-                file.size,
-                file.sha256.as_deref(),
-            ),
-        };
-        if !kind.is_file() || entry.size() != size {
+        let file = expected.remove(&name).ok_or(Error::Invalid)?;
+        if !kind.is_file() || entry.size() != file.proof.size {
             return Err(Error::Invalid);
         }
-        let destination = session_files::checked_path(stage, relative)?;
-        let mut verified = None;
+        let destination = session_files::checked_path(stage, &file.relative)?;
         let exact = entry.size();
-        let failure = match expected {
-            Expected::Session(..) => "A session attachment did not match its receipt.",
-            Expected::Queue(..) => "A Work Queue attachment did not match its receipt.",
-        };
         files::write_generated(&destination, |to| {
             let mut hash = Sha256::new();
             let mut buffer = vec![0; 64 * 1024];
@@ -290,16 +232,14 @@ pub(super) fn unpack_chat_files(
                 to.write_all(&buffer[..length])?;
                 copied += length as u64;
             }
-            let digest = encode(&hash.finalize());
-            if copied != exact || sha256.is_some_and(|given| given != digest) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, failure));
+            if copied != exact || encode(&hash.finalize()) != file.proof.sha256 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "A session attachment did not match its receipt.",
+                ));
             }
-            verified = Some(digest);
             Ok(())
         })?;
-        if let Expected::Queue(_, file) = expected {
-            queue_files.push(file.installed(verified.expect("checked move attachment")));
-        }
     }
     if carry.is_some_and(|root| !root.join("carry.json").is_file()) {
         return Err(Error::RequiresFiles);
@@ -310,18 +250,12 @@ pub(super) fn unpack_chat_files(
     if let Some(wake) = wake {
         wake.seal()?;
     }
-    Ok(queue_files)
-}
-
-enum Expected<'a> {
-    Session(&'a Path, &'a SessionFile),
-    Queue(&'a Path, ExpectedQueueFile),
+    Ok(())
 }
 
 fn needs_files(manifest: &Manifest) -> bool {
     manifest.folder.is_some()
         || manifest.lane.is_some()
-        || manifest.work_queue.is_some()
         || manifest
             .session_files
             .as_ref()

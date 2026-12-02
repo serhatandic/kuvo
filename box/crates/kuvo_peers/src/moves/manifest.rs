@@ -37,13 +37,6 @@ pub struct SessionFile {
     pub proof: FileProof,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct QueueFile {
-    pub relative: String,
-    #[serde(flatten)]
-    pub proof: FileProof,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Lane {
     pub sessions: Vec<String>,
@@ -83,7 +76,10 @@ pub struct Manifest {
     pub decided: Option<BTreeMap<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lane: Option<Lane>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Only an older computer sends this: the conversation's Work Queue
+    /// items, from before the queue lived on the main computer. It's read so
+    /// such a move is refused and that computer keeps them; never written.
+    #[serde(default, skip_serializing)]
     pub work_queue: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward_evidence: Option<BTreeMap<String, Value>>,
