@@ -885,6 +885,49 @@ fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     assert_eq!(act("ntc_older", &notifier, cx), Some(Act::Open));
 }
 
+/// An agent's update its computer keeps until it's seen (#5176), as the setup's notices tell it.
+fn pending_update(at: f64, also: Option<(&str, f64)>) -> Told {
+    let mut notices = vec![json!({ "id": "ntc_update_key_devbox_claude-available-2.1.332", "at": at, "notice": {
+        "title": "Claude Code 2.1.332 is available", "body": "Update it from here, or it updates on its own tonight.", "subtitle": "devbox",
+        "category": "update", "thread": "update:claude",
+        "data": { "notice": "claude-available-2.1.332", "pending": "1", "service": "claude", "version": "2.1.332", "provider": "claude-code",
+                  "update": "available", "action": "update", "computerID": "key_devbox", "computerName": "devbox" } } })];
+    if let Some((id, at)) = also {
+        notices.push(json!({ "id": id, "at": at, "notice": { "title": "Fixer", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } }));
+    }
+    serde_json::from_value(json!({ "telling": true, "notices": notices })).unwrap()
+}
+
+/// An agent's update its computer keeps until seen shows in the bell even on the app's first read
+/// (it may have waited days), once, by its id, named by its computer; once the bell's been seen,
+/// that computer is told, once, by the update's own id there.
+#[gpui::test]
+fn an_agents_waiting_update_shows_once_names_its_computer_and_is_told_seen(cx: &mut TestAppContext) {
+    let (notifier, desk) = notifier(cx);
+    let devbox = StandIn::at(Replies::Never, NOW);
+    let reached = devbox.clone();
+    notifier.update(cx, |notifier, _| notifier.reach_with(move |key| (key == "key_devbox").then(|| BoxClient::new(reached.clone()))));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    let bell = notifier.read_with(cx, |notifier, _| notifier.in_kuvo().to_vec());
+    assert_eq!(bell.len(), 1, "shown on the first read");
+    assert_eq!((bell[0].title.as_str(), bell[0].body.as_str()), ("Claude Code 2.1.332 is available", "devbox · Update it from here, or it updates on its own tonight."));
+    assert_eq!(bell[0].act, Act::Update(Updating::Offered));
+    // Told again, and again after news well over ten minutes newer: never shown twice.
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, Some(("ntc_later", 1.0 + 2.0 * 3_600_000.0))), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().len()), 1);
+    assert_eq!(desk.borrow().posts.iter().filter(|post| post.title.starts_with("Claude Code")).count(), 1);
+    let acknowledged = || devbox.seen_at("DELETE", "kuvo/agents/api/kuvo/updates/notices/claude-available-2.1.332").len();
+    assert_eq!(acknowledged(), 0, "not until the bell's been seen");
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    cx.run_until_parked();
+    assert_eq!(acknowledged(), 1);
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    cx.run_until_parked();
+    assert_eq!(acknowledged(), 1, "told once");
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.
