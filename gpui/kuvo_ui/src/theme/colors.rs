@@ -248,7 +248,11 @@ impl Colors {
         // stay readable; the primary lightens (it's dark in light themes, light in dark ones,
         // and lighter reads as "on" either way).
         let (primary_hover, primary_pressed) = if dark {
-            (step(p.primary, white(), 0.6), step(p.primary, black(), 0.1))
+            let hover = step(p.primary, white(), 0.6);
+            // A white primary can't lighten: it darkens a step under the pointer, and pressed, a
+            // step more.
+            let pressed = if hover.l < p.primary.l { mix(p.primary, black(), 0.24) } else { step(p.primary, black(), 0.1) };
+            (hover, pressed)
         } else {
             (step(p.primary, white(), 0.08), step(p.primary, black(), 0.3))
         };

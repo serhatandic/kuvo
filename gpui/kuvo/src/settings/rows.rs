@@ -510,20 +510,20 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
             let theme = Row::new(
                 "row-theme",
                 "Light or dark",
-                "Follow System switches as this Mac does. ⌘⇧L switches between light and dark.",
+                "Follow System turns with the system’s light and dark. ⌘⇧L switches between them.",
                 Control::Segments(modes.iter().map(|(mode, label)| ((*label).to_owned(), Some(Act::Yours(Change::Theme(*mode))), *mode == picked)).collect()),
             );
             // A theme for each: the one picked shows while the app is light (or dark).
             let themes = |appearance: kuvo_ui::Appearance| {
-                let picks = now.picks();
-                let picked = kuvo_ui::Theme::named(picks.of(appearance).unwrap_or(""), appearance).id;
+                let picked = now.picks().theme_for(appearance);
+                let picked_id = picked.id;
                 Control::Themes {
-                    shown: kuvo_ui::Theme::named(picked, appearance).name.to_owned(),
-                    choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
+                    shown: picked.name.to_owned(),
+                    choices: kuvo_ui::theme::of_appearance(appearance).map(|theme| (theme.id, theme.name, theme.id == picked_id, Act::Yours(Change::ThemeFor(appearance, theme.id.to_owned())))).collect(),
                 }
             };
-            let light = Row::new("row-light-theme", "Light theme", "Shown while Kuvo is light. Point at one to try it.", themes(kuvo_ui::Appearance::Light));
-            let dark = Row::new("row-dark-theme", "Dark theme", "Shown while Kuvo is dark.", themes(kuvo_ui::Appearance::Dark));
+            let light = Row::new("row-light-theme", "Light theme", "Point at one to try it.", themes(kuvo_ui::Appearance::Light));
+            let dark = Row::new("row-dark-theme", "Dark theme", "", themes(kuvo_ui::Appearance::Dark));
             let size = Row::new(
                 "row-text-size",
                 "Text size",

@@ -229,7 +229,18 @@ fn turning_light_or_dark_shows_the_theme_picked_for_it(cx: &mut gpui::TestAppCon
         assert_eq!(cx.theme().id, "paper");
         Theme::set_picks(ThemePicks { light: Some("a-newer-apps-theme".into()), dark: None }, cx);
         assert_eq!(cx.theme().id, "kuvo-light");
+        // A dark theme kept as the light one (a hand edit) is no pick: light stays light.
+        Theme::set_picks(ThemePicks { light: Some("dusk".into()), dark: None }, cx);
+        assert_eq!((cx.theme().id, cx.theme().appearance), ("kuvo-light", Appearance::Light));
         Theme::set_appearance(Appearance::Dark, cx);
         assert_eq!(cx.theme().id, "kuvo-dark");
     });
+}
+
+/// High Contrast Dark's white primary can't lighten under the pointer: it darkens a step, and
+/// pressed, a step more (never back towards rest).
+#[test]
+fn a_white_primary_darkens_under_the_pointer_and_more_pressed() {
+    let c = Theme::named("high-contrast-dark", Appearance::Dark).colors;
+    assert!(c.primary_hover.l < c.primary.l && c.primary_pressed.l < c.primary_hover.l, "{:?} {:?}", c.primary_hover, c.primary_pressed);
 }

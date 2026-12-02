@@ -3481,7 +3481,7 @@ fn main() -> anyhow::Result<()> {
     // Each screen in light and dark, or, with SHOTS_THEMES (`paper,dusk`), in each theme named
     // (`screens-<screen>-<theme>.png`).
     let themes: Vec<(Appearance, Option<&'static str>)> = match std::env::var("SHOTS_THEMES") {
-        Ok(ids) => ids.split(',').filter_map(|id| kuvo_ui::theme::built_in(id.trim())).map(|theme| (theme.appearance, Some(theme.id))).collect(),
+        Ok(ids) => ids.split(',').map(|id| kuvo_ui::theme::built_in(id.trim()).map(|theme| (theme.appearance, Some(theme.id))).ok_or_else(|| anyhow::anyhow!("SHOTS_THEMES: no theme {id:?}"))).collect::<anyhow::Result<_>>()?,
         Err(_) => vec![(Appearance::Light, None), (Appearance::Dark, None)],
     };
     for screen in SCREENS {
@@ -4732,6 +4732,8 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(196.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
+                // Appearance › Light theme: its menu (#5268).
+                "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 _ => None,
             } {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
@@ -4740,6 +4742,16 @@ fn main() -> anyhow::Result<()> {
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
                 })?;
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            // Paper pointed at in the light theme's menu: the whole window tried in it (#5268).
+            if screen.slug == "themes1202-trying" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gpui::point(px(1010.), px(336.)), pressed_button: None, modifiers: Modifiers::default(),
+                })))?;
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
@@ -4959,6 +4971,8 @@ fn main() -> anyhow::Result<()> {
             cx.run_until_parked();
         }
     }
+    // (The screens after these are drawn in Kuvo Light and Dark.)
+    cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks::default(), cx));
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;

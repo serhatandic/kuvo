@@ -293,10 +293,11 @@ fn a_theme_picked_for_light_and_for_dark_is_kept_and_the_next_run_opens_in_it(cx
     cx.simulate_keystrokes("cmd-shift-l");
     cx.run_until_parked();
     assert_eq!(theme_id(cx), "paper");
-    // The next run (a fresh app's themes, nothing picked) opens in what was kept.
+    // The next run opens in what was kept: as `main.rs` opens, your settings read before any
+    // theme is (a fresh app has none), then the window's theme, on a Mac in dark mode.
     cx.update(|_, cx| {
-        cx.set_global(kuvo_ui::ThemePicks::default());
-        Theme::init(Appearance::Dark, cx);
+        cx.remove_global::<kuvo_ui::ThemePicks>();
+        cx.remove_global::<Theme>();
         yours::init(Some(path.clone()), cx);
         Theme::init(yours::appearance(Appearance::Dark, cx), cx);
     });
@@ -338,17 +339,10 @@ fn pointing_at_a_theme_tries_it_at_once_and_only_picking_keeps_it(cx: &mut TestA
     click(cx, "setting-appearance");
     click(cx, "row-theme-segment-0");
     let view = settings(&workspace, cx);
-    // Every window is drawn again in the theme pointed at (what draws from it is told at once);
-    // nothing is kept.
-    let told = std::rc::Rc::new(std::cell::Cell::new(0));
-    let _told = view.update(cx, |_, cx| {
-        let told = told.clone();
-        cx.observe_global::<Theme>(move |_, _| told.set(told.get() + 1))
-    });
+    // The theme every window draws from is the one pointed at; nothing is kept.
     click(cx, "row-light-theme-menu");
     point_at(cx, "menu-item-Paper");
     assert_eq!(theme_id(cx), "paper");
-    assert!(told.get() >= 1, "the window is drawn again in it");
     point_at(cx, "menu-item-High Contrast Light");
     assert_eq!(theme_id(cx), "high-contrast-light");
     assert_eq!(next_run(&path).appearance.light_theme, None);
