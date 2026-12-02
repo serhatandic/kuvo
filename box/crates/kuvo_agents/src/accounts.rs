@@ -419,7 +419,7 @@ impl Accounts {
         Ok(())
     }
 
-    fn read(&self) -> io::Result<Vec<Account>> {
+    pub(crate) fn read(&self) -> io::Result<Vec<Account>> {
         let Some(bytes) = files::read(&self.root.join("accounts.json"))? else {
             return Ok(Vec::new());
         };

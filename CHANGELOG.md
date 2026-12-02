@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
 
 - A message you sent with only a picture or file shows its time and Edit. Long text pasted while editing a sent message is marked as pasted, as in a new one.
+- Deleting a conversation or bot also removes its coding agent’s own conversation files when Kuvo can identify them safely.
 
 - Cursor uses its newer SDK, keeps streaming shell output, and finishes a running conversation before moving it to the new SDK.
 
