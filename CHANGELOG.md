@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
+
 - What’s New is shown once per release across your computers, rather than once on each computer.
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
