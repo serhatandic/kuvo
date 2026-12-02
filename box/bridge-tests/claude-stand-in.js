@@ -10,6 +10,27 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Only the stand-in's echo and script selection use these words. The wire prompt and native
+// history keep the reminder: the real Claude Code needs the instructions when it resumes.
+export function textOf(value) {
+  if (value.type !== "user" || value.isSynthetic === true || value.isMeta === true) return;
+  const content = value.message?.content;
+  const texts = typeof content === "string" ? [content] :
+    (Array.isArray(content) ? content.filter(block => block.type === "text").map(block => block.text) : []);
+  for (let text of texts) {
+    if (typeof text !== "string") continue;
+    const close = "</system-reminder>";
+    while (text.startsWith("<system-reminder>")) {
+      const end = text.indexOf(close);
+      if (end < 0) break;
+      // Kuvo separates the note from the prompt by a blank line. Keep any indentation
+      // in the user's text after that separator.
+      text = text.slice(end + close.length).replace(/^\r?\n(?:\r?\n)?/, "");
+    }
+    if (text.trim()) return text;
+  }
+}
+
 const boxModules = fileURLToPath(new URL("../node_modules", import.meta.url));
 
 /** The stand-in in `root`'s `.local/bin`, and the SDK in the bridge's `agents` folder: the folder to
@@ -221,7 +242,7 @@ async function begin(message) {
   finally { playing = false; }
   if (queued.length) void begin(queued.shift());
 }
-const textOf = value => typeof value.message?.content === "string" ? value.message.content : value.message?.content?.find?.(block => block.type === "text")?.text;
+const textOf = ${textOf.toString()};
 const say = text => send({
   type: "assistant", parent_tool_use_id: null, session_id: native,
   message: { id: "step-" + ++step, role: "assistant", model: "opus", content: [{ type: "text", text }] },
@@ -258,7 +279,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", li
   }
   if (message.type === "user" && scriptedTurns) {
     send({ type: "system", subtype: "init", session_id: native });
-    const text = textOf(message);
+    const text = textOf(message) ?? "";
     if (text === "wait for update") {
       held = message.uuid;
       say("Before the switch.");
