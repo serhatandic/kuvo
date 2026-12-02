@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|v| Bytes::from(serde_json::to_vec(&v).unwrap())).unwrap_or_default();
-    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom"));
+    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
     let route_method = method.clone();
     let req = DispatchRequest {
         method,
@@ -591,6 +591,53 @@ async fn one_field_integration_check_add_and_remove() {
     assert_eq!(entry["headers"], json!({"authorization":"Bearer {env:FIXTURE_DOC_KEY}","X-Foo":"bar"}));
     assert_eq!(entry["codemode"], true);
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/fixture-docs", None).await.0, 200);
+    skills.stop();
+    mp.stop().await;
+}
+
+#[tokio::test]
+async fn marketplace_reports_connection_and_duplicate_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
+    let body = json!({"title":"Example","url":"https://example.com/mcp","auth":"oauth"});
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(body)).await.0, 200);
+    let (status, connections) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/example/connections", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(connections["computers"][0]["state"], "not-signed-in");
+    // An earlier machine-local entry beside the now-shared entry can still be resolved.
+    let legacy = json!({"type":"remote","url":"https://example.com/mcp","disabled":true});
+    assert!(matches!(mp.service.config.change_settings(&json!([{"path":["mcp","servers","Old-Example"],"value":legacy}])),kuvo_services::config::SettingsChanged::Ok(_)));
+    let (status, duplicates) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/example/duplicates", None).await;
+    assert_eq!(status,200);
+    assert_eq!(duplicates["duplicates"][0]["title"],"Old-Example");
+    let (status, keep) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://example.com/mcp","title":"Example","duplicateAction":"use-existing","existing":"example"
+    }))).await;
+    assert_eq!(status,200);
+    assert_eq!(keep["id"],"example");
+    assert_eq!(keep["usedExisting"],true);
+    assert!(matches!(mp.service.config.change_settings(&json!([{"path":["mcp","servers","Old-Example","disabled"],"value":false,"was":true}])),kuvo_services::config::SettingsChanged::Ok(_)));
+    let (status, stale) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/example/add", Some(json!({
+        "duplicateAction":"replace","duplicates":duplicates["duplicates"]
+    }))).await;
+    assert_eq!(status,409);
+    assert_ne!(stale["duplicates"][0]["revision"],duplicates["duplicates"][0]["revision"]);
+    let (_, duplicates) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/example/duplicates", None).await;
+    let (status, replaced) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/example/add", Some(json!({
+        "duplicateAction":"replace","duplicates":duplicates["duplicates"]
+    }))).await;
+    assert_eq!(status,200);
+    assert_eq!(replaced["problems"],json!([]));
+    let (_, after) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/example/duplicates", None).await;
+    assert_eq!(after["duplicates"],json!([]));
+    let (status, duplicate) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://example.com/mcp","title":"Another","check":true
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(duplicate["duplicates"][0]["id"], "example");
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "title":"Another","url":"https://example.com/mcp","auth":"oauth"
+    }))).await.0, 409);
     skills.stop();
     mp.stop().await;
 }

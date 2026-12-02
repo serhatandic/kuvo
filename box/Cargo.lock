@@ -1714,6 +1714,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "unicode-normalization",
  "url",
