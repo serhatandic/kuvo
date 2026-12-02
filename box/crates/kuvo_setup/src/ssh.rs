@@ -570,6 +570,19 @@ impl Adding {
         })
     }
 
+    /// Whether `by` may answer or stop a try this computer has: only a client still paired with
+    /// the setup, whether or not this computer could add another now.
+    async fn may_handle_tries(&self, by: Submitter) -> Result<(), Denied> {
+        // (The admission asks about the client first: any other refusal means it's current.)
+        match self.setup.request_command(Command::SshAdmission(by)).await {
+            Ok(answer) if answer.status == 403 => Err(Denied {
+                status: answer.status,
+                value: answer.value,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     async fn page(&self) -> Value {
         let tries = self.views.borrow().clone();
         let ssh_connections = saved_connections(&self.files).unwrap_or_default();
@@ -678,11 +691,19 @@ impl Adding {
             return Response::ok(self.page().await);
         }
         let result = async {
-            self.allowed(by.clone()).await?;
             let (status, change) = match action {
-                Action::Start(value) => (202, start(value, by)?),
-                Action::Answer { id, input } => (200, Change::Answer(id, input)),
-                Action::Cancel(id) => (200, Change::Cancel(id)),
+                Action::Start(value) => {
+                    self.allowed(by.clone()).await?;
+                    (202, start(value, by)?)
+                }
+                Action::Answer { id, input } => {
+                    self.may_handle_tries(by).await?;
+                    (200, Change::Answer(id, input))
+                }
+                Action::Cancel(id) => {
+                    self.may_handle_tries(by).await?;
+                    (200, Change::Cancel(id))
+                }
                 Action::Page => unreachable!("the page is read separately"),
             };
             Ok(Response {
