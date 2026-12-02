@@ -72,6 +72,7 @@ struct Arrival {
     /// Each attachment the pages name: (size, chunks).
     files: BTreeMap<(String, String), (u64, usize)>,
     chunks: HashMap<(String, String), BTreeSet<usize>>,
+    allocated: Vec<u64>,
 }
 
 impl Arrival {
@@ -142,6 +143,12 @@ fn queue_contents(store: &Store, known: &Mutex<Option<(String, String)>>) -> Str
     named
 }
 
+/// A rollback may have changed the queue files that were set aside. Do not archive those
+/// later changes when the computer becomes standalone or takes over.
+pub(in crate::queue) fn moved_contents_unchanged(store: &Store) -> bool {
+    read_moved(store).is_some_and(|moved| moved.stamp == queue_contents(store, &Mutex::default()))
+}
+
 fn move_id(setup: &str, here: &str, stamp: &str) -> String {
     format!("wqv_{}", &key(json!(["move", setup, here, stamp]))[..20])
 }
@@ -157,15 +164,22 @@ impl Writer {
     /// Whether this computer still has items of its own to send to the main: in a setup, with a
     /// queue of its own it hasn't moved.
     pub(super) fn unmoved(&self) -> bool {
-        let Role::Member { setup, .. } = self.copies.role() else {
+        let Role::Member { .. } = self.copies.role() else {
             return false;
         };
-        !self.moved(&setup) && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+        !self.moved() && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+    }
+
+    /// While a standalone queue is arriving, its numbers/labels are not in the main's space.
+    pub(super) fn joining_queue(&self) -> bool {
+        let Some(here) = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)) else { return false };
+        self.setup.queue_setup().is_some_and(|setup| !setup.main_here && (setup.joined_work.contains_key(&here) || copy_files::read_main(&self.store).is_some_and(|mark| mark.setup != setup.id)))
+            && self.unmoved()
     }
 
     /// Whether this computer's own items are on the main of `setup`: moved, and not changed since.
-    pub(super) fn moved(&self, setup: &str) -> bool {
-        read_moved(&self.store).is_some_and(|moved| moved.setup == setup && moved.stamp == queue_contents(&self.store, &self.moving.contents))
+    pub(super) fn moved(&self) -> bool {
+        read_moved(&self.store).is_some_and(|moved| moved.stamp == queue_contents(&self.store, &self.moving.contents))
     }
 
     /// One round of the move, on a computer that isn't the main: sends its own items when the main
@@ -178,10 +192,13 @@ impl Writer {
         let Some(here) = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)) else {
             return Ok(None);
         };
-        let (writer, held) = (self.clone(), setup.clone());
+        if self.setup.queue_setup().is_some_and(|setup| setup.joining_work.contains(&here)) {
+            return Ok(None);
+        }
+        let writer = self.clone();
         let (moved, stamp, own) = tokio::task::spawn_blocking(move || {
             let stamp = queue_contents(&writer.store, &writer.moving.contents);
-            let moved = read_moved(&writer.store).is_some_and(|moved| moved.setup == held && moved.stamp == stamp);
+            let moved = read_moved(&writer.store).is_some_and(|moved| moved.stamp == stamp);
             Ok::<_, Error>((moved, stamp, if moved { 0 } else { copy_files::own_rows(&writer.store)?.len() }))
         })
         .await
@@ -293,8 +310,11 @@ impl Writer {
         for row in &mut rows {
             drop_handing(row);
             if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
-                for link in links.iter_mut().filter(|link| link.get("computer").is_none()) {
-                    if let Some(computer) = link["session"].as_str().and_then(|session| self.session_computer(session)) {
+                let catalog = self.sessions.catalog();
+                for link in links.iter_mut() {
+                    let local = link["session"].as_str().is_some_and(|session| catalog.title(session).is_some());
+                    if (local || link.get("computer").is_none())
+                        && let Some(computer) = link["session"].as_str().and_then(|session| self.session_computer(session)) {
                         link["computer"] = computer.into();
                     }
                 }
@@ -340,6 +360,10 @@ impl Writer {
         }
         // (Only the main takes a move, once it's caught up; one that isn't yet is sent it again.)
         if !matches!(self.copies.role(), Role::Main { .. }) || self.copies.refusal().is_some() || !self.peers.view().roster.member(&from).is_some() {
+            return Ok(true);
+        }
+        let sender = kuvo_wire::keys::encode(&from);
+        if self.setup.queue_setup().is_some_and(|setup| setup.joining_work.contains(&sender)) {
             return Ok(true);
         }
         let message = file.or(page).expect("a move");
@@ -398,12 +422,83 @@ impl Writer {
         if !done {
             return Ok(true);
         }
-        let Some(arrival) = self.moving.arriving.lock().expect("move").remove(&(from, id.clone())) else {
+        let Some(mut arrival) = self.moving.arriving.lock().expect("move").remove(&(from, id.clone())) else {
             return Ok(true);
         };
-        let rows: Vec<Row> = arrival.pages.into_values().flatten().collect();
-        let count = rows.len();
         let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+        let mut rows: Vec<Row> = arrival.pages.values().flatten().cloned().collect();
+        let count = rows.len();
+        let sender = kuvo_wire::keys::encode(&from);
+        if let Some(setup) = self.setup.queue_setup()
+            && let Some(joined) = setup.joined_work.get(&sender)
+        {
+            let store = self.store.clone();
+            let kept = tokio::task::spawn_blocking(move || store.kept()).await.map_err(io::Error::other)??;
+            let mut existing: HashMap<_, _> = kept.iter().filter_map(|item| Some((item.id.clone(), item.number? as u64))).collect();
+            // Existing IDs keep their number on a retry (including after a restart between
+            // writing the queue and recording taken.json).
+            rows.sort_by_key(|row| (row.item["number"].as_u64().unwrap_or(u64::MAX),
+                row.item["created"]["at"].as_i64().unwrap_or_default(), row.id().unwrap_or_default().to_owned()));
+            let numbered = |row: &Row| Item::read(&row.owner, &row.item).is_some_and(|item| item.source().is_none());
+            let need = rows.iter().filter(|row| numbered(row) && row.id().is_some_and(|id| !existing.contains_key(id))).count();
+            let more = need.saturating_sub(arrival.allocated.len());
+            if more > 0 {
+                arrival.allocated.extend(self.numbers.allocate(more, highest(&kept), Timestamp::now().as_millisecond()).await?);
+            }
+            if arrival.allocated.len() < need {
+                // A large move can need another number reservation. Keep the received pages and
+                // allocated numbers until the sending computer retries; nothing is published yet.
+                self.moving.arriving.lock().expect("move").insert((from, id.clone()), arrival);
+                return Ok(true);
+            }
+            let mut allocated = arrival.allocated.iter().copied();
+            for row in &rows {
+                if numbered(row) && let Some(id) = row.id() && !existing.contains_key(id) {
+                    existing.insert(id.to_owned(), allocated.next().expect("one number per new item"));
+                }
+            }
+            let original: Vec<_> = rows.iter().filter_map(|row| Item::read(&row.owner, &row.item)).collect();
+            let by_id: HashMap<_, _> = original.iter().map(|item| (item.id.as_str(), item)).collect();
+            let old_numbers: HashMap<_, _> = original.iter().filter_map(|item| {
+                Some((item.number? as u32, *existing.get(&item.id)?))
+            }).collect();
+            let name = self.peers.view().roster.member(&from).map(|member| member.name.clone()).unwrap_or_default();
+            for row in &mut rows {
+                if let Some(number) = row.id().and_then(|id| existing.get(id)).copied() {
+                    if let Some(old) = row.item["number"].as_u64() {
+                        let alias = json!({"setup":joined.setup,"name":name,"number":old});
+                        let mut aliases = store::array(row.item.get("numberAliases")).to_vec();
+                        if !aliases.contains(&alias) { aliases.push(alias); }
+                        row.item["numberAliases"] = json!(aliases);
+                    }
+                    row.item["number"] = number.into();
+                    if let Some(fields) = row.item.as_object_mut() {
+                        for field in ["wanted", "backGranted", "importedAs", "stays"] {
+                            fields.remove(field);
+                        }
+                    }
+                }
+                if let Some(labels) = row.item.get_mut("labels").and_then(Value::as_array_mut) {
+                    for label in labels.iter_mut() {
+                        if let Some(mapped) = label.as_str().and_then(|id| joined.labels.get(id)) {
+                            *label = mapped.clone().into();
+                        }
+                    }
+                    if let Some(accepted) = &setup.labels {
+                        labels.retain(|label| !label.as_str().is_some_and(|id| accepted.library.removed.iter().any(|removed| removed == id)));
+                    }
+                }
+                if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
+                    for link in links.iter_mut().filter(|link| link["computer"] == joined.previous) {
+                        link["computer"] = sender.clone().into();
+                    }
+                }
+                if let Some(item) = row.id().and_then(|id| by_id.get(id).copied()) {
+                    crate::queue::mentions::rewrite_joined(&self.refs.mentions, &mut row.item, item, &original, &existing, &old_numbers);
+                }
+            }
+        }
+
         let writer = self.clone();
         let folder = arriving_folder(&self.store, &from, &id);
         let files = arrival.files;

@@ -49,7 +49,7 @@ pub mod analytics;
 pub mod instructions;
 mod queue_use;
 mod whats_new;
-mod work_queue;
+pub(crate) mod work_queue;
 mod startup;
 pub(crate) use startup::*;
 mod view;
@@ -641,6 +641,7 @@ struct Owner {
     rosters: watch::Sender<Option<Arc<Roster>>>,
     exports: Vec<(Kind, documents::Envelope)>,
     parts: Parts,
+    installer_work_parts: HashMap<String, installer::credentials::Parts>,
     manifests: VecDeque<(String, Document)>,
     pending_tips: VecDeque<Document>,
     pending_handover: Option<Handover>,

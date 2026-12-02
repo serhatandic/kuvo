@@ -23,6 +23,9 @@ pub struct View {
     pub(super) local_archives: Option<Arc<Archives>>,
     pub(super) archive_copies: BTreeMap<ComputerKey, Arc<Copy<Archives>>>,
     pub(crate) notices: Arc<History>,
+    pub(crate) bell_marks: Arc<notices::Marks>,
+    pub(crate) live_requests: Option<Arc<notices::LiveRequests>>,
+    pub(super) awaiting_live_requests: bool,
     pub(crate) move_notices: Arc<crate::moves::Notices>,
     pub(crate) move_waiting: Arc<BTreeSet<String>>,
     pub(crate) activities: BTreeMap<ComputerKey, Arc<activity::Saved>>,
@@ -65,7 +68,7 @@ impl View {
         }
         let Self {
             roster, local, queue_waiting, local_lists, reach, announced, lists, notice_copies, local_archives,
-            archive_copies, notices, move_notices, move_waiting, activities, relay_connected, bridge,
+            archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             backup_receiver, served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
@@ -76,6 +79,9 @@ impl View {
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)
             && same_each(archive_copies, &before.archive_copies) && same(notices, &before.notices)
+            && same(bell_marks, &before.bell_marks)
+            && same_maybe(live_requests, &before.live_requests)
+            && *awaiting_live_requests == before.awaiting_live_requests
             && same(move_notices, &before.move_notices) && same(move_waiting, &before.move_waiting)
             && same_each(activities, &before.activities) && *relay_connected == before.relay_connected
             && same_maybe(bridge, &before.bridge) && same(update, &before.update)
@@ -522,6 +528,7 @@ impl View {
                 &[
                     crate::memory_read::FEATURE,
                     crate::memory_read::SEARCH_FEATURE,
+                    crate::memory_read::PROJECT_REMOVAL_FEATURE,
                     crate::owner_read::FEATURE,
                 ],
                 self.conversation_search,

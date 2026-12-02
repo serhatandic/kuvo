@@ -161,6 +161,8 @@ enum Change {
     Local(Arc<Local>, oneshot::Sender<()>),
     QueueWaiting(Arc<lists::QueueWaiting>),
     RefreshNotices,
+    FollowAsks(kuvo_agents::session_runs::NoticeRequests, oneshot::Sender<()>),
+    Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
@@ -264,7 +266,7 @@ impl ResidentPeers {
         telling: bool,
         clock: Clock,
     ) -> io::Result<Self> {
-        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[]).await
+        Self::start_with_bridge(home, roster, relay, devices, telling, clock, None, &[], false).await
     }
 
     /// `served`: what this computer's `kuvo/info` serves, which its other computers judge it by.
@@ -278,6 +280,7 @@ impl ResidentPeers {
         clock: Clock,
         bridge: Option<BridgeAdmission>,
         served: &[&'static str],
+        wait_for_notice_asks: bool,
     ) -> io::Result<Self> {
         kuvo_os::ssh_address::Destinations::prepare().await;
         let run = home.join("run");
@@ -288,6 +291,7 @@ impl ResidentPeers {
                 .await?;
         resident.view.bridge = bridge.map(Arc::new);
         resident.view.served = served.into();
+        resident.view.awaiting_live_requests = wait_for_notice_asks;
         let (publish, views) = watch::channel(Arc::new(resident.view.clone()));
         let (sent_agents, agent_mail) = watch::channel(AgentMail::new());
         let (changes, change_rx) = mpsc::channel(16);
@@ -468,6 +472,59 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::RefreshNotices).await;
     }
 
+    /// Use the native resident's current asks, not a history of answered events.
+    /// On return the first view already filters local answered/cancelled questions.
+    pub async fn follow_notice_asks(&self, asks: kuvo_agents::session_runs::NoticeRequests) -> io::Result<()> {
+        let unavailable = || io::Error::new(io::ErrorKind::NotConnected, "The notice list is not running.");
+        let (done, updated) = oneshot::channel();
+        self.changes.send(Change::FollowAsks(asks, done)).await.map_err(|_| unavailable())?;
+        updated.await.map_err(|_| unavailable())
+    }
+
+    pub fn register_bell(&self, registry: &mut kuvo_server::Registry) {
+        use kuvo_protocol::routes::{
+            post_kuvo_setup_notices_seen as seen,
+            post_kuvo_setup_notices_dismiss as dismiss,
+            post_kuvo_setup_notices_clear as clear,
+        };
+        use kuvo_server::{Access, RouteReply, Refusal};
+
+        async fn save(changes: mpsc::Sender<Change>, action: notices::Action) -> Result<(), Refusal> {
+            let refused = || Refusal::new(http::StatusCode::SERVICE_UNAVAILABLE, "Could not save the notifications.");
+            let (done, result) = oneshot::channel();
+            changes.send(Change::Bell(action, done)).await.map_err(|_| refused())?;
+            result.await.map_err(|_| refused())?.map_err(|error| {
+                eprintln!("Saving bell state: {error}");
+                refused()
+            })
+        }
+
+        let changes = self.changes.clone();
+        registry.register::<seen::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+            let changes = changes.clone();
+            async move {
+                save(changes, notices::Action::Seen(call.body.ids)).await?;
+                Ok(RouteReply::json::<200>(seen::Status200 {}))
+            }
+        });
+        let changes = self.changes.clone();
+        registry.register::<dismiss::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+            let changes = changes.clone();
+            async move {
+                save(changes, notices::Action::Dismiss(call.body.ids)).await?;
+                Ok(RouteReply::json::<200>(dismiss::Status200 {}))
+            }
+        });
+        let changes = self.changes.clone();
+        registry.register::<clear::Spec, _, _>(Access::DesktopOrPaired, move |_| {
+            let changes = changes.clone();
+            async move {
+                save(changes, notices::Action::Clear).await?;
+                Ok(RouteReply::json::<200>(clear::Status200 {}))
+            }
+        });
+    }
+
     pub async fn announce_versions(&self, versions: LocalVersions) -> io::Result<()> {
         let (done, published) = oneshot::channel();
         let unavailable = || {
@@ -495,6 +552,7 @@ struct Resident {
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
+    bell_parts: BTreeMap<ComputerKey, Parts>,
     archive_parts: BTreeMap<ComputerKey, Parts>,
     activity_parts: BTreeMap<ComputerKey, activity::Receiving>,
     move_parts: crate::moves::transfer::Receiving,
@@ -511,6 +569,10 @@ impl Resident {
         let mut list_journals = delta::Journals::default();
         list_journals.replay(&run, &mut lists);
         let notice_copies = read_copies(&run, &roster, NOTICE_FILE);
+        let bell_marks = notices::Marks::load(&run).unwrap_or_else(|error| {
+            eprintln!("Reading bell state: {error}");
+            Default::default()
+        });
         let archive_copies = read_copies(&run, &roster, ARCHIVE_FILE);
         let activities = roster
             .members
@@ -535,6 +597,9 @@ impl Resident {
             activities,
             announced: Arc::new(read_announced(&run)),
             notices: Arc::new(notices::load(&run, telling)),
+            bell_marks: Arc::new(bell_marks),
+            live_requests: None,
+            awaiting_live_requests: false,
             move_notices: Arc::new(crate::moves::Notices::load(&run)),
             move_waiting: Arc::default(),
             relay_connected: false,
@@ -560,6 +625,7 @@ impl Resident {
             list_parts: BTreeMap::new(),
             list_journals,
             notice_parts: BTreeMap::new(),
+            bell_parts: BTreeMap::new(),
             archive_parts: BTreeMap::new(),
             activity_parts: BTreeMap::new(),
             move_parts: crate::moves::transfer::Receiving::default(),
@@ -598,6 +664,7 @@ impl Resident {
         }
         let mut pending_trust = None;
         let mut setup_rosters = None;
+        let mut notice_asks = None;
         loop {
             let mut beat = false;
             let expiry = self
@@ -650,6 +717,29 @@ impl Resident {
                     Some(Change::QueueWaiting(waiting)) => {
                         if self.view.queue_waiting == waiting { continue; }
                         self.view.queue_waiting = waiting;
+                    }
+                    Some(Change::Bell(action, done)) => {
+                        let marks = self.view.marked(action, clock());
+                        let result = keep_bell(&self.run, &mut self.view.bell_marks, marks);
+                        if matches!(result, Ok(true)) {
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                            hand_over(&publish, &self.view);
+                        }
+                        let _ = done.send(result.map(|_| ()));
+                        continue;
+                    }
+                    Some(Change::FollowAsks(mut asks, done)) => {
+                        self.view.live_requests = Some(Arc::new(notices::LiveRequests(asks.snapshot())));
+                        self.view.awaiting_live_requests = false;
+                        notice_asks = Some(asks);
+                        if let Some(publisher) = &mut publisher {
+                            publisher.request(self.view.clone(), clock(), Refresh::None);
+                        }
+                        hand_over(&publish, &self.view);
+                        let _ = done.send(());
+                        continue;
                     }
                     Some(Change::RefreshNotices) => {
                         self.view.notices = Arc::new(notices::load(&self.run, true));
@@ -724,6 +814,16 @@ impl Resident {
                     },
                     None => return,
                 },
+                requests = notice_asks_changed(&mut notice_asks) => {
+                    if let Some(requests) = requests {
+                        if self.view.live_requests.as_deref() != Some(&requests) {
+                            self.view.live_requests = Some(Arc::new(requests));
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                        }
+                    }
+                }
                 roster = setup_roster_changed(&mut setup_rosters) => {
                     if let Some(roster) = roster {
                         self.view.roster = roster;
@@ -811,7 +911,7 @@ impl Resident {
                                         if let Some(publisher) = &mut publisher {
                                             if let Some(key) = received.refresh {
                                                 publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
-                                            } else if received.bot_names_changed {
+                                            } else if received.bot_names_changed || received.bell_changed {
                                                 publisher.request(self.view.clone(), now, Refresh::None);
                                             }
                                         }
@@ -1017,6 +1117,13 @@ impl Resident {
                     &mut self.notice_parts,
                     &mut self.view.notice_copies,
                 )?;
+                let bell_changed = if let Some(given) = decode_told::<notices::MarkPublication>(
+                    key, payload.remove("noticeMarks"), &mut self.bell_parts
+                ) {
+                    let mut marks = (*self.view.bell_marks).clone();
+                    marks.merge(&given.value.marks, now);
+                    keep_bell(&self.run, &mut self.view.bell_marks, marks)?
+                } else { false };
                 let _ = take_copy(
                     &self.run,
                     key,
@@ -1062,6 +1169,7 @@ impl Resident {
                 return Ok(Received {
                     refresh: (back || was_quiet || ask || list_ack == Some((key, 0))).then_some(key),
                     bot_names_changed,
+                    bell_changed,
                     ask,
                     reply,
                     list_reply,
@@ -1072,6 +1180,15 @@ impl Resident {
         }
         Ok(Received::default())
     }
+}
+
+fn keep_bell(run: &Path, current: &mut Arc<notices::Marks>, marks: notices::Marks) -> io::Result<bool> {
+    if **current == marks {
+        return Ok(false);
+    }
+    marks.save(run)?;
+    *current = Arc::new(marks);
+    Ok(true)
 }
 
 /// Changes what's known of reaching the others, replacing that part of the view only when it
@@ -1117,6 +1234,18 @@ async fn grants_changed(devices: &mut Option<Devices>) {
         return;
     }
     std::future::pending().await
+}
+
+async fn notice_asks_changed(asks: &mut Option<kuvo_agents::session_runs::NoticeRequests>) -> Option<notices::LiveRequests> {
+    let Some(receiver) = asks.as_mut() else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *asks = None;
+        // The resident that owned those requests has gone.
+        return Some(notices::LiveRequests::default());
+    }
+    Some(notices::LiveRequests(receiver.snapshot()))
 }
 
 async fn setup_roster_changed(
@@ -1184,6 +1313,21 @@ struct Told<T> {
     value: T,
 }
 
+fn decode_told<T: DeserializeOwned>(
+    key: ComputerKey,
+    value: Option<Value>,
+    pending: &mut BTreeMap<ComputerKey, Parts>,
+) -> Option<Told<T>> {
+    let value = value?;
+    if let Some(part) = value.get("part") {
+        serde_json::from_value::<Part>(part.clone()).ok()
+            .and_then(|part| pending.entry(key).or_default().add(part))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    } else {
+        serde_json::from_value(value).ok()
+    }
+}
+
 fn take_copy<T: DeserializeOwned + Serialize>(
     run: &Path,
     key: ComputerKey,
@@ -1193,18 +1337,7 @@ fn take_copy<T: DeserializeOwned + Serialize>(
     pending: &mut BTreeMap<ComputerKey, Parts>,
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<T>>>,
 ) -> io::Result<Option<Millis>> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let told: Option<Told<T>> = if let Some(part) = value.get("part") {
-        serde_json::from_value::<Part>(part.clone())
-            .ok()
-            .and_then(|part| pending.entry(key).or_default().add(part))
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    } else {
-        serde_json::from_value(value).ok()
-    };
-    let Some(told) = told else {
+    let Some(told) = decode_told::<T>(key, value, pending) else {
         return Ok(None);
     };
     if let Some(before) = copies.get(&key).filter(|before| before.at >= told.at) {

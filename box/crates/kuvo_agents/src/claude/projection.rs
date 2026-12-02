@@ -222,10 +222,16 @@ impl Projection {
         let status = frame["api_error_status"]
             .as_u64()
             .and_then(|value| u16::try_from(value).ok());
-        if reached.is_some() || status == Some(429) {
+        let at = kuvo_store::now_ms().max(0) as u64;
+        let printed = |text: &str| kuvo_store::time_labels::printed_claude_reset(text, at, jiff::tz::TimeZone::system());
+        let shown = printed(text).or_else(|| {
+            frame["errors"].as_array()?.iter().filter_map(Value::as_str).find_map(printed)
+        });
+        if reached.is_some() || status == Some(429) || shown.is_some() {
             let resets_at = reached
                 .and_then(|reached| reached.get(1)?.as_str().parse::<u64>().ok())
-                .map(|seconds| seconds.saturating_mul(1000));
+                .map(|seconds| seconds.saturating_mul(1000))
+                .or(shown);
             let limit = limit.get_or_insert(Limit {
                 scope: LimitScope::Provider,
                 brief: false,
@@ -681,9 +687,10 @@ impl Projection {
         self.limit = Some(Limit {
             scope,
             brief: false,
-            resets_at: info["resetsAt"]
-                .as_f64()
-                .map(|seconds| (seconds * 1000.0) as u64),
+            resets_at: reset_seconds(&info["resetsAt"]).or_else(|| {
+                let kind = kind?;
+                reset_seconds(&info["unifiedWindows"][kind]["resetsAt"])
+            }),
         });
         self.problem = Some(limit_words(kind).into());
     }
@@ -1121,6 +1128,12 @@ fn number(value: &Value) -> Option<f64> {
     .filter(|number| number.is_finite())
 }
 
+fn reset_seconds(value: &Value) -> Option<u64> {
+    number(value)
+        .filter(|seconds| *seconds > 0.0)
+        .map(|seconds| (seconds * 1000.0) as u64)
+}
+
 /// Where each of the plan's limits stands, as a rate-limit event says: every window it names
 /// (Claude Code 2.1.3xx tells them all), or else the one it's about.
 pub(super) fn heard_windows(info: &Value) -> Vec<LimitWindow> {
@@ -1138,9 +1151,7 @@ pub(super) fn heard_windows(info: &Value) -> Vec<LimitWindow> {
             .filter_map(|(id, each)| {
                 let shape = heard_shape(id)?;
                 let used = number(&each["utilization"])?;
-                let resets_at = number(&each["resetsAt"])
-                    .filter(|seconds| *seconds > 0.0)
-                    .map(|seconds| (seconds * 1000.0) as u64);
+                let resets_at = reset_seconds(&each["resetsAt"]);
                 Some(window(shape, used, resets_at))
             })
             .collect();
@@ -1151,11 +1162,9 @@ pub(super) fn heard_windows(info: &Value) -> Vec<LimitWindow> {
     let Some(shape) = info["rateLimitType"].as_str().and_then(heard_shape) else {
         return Vec::new();
     };
-    let resets_at = info["resetsAt"]
-        .as_f64()
-        .map(|seconds| (seconds * 1000.0) as u64);
+    let resets_at = reset_seconds(&info["resetsAt"]);
     // How much is used, as it says; turned away with no word, all of it.
-    let used = match info["utilization"].as_f64() {
+    let used = match number(&info["utilization"]) {
         Some(used) => used,
         None if info["status"] == "rejected" => 1.0,
         None => return Vec::new(),

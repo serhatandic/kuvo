@@ -195,7 +195,13 @@ pub async fn maintenance(definition: &Definition, fresh: bool, folder: &Path) ->
         if let Some(before) = same {
             return before.value.installed.clone();
         }
-        installed_version(&definition.executable).await
+        if definition.release_root.is_some() {
+            // The downloader verifies the version before publishing the versioned
+            // folder. A routine update check need not launch OpenCode at all.
+            definition.executable.parent()?.file_name()?.to_str().map(str::to_owned)
+        } else {
+            installed_version(&definition.executable).await
+        }
     };
     let (installed, updater) = tokio::join!(installed, resolve_updater(definition));
     // Homebrew's own newest, or none known: npm's may not have reached it.

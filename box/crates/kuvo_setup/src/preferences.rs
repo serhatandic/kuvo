@@ -272,6 +272,29 @@ impl Library {
         result
     }
 
+    /// A joining computer brings live personalities only. The main's same-named one wins.
+    pub fn include_joining(&mut self, offered: &Value) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let mut map = std::collections::BTreeMap::new();
+        for entry in Self::entries(offered) {
+            let Take::Live(mut entry) = entry else { continue };
+            let previous = entry.id.clone();
+            let id = if let Some(known) = self.personalities.iter().find(|known| known.name.to_lowercase() == entry.name.to_lowercase()) {
+                known.id.clone()
+            } else {
+                while self.personalities.iter().any(|known| known.id == entry.id)
+                    || self.removed.iter().any(|known| known.id == entry.id)
+                {
+                    entry.id = format!("custom.{}", hex::encode(crate::random::<12>()?));
+                }
+                let id = entry.id.clone();
+                self.personalities.push(entry);
+                id
+            };
+            map.insert(previous, id);
+        }
+        Ok(map)
+    }
+
     pub fn change(mut self, change: PersonalityChange, managed: bool) -> (Self, Response) {
         let now = lease::wall();
         let removal_limit = if managed { usize::MAX } else { LOCAL_REMOVALS };

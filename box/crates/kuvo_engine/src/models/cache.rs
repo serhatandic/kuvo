@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use tokio::{
-    sync::{oneshot, watch},
+    sync::{Mutex, OwnedMutexGuard, oneshot, watch},
     time::Instant,
 };
 
@@ -53,15 +53,21 @@ impl Reads {
 }
 
 #[derive(Clone)]
-pub(crate) struct CatalogCache(watch::Sender<Reads>);
+pub(crate) struct CatalogCache {
+    reads: watch::Sender<Reads>,
+    keeping: Arc<Mutex<()>>,
+}
 
 impl CatalogCache {
     pub(crate) fn new() -> Self {
-        Self(watch::channel(Reads::default()).0)
+        Self {
+            reads: watch::channel(Reads::default()).0,
+            keeping: Arc::default(),
+        }
     }
 
     pub(crate) fn invalidate(&self, keep_picker_open: bool) {
-        self.0.send_modify(|reads| {
+        self.reads.send_modify(|reads| {
             reads.ordinary.clear();
             if !keep_picker_open {
                 reads.picker.clear();
@@ -101,7 +107,7 @@ impl CatalogCache {
         let now = Instant::now();
         let mut selected = None;
         let mut start = None;
-        self.0.send_modify(|reads| {
+        self.reads.send_modify(|reads| {
             if let Some(entry) = reads.entries(refresh).get(&key)
                 && entry.until.is_none_or(|until| now < until)
             {
@@ -129,7 +135,13 @@ impl CatalogCache {
             let cache = self.clone();
             // A dismissed picker must leave another client following the same read.
             tokio::spawn(async move {
-                let found = load(&engine, &key, refresh).await.map(Arc::new);
+                let found = match load(&engine, &key, refresh).await {
+                    Some((catalog, raw)) => {
+                        cache.keep(&engine, &key, number, refresh, raw).await;
+                        Some(Arc::new(catalog))
+                    }
+                    None => None,
+                };
                 cache.finished(key, number, refresh, found.as_deref());
                 let _ = send.send(found);
             });
@@ -137,9 +149,58 @@ impl CatalogCache {
         selected.expect("each catalog request chooses a read").await
     }
 
+    /// An invalidated read must not overwrite the newer list on disk after a key changes.
+    /// Serialize saves, checking the generation after acquiring the save slot.
+    async fn keep(
+        &self,
+        engine: &Engine,
+        key: &Key,
+        number: u64,
+        refresh: bool,
+        raw: super::kept::Raw,
+    ) {
+        let keeping = self.keeping.clone().lock_owned().await;
+        let current = {
+            let reads = self.reads.borrow();
+            let entries = if refresh { &reads.picker } else { &reads.ordinary };
+            entries.get(key).is_some_and(|entry| entry.number == number)
+        };
+        if current {
+            save(engine, raw, keeping).await;
+        }
+    }
+
+    /// Offline reads can derive and save a list from disk too. Serialize those saves with the
+    /// live reads so a sign-in cannot be followed by an earlier offline snapshot.
+    pub(crate) async fn kept(&self, engine: &Engine) -> Option<super::kept::Raw> {
+        let keeping = self.keeping.clone().lock_owned().await;
+        let home = engine.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let _keeping = keeping;
+            super::kept::read(&home).map(|(_, raw)| raw)
+        })
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// A mutation is an explicit request, unlike a picker read. Read and keep the server's
+    /// current answer even if its delayed events invalidate the picker again meanwhile.
+    pub(super) async fn refresh_after_mutation(&self, engine: &Engine, lease: Option<&Lease>) {
+        let keeping = self.keeping.clone().lock_owned().await;
+        self.invalidate(false);
+        let found = match lease {
+            Some(lease) => Catalog::read(lease, "").await,
+            None => None,
+        };
+        // A refusal to reread the list must not make the pre-mutation snapshot authoritative
+        // once the server stops. An empty default Raw is unknown, not a confirmed empty picker.
+        save(engine, found.map(|(_, raw)| raw).unwrap_or_default(), keeping).await;
+    }
+
     fn finished(&self, key: Key, number: u64, refresh: bool, found: Option<&Catalog>) {
         let now = Instant::now();
-        self.0.send_modify(|reads| {
+        self.reads.send_modify(|reads| {
             let entries = reads.entries(refresh);
             let Some(entry) = entries.get_mut(&key).filter(|entry| entry.number == number) else {
                 return;
@@ -160,6 +221,15 @@ impl CatalogCache {
     }
 }
 
+async fn save(engine: &Engine, raw: super::kept::Raw, keeping: OwnedMutexGuard<()>) {
+    let home = engine.home.clone();
+    // A dropped request must not release the save slot while the blocking write still runs.
+    let _ = tokio::task::spawn_blocking(move || {
+        let _keeping = keeping;
+        super::kept::keep(&home, &raw)
+    }).await;
+}
+
 fn remember(entries: &mut HashMap<Key, Entry>, key: Key, entry: Entry) {
     entries.insert(key, entry);
     if entries.len() > MAX_FOLDERS
@@ -172,7 +242,7 @@ fn remember(entries: &mut HashMap<Key, Entry>, key: Key, entry: Entry) {
     }
 }
 
-async fn load(engine: &Engine, key: &Key, refresh: bool) -> Option<Catalog> {
+async fn load(engine: &Engine, key: &Key, refresh: bool) -> Option<(Catalog, super::kept::Raw)> {
     let lease = engine
         .opencode(Demand::Passive)
         .await
@@ -180,5 +250,5 @@ async fn load(engine: &Engine, key: &Key, refresh: bool) -> Option<Catalog> {
     if refresh {
         crate::model_refresh::revalidate_picker(engine, &lease, &key.directory).await;
     }
-    Catalog::read(engine, &lease, &key.directory).await
+    Catalog::read(&lease, &key.directory).await
 }
