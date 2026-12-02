@@ -83,7 +83,7 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
 
 pub use actor::{
     AcceptedQueueLabels, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
-    MarketplaceSetup, ModelStar, PreparedSetup, QueueLabel, QueueLabelLibrary,
+    MarketplaceSetup, ModelStar, PersonalityChanges, PreparedSetup, QueueLabel, QueueLabelLibrary,
     QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup,
     is_mac_home, transient_ssh_pairings,
 };

@@ -120,6 +120,33 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
+  test("Custom Auto's model choice, asked to look again, lists a Codex model that came since the last read", { timeout: 60000 }, async () => {
+    await withCodex({}, async (codex) => {
+      await startForModels(codex);
+      assert.deepEqual((await offered(codex.listener)).map((model) => model.id), ["gpt-test", "gpt-mini"]);
+      const ask = (method, route, body) => request(codex.listener, method, route, body, headers, 45000);
+      // A list to add models to, from Settings' Custom Auto.
+      const rows = (page) => page.groups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.items ?? [])]));
+      const page = await ask("GET", "kuvo/settings/custom-auto");
+      assert.equal(page.status, 200, page.text);
+      const lists = rows(page.json).find((row) => row.id === "lists");
+      const add = lists.actions.find((action) => action.id === "add");
+      const added = await ask("POST", "kuvo/settings/custom-auto/lists/add", { was: add.form?.revision ?? lists.revision, values: { name: "Features" } });
+      assert.equal(added.status, 200, added.text);
+      const id = rows(added.json).find((row) => row.title === "Features").id.replace(/^(list|models)-/, "");
+      const choices = (page) => rows(page).find((row) => row.id === `models-${id}`).actions.find((action) => action.id === "add-model")
+        .form.fields.find((field) => field.id === "model").choices.filter((choice) => choice.model.providerID === provider).map((choice) => choice.model.id).sort();
+      // Codex lists another model now: the form, asked to look again, has it.
+      write(path.join(codex.root, "codex-models.json"), JSON.stringify([[
+        { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false, supportedReasoningEfforts: [] },
+        { id: "gpt-new", model: "gpt-new", displayName: "GPT New", hidden: false, supportedReasoningEfforts: [] },
+      ]]));
+      const again = await ask("GET", "kuvo/settings/custom-auto?refresh-models=1");
+      assert.equal(again.status, 200, again.text);
+      assert.deepEqual(choices(again.json), ["gpt-new", "gpt-test"]);
+    }, seedModelSession);
+  });
+
   test("the definitive catalog survives a restart without starting another app-server", { timeout:60000, skip:boxBinary().typescript }, async () => {
     await withCodex({}, async codex => {
       await startForModels(codex);
@@ -145,6 +172,28 @@ describe("Codex's account and models", { skip }, () => {
       assert.deepEqual(models.map((model) => model.id).sort(), ["gpt-a", "gpt-b", "gpt-c"]);
       assert.equal(codex.sent("model/list").filter((message) => message.params.cursor === "1").length >= 1, true);
     }, seedModelSession);
+  });
+
+  // (The reference leaves the row out with the stand-in Codex, whose list it doesn't take as whole.)
+  test("a model gone from its list is named as it was listed, not by its id", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    const id = "ses_codex_gone_model";
+    await withCodex({}, async (codex) => {
+      await startForModels(codex);
+      const model = async () => {
+        const answer = await request(codex.listener, "GET", `kuvo/sessions/models?sessions=${id}`, undefined, headers);
+        assert.equal(answer.status, 200, answer.text);
+        return answer.json.sessions[id];
+      };
+      assertMatch(await model(), { name: "GPT Mini", runs: true });
+      write(path.join(codex.root, "codex-models.json"), JSON.stringify([[{ id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true }]]));
+      await until(async () => !(await offered(codex.listener)).some((each) => each.id === "gpt-mini"), "GPT Mini was still listed.");
+      const gone = await model();
+      assertMatch(gone, { runs: false, missing: "gone" });
+      assert.match(gone.refusal, /^GPT Mini is no longer among .*: choose another model\.$/, gone.refusal);
+    }, (codex) => {
+      seedModelSession(codex);
+      codex.seed(id, { directory: codex.root, model: "gpt-mini" });
+    });
   });
 
   test("a signed-out Codex offers no models", { timeout: 60000 }, async () => {
@@ -182,6 +231,27 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
+  // A sign-in that doesn't go is never said as a computer that can't be reached (503): what it
+  // can't be asked says which agent, and its program failing is the sign-in's failure.
+  test("sign-in refusals name the agent, and a program that fails isn't an unreachable computer", { timeout: 60000 }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      const call = (method, route, body) => request(codex.listener, method, route, body, headers, 20000);
+      const unknown = await call("POST", "kuvo/agents/api/integration/codex-cli@0000ffff/connect/key", { key: "sk-fixture" });
+      assert.equal(unknown.status, 404, unknown.text);
+      assert.equal(unknown.json.message, "No agent codex-cli@0000ffff.");
+      const keyless = await call("POST", "kuvo/agents/api/integration/claude-code/connect/key", { key: "sk-fixture" });
+      assert.equal(keyless.status, 400, keyless.text);
+      assert.equal(keyless.json.message, "Claude Code doesn't take a key here.");
+      write(path.join(codex.root, "codex-refuses-initialize"), "");
+      const started = await call("POST", oauth, { methodID: "chatgpt" });
+      assert.equal(started.status, 502, started.text);
+      assert.equal(started.json.message, "The sign-in couldn’t continue. Try again.");
+      const key = await call("POST", `kuvo/agents/api/integration/${provider}/connect/key`, { key: "sk-fixture" });
+      assert.equal(key.status, 500, key.text);
+      assert.ok(key.json.message, key.text);
+    });
+  });
+
   // Signed in or out in a terminal (`codex login`, `codex logout`): the box sees it without a
   // restart, well inside the half minute it keeps an answer, and without a picker asking again.
   const outside = boxBinary().typescript && "The reference asks its long-running Codex, which sees an outside sign-in only once it starts again.";
@@ -208,6 +278,18 @@ describe("Codex's account and models", { skip }, () => {
       for (const file of ["auth.json", "fixture-auth.json"]) fs.rmSync(path.join(codex.root, ".codex", file));
       await seen(async () => await account(codex.listener) === undefined, "The sign-out made outside Kuvo wasn't seen.");
       await seen(async () => ids(await listed(codex.listener, passive)).length === 0, "It still offered models once signed out.");
+    });
+  });
+
+  test("signed in again as another account: Custom Auto lets go of its holds on it, and keeps the others", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      const file = path.join(codex.home, "agents/auto.json"), later = Date.now() + 3_600_000;
+      const held = (key) => ({ key, until: later, scope: key.includes("/") ? "model" : "provider", known: true });
+      write(file, JSON.stringify({ lists: [{ id: "auto", name: "Custom Auto", entries: [] }], limits: [held(provider), held(`${provider}/gpt-test`), held("cursor")] }));
+      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
+      await seen(async () => await account(codex.listener) === "other@example.test · ChatGPT Plus", "The new sign-in wasn't seen.");
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).limits.map((limit) => limit.key), ["cursor"]);
     });
   });
 

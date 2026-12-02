@@ -25,6 +25,43 @@ pub struct PlanSignIn {
     pub login: Option<String>,
 }
 
+/// A way to sign in (or out) that an agent doesn't offer here: said with its name where it's
+/// answered (`words`), else as "This agent…".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotOffered {
+    SignIn,
+    Key,
+    SignOut,
+}
+
+impl NotOffered {
+    /// What it says of the agent named `agent`.
+    pub fn words(self, agent: &str) -> String {
+        match self {
+            Self::SignIn => format!("{agent} signs in another way."),
+            Self::Key => format!("{agent} doesn't take a key here."),
+            Self::SignOut => format!("Sign out of {agent} where you signed in."),
+        }
+    }
+
+    /// The one `error` is, if it's one.
+    pub fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref::<Self>().copied()
+    }
+}
+
+impl std::fmt::Display for NotOffered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::SignIn => "This agent signs in another way.",
+            Self::Key => "This agent doesn't take a key here.",
+            Self::SignOut => "This agent signs out another way.",
+        })
+    }
+}
+
+impl std::error::Error for NotOffered {}
+
 pub trait Agent: Adoption {
     /// The current plan sign-in's fingerprint and its stable, maker-specific account identity.
     /// A read-only local check, never a credential refresh.
@@ -186,7 +223,7 @@ pub trait Agent: Adoption {
         Box::pin(async {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "This agent signs in another way.",
+                NotOffered::SignIn,
             ))
         })
     }
@@ -195,7 +232,7 @@ pub trait Agent: Adoption {
         Box::pin(async {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "This agent doesn't take a key here.",
+                NotOffered::Key,
             ))
         })
     }
@@ -204,7 +241,7 @@ pub trait Agent: Adoption {
         Box::pin(async {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "This agent signs out another way.",
+                NotOffered::SignOut,
             ))
         })
     }

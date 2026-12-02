@@ -813,6 +813,32 @@ test("Storage measures files by category and only the recorded outside worktree"
   assert.equal(row(page,"manage-worktrees").section,"worktrees");
 });
 
+test("Storage: the app on this Mac shows Kuvo's folder and an outside worktree's in Finder", { skip: process.platform !== "darwin" && "Finder is the Mac's." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Storage Finder");
+  const tree=path.join(path.dirname(box.home),"projects","tree");
+  write(path.join(tree,"work"),Buffer.alloc(1000,9));
+  write(path.join(box.home,"box","worktrees.json"),JSON.stringify({worktrees:[{root:tree,project:path.dirname(tree),branch:"topic"}]}));
+  const ask=box.connect(await box.start().ready());
+  const read=headers=>until(async()=>{
+    const reply=await ask("GET","kuvo/settings/storage",undefined,headers);
+    assert.equal(reply.status,200,reply.text);
+    return row(reply.json,"worktree-folder-0") && reply.json;
+  },"Storage did not list the outside worktree.");
+  const near=await read({ "x-kuvo-from": "app" });
+  for (const id of ["home-folder","worktree-folder-0"]) {
+    assert.equal(row(near,id).kind,"actions",id);
+    assert.deepEqual(row(near,id).actions.map(a=>[a.id,a.title]),[["show","Show in Finder"]],id);
+  }
+  assert.equal(decodeURIComponent(new URL(row(near,"worktree-folder-0").actions[0].opens).pathname).replace(/\/$/,""),path.dirname(tree));
+  assert.match(row(near,"home-folder").actions[0].opens,/^file:\/\//);
+  const far=await read({});
+  for (const id of ["home-folder","worktree-folder-0"]) {
+    assert.equal(row(far,id).kind,"status",id);
+    assert.equal(row(far,id).actions,undefined,id);
+  }
+});
+
 const allRows = page => page.groups.flatMap(g => g.rows.flatMap(r => [r,...(r.items ?? [])]));
 const item = (page,id) => allRows(page).find(r=>r.id===id);
 const action = (r,id) => [...(r.actions??[]),...(r.add?[r.add]:[])].find(a=>a.id===id);

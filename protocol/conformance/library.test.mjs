@@ -719,6 +719,48 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   });
 });
 
+test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", { skip: boxBinary().typescript && "The reference asks only a running OpenCode, which this bench doesn't run." }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("SkillRestore");
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  // A folder skill put in Recently Deleted, and another tool's skill of the same name.
+  const entry = `notes-${Math.floor(Date.now() / 1000)}`;
+  const away = path.join(box.home, "trash", "skills", entry);
+  mkdirSync(away, { recursive: true });
+  writeFileSync(path.join(away, "SKILL.md"), "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n");
+  const account = box.env.HOME ?? box.env.USERPROFILE;
+  const other = path.join(account, ".claude", "skills", "notes");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(path.join(other, "SKILL.md"), "---\nname: notes\ndescription: Another tool's\n---\nIts own words.\n");
+  // (OpenCode isn't running: the other is found in its folder, as the agents find it.)
+  const ready = await box.start().ready();
+  const restored = await request(ready, "POST", "kuvo/marketplace/skills/restore", { id: entry }, { "x-kuvo-from": "app" });
+  assert.equal(restored.status, 409, restored.text);
+  assert.equal(restored.json.message, "There’s a skill called notes in ~/.claude/skills, so this one can’t be restored under that name.");
+  assert.ok(existsSync(path.join(away, "SKILL.md")), "It stays in Recently Deleted, to restore later.");
+});
+
+test("Marketplace never edits a folder skill that came from GitHub", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("SkillEdit");
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  const folder = path.join(box.home, "config", "opencode", "skills", "notes");
+  mkdirSync(folder, { recursive: true });
+  const text = "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n";
+  writeFileSync(path.join(folder, "SKILL.md"), text);
+  writeFileSync(path.join(folder, ".kuvo-source.json"), JSON.stringify({ repository: "someone/skills", path: "notes" }));
+  const ready = await box.start().ready();
+  const app = { "x-kuvo-from": "app" };
+  const read = await request(ready, "GET", "kuvo/marketplace/skills/notes", undefined, app);
+  assert.equal(read.status, 200, read.text);
+  const edited = await request(ready, "PATCH", "kuvo/marketplace/skills/notes", { was: read.json.revision, description: "Other", instructions: "Other words." }, app);
+  assert.equal(edited.status, 409, edited.text);
+  assert.equal(edited.json.message, "notes came from GitHub, so it isn’t edited here.");
+  assert.equal(readFileSync(path.join(folder, "SKILL.md"), "utf8"), text);
+});
+
 test("Remove from Library hides an item on the computer that keeps it", { timeout: 60000 }, async t => {
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio"), lab = await computer("Lab");
