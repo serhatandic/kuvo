@@ -182,14 +182,16 @@ export function served(systems) {
 }
 
 /** Serves `files` (a Map of real addresses to bytes) at `<host>/<path>`, as `KUVO_BROWSER_SOURCE`
- * names it. `asked` lists what was asked for; `answer(address)` may answer otherwise first
- * (`{status, body, slow}`: half the body, the rest `slow` ms later). */
+ * names it. `asked` lists what was asked for; `answer(address)` may answer otherwise first,
+ * immediately or after a test-controlled promise (`{status, body, slow}`: half the body, the
+ * rest `slow` ms later; `{disconnect:true}`: no network response). */
 export async function startSource(files, answer = () => null) {
   const asked = [];
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     const address = `https://${request.url.slice(1)}`;
     asked.push(address);
-    const instead = answer(address);
+    const instead = await answer(address);
+    if (instead?.disconnect) return response.destroy();
     if (instead?.slow) {
       // Half now, the rest `slow` ms later.
       const body = Buffer.from(instead.body ?? "");

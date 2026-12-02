@@ -1022,8 +1022,10 @@ What a client must know that the routes don't say.
 ## The browser
 
 **A machine's browser** is Chrome for Testing, pinned by `kuvo-link.js`. It's fetched only from
-Google's bucket, over HTTPS with no redirects. Its size and SHA-256 are checked before it's unpacked.
-A newer pin comes only with an update, and sign-ins (`browser/profile`) survive every new build.
+Google's bucket, over HTTPS with no redirects. Pinned builds have their size and SHA-256 checked
+before unpacking. The Rust box also follows Google's Stable list at startup and daily; the pin stays
+its minimum and fallback. A verified update is prepared beside the current build and selected on
+the next idle launch. Sign-ins (`browser/profile`) survive new builds.
 
 **The live view** (`browser.view`). `GET kuvo/browser/view` is a socket: a WebSocket on `serve`
 with Basic auth locally, or a WebSocket request in a paired client's Noise session through the
