@@ -545,7 +545,7 @@ impl SessionStore {
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
                     .ok_or_else(unreadable)?;
-                if matches!(key.as_str(), "startedSessions" | "answeredSessions") {
+                if matches!(key.as_str(), "startedSessions" | "answeredSessions" | "sendResults") {
                     let starts = kuvo
                         .entry(key)
                         .or_insert_with(|| Value::Object(Map::new()))

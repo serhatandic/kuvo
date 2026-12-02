@@ -595,6 +595,19 @@ resolved on the computer that answered the ask (even when the tool was given a n
 the calling step across completion and receipt replays. Where the native step arrives late, the box
 recovers the saved identity from the exact successful call rather than looking up its current title.
 
+A Kuvo `send_message` call has a `sendResult: {outcome, target, words}` on its tool step in
+conversation pages (a `session.message.updated` event tells clients to read that row again) and,
+for a completed call, on the `POST kuvo/agent-tools` answer. The same field may accompany a
+`503 retryToolCall` response; a same-ID retry can replace the attempt’s result. `outcome` is
+`refused` (not sent), `sent` (accepted or uncertain, with words that say when delivery could
+not be confirmed), or `failed` (a terminal delivery failure, not just a lost confirmation).
+`target` is the recipient, including the input's target when a call is refused; `words` are
+box-authored presentation words, such as “It had no text.” or “It wasn't delivered.”
+The tool response's `text` and `isError` remain for the agent, not the card. The box also puts
+the same `sendResult` in `metadata.kuvo` of a later outbox-failure note to the sending
+conversation. Clients show delivery failure only for `failed`, never for `refused`, and never
+read raw tool output or schema to interpret either result. Older boxes may omit the field.
+
 ### Session lists
 
 - A session's `kind` is the first of these that matches: `subagent` (it has a parent), `seat`,
@@ -613,8 +626,12 @@ recovers the saved identity from the exact successful call rather than looking u
 - **Read state is the box's.** A session is unread while `time.idle` is later than `time.viewed`.
   `POST …/view {idle}` keeps the later value and tells every client `session.viewed`. A session
   that another conversation started and leads is read for you as each turn ends, unless the turn
-  has news for you or asks you something. `POST kuvo/sessions/read` marks one box's sessions read;
-  asks still wait.
+  has news for you or asks you something. `POST kuvo/sessions/read` marks one computer's sessions,
+  subagents, bots and group chats read, returning `{"read":number}`; asks still wait.
+  With `sessions.read.project`, `?project=<local directory key>` scopes the read to a single
+  project, including its bots and descendants. Group chats aren't filed under projects; they
+  are included only with no scope. Call the route on each relevant computer for the whole setup.
+  Never send the project scope to a computer without that capability: it would mark everything read.
 
 ### What waits on you
 
@@ -688,10 +705,11 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
 Bots lead sessions; this is how the box keeps that work.
 
 An Activity session row in state `asking` may carry `asking: {messageID}`: the message in its
-lead’s conversation that tells of the exact pending ask. If the news has no assigned message ID
-or cannot be identified, this field is absent; never substitute earlier news. The message may still
-be in delivery. Answering removes the association from current Activity, and another ask names its
-own news once assigned. Other computers receive the same Activity facts.
+lead’s conversation that tells of the exact pending ask. When the work watcher is to tell a lead
+of an ask, Activity holds that asking row until the news has an assigned message ID, so the first
+asking row names it. Asks not told as news, or older already-told asks with no saved news ID, have
+no such association; never substitute earlier news. The message may still be in delivery. Answering removes the association from current Activity,
+and another ask names its own news. Other computers receive the same Activity facts.
 
 - A bot's session and everything under it carry `kuvo: {startedBy, by: {bot, name}, depth}`, and a
   client marks rows by `kuvo.by`. A session's finish is told to its starter once, however it's heard.
@@ -810,9 +828,15 @@ previous one. A compatible engine stays running across the release switch.
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
   `system: "0"`: the bell lists it, and clients never post it as a system notification.
-- `kuvo/notices` lists the last ten minutes, oldest first. A client shows each notice once, by
-  `id`, and shows none of those on its first read. `telling: false` means that box sends no news
-  until its bridge runs.
+- `kuvo/notices` lists the last ten minutes, oldest first, plus still-pending agent updates;
+  `kuvo/setup/notices/events` merges them with their owning computers. A client shows ordinary
+  news once by `id`, and none of it on its first read. An agent update with
+  `data.pending: "1"` is shown even on the first read: its stable `id` identifies this
+  computer's notice, while `data.notice` is the updater's ID. Once seen, acknowledge it at
+  its named computer with `DELETE kuvo/agents/api/kuvo/updates/notices/<data.notice>`.
+  Until that succeeds (or an update is superseded), the notice remains pending across reconnects
+  and restarts. `data.computerID`, `data.computerName`, and `subtitle` name the owner;
+  `data.version` is the version. `telling: false` means that box sends no news until its bridge runs.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 

@@ -198,10 +198,13 @@ impl Watcher {
         let engine = self.work().list.engine().clone();
         // (What the coding agents' conversations do, in the engine's words.)
         let mut events = engine.agent_events();
+        let before = self.kept().told();
+        if before.is_some() {
+            self.kept().reconcile_ask_news();
+        }
         for starter in self.kept().waiting().keys() {
             self.soon(starter, GATHER);
         }
-        let before = self.kept().told();
         // A box with nothing told yet has heard of everything until now.
         if before.is_none() {
             self.kept().change_told(|_| {}, Some(ENGINE), now());
@@ -306,7 +309,7 @@ impl Watcher {
     }
 
     async fn send_now(&self, starter: &str) {
-        let taken = self.kept().change_waiting(|all| all.shift_remove(starter));
+        let taken = self.kept().take_waiting(starter);
         let Some(waiting) = taken.and_then(|taken| serde_json::from_value::<Waiting>(taken).ok())
         else {
             return;
@@ -335,6 +338,10 @@ impl Watcher {
             Some(_) => (first, after),
             None => ([first, after].concat(), Vec::new()),
         };
+        // Lines dropped because a session was stopped will never receive a news ID.
+        self.kept().discard_ask_news(waiting.ask_lines.iter()
+            .filter(|(line, _)| !lines.contains(line) && !rest.contains(line))
+            .map(|(_, ask)| ask.clone()));
         if lines.is_empty() {
             return;
         }
@@ -361,6 +368,7 @@ impl Watcher {
         };
         let since = now().saturating_sub(waiting.since);
         if matches!(place, Some(None)) && since > NOTE_MEMORY {
+            self.kept().discard_ask_news(waiting.ask_lines.into_values());
             self.inner
                 .failures
                 .lock()
@@ -373,6 +381,7 @@ impl Watcher {
             .and_then(Option::as_ref)
             .is_some_and(is_archived);
         if archived && now().saturating_sub(waiting.since) > ARCHIVED_FOR {
+            self.kept().discard_ask_news(waiting.ask_lines.into_values());
             return;
         }
         let mut posted = false;
@@ -621,7 +630,16 @@ impl Watcher {
             }
             _ => {
                 // From one put away, nothing; from one stopped, only what didn't go with its stop.
-                if is_archived(&session) || stopped && !self.asks_anew(&engine, &session_id).await {
+                if is_archived(&session) {
+                    return;
+                }
+                if stopped && !self.asks_anew(&engine, &session_id).await {
+                    let ask = if kind == "form.created" && data["form"].is_object() {
+                        data["form"]["id"].as_str()
+                    } else {
+                        data["id"].as_str()
+                    };
+                    self.kept().suppress_ask_news(&session_id, ask.map(str::to_owned).into_iter());
                     return;
                 }
                 let (line, ask) = match kind {

@@ -27,6 +27,7 @@ pub struct Said {
     pub delivery: Option<&'static str>,
     pub started_session: Option<kuvo_engine::StartedSession>,
     pub answered_session: Option<kuvo_engine::StartedSession>,
+    pub send_result: Option<kuvo_engine::SendResult>,
 }
 
 fn said(text: impl Into<String>) -> Said {
@@ -36,6 +37,7 @@ fn said(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        send_result: None,
     }
 }
 
@@ -46,6 +48,7 @@ fn refused(text: impl Into<String>) -> Said {
         delivery: None,
         started_session: None,
         answered_session: None,
+        send_result: None,
     }
 }
 
