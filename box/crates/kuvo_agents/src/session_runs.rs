@@ -40,6 +40,10 @@ mod update;
 
 pub use update::{HandedTurn, Handover, Update};
 
+/// The owner supplies the same name directory as a normal send. Keep the
+/// derived data outside the edit receipt, which records the caller's input.
+pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, String) + Send + Sync>;
+
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 /// A summary asked for: under way now, or once the turn under way ends.
@@ -114,6 +118,7 @@ enum Command {
         session: String,
         message: String,
         input: Box<Input>,
+        names: EditNameLookup,
         reply: Reply<Value>,
     },
     /// A message handed to a turn: what its agent said.
@@ -826,11 +831,13 @@ impl SessionRuns {
         session: String,
         message: String,
         input: Input,
+        names: EditNameLookup,
     ) -> io::Result<Value> {
         self.call(|reply| Command::EditResend {
             session,
             message,
             input: Box::new(input),
+            names,
             reply,
         })
         .await
@@ -1226,6 +1233,7 @@ impl Service {
                 session,
                 message,
                 input,
+                names,
                 reply,
             } => {
                 let closing = state.closing;
@@ -1269,6 +1277,9 @@ impl Service {
                             "The files from before that message are no longer available.",
                         ));
                     }
+                    self.store
+                        .check_edit_content(&session, &message, &input)
+                        .await?;
                     let header = self
                         .store
                         .read(&session)
@@ -1344,6 +1355,7 @@ impl Service {
                             session: session.clone(),
                             message,
                             input,
+                            names,
                             reply,
                         });
                     if let line::Stopping::Turn(turn) = self.interrupt(state, &session, false).await
@@ -1384,6 +1396,7 @@ impl Service {
                                 &message,
                                 (*input).clone(),
                                 Some(service.agents.roster()),
+                                Some(&names),
                             )
                             .await
                     }
