@@ -251,6 +251,10 @@ test("a glance uses a saved GitHub closure while keeping the item's own status o
     assert.equal(item.source.name, "project#14");
     assert.equal(item.can.set, false);
     assert.equal(answer.json.counts.open, 0);
+    if (!boxBinary().typescript) {
+      assert.equal(answer.json.counts.open_total, 0);
+      assert.equal(answer.json.counts.open_matching, 0);
+    }
     assert.equal(readFileSync(file, "utf8"), original);
   }));
 
@@ -1094,6 +1098,14 @@ test("another computer's Work Queue is listed a page at a time, asked of it, wit
   // (Only Lab can find what only a description says: what it tells of its items leaves that out.)
   const described = await member("GET", route + "&q=zebraledger");
   assert.deepEqual([described.json.counts.statuses.done, described.json.items.map(row => row.id)], [1, [done[7].id]]);
+  const selected = await member("GET", route + "&labels=lbl_paged&statuses=todo");
+  assert.equal(selected.status, 200, selected.text);
+  assert.deepEqual(selected.json.items, []);
+  assert.equal(selected.json.counts.statuses.done, 125);
+  assert.equal(selected.json.counts.selected_statuses.done, 0);
+  assert.deepEqual(selected.json.counts.labels_open, { lbl_paged: 0 });
+  assert.equal(selected.json.counts.open_total, 130);
+  assert.equal(selected.json.more, undefined);
   const nobody = await member("GET", route + "&owners=ses_nobody");
   assert.deepEqual([nobody.json.counts.open, nobody.json.items.length, nobody.json.more], [0, 0, undefined]);
   // Without rows, the view lists all of it.
@@ -1327,6 +1339,69 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
   return { studio, lab, primary, main, member, setup: setup.json, studioKey, labKey, relay, studioAddress };
 }
+
+test("label open counts and status chips stay whole while the main queue is filtered and paged", {
+  timeout: 150000, skip: onMainSkip,
+}, async t => {
+  const { main, member, lab } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const ok = async (ask, method, route, body) => {
+    const answer = await ask(method, route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const label = async name => (await ok(main, "POST", "kuvo/work-queue/labels", { add: name })).label.id;
+  const design = await label("Design"), docs = await label("Docs"), empty = await label("Empty");
+  const add = async (title, status, labels) => {
+    const item = (await ok(main, "POST", items, { title, operation: title.replaceAll(" ", "-"), labels })).item;
+    if (status !== "todo") await ok(main, "PATCH", items + "/" + item.id, { status });
+    return item.id;
+  };
+  const a = await add("Match first", "todo", [design]);
+  const b = await add("Match second", "todo", [design]);
+  const c = await add("Match waiting", "waiting", [design, docs]);
+  await add("Different title", "backlog", [design]);
+  await add("Match done", "done", [design]);
+  await add("Match canceled", "canceled", [docs]);
+  await add("Only docs", "todo", [docs]);
+  const deleted = await add("Match deleted", "todo", [design]);
+  await ok(main, "DELETE", items + "/" + deleted);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === deleted && row.removed),
+    "Lab did not receive the deletion.", 45000, 100);
+  const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
+  await until(async () => (await ok(member, "GET", "kuvo/work-queue/labels")).labels.some(label => label.id === empty),
+    "Lab did not receive the label library.", 45000, 100);
+  for (const ask of [main, member]) {
+    const view = suffix => ok(ask, "GET", route + suffix);
+    const whole = await view("");
+    assert.equal(whole.counts.open, 5);
+    assert.equal(whole.counts.open_total, 5);
+    assert.deepEqual(whole.counts.labels_open, { [design]: 4, [docs]: 2, [empty]: 0 });
+    assert.deepEqual(whole.counts.labels, { [design]: 5, [docs]: 3, [empty]: 0 });
+    const filtered = await view("&q=Match&labels=" + design + "&statuses=todo,waiting&rows=1");
+    assert.deepEqual(filtered.counts.labels_open, whole.counts.labels_open);
+    assert.equal(filtered.counts.open_total, 5);
+    assert.equal(filtered.counts.open, 3);
+    assert.equal(filtered.counts.open_matching, 3);
+    assert.equal(filtered.counts.statuses.done, 1);
+    assert.equal(filtered.counts.statuses.todo, 2);
+    assert.equal(filtered.counts.statuses.waiting, 1);
+    assert.equal(filtered.counts.statuses.backlog, 0);
+    assert.equal(filtered.counts.selected_statuses.done, 0);
+    assert.deepEqual(filtered.more, { todo: 1 });
+    assert.equal(filtered.removed.length, 0);
+    assert.equal(filtered.items.length, 2);
+    const further = await view("&q=Match&labels=" + design + "&statuses=todo,waiting&rows=1&more=todo:2");
+    assert.deepEqual(further.items.map(row => row.id).sort(), [a, b, c].sort());
+    assert.equal(further.more, undefined);
+    const old = await view("&q=Match&labels=" + design);
+    assert.equal(old.counts.statuses.done, 1);
+    assert.equal(old.counts.labels[design], 4);
+    assert.equal(old.removed.length, 1);
+    assert.equal(old.items.length, 4);
+  }
+});
 
 test("a member's app and agents write the Work Queue on the main and list it from their copy", {
   timeout: 150000, skip: onMainSkip,
@@ -3237,6 +3312,17 @@ test("search and filters use precisely the matching live and deleted work", { ti
   assert.deepEqual((await view("&computers=other-computer")).items, []);
   const narrowed = await view("&labels=lbl_billing,lbl_design&q=invoices");
   assert.deepEqual(narrowed.filters, { labels: ["lbl_billing", "lbl_design"] });
+  if (!boxBinary().typescript) {
+    assert.deepEqual(narrowed.counts.labels_open, { lbl_billing: 2, lbl_design: 1 });
+    assert.equal(narrowed.counts.open_total, 4);
+    const statuses = await view("&q=CRON&statuses=done&rows=1");
+    assert.deepEqual(statuses.items.map(row => row.number), [3]);
+    assert.equal(statuses.counts.open, 0);
+    assert.equal(statuses.counts.open_matching, 1);
+    assert.equal(statuses.counts.statuses.todo, 1);
+    assert.equal(statuses.counts.statuses.done, 1);
+    assert.equal(statuses.more, undefined);
+  }
   assert.deepEqual([narrowed.counts.open, narrowed.counts.statuses.todo, narrowed.counts.labels.lbl_billing, narrowed.counts.labels.lbl_design], [2, 2, 2, 0]);
 });
 

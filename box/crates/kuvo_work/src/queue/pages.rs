@@ -51,6 +51,12 @@ pub(super) struct Totals {
     #[serde(default)]
     pub open: usize,
     #[serde(default)]
+    pub open_total: Option<usize>,
+    #[serde(default)]
+    pub labels_open: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub selected_statuses: Option<BTreeMap<String, usize>>,
+    #[serde(default)]
     pub statuses: BTreeMap<String, usize>,
     #[serde(default)]
     pub priorities: BTreeMap<String, usize>,
@@ -64,7 +70,7 @@ pub(super) struct Totals {
 
 impl Totals {
     pub fn all(&self) -> usize {
-        self.statuses.values().sum()
+        self.selected_statuses.as_ref().unwrap_or(&self.statuses).values().sum()
     }
 }
 
@@ -162,20 +168,46 @@ impl Pages {
                 kind: Kind::Record,
                 body: Some(Map::from_iter([("query".to_owned(), Value::from(wire.clone()))])),
             };
+            let query = query.clone();
+            let now = self.peers.now();
             asking.spawn(async move {
-                let answer = tokio::time::timeout(wait, transport.request(key, read)).await;
-                (key, told, answer.ok().and_then(Result::ok))
+                let read_page = async {
+                    let Ok(Ok(Answer { status: 200, value })) =
+                        tokio::time::timeout(wait, transport.request(key, read)).await
+                    else { return None };
+                    let mut received = page(&value, now)?;
+                    if query.has_status_filter() && received.totals.selected_statuses.is_none()
+                        && !view::narrow_legacy_page(&mut received, &query)
+                    {
+                        // An old peer ignored the status filter and paged before we could
+                        // apply it. Read the matching rows whole once, if they fit.
+                        let read = Read {
+                            area: Some(AREA.into()),
+                            item: ITEM.into(),
+                            kind: Kind::Record,
+                            body: Some(Map::from_iter([("query".to_owned(), Value::from(query.unpaged_wire()))])),
+                        };
+                        let Ok(Ok(Answer { status: 200, value })) =
+                            tokio::time::timeout(ASKING_DEEP, transport.request(key, read)).await
+                        else { return None };
+                        let mut whole = page(&value, now)?;
+                        if !view::narrow_legacy_page(&mut whole, &query) {
+                            // Too large even without paging: the existing shared-summary
+                            // fallback reports how much of the legacy queue was left out.
+                            return None;
+                        }
+                        received = whole;
+                    }
+                    Some(received)
+                };
+                (key, told, read_page.await)
             });
         }
-        let now = self.peers.now();
         while let Some(done) = asking.join_next().await {
-            let Ok((key, told, Some(Answer { status: 200, value }))) = done else {
+            let Ok((key, told, Some(received))) = done else {
                 continue;
             };
-            let Some(page) = page(&value, now) else {
-                continue;
-            };
-            let page = Arc::new(page);
+            let page = Arc::new(received);
             if let Some(told) = told.filter(|_| page.items.len() + page.removed.len() <= KEPT_ROWS) {
                 let mut kept = self.kept.lock().expect("kept views");
                 if kept.len() >= KEPT
