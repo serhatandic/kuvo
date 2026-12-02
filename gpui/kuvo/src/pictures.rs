@@ -18,7 +18,7 @@ use kuvo_box::pictures::{self, PICTURE_MOST, Picture, Source};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::{radius, space}};
 
 /// What's been read of a picture.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Reading,
     /// `thumb`: the same, made small once as it was read (where it's large), for drawing it in the
@@ -87,17 +87,26 @@ pub fn read(client: &BoxClient, source: &Source) -> Read {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
             Err(_) => return failed(true),
         },
-        Source::File(uri) => match client.file_bytes(uri, PICTURE_MOST) {
-            Ok((bytes, _)) => bytes,
-            // No longer on disk: calm missing state, no retry.
-            Err(kuvo_box::Error::NotFound) => return Read::Missing,
-            // Too large to show: trying again wouldn't change that.
-            Err(kuvo_box::Error::Refused(refusal)) if refusal.status == 413 => return Read::Failed { why: "This image is too large to show here.".into(), again: false },
-            // Computer offline or unreachable: Try again.
-            Err(_) => return failed(true),
-        },
+        Source::File(uri) => return read_file_changed(client, uri, PICTURE_MOST, None).expect("the first read always has a result"),
     };
     shown(bytes)
+}
+
+/// A picture on its owning computer, read again while a file tab is showing it. Return nothing
+/// for the same bytes or state: neither the decoder nor the drawing needs to run again.
+pub fn read_file_changed(client: &BoxClient, uri: &str, max: usize, before: Option<&Read>) -> Option<Read> {
+    let read = match client.file_bytes(uri, max) {
+        Ok((bytes, _)) => {
+            if matches!(before, Some(Read::Shown { image, .. }) if image.bytes == bytes) {
+                return None;
+            }
+            shown(bytes)
+        }
+        Err(kuvo_box::Error::NotFound) => Read::Missing,
+        Err(error) if error.status() == Some(413) => Read::Failed { why: "This image is too large to show here.".into(), again: false },
+        Err(_) => failed(true),
+    };
+    (before != Some(&read)).then_some(read)
 }
 
 /// Whether two sources are the same place to read a picture from (a message's own bytes are the

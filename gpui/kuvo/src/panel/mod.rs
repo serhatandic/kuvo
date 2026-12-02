@@ -11,6 +11,7 @@
 pub mod branches;
 pub mod changes;
 pub mod file;
+mod file_preview;
 pub mod files;
 mod new_tab;
 pub mod process;
