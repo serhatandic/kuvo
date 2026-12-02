@@ -80,16 +80,17 @@ for (const restart of [false, true]) test(
         return row.metadata.installed;
       };
       assert.equal(await installed(listener), true);
-      write(path.join(env.HOME, "profile-path"), "/usr/bin:/bin");
+      // Removing a profile's PATH addition leaves the shell inheriting its starting PATH.
+      write(path.join(env.HOME, "profile-path"), "");
       assert.equal(await installed(restart ? await startAgain() : listener, !restart), false);
     }, (_home, env) => {
       const fixtureBin = env.PATH.split(path.delimiter)[0];
       const profileBin = path.join(env.HOME, "profile-bin");
       fs.renameSync(fixtureBin, profileBin);
       env.PATH = profileBin + ":/usr/bin:/bin";
-      write(path.join(env.HOME, "profile-path"), env.PATH);
+      write(path.join(env.HOME, "profile-path"), profileBin);
       env.SHELL = path.join(env.HOME, "profile-shell");
-      write(env.SHELL, '#!/bin/sh\nexport PATH="$(/bin/cat "$HOME/profile-path")"\nexec /bin/sh -c "$2"\n');
+      write(env.SHELL, '#!/bin/sh\nadded="$(/bin/cat "$HOME/profile-path")"\n[ -z "$added" ] || export PATH="$added:$PATH"\nexec /bin/sh -c "$2"\n');
       fs.chmodSync(env.SHELL, 0o755);
     });
   }

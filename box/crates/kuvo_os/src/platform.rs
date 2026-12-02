@@ -717,7 +717,16 @@ pub fn current_login_path(
     }
     #[cfg(unix)]
     {
-        Ok(capture_login_shell(account, env, interactive_timeout, login_timeout, true)?
+        // A profile that adds to `$PATH` must not start with the resident's stale path.
+        // Start with the ordinary system command folders, as a new login would.
+        let mut clean = env.clone();
+        let baseline = if Platform::current() == Platform::Mac {
+            "/usr/bin:/bin:/usr/sbin:/sbin"
+        } else {
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        };
+        clean.insert("PATH".into(), baseline.into());
+        Ok(capture_login_shell(account, &clean, interactive_timeout, login_timeout, true)?
             .and_then(|mut found| found.remove(OsStr::new("PATH"))))
     }
 }
