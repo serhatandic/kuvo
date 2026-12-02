@@ -66,6 +66,8 @@ fn read(
         .computers
         .iter()
         .filter_map(|computer| kuvo_wire::keys::decode_exact(computer["key"].as_str()?))
+        // (The main's items are here whole, in this computer's copy of them: #5340.)
+        .chain(super::copies::files::read_mark(store).and_then(|mark| kuvo_wire::keys::decode_exact(&mark.main)))
         .collect();
     Ok(QueueWaiting { items, copies })
 }
