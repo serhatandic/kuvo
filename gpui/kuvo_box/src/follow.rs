@@ -844,8 +844,11 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
             // computer's not coming, it isn't answering: read again, and its nearest box answers
             // its last copy, saying so, until it's back.)
             Said::Refused(refusal) if refusal.status >= 500 => {
-                if elsewhere {
-                    theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).unheard = true;
+                let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                now.unheard |= elsewhere;
+                now.conversation.models_changed += 1;
+                if now.live {
+                    told.put(ConversationUpdate::Conversation(now.conversation.clone()));
                 }
                 elsewhere
             }
@@ -853,6 +856,7 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
                 let mut now = theirs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 now.unheard = false;
                 now.disconnected();
+                now.conversation.models_changed += 1;
                 true
             }
             Said::Refused(refusal) => {
@@ -870,6 +874,23 @@ fn follow_conversation(client: BoxClient, session: String, timing: Timing, lates
 }
 
 impl BoxClient {
+    /// The model list changed on either side, or events may have been missed.
+    pub fn follow_model_changes(&self) -> Follow<()> {
+        let (sender, updates) = async_channel::bounded(1);
+        let latest = Latest { sender, taken: updates.clone() };
+        let stop = Arc::new(Stop::default());
+        let line = self.line();
+        for place in [Where::Engine, Where::Agents] {
+            let latest = latest.clone();
+            stop.keep(line.watch(place.events_route(), move |said| match said {
+                Said::Data(event) if event["type"].as_str().is_some_and(|kind| crate::messages::MODELS_CHANGED.contains(&kind)) => latest.put(()),
+                Said::Gap | Said::Fresh | Said::Refused(_) => latest.put(()),
+                _ => {}
+            }));
+        }
+        Follow { updates, stop, wants: None }
+    }
+
     /// Signal when accounts may have changed: as the engine (or bridge) says so, and once as it's
     /// followed and after anything may have been missed.
     pub fn follow_account_changes(&self, place: Where, _timing: Timing) -> Follow<()> {

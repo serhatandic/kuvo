@@ -268,6 +268,7 @@ process.stdin.on("data", (chunk) => {
         send({ method: "account/login/completed", params: { loginId, success: true, error: null } });
       });
     } else if (method === "model/list") {
+      if (fs.existsSync(own("codex-refuses-models"))) { refuse(-32603, "Models temporarily unavailable"); continue; }
       const pages = read("codex-models.json", [[
         { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false,
           supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],

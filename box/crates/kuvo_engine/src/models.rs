@@ -917,6 +917,9 @@ async fn offer(
         "models": models, "starred": starred,
         "known": {"engine": catalog.is_some(), "agents": agents.is_some()},
     });
+    if engine.agent_models.is_some() && agents.as_ref().is_none_or(|agents| !agents.unavailable.is_empty()) {
+        answer["note"] = json!("Loading models…");
+    }
     if let Some(agents) = &agents {
         answer["generations"] = json!(agents.generations);
         if !agents.unavailable.is_empty() {
