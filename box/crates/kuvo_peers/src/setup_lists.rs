@@ -107,6 +107,15 @@ impl Reader {
         self.views.changed().await
     }
 
+    /// The view changed, or what this computer has told the others of its agents did (which
+    /// letters wait on: the view isn't told again when only that changed).
+    pub(crate) async fn changed_or_agents_told(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            changed = self.views.changed() => changed,
+            changed = self.agent_mail.changed() => changed,
+        }
+    }
+
     /// The release announcement must be queued before we send work admitted by it.
     /// Otherwise the remote box may still be fencing the returning bridge.
     pub(crate) fn work_announced_to(&self, peer: &ComputerKey) -> bool {

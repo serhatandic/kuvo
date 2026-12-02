@@ -183,7 +183,7 @@ impl Letters {
                     }
                 }
                 _ = files.changed() => { schedule_letters(&mut scheduled); Ok(()) },
-                changed = self.reader.changed() => if changed.is_err() { return } else { schedule_letters(&mut scheduled); Ok(()) },
+                changed = self.reader.changed_or_agents_told() => if changed.is_err() { return } else { schedule_letters(&mut scheduled); Ok(()) },
                 _ = async { match scheduled { Some(at) => timer_fires::sleep_until(Timer::LettersRetry, at).await, None => std::future::pending().await } } => {
                     scheduled = None;
                     self.send_due().await
