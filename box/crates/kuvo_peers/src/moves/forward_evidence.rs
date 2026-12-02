@@ -46,20 +46,17 @@ enum Submitter {
     Ssh { key: String },
 }
 
-
 enum Scope {
     Session { setup: String, id: String },
     Group { setup: String, id: String },
-    QueueItem { setup: String, id: String },
     Other,
 }
 
 impl Scope {
-    fn follows(&self, setup: &str, sessions: &[String], items: &[String]) -> bool {
+    fn follows(&self, setup: &str, sessions: &[String]) -> bool {
         match self {
             Self::Session { setup: family, id } => family == setup && !id.starts_with("grp_") && sessions.contains(id),
             Self::Group { setup: family, id } => family == setup && id.starts_with("grp_") && sessions.contains(id),
-            Self::QueueItem { setup: family, id } => family == setup && items.contains(id),
             Self::Other => false,
         }
     }
@@ -169,7 +166,6 @@ impl Index {
         run: &Path,
         setup: Option<&str>,
         sessions: &[String],
-        items: &[String],
     ) -> io::Result<Option<BTreeMap<String, Value>>> {
         let Some(setup) = setup else {
             return Ok(None);
@@ -185,7 +181,7 @@ impl Index {
         if !self.current(&root)? {
             return Err(indexing());
         }
-        let packed = pack(&root, setup, sessions, items, &self.checkpoint)?;
+        let packed = pack(&root, setup, sessions, &self.checkpoint)?;
         // Each result comes from the current receipt. A new record can
         // invalidate the checkpoint between reading its keys and records.
         if !self.current(&root)? {
@@ -228,7 +224,7 @@ impl Index {
             .mutations
             .scan(&mutations, &mut left, |key, fields| {
                 Ok(match address(key, fields)? {
-                    Scope::Session { id, .. } | Scope::Group { id, .. } | Scope::QueueItem { id, .. } => Some(id),
+                    Scope::Session { id, .. } | Scope::Group { id, .. } => Some(id),
                     Scope::Other => None,
                 })
             })?;
@@ -259,55 +255,23 @@ impl Index {
     }
 }
 
-pub fn pack_queue_evidence(
-    run: &Path,
-    setup: Option<&str>,
-    item: &str,
-) -> io::Result<Option<BTreeMap<String, Value>>> {
-    let Some(setup) = setup else {
-        return Ok(None);
-    };
-    let root = run.join("owned-data");
-    let _guard = OwnedLock::acquire(&root.join(".mutations.lock"), Duration::from_secs(3))?;
-    let mut entries = BTreeMap::new();
-    let items = [item.to_owned()];
-    let mutations = root.join("mutations");
-    for key in records(&mutations)? {
-        let Some(object) = OWNED
-            .read(&record_path(&mutations, &key))
-            .map_err(io::Error::other)?
-        else {
-            continue;
-        };
-        if address(&key, &object.fields)?.follows(setup, &[], &items) {
-            entries.insert(key, OWNED.encode(object.fields));
-        }
-    }
-    Ok((!entries.is_empty()).then_some(entries))
-}
-
 fn pack(
     root: &Path,
     setup: &str,
     sessions: &[String],
-    items: &[String],
     checkpoint: &Checkpoint,
 ) -> io::Result<Option<BTreeMap<String, Value>>> {
     let mut entries = BTreeMap::new();
     let mutations = root.join("mutations");
     let submissions = root.join("submissions");
-    for key in checkpoint
-        .mutations
-        .keys(sessions)
-        .chain(checkpoint.mutations.keys(items))
-    {
+    for key in checkpoint.mutations.keys(sessions) {
         let Some(object) = OWNED
             .read(&record_path(&mutations, key))
             .map_err(io::Error::other)?
         else {
             continue;
         };
-        if address(key, &object.fields)?.follows(setup, sessions, items) {
+        if address(key, &object.fields)?.follows(setup, sessions) {
             entries.insert(key.to_owned(), OWNED.encode(object.fields));
         }
     }
@@ -377,26 +341,6 @@ pub(super) fn place(
     run: &Path,
     setup: Option<&str>,
     sessions: &[String],
-    items: &[String],
-    records: BTreeMap<String, Value>,
-) -> io::Result<()> {
-    place_for(run, setup, sessions, items, records)
-}
-
-pub fn place_queue_evidence(
-    run: &Path,
-    setup: Option<&str>,
-    item: &str,
-    records: BTreeMap<String, Value>,
-) -> io::Result<()> {
-    place_for(run, setup, &[], &[item.to_owned()], records)
-}
-
-fn place_for(
-    run: &Path,
-    setup: Option<&str>,
-    sessions: &[String],
-    items: &[String],
     records: BTreeMap<String, Value>,
 ) -> io::Result<()> {
     let setup = setup.ok_or_else(invalid)?;
@@ -408,7 +352,7 @@ fn place_for(
             return Err(invalid());
         }
         let incoming = OWNED.decode(raw).map_err(io::Error::other)?.fields;
-        if !address(&key, &incoming)?.follows(setup, sessions, items) {
+        if !address(&key, &incoming)?.follows(setup, sessions) {
             return Err(io::Error::other(
                 "The move includes a forwarded decision for another record.",
             ));
@@ -533,17 +477,6 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
         .map_or("forwardedComputerDecisions", |reference| reference.decisions());
     if forward.kind != policy || !valid_key(stored) {
         return Err(invalid());
-    }
-    if policy == "forwardedQueueDecisions"
-        && let Some(id) = forward
-            .reference
-            .as_ref()
-            .and_then(|reference| reference.id.clone())
-    {
-        return Ok(Scope::QueueItem {
-            setup: forward.setup,
-            id,
-        });
     }
     if policy == "forwardedGroupDecisions"
         && let Some(id) = forward.reference.as_ref().and_then(|reference| reference.id.clone())

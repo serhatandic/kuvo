@@ -552,7 +552,7 @@ async fn a_destination_replays_only_the_committed_bundles_receipt() {
             at: 10,
             bundle: Bundle { generation: Some(2), hash: Some("P".repeat(43)) },
             peer: Some(encode(&public(PEER_KEY))),
-            payloads: Some(Payloads { sessions: vec![], queue: vec![] }),
+            payloads: Some(Payloads::new(vec![])),
             last: None,
         };
         Receipts::open(&home.path().join("run"))
