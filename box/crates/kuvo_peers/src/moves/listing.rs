@@ -118,6 +118,22 @@ pub(super) fn supports_agent_moves(view: &View, key: &str) -> bool {
         .is_none_or(|features| features.iter().any(|feature| feature == "moves.agents"))
 }
 
+/// Unknown capabilities (in a checkpointed setup) and an explicitly starting worker
+/// are temporary, not a negative compatibility verdict.
+pub(super) fn starting_moves(view: &View, key: &str, checkpointed: bool, lane: bool) -> bool {
+    let entry = view.announced.get(key);
+    let features = entry.and_then(|entry| entry.features.as_ref());
+    (checkpointed && entry.is_none())
+        || features.is_some_and(|features| {
+            features.iter().any(|feature| feature == super::STARTING
+                || lane && feature == super::AGENTS_STARTING)
+        })
+}
+
+pub(super) fn still_starting(name: &str) -> String {
+    format!("{name} is still getting ready to move conversations. Try again shortly.")
+}
+
 pub(super) fn needs_update(name: &str) -> String {
     format!("{name} needs a newer Kuvo Code before things can move to or from it.")
 }
@@ -443,6 +459,13 @@ pub(crate) fn register_start(
                 let why = if let Some(project)=&project {Some((project.clone(),if group{"Moving already"}else{"Works in a project"}))} else if moving { Some((super::driver::MOVING.into(), "Moving already")) }
                     else if let Some(reason) = &background { Some((reason.clone(), "Running something")) }
                     else if let Some(odd)=&folder_refusal {Some((odd.why(&what),odd.note()))}
+                    else if starting_moves(&view, &key, accepted, lane) {
+                        if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
+                            Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
+                        } else {
+                            Some((still_starting(name), "Still starting"))
+                        }
+                    }
                     else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) || group&&!view.advertises(&peer.key,"groups.seats") {
                         Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
                     } else if view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {

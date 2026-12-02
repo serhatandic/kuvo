@@ -25,7 +25,7 @@ pub(crate) enum Kind {
     Bot,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub(crate) struct Naming {
     #[serde(rename = "machine")]
     pub here: Option<String>,
@@ -152,6 +152,82 @@ impl Naming {
                 session: &agent.session,
             })
             .collect()
+    }
+}
+
+impl Engine {
+    /// The same directory and name matching ordinary sends use, captured for
+    /// an edit. Previously selected addresses remain candidates and retain
+    /// their original lines if absent from the current directory. Neither the
+    /// directory nor its derived block belongs
+    /// to the edit's receipt (which must match a retry even if names change).
+    pub async fn edit_name_lookup(
+        &self,
+        list: &LocalSessions,
+        session: &str,
+        words: &str,
+    ) -> impl Fn(&str, &[(serde_json::Value, String)]) -> (Vec<serde_json::Value>, String)
+    + Send
+    + Sync
+    + use<> {
+        let naming = if words.contains('&') {
+            Naming::local(self, list).await
+        } else {
+            Naming::default()
+        };
+        let session = session.to_owned();
+        move |words, original| {
+            let mut directory = naming.clone();
+            let mut picked = Vec::new();
+            for (agent, _) in original {
+                let (Some(id), Some(name)) = (agent["session"].as_str(), agent["name"].as_str())
+                else {
+                    continue;
+                };
+                picked.push(id);
+                if !directory.agents.iter().any(|agent| agent.session == id) {
+                    // An unavailable agent's kind/location won't be rendered:
+                    // its original line carries those facts.
+                    directory.agents.push(Name {
+                        session: id.to_owned(),
+                        name: name.to_owned(),
+                        kind: Kind::Session,
+                        project: None,
+                        machine: None,
+                        about: None,
+                    });
+                }
+            }
+            let names = directory
+                .names(words, &session, &picked)
+                .unwrap_or_default();
+            let parts = directory
+                .parts(&names)
+                .iter()
+                .map(|agent| serde_json::json!(agent))
+                .collect();
+            let lines = names
+                .iter()
+                .map(|agent| {
+                    if naming
+                        .agents
+                        .iter()
+                        .any(|known| known.session == agent.session)
+                    {
+                        naming.line(agent)
+                    } else {
+                        original
+                            .iter()
+                            .find(|(known, _)| known["session"] == agent.session)
+                            .map(|(_, line)| line.clone())
+                            .unwrap_or_default()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut block = String::new();
+            parts::append_named_lines(&mut block, &lines);
+            (parts, block)
+        }
     }
 }
 

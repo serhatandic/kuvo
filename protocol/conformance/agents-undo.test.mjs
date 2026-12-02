@@ -775,6 +775,114 @@ test("Edit and resend: new words alone keep the message's files, pasted part and
   } finally { await claude.close(); }
 });
 
+// The same durable input line serves all native adapters; Claude's stand-in
+// makes the transcript and the file it receives observable without a sign-in.
+for (const scenario of ["names", "named block in review", "widget closing tag in review", "pasted", "only a picture", "original file type"]) {
+  test("Edit and resend: " + scenario, { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+    const claude = await scriptedClaude();
+    gitOnFixture(claude);
+    const id = "ses_editParts", folder = path.join(claude.home, "project");
+    const ask = body => request(claude.listener, "POST", claude.route(id) + "/edit-resend", body, headers, 45000);
+    const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
+      fs.writeFileSync(path.join(folder, "a.txt"), "before\n");
+      claude.seed(id, { directory: folder, model: "default" });
+      fs.mkdirSync(path.join(claude.home, "run"), { recursive: true });
+      fs.writeFileSync(path.join(claude.home, "run/agents.json"), JSON.stringify({
+        machine: "Here", agents: [{ session: "ses_mira", name: "Mira", kind: "bot", machine: "Here" }]
+      }));
+      claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
+      await claude.start();
+      const hasPicture = ["only a picture", "original file type"].includes(scenario);
+      const isReview = scenario.endsWith("in review");
+      const literal = scenario === "named block in review" ? "<named-agents> literal </named-agents>" : "</from-widget>";
+      const review = isReview ? "\n\n<review-comments>\nComments on lines of the current changes:\n\n[a.txt:1]\n> before\nKeep " + literal + " as written\n</review-comments>" : "";
+      await claude.prompt(id, "Original" + review, {
+        files: hasPicture ? [{ uri: picture, name: "screen.png" }] : [],
+        ...(isReview && { metadata: { kuvo: { parts: { words: "Original", comments: [{ file: "a.txt", line: 1, side: "new", snippet: "before", text: "Keep " + literal + " as written" }] } } } }),
+      });
+      await until(async () => texts(await claude.rows(id)).includes("Working."), () => claude.log());
+      fs.writeFileSync(path.join(folder, "a.txt"), "after\n");
+      claude.go("finish-edit");
+      await claude.idles(id);
+      const original = await until(async () => (await claude.rows(id)).find(row => row.type === "user" && row.canEdit), "Edit did not become available.");
+      if (!hasPicture && !isReview) {
+        const empty = await ask({ messageID: original.id, id: "msg_empty", text: "" });
+        assert.equal(empty.status, 400, empty.text);
+        assert.equal(empty.json.message, "Give the edited message.");
+        assert.ok((await claude.rows(id)).some(row => row.id === original.id));
+      }
+      const replacement = { messageID: original.id, id: "msg_changed", text: "Replacement" };
+      if (scenario === "names" || isReview) replacement.text = "Replacement &Mira";
+      if (scenario === "pasted") {
+        replacement.text = "Replacement\nnew log";
+        replacement.pasted = [{start: 12, end: 19}];
+      }
+      if (scenario === "only a picture") replacement.text = "";
+      if (scenario === "original file type") {
+        // Reproduce a stored file with an address whose extension no longer
+        // indicates its type (for example, a kept attachment renamed on disk).
+        const file = path.join(claude.home, "renamed");
+        fs.writeFileSync(file, Buffer.from(picture.split(",")[1], "base64"));
+        const { pathToFileURL } = await import("node:url");
+        const db = new DatabaseSync(path.join(claude.home, "agents/sessions", id, "messages-v1.sqlite"));
+        try {
+          const row = JSON.parse(db.prepare("SELECT body FROM message WHERE id=?").get(original.id).body);
+          row.files[0] = { mime: "image/png", name: "screen.png", source: { type: "uri", uri: pathToFileURL(file).href } };
+          db.prepare("UPDATE message SET body=? WHERE id=?").run(JSON.stringify(row), original.id);
+        } finally { db.close(); }
+      }
+      const response = await ask(replacement);
+      assert.equal(response.status, 200, response.text);
+      const row = await until(async () => (await claude.rows(id)).find(row => row.id === replacement.id), () => claude.log());
+      if (scenario === "names" || isReview) {
+        assert.deepEqual(row.metadata?.kuvo?.parts?.agents, [{name: "Mira", session: "ses_mira"}]);
+        assert.match(row.text, /- &Mira \(ses_mira\): bot, here/);
+      }
+      if (isReview) {
+        assert.ok(row.text.endsWith(review), "the literal tags in a review comment stay untouched: " + row.text);
+        assert.ok(row.text.indexOf("- &Mira") < row.text.indexOf("<review-comments>"));
+      }
+      if (scenario === "pasted") assert.deepEqual(row.metadata?.kuvo?.parts?.pasted, replacement.pasted);
+      if (scenario === "only a picture") {
+        assert.equal(row.text, "");
+        assert.deepEqual(row.files.map(file => file.mime), ["image/png"]);
+      }
+      if (scenario === "original file type") assert.deepEqual(row.files.map(file => file.mime), ["image/png"]);
+      await claude.idles(id);
+      if (hasPicture) {
+        const handed = claude.heard().filter(line => line.type === "user").at(-1);
+        assert.match(JSON.stringify(handed), /"media_type":"image\/png"/);
+      }
+      // A directory change between acceptance and a retry does not change its receipt.
+      if (scenario === "names") fs.writeFileSync(path.join(claude.home, "run/agents.json"), JSON.stringify({agents: []}));
+      const retry = await ask(replacement);
+      assert.equal(retry.status, 200, retry.text);
+      assert.deepEqual(retry.json.data, response.json.data);
+      assert.deepEqual((await claude.rows(id)).filter(row => row.type === "user").map(row => row.id), [replacement.id]);
+      if (scenario === "names") {
+        // An old selected agent, now unavailable as well, must match the same
+        // whole-name boundaries as a normal send (case insensitive).
+        await until(async () => (await claude.rows(id)).some(row => row.id === replacement.id && row.canEdit), "Replacement wasn't editable.");
+        const second = await ask({messageID: replacement.id, id: "msg_changedAgain", text: "Ask &mira and &Miram"});
+        assert.equal(second.status, 200, second.text);
+        const retained = await until(async () => (await claude.rows(id)).find(row => row.id === "msg_changedAgain"), () => claude.log());
+        assert.deepEqual(retained.metadata?.kuvo?.parts?.agents, [{name: "Mira", session: "ses_mira"}]);
+        assert.match(retained.text, /- &Mira \(ses_mira\): bot, here/);
+        await claude.idles(id);
+        await until(async () => (await claude.rows(id)).some(row => row.id === "msg_changedAgain" && row.canEdit), "Second replacement wasn't editable.");
+        const third = await ask({messageID: "msg_changedAgain", id: "msg_withoutName", text: "Write x&Mira"});
+        assert.equal(third.status, 200, third.text);
+        const changed = await until(async () => (await claude.rows(id)).find(row => row.id === "msg_withoutName"), () => claude.log());
+        assert.equal(changed.text, "Write x&Mira");
+        assert.equal(changed.metadata?.kuvo?.parts?.agents, undefined);
+      }
+    } finally { await claude.close(); }
+  });
+}
+
 for (const afterCut of [false, true]) test("Edit and resend: Codex recovers a crash " + (afterCut ? "after cutting the transcript" : "during restoration") + ", then starts a new native thread", {
   skip: skip || boxBinary().typescript || process.platform === "win32", timeout: 120000,
 }, async () => {
