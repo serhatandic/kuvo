@@ -546,14 +546,7 @@ pub(crate) fn compose(
     let named = naming.names(&text, session, &picked)?;
     if !named.is_empty() {
         shown.get_or_insert_with(|| trim(&text).to_owned());
-        let lines = named
-            .iter()
-            .map(|agent| naming.line(agent))
-            .collect::<Vec<_>>();
-        let block = std::iter::once(NAMED.headings[0])
-            .chain(lines.iter().map(String::as_str))
-            .collect::<Vec<_>>();
-        NAMED.append(&mut text, &block);
+        append_named(&mut text, naming, &named);
     }
     REVIEW.escape(&mut text);
     if !comments.is_empty() {
@@ -629,6 +622,31 @@ pub(crate) fn compose(
         parts: Some(parts),
         words: Some(trim(words).to_owned()),
     })
+}
+
+pub(crate) fn append_named(
+    text: &mut String,
+    naming: &crate::naming::Naming,
+    named: &[&crate::naming::Name],
+) {
+    if named.is_empty() {
+        return;
+    }
+    let lines = named
+        .iter()
+        .map(|agent| naming.line(agent))
+        .collect::<Vec<_>>();
+    append_named_lines(text, &lines);
+}
+
+pub(crate) fn append_named_lines(text: &mut String, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let block = std::iter::once(NAMED.headings[0])
+        .chain(lines.iter().map(String::as_str))
+        .collect::<Vec<_>>();
+    NAMED.append(text, &block);
 }
 
 fn given_comment(value: &Value) -> Option<Comment<'_>> {
