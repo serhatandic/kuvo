@@ -147,6 +147,28 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
+  // (The reference leaves the row out with the stand-in Codex, whose list it doesn't take as whole.)
+  test("a model gone from its list is named as it was listed, not by its id", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    const id = "ses_codex_gone_model";
+    await withCodex({}, async (codex) => {
+      await startForModels(codex);
+      const model = async () => {
+        const answer = await request(codex.listener, "GET", `kuvo/sessions/models?sessions=${id}`, undefined, headers);
+        assert.equal(answer.status, 200, answer.text);
+        return answer.json.sessions[id];
+      };
+      assertMatch(await model(), { name: "GPT Mini", runs: true });
+      write(path.join(codex.root, "codex-models.json"), JSON.stringify([[{ id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true }]]));
+      await until(async () => !(await offered(codex.listener)).some((each) => each.id === "gpt-mini"), "GPT Mini was still listed.");
+      const gone = await model();
+      assertMatch(gone, { runs: false, missing: "gone" });
+      assert.match(gone.refusal, /^GPT Mini is no longer among .*: choose another model\.$/, gone.refusal);
+    }, (codex) => {
+      seedModelSession(codex);
+      codex.seed(id, { directory: codex.root, model: "gpt-mini" });
+    });
+  });
+
   test("a signed-out Codex offers no models", { timeout: 60000 }, async () => {
     await withCodex({ signedIn: false }, async (codex) => {
       assert.deepEqual(await offered(codex.listener), []);
