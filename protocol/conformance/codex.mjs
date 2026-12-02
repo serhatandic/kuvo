@@ -72,6 +72,14 @@ const read = (file, fallback) => { try { return JSON.parse(fs.readFileSync(path.
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
 const waiting = new Map();
 const threads = new Map();
+// As Codex keeps them: a thread stays loaded (its rollout file, its MCP children) until it is
+// unsubscribed and its \`thread_unload_delay_secs\` (30 minutes unless it is launched with another)
+// has passed. Then it unloads: \`thread/closed\`, and \`unloaded\` in what it heard.
+const unloadAfter = (() => {
+  const at = args.findIndex((arg) => arg.startsWith("thread_unload_delay_secs="));
+  return at < 0 ? 1800 : Number(args[at].split("=")[1]);
+})();
+const loaded = new Set();
 // Only rewind cases need durable native history and explicit history modes.
 const rewindMode = fs.existsSync(own("codex-rewind-mode")) ? fs.readFileSync(own("codex-rewind-mode"), "utf8") : null;
 const historyFile = thread => own("codex-history-" + thread + ".json");
@@ -280,14 +288,26 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "thread/start") {
       const thread = "0199a000-0000-7000-8000-" + String(process.pid % 100000).padStart(6, "0") + String(++made).padStart(6, "0");
       threads.set(thread, []);
+      loaded.add(thread);
       saveHistory(thread);
       answer({ thread: { id: thread, ...historyMode } });
     } else if (method === "thread/resume") {
       if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
       else {
         if (!threads.has(params.threadId)) threads.set(params.threadId, rewindMode ? read("codex-history-" + params.threadId + ".json", []) : []);
+        loaded.add(params.threadId);
         answer({ thread: { id: params.threadId, ...historyMode } });
       }
+    } else if (method === "thread/loaded/list") {
+      answer({ data: [...loaded], nextCursor: null });
+    } else if (method === "thread/unsubscribe") {
+      const there = loaded.has(params.threadId);
+      answer({ status: there ? "unsubscribed" : "notLoaded" });
+      if (there) setTimeout(() => {
+        if (!loaded.delete(params.threadId)) return;
+        heard({ unloaded: params.threadId });
+        send({ method: "thread/closed", params: { threadId: params.threadId } });
+      }, unloadAfter * 1000).unref();
     } else if (method === "thread/turns/list") {
       if (rewindMode !== "paginated") refuse(-32601, "Unknown method");
       else {

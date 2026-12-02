@@ -143,6 +143,28 @@ for (const acp of [false, true]) {
   });
 }
 
+test("a quiet Codex conversation is unloaded by Codex, which lets go of its files and its tool processes", { skip, timeout: 60000 }, async () => {
+  const codex = await scriptedCodex();
+  try {
+    shortIdle(codex);
+    codex.seed(session);
+    await codex.start();
+    await codex.prompt(session, "first message");
+    await codex.idles(session);
+    await until(() => codex.sent("thread/unsubscribe").length === 1, "The quiet thread was never closed.", 12000);
+    const launched = codex.heard().find(line => line.argv)?.argv ?? [];
+    assert.ok(launched.includes("thread_unload_delay_secs=0"), `Codex's own unload delay was left alone: ${launched.join(" ")}`);
+    // Closing is only a request: Codex keeps the thread loaded, with its rollout file and its
+    // MCP children, for its own delay (the stand-in does too). Unloaded now means they are gone.
+    const unloaded = await until(() => codex.heard().find(line => line.unloaded)?.unloaded, "Codex kept the closed thread loaded.", 12000);
+    assert.equal(unloaded, codex.sent("thread/unsubscribe")[0].params.threadId);
+  } catch (error) {
+    throw new Error([error.message, codex.log()].join("\n"), { cause: error });
+  } finally {
+    await codex.close();
+  }
+});
+
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 test("OpenCode's shared server releases only after the last conversation, and is reused in the grace", {
   skip: skip || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode."),
