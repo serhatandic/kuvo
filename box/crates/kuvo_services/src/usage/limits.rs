@@ -251,6 +251,49 @@ struct Entry {
     borrowed_until: Option<u64>,
 }
 impl Entry {
+    /// The reset a reading proves for this stop. An already accepted, complete reading
+    /// newer than the failure can prove room; a reading near the failure can name a reset
+    /// the error omitted. An unrelated model's meter alone proves neither.
+    fn reset_after(&self, model: &str, stopped_at: u64, now: u64, model_scoped: bool) -> Option<u64> {
+        if self.no_allowance() || self.facts.problem.is_some() {
+            return None;
+        }
+        let model = model.to_ascii_lowercase();
+        let matches = |name: &str| !name.is_empty() && model.contains(&name.to_ascii_lowercase());
+        let model_known = self.trails.values().any(|trail| {
+            trail.current.model.as_deref().is_some_and(matches)
+        });
+        // For a default alias, the actual model can be any of the named windows.
+        let windows: Vec<_> = self.trails.values().map(|trail| &trail.current)
+            .filter(|window| !model_known || window.model.as_deref().is_none_or(matches))
+            .collect();
+        if windows.is_empty()
+            || model_scoped && ((!model_known && model != "default")
+                || !windows.iter().any(|window| window.model.is_some()))
+        {
+            return None;
+        }
+        if !self.facts.partial && self.partial_missing.is_empty()
+            && self.facts.checked.is_some_and(|checked| checked > stopped_at)
+            && windows.iter().all(|window| {
+                window.read > stopped_at && window.fresh(now) && window.used < 0.99
+            })
+        {
+            return Some(now);
+        }
+        let exhausted: Vec<_> = windows.into_iter().filter(|window| {
+            window.used >= 0.995 && window.read.abs_diff(stopped_at) <= 5 * 60_000
+                && window.resets_at.is_none_or(|reset| reset >= stopped_at && reset >= window.read)
+        }).collect();
+        if exhausted.is_empty()
+            || model_scoped && !exhausted.iter().any(|window| window.model.is_some())
+            || exhausted.iter().any(|window| window.resets_at.is_none())
+        {
+            return None;
+        }
+        exhausted.iter().filter_map(|window| window.resets_at).max()
+    }
+
     fn no_allowance(&self) -> bool {
         self.facts.no_allowance == Some(true)
             || match self.account.service {
@@ -578,6 +621,18 @@ impl Service {
         *self.reset_permission.lock().expect("reset permissions") = allowed;
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
+    /// Only accepted observations, not the projected zero after a window expires.
+    pub fn plan_limit_reset(
+        &self,
+        provider: &str,
+        model: &str,
+        stopped_at: u64,
+        model_scoped: bool,
+    ) -> Option<u64> {
+        self.state.lock().ok()?.entries.get(provider)?
+            .reset_after(model, stopped_at, now(), model_scoped)
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }
