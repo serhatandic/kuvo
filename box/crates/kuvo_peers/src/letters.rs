@@ -704,6 +704,16 @@ impl Letters {
                     };
                     match under {
                         Ok(true) => {}
+                        // (Just started, its list still the one it kept: one that came since
+                        // isn't in it yet. Sent again in a while, not refused for good.)
+                        Ok(false) if !view.local.knows_its_own() => {
+                            return Ok(Some(refused(
+                                id,
+                                "This computer is still reading its conversations.",
+                                true,
+                                None,
+                            )));
+                        }
                         Ok(false) => {
                             return Ok(Some(refused(
                                 id,
