@@ -25,8 +25,6 @@ use serde_json::Number;
 
 use super::retry;
 
-const QUIET_GRACE: i64 = 120_000;
-
 pub(super) fn row(
     release: &Candidate,
     facts: Option<&UpdateFacts>,
@@ -34,7 +32,6 @@ pub(super) fn row(
     can_retry: bool,
     now: i64,
 ) -> FleetRow {
-    let known = facts.is_some();
     let empty = UpdateFacts::default();
     let facts = facts.unwrap_or(&empty);
     let version = release.version();
@@ -55,9 +52,10 @@ pub(super) fn row(
     let ready = facts.staged.as_ref().is_some_and(matches);
     let switching = facts.switching.as_ref().is_some_and(matches);
     let phase = match presence.away_for {
-        Some(_) if !known => Phase::Off,
         Some(age) if !up_to_date && (ready || switching) && age < SWITCH_GRACE => Phase::Switching,
-        Some(age) if age >= QUIET_GRACE => Phase::Off,
+        // Once reach says a computer is away, it is not preparing. Only a
+        // matching readiness/switch receipt warrants the switch grace.
+        Some(_) => Phase::Off,
         _ if up_to_date => Phase::Done,
         _ if switching => Phase::Switching,
         _ => {

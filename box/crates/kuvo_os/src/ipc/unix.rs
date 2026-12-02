@@ -2,7 +2,7 @@ use super::*;
 use rustix::fs::{FlockOperation, flock};
 use std::{
     fs::{self, DirBuilder, File, Metadata, Permissions},
-    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt, symlink},
 };
 use tokio::net::{UnixListener, UnixStream};
 
@@ -45,6 +45,34 @@ fn check_folder(path: &Path) -> io::Result<File> {
     Ok(folder)
 }
 
+/// Unix's socket address is much shorter than a filesystem path. Keep the
+/// actual holder socket (and its records) in the box's private folder, but
+/// reach long paths through a temporary, owner-only alias. The alias is needed
+/// just for the bind or connect syscall, not for the lifetime of a holder.
+/// Existing sockets at short paths keep exactly the same address.
+fn socket_address(endpoint: &Endpoint) -> io::Result<(PathBuf, Option<tempfile::TempDir>)> {
+    let path = &endpoint.path;
+    let capacity = if cfg!(target_os = "macos") { 104 } else { 108 };
+    if !matches!(endpoint.channel, Channel::Holder(_))
+        || path.as_os_str().as_encoded_bytes().len() < capacity
+    {
+        return Ok((path.clone(), None));
+    }
+    // TMPDIR can itself be under the long home. Use the short, system scratch
+    // directory, with an owner-only random child from the start.
+    let temporary = tempfile::Builder::new()
+        .prefix("kuvo-holder-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    check_folder(temporary.path())?;
+    let alias = temporary.path().join("s");
+    symlink(path.parent().expect("validated socket filename"), &alias)?;
+    Ok((
+        alias.join(path.file_name().expect("validated socket filename")),
+        Some(temporary),
+    ))
+}
+
 pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     let path = &endpoint.path;
     let parent = path.parent().expect("validated socket filename");
@@ -62,11 +90,12 @@ pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     }
     // Serialize stale-socket recovery and unlinking among Rust listeners without a lock file.
     flock(&folder, FlockOperation::LockExclusive)?;
+    let (address, _temporary) = socket_address(endpoint)?;
     match check_socket(endpoint) {
         Ok(_) => {
             let probe = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
             probe.set_nonblocking(true)?;
-            match probe.connect(&socket2::SockAddr::unix(path)?) {
+            match probe.connect(&socket2::SockAddr::unix(&address)?) {
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                     fs::remove_file(path)?
                 }
@@ -83,7 +112,7 @@ pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
     }
 
     // The folder already prevents other users from reaching the socket. No process-wide umask.
-    let listener = UnixListener::bind(path)?;
+    let listener = UnixListener::bind(&address)?;
     let info = fs::set_permissions(path, Permissions::from_mode(0o600))
         .and_then(|()| fs::symlink_metadata(path));
     match info {
@@ -102,7 +131,8 @@ pub(super) fn bind(endpoint: &Endpoint) -> io::Result<Listener> {
 pub(super) async fn connect(endpoint: &Endpoint) -> io::Result<LocalStream> {
     check_folder(endpoint.path.parent().expect("validated socket filename"))?;
     check_socket(endpoint)?;
-    Ok(Box::new(UnixStream::connect(&endpoint.path).await?))
+    let (address, _temporary) = socket_address(endpoint)?;
+    Ok(Box::new(UnixStream::connect(&address).await?))
 }
 
 impl Listener {
