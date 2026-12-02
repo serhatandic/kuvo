@@ -184,9 +184,12 @@ docker network create edge-kuvoaccount
 docker network connect edge-kuvoaccount <the edge proxy's container>   # or add it to its compose file
 ```
 
-Then add `nginx/kuvo-account.conf` to the edge proxy (its first part at http level, the server
-block beside the relay's), with the certificate paths it uses, and reload nginx. In Cloudflare:
-`api.kuvo.run` proxied (orange cloud), SSL mode Full (strict).
+The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
+The server blocks in `nginx/kuvo-account.conf` use the shared http-level settings in
+`../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
+certificates (the edge mounts `data/letsencrypt` at `/etc/letsencrypt`). HTTP serves ACME
+challenges and redirects to HTTPS. In Cloudflare:
+`api.kuvo.run` proxied (orange cloud), SSL mode Full (strict); protect `/v1/admin/*` with Zero Trust.
 
 To start or update:
 
@@ -228,7 +231,7 @@ rm account.sqlite
 
 1. **Cloudflare's proxy in front**: `api.kuvo.run` is proxied, so the VPS's address isn't the
    service's, and Cloudflare takes floods before they reach it.
-2. **nginx accepts only Cloudflare, with rate limits**: connections from anywhere else are
+2. **nginx accepts only Cloudflare, with rate limits**: HTTPS connections from anywhere else are
    dropped; the visitor's address comes from `CF-Connecting-IP`; sign-in, the waitlist and admin
    each have their own `limit_req` (`nginx/kuvo-account.conf`).
 3. **Its own capped container**: half a CPU, 256 MB and no swap, 64 processes, a read-only
