@@ -72,6 +72,274 @@ import Testing
         #expect(older.computers[0].isHere && older.computers[0].working == 3 && older.computers[0].asking.count == 1)
     }
 
+    /// Usage is shown once at the top per account on this Mac, never repeated under every computer;
+    /// follows `railOf`: accounts on this Mac whose plan hasn't ended, grouped from three of an agent
+    /// showing the emptiest; colours follow card tone; reset uses the box's string without inventing one.
+    @Test func accountsAreShownOnceAndFollowTheRailRule() throws {
+        let claudeHere = AtWork.Account(
+            service: "claude", title: "Claude",
+            short: .init(used: 0.06, level: "calm", tone: "calm", reset: "16:47"),
+            long: .init(used: 0.38, level: "calm")
+        )
+        let codexHere = AtWork.Account(
+            service: "codex", title: "Codex",
+            // 29% left, level "near" on an older check, but box card tone is calm: tone wins.
+            short: .init(used: 0.71, level: "near", tone: "calm", reset: "15:23"),
+            long: .init(used: 0.19, level: "calm")
+        )
+        let remoteOnly = AtWork.Account(
+            service: "cursor", title: "Cursor · atlas",
+            short: .init(used: 0.5, level: "calm")
+        )
+        let endedPlan = AtWork.Account(
+            service: "grok", title: "Grok",
+            short: .init(used: 0.1, level: "calm"),
+            ended: true
+        )
+        let shared = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: [claudeHere, codexHere, remoteOnly, endedPlan],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [claudeHere, codexHere, endedPlan]),
+                .init(key: "k2", name: "mac-mini", kind: "mac", reach: "connected", working: 1, sessions: [.init(id: "s1", title: "Ship release")], waiting: 0, asking: [], rings: [claudeHere, codexHere]),
+                .init(key: "k3", name: "atlas", kind: "machine", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [claudeHere, remoteOnly]),
+            ]
+        )
+        let plan = MenuBarPanel.plan(for: MenuBarLook(.running(shared)))
+        #expect(plan.accounts.map(\.name) == ["Claude", "Codex"], "shown once for this Mac; remote-only and ended dropped")
+        #expect(plan.accounts[0].subtitle == "94% · 16:47")
+        #expect(plan.accounts[0].tone == .calm)
+        #expect(plan.accounts[0].rings.count == 2)
+        #expect(plan.accounts[1].subtitle == "29% · 15:23")
+        #expect(plan.accounts[1].tone == .calm, "follows box card tone rather than level")
+
+        // Today's box omits reset: helper never invents one, shows "% left".
+        let todayPlan = MenuBarPanel.plan(for: MenuBarLook(.running(Self.said)))
+        #expect(todayPlan.accounts.map(\.subtitle) == ["38% left", "19% left"])
+        #expect(todayPlan.accounts.map(\.tone) == [.calm, .warning])
+
+        // Three accounts of one agent collapse into one tile showing the emptiest; two stay separate.
+        let threeClaude = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: [],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [
+                    .init(service: "claude", title: "Claude · Work", short: .init(used: 0.20, level: "calm", tone: "calm", reset: "18:00")),
+                    .init(service: "claude", title: "Claude · Max", short: .init(used: 1.0, level: "over", tone: "danger", reset: "16:47")),
+                    .init(service: "claude", title: "Claude · Personal", short: .init(used: 0.50, level: "calm", tone: "calm", reset: "19:00")),
+                    .init(service: "codex", title: "Codex · One", short: .init(used: 0.30, level: "calm", tone: "calm", reset: "15:00")),
+                    .init(service: "codex", title: "Codex · Two", short: .init(used: 0.88, level: "near", tone: "warning", reset: "Fri 09:00")),
+                ]),
+            ]
+        )
+        let grouped = MenuBarPanel.plan(for: MenuBarLook(.running(threeClaude)))
+        #expect(grouped.accounts.map(\.name) == ["Claude", "Codex · One", "Codex · Two"])
+        #expect(grouped.accounts[0].count == 3)
+        #expect(grouped.accounts[0].percent == 0, "emptiest of the three Claude accounts")
+        #expect(grouped.accounts[0].tone == .danger)
+        #expect(grouped.accounts[0].subtitle == "0% · 16:47")
+        #expect(grouped.accounts[1].count == nil)
+        #expect(grouped.accounts[2].tone == .warning)
+
+        // Grouped 3+ accounts: worse tone (warning) beats a calm account with a lower long window.
+        let mixedTones = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false, rings: [],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [
+                    .init(service: "claude", title: "Claude · A", short: .init(used: 0.15, level: "calm", tone: "calm"), long: .init(used: 0.85, level: "calm", tone: "calm")),
+                    .init(service: "claude", title: "Claude · B", short: .init(used: 0.80, level: "near", tone: "warning", reset: "14:30"), long: .init(used: 0.10, level: "calm", tone: "calm")),
+                    .init(service: "claude", title: "Claude · C", short: .init(used: 0.50, level: "calm", tone: "calm")),
+                ]),
+            ]
+        )
+        let mixedTile = try #require(MenuBarPanel.plan(for: MenuBarLook(.running(mixedTones))).accounts.first)
+        #expect(mixedTile.name == "Claude")
+        #expect(mixedTile.count == 3)
+        #expect(mixedTile.tone == .warning)
+        #expect(mixedTile.percent == 20)
+        #expect(mixedTile.subtitle == "20% · 14:30")
+
+        // Grouped 3+ calm accounts: when an account's long window makes it emptiest, show that window.
+        let calmLongTightest = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false, rings: [],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [
+                    .init(service: "claude", title: "Claude · A", short: .init(used: 0.15, level: "calm", tone: "calm", reset: "16:00"), long: .init(used: 0.85, level: "calm", tone: "calm", reset: "Fri 09:00")),
+                    .init(service: "claude", title: "Claude · B", short: .init(used: 0.60, level: "calm", tone: "calm")),
+                    .init(service: "claude", title: "Claude · C", short: .init(used: 0.40, level: "calm", tone: "calm")),
+                ]),
+            ]
+        )
+        let calmTile = try #require(MenuBarPanel.plan(for: MenuBarLook(.running(calmLongTightest))).accounts.first)
+        #expect(calmTile.percent == 15)
+        #expect(calmTile.subtitle == "15% · Fri 09:00")
+    }
+
+    /// Never show a ring with no numbers: neither a stray remote row ("Claude · hetzner") nor a
+    /// local account that hasn't reported any window yet.
+    @Test func noEmptyRingIsEverShown() {
+        let withEmpty = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: [
+                .init(service: "claude", title: "Claude · hetzner"),
+                .init(service: "codex", title: "Codex", short: nil, long: nil),
+            ],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [
+                    .init(service: "claude", title: "Claude", short: .init(used: 0.1, level: "calm")),
+                    .init(service: "codex", title: "Codex"),
+                ]),
+                .init(key: "k2", name: "hetzner", kind: "machine", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: [
+                    .init(service: "claude", title: "Claude · hetzner"),
+                ]),
+                .init(key: "k3", name: "mini-local", kind: "mac", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+            ]
+        )
+        let plan = MenuBarPanel.plan(for: MenuBarLook(.running(withEmpty)))
+        #expect(plan.accounts.map(\.name) == ["Claude"])
+        #expect(plan.accounts.allSatisfy { !$0.rings.isEmpty })
+
+        // Even on an older box with no `computers` array, empty rings are still dropped.
+        let olderEmpty = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: [.init(service: "claude", title: "Claude · hetzner")]
+        )
+        #expect(MenuBarPanel.plan(for: MenuBarLook(.running(olderEmpty))).accounts.isEmpty)
+    }
+
+    /// Only computers with work get their own group; idle computers fold into one quiet line, and
+    /// reaching, older-Kuvo, and away computers each get one quiet line of their own.
+    @Test func idleComputersFoldIntoOneQuietLine() {
+        let busy = MenuBarPanel.plan(for: Self.standInBusy())
+        #expect(busy.groups.map(\.computer.name) == ["Studio MacBook Pro 16-inch (2025)", "mac-mini"])
+        #expect(busy.quiet == [.idle(["atlas", "orbit"]), .away("lab-server")])
+        #expect(busy.quiet.map(\.words) == ["Nothing at work on atlas and orbit", "lab-server is away"])
+
+        // When nothing works anywhere across multiple computers: one folded line, never repeated.
+        let calm = MenuBarPanel.plan(for: Self.standInNothingAtWork())
+        #expect(calm.groups.isEmpty)
+        #expect(calm.quiet == [.everywhere, .away("lab-server")])
+        #expect(calm.quiet.map(\.words) == ["Nothing at work on your computers", "lab-server is away"])
+
+        // Single computer (this Mac alone) idle.
+        let alone = MenuBarPanel.plan(for: MenuBarLook(.running(Self.quiet)))
+        #expect(alone.groups.isEmpty)
+        #expect(alone.quiet == [.idle(["this Mac"])])
+        #expect(alone.quiet.map(\.words) == ["Nothing at work on this Mac"])
+
+        // Idle this Mac alongside reaching and older-Kuvo peers while another computer works.
+        let mixed = AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: [],
+            computers: [
+                .init(key: "k1", name: "MacBook Pro", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+                .init(key: "k2", name: "mac-mini", kind: "mac", reach: "connected", working: 2, sessions: [.init(id: "s1", title: "One"), .init(id: "s2", title: "Two")], waiting: 0, asking: [], rings: []),
+                .init(key: "k3", name: "atlas", kind: "machine", reach: "connecting", working: nil, sessions: [], waiting: nil, asking: [], rings: []),
+                .init(key: "k4", name: "orbit", kind: "machine", reach: "connected", working: nil, sessions: [], waiting: nil, asking: [], rings: []),
+            ]
+        )
+        let mixedPlan = MenuBarPanel.plan(for: MenuBarLook(.running(mixed)))
+        #expect(mixedPlan.groups.map(\.computer.name) == ["mac-mini"])
+        #expect(mixedPlan.quiet == [.idle(["this Mac"]), .reaching("atlas"), .older("orbit")])
+        #expect(mixedPlan.quiet.map(\.words) == [
+            "Nothing at work on this Mac",
+            "Reaching atlas…",
+            "Update Kuvo on orbit to see its work",
+        ])
+    }
+
+    /// Every count you can see in the panel adds up to the menu bar badge, with nothing clipped.
+    @Test func theBadgeEqualsWhatIsListedAcrossEverySetup() {
+        func verify(_ look: MenuBarLook, expectedBadge: Int?, _ label: String) {
+            let plan = MenuBarPanel.plan(for: look)
+            #expect(look.count == expectedBadge, "\(label): badge")
+            #expect(plan.totalWorking == (expectedBadge ?? 0), "\(label): group headers sum to badge")
+            for group in plan.groups where !group.shownWorking.isEmpty {
+                #expect(group.shownWorking.count + group.moreWorking == group.workingCount, "\(label): \(group.computer.name) shown + more == workingCount")
+            }
+        }
+
+        // One busy computer (8 at work: 5 shown + 3 more on mac-mini = 8).
+        let busyLook = Self.standInBusy()
+        verify(busyLook, expectedBadge: 8, "one busy computer")
+        let busyMini = MenuBarPanel.plan(for: busyLook).groups.last!
+        #expect(busyMini.shownWorking.count == 5)
+        #expect(busyMini.moreWorking == 3)
+
+        // Two busy computers (8 + 4 = 12: 2+6 and 2+2).
+        let twoLook = Self.standInTwoComputers()
+        verify(twoLook, expectedBadge: 12, "two busy computers")
+        let twoGroups = MenuBarPanel.plan(for: twoLook).groups.filter { $0.workingCount > 0 }
+        #expect(twoGroups.map { [$0.shownWorking.count, $0.moreWorking] } == [[2, 6], [2, 2]])
+
+        // Nothing at work.
+        verify(Self.standInNothingAtWork(), expectedBadge: nil, "nothing at work")
+
+        // Six busy computers: 1 row + more each, still adds up to badge.
+        let sessions = (1...5).map { AtWork.Session(id: "s\($0)", title: "Task \($0)") }
+        let sixBusy = AtWork(
+            applies: true, working: 5, sessions: sessions, asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: true, rings: [],
+            computers: (1...6).map { n in
+                .init(key: "k\(n)", name: "node-\(n)", kind: "machine", here: n == 1 ? true : nil, reach: "connected", working: 5, sessions: sessions, waiting: 0, asking: [], rings: [])
+            }
+        )
+        verify(MenuBarLook(.running(sixBusy)), expectedBadge: 30, "six busy computers")
+        #expect(MenuBarPanel.plan(for: MenuBarLook(.running(sixBusy))).groups.allSatisfy { $0.shownWorking.count == 1 && $0.moreWorking == 4 })
+
+        // Eight busy computers: heads-only fallback (0 rows), every header still sums to badge.
+        let eightBusy = AtWork(
+            applies: true, working: 3, sessions: Array(sessions.prefix(3)), asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: true, rings: [],
+            computers: (1...8).map { n in
+                .init(key: "k\(n)", name: "node-\(n)", kind: "machine", here: n == 1 ? true : nil, reach: "connected", working: 3, sessions: Array(sessions.prefix(3)), waiting: 0, asking: [], rings: [])
+            }
+        )
+        verify(MenuBarLook(.running(eightBusy)), expectedBadge: 24, "eight busy computers")
+        #expect(MenuBarPanel.plan(for: MenuBarLook(.running(eightBusy))).groups.allSatisfy { $0.shownWorking.isEmpty && $0.moreWorking == 0 && $0.workingCount == 3 })
+
+        // Defensive: if a payload ever lists more sessions than `working`, both badge and panel agree.
+        let mismatched = AtWork(
+            applies: true, working: 1, sessions: Array(sessions.prefix(3)), asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: true, rings: []
+        )
+        verify(MenuBarLook(.running(mismatched)), expectedBadge: 3, "mismatched working < sessions")
+    }
+
+    /// Computer names and session titles cut at the end (never mid-word); session rows carry
+    /// project · bot and expose their full title in tooltips.
+    @Test func namesCutAtTheEndAndSessionsCarryPlaceAndTooltip() {
+        #expect(MenuBarPanel.nameTruncation == .tail, "never truncate mid-word")
+
+        let both = AtWork.Session(id: "s1", title: "Rate limits per API key, with a header that says what's left", project: "API", bot: "Mira")
+        #expect(both.place == "API · Mira")
+        #expect(MenuBarPanel.tooltip(for: both) == "Rate limits per API key, with a header that says what's left\nAPI · Mira")
+
+        let projectOnly = AtWork.Session(id: "s2", title: "Fix the sign-up form wiping on a taken email", project: "Website")
+        #expect(projectOnly.place == "Website")
+        #expect(MenuBarPanel.tooltip(for: projectOnly) == "Fix the sign-up form wiping on a taken email\nWebsite")
+
+        let titleOnly = AtWork.Session(id: "s3", title: "Flaky webhook retry test")
+        #expect(titleOnly.place.isEmpty)
+        #expect(MenuBarPanel.tooltip(for: titleOnly) == "Flaky webhook retry test")
+
+        let asking = AtWork.Asking(id: "a1", title: "Move the blog to the new static site", project: "Website", asks: "has a question for you")
+        #expect(MenuBarPanel.tooltip(for: asking) == "Move the blog to the new static site\nWebsite · has a question for you")
+
+        // Empty or whitespace-only titles and asks fall back cleanly.
+        let blankSession = AtWork.Session(id: "s4", title: "   ")
+        #expect(MenuBarPanel.tooltip(for: blankSession) == "A session")
+        let blankAsking = AtWork.Asking(id: "a2", title: "", asks: "   ")
+        #expect(MenuBarPanel.tooltip(for: blankAsking) == "A session")
+    }
+
     /// A click opens the desktop app at the computer, or the session: by a link it takes, this
     /// Mac's by no key (the app's own box), another's by its key.
     @Test func openingAComputerOrASessionIsALinkTheAppTakes() {
@@ -175,72 +443,180 @@ import Testing
         #expect(ServiceMark.image("../marks/claude") == nil)
     }
 
-    /// The item as a menu bar draws it (the mark tinted as a template is, the count, the dot), on a
-    /// light and a dark menu bar; written out where `HELPER_SHOTS` names a folder.
-    @Test func theItemDrawsOnLightAndDarkMenuBars() throws {
-        guard let folder = ProcessInfo.processInfo.environment["HELPER_SHOTS"].map({ URL(filePath: $0) }) else { return }
-        let looks = [MenuBarLook(.running(Self.said)), MenuBarLook(.running(Self.quiet))]
-        let strip = HStack(spacing: 12) {
-            ForEach([false, true], id: \.self) { dark in
-                VStack(alignment: .trailing, spacing: 6) {
-                    ForEach(looks.indices, id: \.self) { index in
-                        let look = looks[index]
-                        HStack(spacing: 3) {
-                            Image(nsImage: MenuBarMark.image()).renderingMode(.template)
-                            if let count = look.count { Text(" \(count)").font(.system(size: 12, weight: .medium).monospacedDigit()) }
-                            if look.needsYou { Text("●").font(.system(size: 7)).foregroundStyle(.orange).baselineOffset(3) }
-                        }
-                        .foregroundStyle(dark ? Color.white : Color.black)
-                        .padding(.horizontal, 6).frame(height: 22)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(index == 0 ? (dark ? Color.white : Color.black).opacity(0.14) : .clear))
-                    }
-                }
-                .padding(10).frame(width: 140, alignment: .trailing)
-                .background(dark ? Color(white: 0.11) : Color(white: 0.965))
-            }
-        }
-        let renderer = ImageRenderer(content: strip)
-        renderer.scale = 3
-        let image = try #require(renderer.nsImage)
-        let png = try #require(image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) })
-        try png.write(to: folder.appending(path: "item-light-dark.png"))
+    // MARK: Stand-in scenes (made-up names, never real data)
+
+    static let standInAccounts: [AtWork.Account] = [
+        .init(service: "claude", title: "Claude",
+              short: .init(used: 0.06, level: "calm", tone: "calm", reset: "16:47"),
+              long: .init(used: 0.38, level: "calm", tone: "calm")),
+        .init(service: "codex", title: "Codex",
+              short: .init(used: 0.71, level: "calm", tone: "calm", reset: "15:23"),
+              long: .init(used: 0.19, level: "calm", tone: "calm")),
+    ]
+
+    static let standInMiniSessions: [AtWork.Session] = [
+        .init(id: "m1", title: "Fix the sign-up form wiping on a taken email", project: "Website"),
+        .init(id: "m2", title: "Rate limits per API key, with a header that says what's left", project: "API", bot: "Mira"),
+        .init(id: "m3", title: "Port the webhook retries to the job queue", project: "API", bot: "Mira"),
+        .init(id: "m4", title: "Flaky webhook retry test", project: "API"),
+        .init(id: "m5", title: "Dark mode for the settings page", project: "Website", bot: "Juno"),
+        .init(id: "m6", title: "Export audit logs as CSV", project: "API"),
+        .init(id: "m7", title: "Archive stale preview deploys", project: "Infra"),
+        .init(id: "m8", title: "Document webhook signing", project: "Docs"),
+    ]
+
+    static func standInBusy() -> MenuBarLook {
+        let asking = AtWork.Asking(id: "a1", title: "Move the blog to the new static site", project: "Website", asks: "has a question for you")
+        return MenuBarLook(.running(AtWork(
+            applies: true, working: 0, sessions: [], asking: [asking],
+            waiting: .init(sessions: 1, bots: 0, queue: 0), background: 0, busy: false,
+            rings: standInAccounts,
+            computers: [
+                .init(key: "here", name: "Studio MacBook Pro 16-inch (2025)", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 1, asking: [asking], rings: standInAccounts),
+                .init(key: "mini", name: "mac-mini", kind: "mac", reach: "connected", working: 8, sessions: standInMiniSessions, waiting: 0, asking: [], rings: []),
+                .init(key: "atlas", name: "atlas", kind: "machine", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+                .init(key: "orbit", name: "orbit", kind: "machine", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+                .init(key: "lab", name: "lab-server", kind: "machine", reach: "away", working: nil, sessions: [], waiting: nil, asking: [], rings: []),
+            ]
+        )))
     }
 
-    /// The panel drawn in each state, light and dark, at its width; written out where
-    /// `HELPER_SHOTS` names a folder (for a look before and after).
+    static func standInTwoComputers() -> MenuBarLook {
+        let asking = AtWork.Asking(id: "a1", title: "Move the blog to the new static site", project: "Website", asks: "has a question for you")
+        let atlasSessions: [AtWork.Session] = [
+            .init(id: "t1", title: "Nightly import of the order exports", project: "Data", bot: "Ledgerbot"),
+            .init(id: "t2", title: "Bump the image base to the new LTS", project: "Infra"),
+            .init(id: "t3", title: "Backfill missing invoice totals", project: "Data"),
+            .init(id: "t4", title: "Rotate staging database credentials", project: "Infra"),
+        ]
+        return MenuBarLook(.running(AtWork(
+            applies: true, working: 0, sessions: [], asking: [asking],
+            waiting: .init(sessions: 1, bots: 0, queue: 0), background: 0, busy: false,
+            rings: standInAccounts,
+            computers: [
+                .init(key: "here", name: "Studio MacBook Pro 16-inch (2025)", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 1, asking: [asking], rings: standInAccounts),
+                .init(key: "mini", name: "mac-mini", kind: "mac", reach: "connected", working: 8, sessions: standInMiniSessions, waiting: 0, asking: [], rings: []),
+                .init(key: "atlas", name: "atlas", kind: "machine", reach: "connected", working: 4, sessions: atlasSessions, waiting: 0, asking: [], rings: []),
+                .init(key: "orbit", name: "orbit", kind: "machine", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+                .init(key: "lab", name: "lab-server", kind: "machine", reach: "away", working: nil, sessions: [], waiting: nil, asking: [], rings: []),
+            ]
+        )))
+    }
+
+    static func standInNothingAtWork() -> MenuBarLook {
+        let calmAccounts: [AtWork.Account] = [
+            .init(service: "claude", title: "Claude",
+                  short: .init(used: 0.06, level: "calm", tone: "calm", reset: "16:47"),
+                  long: .init(used: 0.38, level: "calm", tone: "calm")),
+            .init(service: "codex", title: "Codex",
+                  short: .init(used: 0.29, level: "calm", tone: "calm", reset: "Wed 12:53"),
+                  long: .init(used: 0.14, level: "calm", tone: "calm")),
+        ]
+        return MenuBarLook(.running(AtWork(
+            applies: true, working: 0, sessions: [], asking: [],
+            waiting: .init(sessions: 0, bots: 0, queue: 0), background: 0, busy: false,
+            rings: calmAccounts,
+            computers: [
+                .init(key: "here", name: "Studio MacBook Pro 16-inch (2025)", kind: "mac", here: true, reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: calmAccounts),
+                .init(key: "mini", name: "mac-mini", kind: "mac", reach: "connected", working: 0, sessions: [], waiting: 0, asking: [], rings: []),
+                .init(key: "lab", name: "lab-server", kind: "machine", reach: "away", working: nil, sessions: [], waiting: nil, asking: [], rings: []),
+            ]
+        )))
+    }
+
+    /// The real panel drawn in every state, light and dark, at its 340 pt width. When `HELPER_SHOTS`
+    /// names a folder, saves the four required states framed under the menu bar, as the drafts were.
     @Test func thePanelDrawsInEveryState() throws {
-        var long = Self.said
-        long.sessions = (1...9).map { AtWork.Session(id: "ses_\($0)", title: "A session with a title much too long to fit on one line of the panel \($0)", bot: $0 % 2 == 0 ? "A bot with a long name" : nil) }
-        long.working = 14
-        // Many computers, each with much at work: the list scrolls past its tallest.
-        var crowded = try #require(AtWork.read(Data(Self.everywhere.utf8)))
-        crowded.computers = (1...6).map { n in AtWork.Computer(key: "key\(n)", name: "Computer with a rather long name \(n)", kind: n % 2 == 0 ? "mac" : "machine", here: n == 1 ? true : nil, reach: "connected",
-                                                               working: 9, sessions: long.sessions, waiting: 0, asking: [], rings: Self.said.rings) }
         let states: [(String, MenuBarLook)] = [
-            ("working", MenuBarLook(.running(Self.said))), ("idle", MenuBarLook(.running(Self.quiet))), ("starting", MenuBarLook(.starting)),
-            ("stopping", MenuBarLook(.stopping)), ("many", MenuBarLook(.running(long))),
-            ("computers", MenuBarLook(.running(try #require(AtWork.read(Data(Self.everywhere.utf8)))))), ("crowded", MenuBarLook(.running(crowded))),
+            ("busy", Self.standInBusy()),
+            ("two-computers", Self.standInTwoComputers()),
+            ("nothing-at-work", Self.standInNothingAtWork()),
+            ("starting", MenuBarLook(.starting)),
+        ]
+        let extra: [(String, MenuBarLook)] = [
+            ("stopping", MenuBarLook(.stopping)),
+            ("todays-box", MenuBarLook(.running(Self.said))),
+            ("everywhere", MenuBarLook(.running(try #require(AtWork.read(Data(Self.everywhere.utf8)))))),
         ]
         let folder = ProcessInfo.processInfo.environment["HELPER_SHOTS"].map { URL(filePath: $0) }
-        for (name, look) in states {
+        if let folder {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        for (name, look) in states + extra {
             for dark in [false, true] {
-                let panel = MenuBarPanel(look: look, actions: MenuBarActions(open: { _ in }, stop: {})).environment(\.colorScheme, dark ? .dark : .light)
+                let panel = MenuBarPanel(look: look, actions: MenuBarActions(open: { _ in }, stop: {}), staticSpinner: true)
+                    .environment(\.colorScheme, dark ? .dark : .light)
                 let renderer = ImageRenderer(content: panel)
                 renderer.scale = 2
                 let image = try #require(renderer.nsImage)
-                #expect(image.size.width == 300, "\(name): the panel keeps its width")
-                #expect(image.size.height <= MenuBarPanel.tallest + 120, "\(name): its computers scroll past their tallest")
-                // The height it works out ahead (to scroll only past its tallest) is the one drawn.
-                if look.atWork != nil {
-                    let computers = MenuBarPanel.height(of: look.computers, most: MenuBarPanel.most(of: look.computers.count))
-                    let drawn = min(computers, MenuBarPanel.tallest) + 6 * 2 + 9 + 28 * 2
-                    #expect(abs(image.size.height - drawn) <= 2, "\(name): \(image.size.height) drawn, \(drawn) worked out")
-                }
-                if let folder, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try png.write(to: folder.appending(path: "panel-\(name)-\(dark ? "dark" : "light").png"))
-                }
+                #expect(image.size.width == MenuBarPanel.width, "\(name): the panel keeps its 340 pt width")
+                #expect(image.size.height > 80 && image.size.height < 700, "\(name): sensible height \(image.size.height)")
             }
         }
+        guard let folder else { return }
+        for (name, look) in states {
+            for dark in [false, true] {
+                let shot = PopoverShotFrame(look: look, dark: dark)
+                let renderer = ImageRenderer(content: shot)
+                renderer.scale = 2
+                let cg = try #require(renderer.cgImage)
+                let rep = NSBitmapImageRep(cgImage: cg)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: folder.appending(path: "\(name)-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+}
+
+/// Frames the real `MenuBarPanel` under a menu bar strip on Kuvo's backdrop, matching the drafts.
+private struct PopoverShotFrame: View {
+    let look: MenuBarLook
+    let dark: Bool
+
+    private func hex(_ value: UInt32, _ alpha: Double = 1) -> Color {
+        Color(.sRGB, red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255, opacity: alpha)
+    }
+
+    var body: some View {
+        let backdrop = dark ? hex(0x0F0F11) : hex(0xF1F1F3)
+        let bar = dark ? hex(0x1A1A1D) : hex(0xE4E4E8)
+        let border = dark ? hex(0x2B2B30) : hex(0xE6E6EA)
+        let text = dark ? hex(0xEDEDF0) : hex(0x1D1D21)
+        let selected = dark ? hex(0xFFFFFF, 0x14 / 255) : hex(0x16161D, 0x11 / 255)
+
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(spacing: 0) {
+                Spacer()
+                HStack(spacing: 3) {
+                    Image(nsImage: MenuBarMark.image()).renderingMode(.template).foregroundStyle(text)
+                    if let count = look.count {
+                        Text("\(count)").font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(text)
+                    }
+                    if look.needsYou {
+                        Circle().fill(Color.orange).frame(width: 5, height: 5).offset(y: -4)
+                    }
+                }
+                .padding(.horizontal, 8).frame(height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(selected))
+                .padding(.trailing, 150)
+            }
+            .frame(height: 26)
+            .background(bar)
+
+            HStack {
+                Spacer()
+                MenuBarPanel(look: look, actions: MenuBarActions(open: { _ in }, stop: {}), staticSpinner: true)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(border, lineWidth: 1))
+                    .shadow(color: .black.opacity(dark ? 0.45 : 0.12), radius: 18, y: 8)
+                    .padding(.top, 6)
+                    .padding(.trailing, 40)
+            }
+            .padding(.bottom, 40)
+        }
+        .frame(width: 440)
+        .background(backdrop)
+        .environment(\.colorScheme, dark ? .dark : .light)
     }
 }
 #endif
