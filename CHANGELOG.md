@@ -29,6 +29,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The Library keeps its own copies of images so removing the original files need not break them.
 - Marketplace › Integrations lists every integration in one list: the catalog’s, links you added and commands you added on each of your computers, with their status. Filter chips under Search pick a category or only what’s added, and Add Integration takes a link or a command in one field, suggests a name and asks which computer a command runs on.
+- Work queued on a computer returning from an update reaches the other computers as soon as the update is confirmed.
 
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
 

@@ -1858,8 +1858,23 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(places.json.places.find(place => place.key === to)?.ok, false);
   }
 
-  // Four half-second remote-work rounds: a held call cannot be used as the normal away probe.
-  await new Promise(resolve => setTimeout(resolve, 2000));
+  // A work-row receipt is handled by the same resident actor as calls. Two receipts
+  // per direction prove that it processed the in-flight call and ran another outbox
+  // round after the saved calls were written, without opening the trial to work.
+  for (const [from, to, peer] of [[main, member, peerKey], [member, main, mainKey]]) {
+    for (const suffix of ["First", "Second"]) {
+      const id = `rws_trialBarrier${suffix}`;
+      const before = relay.delivered.length;
+      const probe = mail(from, to, peer, { rows: { id, at: Date.now(), leads: {} } });
+      await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
+        if (!from.equals(probe.packet.to) || !to.equals(probe.packet.from)) return false;
+        const packet = codec.readFrame(payload);
+        if (packet?.kind !== codec.Frame.mail) return false;
+        const value = JSON.parse(codec.openOneWay(packet.body, probe.secret, probe.key).payload);
+        return value.delivered?.id === id && value.delivered.ok === true;
+      }), "the remote-work actor should acknowledge the row snapshot during the trial");
+    }
+  }
   for (const { saved, to, child } of requested) {
     assert.equal(readJSON(saved).sentTo, undefined);
     assert.equal(to.agents.cancels(child), 0);
@@ -1871,6 +1886,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }
 
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
+  const confirmationStart = relay.delivered.length;
   fs.unlinkSync(trial);
   await until(() => facts()?.kuvo === body.version && !facts()?.switching, "the main should hear the confirmed Rust release");
   await until(async () => {
@@ -1883,8 +1899,27 @@ test("the returning bridge stays out of work placement during its Rust trial", {
       "the remote work should arrive in the conversation");
     assert.equal(computer.agents.prompts().filter(text => text.includes("Work after confirmation")).length, 1);
   }
+  // The returning computer must tell its peer that the trial is over before sending work.
+  // The relay delivers these packets in order, but their resident actors run independently.
+  const returningCall = calls.find(({ to }) => to === main);
+  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
+  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
+  const fromReturning = () => relay.delivered.slice(confirmationStart).flatMap(({ from, to, payload }) => {
+    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
+    const packet = codec.readFrame(payload);
+    if (packet?.kind !== codec.Frame.mail) return [];
+    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
+  });
+  await until(() => fromReturning().some(value => value.call?.id === returningCall.id),
+    "the returning resident should send its saved call after confirmation");
+  const sent = fromReturning();
+  const confirmed = sent.findIndex(value => value.agents?.computer?.kuvo === body.version && !value.agents.computer.switching);
+  const firstCall = sent.findIndex(value => value.call);
+  assert.ok(confirmed >= 0 && confirmed < firstCall, "confirmation must precede the first work call on the wire");
   await until(() => calls.every(({ result }) => fs.existsSync(result)),
-    "the saved work calls should reach the actual resident adapter after confirmation", 20000);
+    () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
+      id, completed: fs.existsSync(result), pending: fs.existsSync(file) ? readJSON(file) : null,
+    }))), 20000);
   for (const { id, to, child, inFlight } of calls) {
     // The exact packet held on trial is valid, not just an unrecognized wire shape.
     const before = relay.delivered.length;

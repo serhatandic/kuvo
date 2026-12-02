@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
@@ -30,6 +30,7 @@ use crate::{
 
 const WAIT: Duration = Duration::from_secs(20);
 const RETRY_FAILED: Duration = Duration::from_millis(500);
+const MAX_DEFERRED_CALLS: usize = 128;
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -147,6 +148,8 @@ pub(crate) fn start(
         snapshots,
         waiting: BTreeMap::new(),
         away: BTreeSet::new(),
+        incoming_lists: BTreeMap::new(),
+        deferred: VecDeque::new(),
     };
     Ok((WorkHandle { send, closed: closed.clone() }, tokio::spawn(owner.run(events, offers, closed))))
 }
@@ -159,6 +162,20 @@ struct Owner {
     snapshots: Snapshots,
     waiting: BTreeMap<String, Waiting>,
     away: BTreeSet<ComputerKey>,
+    incoming_lists: BTreeMap<ComputerKey, WorkAnnouncement>,
+    deferred: VecDeque<DeferredCall>,
+}
+
+#[derive(Clone, Copy)]
+struct WorkAnnouncement {
+    at: Millis,
+    held: bool,
+}
+
+struct DeferredCall {
+    key: ComputerKey,
+    announcement: Millis,
+    call: serde_json::Value,
 }
 
 impl Owner {
@@ -178,6 +195,7 @@ impl Owner {
         );
         records.set_targets(Vec::new(), vec![(run.join("work/call-results"), false), (run.join("work/call-answers"), false)]);
         let mut view = self.reader.view();
+        let mut awaiting_announcement = unannounced_work(&self.reader, &view);
         let mut next = self.recover().await;
         loop {
             let relevant = tokio::select! {
@@ -193,19 +211,25 @@ impl Owner {
                 },
                 event = events.recv() => match event {
                     Ok(event) => {
+                        self.remember_announcement(&event);
                         let relevant = self.relevant(&event);
-                        if relevant && let Err(error) = self.event(&self.reader.view(), self.reader.now(), &event).await {
-                            eprintln!("Remote work: {error}");
+                        if relevant {
+                            self.drain_deferred().await;
+                            if let Err(error) = self.event(&self.reader.view(), self.reader.now(), &event).await {
+                                eprintln!("Remote work: {error}");
+                            }
                         }
                         relevant
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => { self.calls.invalidate_results(); true },
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
-                change = self.reader.changed() => {
+                change = self.reader.changed_or_agents_told() => {
                     if change.is_err() { return; }
                     let current = self.reader.view();
-                    let relevant = routing_changed(&view, &current);
+                    let unannounced = unannounced_work(&self.reader, &current);
+                    let relevant = routing_changed(&view, &current) || unannounced != awaiting_announcement || !self.deferred.is_empty();
+                    awaiting_announcement = unannounced;
                     view = current;
                     relevant
                 }
@@ -215,9 +239,75 @@ impl Owner {
                 _ = wait_round(next) => true,
             };
             if relevant {
+                self.drain_deferred().await;
                 next = self.recover().await;
             }
         }
+    }
+
+    // Mail reaches the directory and work actors in the same relay order, but the
+    // directory may not yet have published the release announcement preceding a call.
+    fn remember_announcement(&mut self, event: &RelayEvent) {
+        let RelayEvent::Mail { key, envelope, .. } = event else { return };
+        let Some(agents) = envelope.0.get("agents") else { return };
+        let view = self.reader.view();
+        self.incoming_lists.retain(|key, pending| {
+            view.roster.member(key).is_some() && view.announced.get(&encode(key)).is_none_or(|entry| entry.at < pending.at)
+        });
+        let Some(peer) = view.roster.member(key) else { return };
+        if let Some((at, held)) = view.incoming_work_announcement(peer, agents, self.reader.now(), self.incoming_lists.contains_key(key))
+            && self.incoming_lists.get(key).is_none_or(|pending| at > pending.at)
+        {
+            self.incoming_lists.insert(*key, WorkAnnouncement { at, held });
+        }
+    }
+
+    async fn drain_deferred(&mut self) {
+        // One publication snapshot per pass, so a later call cannot overtake an
+        // earlier one from the same sender as a publication arrives mid-pass.
+        let view = self.reader.view();
+        for _ in 0..self.deferred.len() {
+            let mut pending = self.deferred.pop_front().expect("counted calls");
+            let key = encode(&pending.key);
+            if view.roster.member(&pending.key).is_none() {
+                continue;
+            }
+            let published = view.announced.get(&key).map_or(0, |entry| entry.at);
+            // A later trial announcement can arrive before the earlier confirmation is
+            // published. Never release a deferred call into that known new trial.
+            if let Some(latest) = self.incoming_lists.get(&pending.key).filter(|latest| latest.at > published) {
+                if latest.held {
+                    continue;
+                }
+                pending.announcement = pending.announcement.max(latest.at);
+            }
+            if published < pending.announcement {
+                self.deferred.push_back(pending);
+                continue;
+            }
+            if let Err(error) = self.take_call(&self.reader.view(), pending.key, pending.call, self.reader.now()).await {
+                eprintln!("Remote work: {error}");
+            }
+        }
+    }
+
+    async fn take_call(&mut self, view: &View, key: ComputerKey, call: serde_json::Value, now: Millis) -> io::Result<()> {
+        // Not taken while either computer is on trial, or when the sender is no longer a member.
+        if view.roster.member(&key).is_none() || !view.work_admitted(&encode(&key)) {
+            return Ok(());
+        }
+        let replies = self.calls.receive(
+            key,
+            call,
+            now,
+            &view.roster.name,
+            |session| home(view, &self.reader, session, now),
+            self.work.as_ref(),
+        ).await?;
+        for reply in replies {
+            self.mail(view, key, reply).await;
+        }
+        Ok(())
     }
 
     fn relevant(&self, event: &RelayEvent) -> bool {
@@ -314,7 +404,10 @@ impl Owner {
             now,
             view.relay_connected,
             // (One mid-handover of the coding agents' bridge, or this one on a trial, waits.)
-            |key| admitted_state(view, key),
+            |key| match admitted_state(view, key) {
+                PeerState::Online | PeerState::Away if !self.reader.work_announced_to(&key) => PeerState::Held,
+                state => state,
+            },
             |session| home(view, &self.reader, session, now),
         )?;
         let mut retry = None;
@@ -371,25 +464,25 @@ impl Owner {
                 if self.away.remove(key) {
                     self.calls.heard(*key, now);
                 }
-                // (Not taken while work isn't admitted between the two: its sender tries again.)
-                if let Some(call) = envelope
-                    .0
-                    .get("call")
-                    .filter(|_| view.work_admitted(&encode(key)))
-                {
-                    let replies = self
-                        .calls
-                        .receive(
-                            *key,
-                            call.clone(),
-                            now,
-                            &view.roster.name,
-                            |session| home(view, &self.reader, session, now),
-                            self.work.as_ref(),
-                        )
-                        .await?;
-                    for reply in replies {
-                        self.mail(view, *key, reply).await;
+                if let Some(call) = envelope.0.get("call") {
+                    let key_text = encode(key);
+                    let announcement = self.incoming_lists.get(key).copied()
+                        .filter(|pending| view.announced.get(&key_text).is_none_or(|entry| entry.at < pending.at));
+                    // If a publication arrived since the preceding drain, queue behind any
+                    // older call from this sender rather than overtaking it.
+                    let older = self.deferred.iter().rev().find(|pending| pending.key == *key).map(|pending| pending.announcement);
+                    if let Some(at) = announcement.map(|pending| pending.at).into_iter().chain(older).max() {
+                        // Do not block other work while the directory writes the release facts.
+                        // Calls are durable at their sender, so excess or repeated mail can try again.
+                        let admitted = announcement.map_or_else(|| view.work_admitted(&key_text), |pending| !pending.held && view.local_work_admitted());
+                        if admitted && self.deferred.len() < MAX_DEFERRED_CALLS
+                            && call.get("id").and_then(serde_json::Value::as_str).is_some()
+                            && !self.deferred.iter().any(|pending| pending.key == *key && pending.call["id"] == call["id"])
+                        {
+                            self.deferred.push_back(DeferredCall { key: *key, announcement: at, call: call.clone() });
+                        }
+                    } else {
+                        self.take_call(view, *key, call.clone(), now).await?;
                     }
                 }
                 if let Some(rows) = envelope.0.get("rows")
@@ -537,6 +630,10 @@ fn unavailable(online: bool, kept: bool, unreachable: bool) -> Outcome {
     }
 }
 
+fn unannounced_work(reader: &Reader, view: &View) -> BTreeSet<ComputerKey> {
+    view.roster.members.iter().filter(|peer| !reader.work_announced_to(&peer.key)).map(|peer| peer.key).collect()
+}
+
 // A release handoff keeps calls without sending the normal reach probe.
 fn admitted_state(view: &View, key: ComputerKey) -> PeerState {
     match peer_state(view, key) {
@@ -589,5 +686,116 @@ fn home(view: &View, reader: &Reader, session: &str, now: Millis) -> Home {
         Some(key) if view.roster.here == Some(key) => Home::Local,
         Some(key) if view.roster.member(&key).is_some() => Home::Peer(key),
         _ => Home::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        calls::{Admission, MailedCall, WorkFuture},
+        directory::{Member, PreparedRelease, Roster},
+        relay::{Config, Relay},
+        session::{BoxHello, ComputerKind},
+        setup_lists::{BridgeAdmission, controlled_reader},
+    };
+    use serde_json::{Value, json};
+    use std::sync::atomic::AtomicUsize;
+
+    struct Engine(AtomicUsize);
+
+    impl RemoteWork for Engine {
+        fn inspect<'a>(&'a self, _: ComputerKey, _: &'a MailedCall) -> WorkFuture<'a, Admission> {
+            Box::pin(async { Ok(Admission::Ready) })
+        }
+        fn apply<'a>(&'a self, _: ComputerKey, _: &'a MailedCall) -> WorkFuture<'a, Answer> {
+            Box::pin(async {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Answer { text: "Stopped".into(), refused: false, started_session: None, answered_session: None })
+            })
+        }
+        fn deliver<'a>(&'a self, _: &'a Id, _: &'a str, _: &'a Answer) -> WorkFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    async fn file_changed(path: &std::path::Path, ready: impl Fn() -> bool) {
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_targets(vec![path.to_owned()], Vec::new());
+        while !ready() { files.changed().await; }
+    }
+
+    #[tokio::test]
+    async fn calls_wait_for_the_preceding_confirmation_to_be_published() {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let run = tempfile::tempdir().unwrap();
+            let key = [2; 32];
+            let now = 1_800_000_000_000;
+            let bridge = PreparedRelease { version: "0.8.0-beta.49".into(), sha256: "bridge".into() };
+            let member = Member { id: None, key, address: None, name: "Returning".into(), kind: ComputerKind::Machine };
+            let (reader, published) = controlled_reader(run.path().to_owned(), Roster {
+                here: Some([1; 32]), main: Some([1; 32]), name: "Main".into(), members: vec![member.clone()],
+            }, BridgeAdmission { release: bridge.clone(), local_trial: false }, now);
+            let trial = json!({"at":now - 1, "list":[], "computer":{
+                "kuvo":bridge.version, "releaseTarget":"mac", "installedSha256":bridge.sha256,
+                "switching":{"version":"0.8.0", "sha256":"rust"},
+            }});
+            let confirmed = json!({"at":now, "list":[], "computer":{"kuvo":"0.8.0", "releaseTarget":"mac", "installedSha256":"rust"}});
+            let mut view = (*reader.view()).clone();
+            let announcement = view.incoming_announcement(&member, trial, now).unwrap();
+            Arc::make_mut(&mut view.announced).insert(encode(&key), announcement);
+            assert!(!view.work_admitted(&encode(&key)));
+            published.send_replace(Arc::new(view.clone()));
+
+            // The external engine and authenticated peer are stand-ins. Only directory
+            // publication is controlled; the real remote-work actor, disk and watch are used.
+            let relay = Relay::start(Config {
+                url: "ws://127.0.0.1:0".into(), secret: [1; 32], key: [3; 32], grants: Default::default(),
+                peers: vec![], legacy_enrollers: vec![], hello: BoxHello {
+                    v: 1, name: "Main".into(), app: "test".into(), kind: ComputerKind::Machine, engine: None,
+                },
+            });
+            let engine = Arc::new(Engine(AtomicUsize::new(0)));
+            let owner = Owner {
+                reader, relay: relay.handle(), work: engine.clone(), calls: Calls::open(run.path()),
+                snapshots: Snapshots::open(run.path()), waiting: BTreeMap::new(), away: BTreeSet::new(),
+                incoming_lists: BTreeMap::new(), deferred: VecDeque::new(),
+            };
+            let (events, receiving) = broadcast::channel(16);
+            let (offers, offered) = mpsc::channel(1);
+            let worker = tokio::spawn(owner.run(receiving, offered, Arc::new(Notify::new())));
+            let mail = |fields: Value| {
+                events.send(Arc::new(RelayEvent::Mail {
+                    from: [8; 16], key, envelope: Envelope(fields.as_object().unwrap().clone()),
+                })).unwrap();
+            };
+            let stop = |id: &str| json!({"call":{"id":id,"from":"ses_lead","at":now,"made":now,
+                "tool":"stop_session","args":{"session":"ses_child"},"as":{"name":"Lead","free":true,"rules":[]}}});
+            let before = "cal_beforeConfirmation";
+            let after = "cal_afterConfirmation0";
+            mail(stop(before));
+            mail(json!({"agents":confirmed}));
+            mail(stop(after));
+            // A row snapshot written by the same actor proves it has handled both calls
+            // while the directory still reports the old trial. No timer or race with the writer.
+            mail(json!({"rows":{"id":"rws_afterCalls","at":now,"leads":{}}}));
+            let rows = run.path().join("work/elsewhere").join(format!("{}.json", encode(&key)));
+            file_changed(&rows, || rows.is_file()).await;
+            assert_eq!(engine.0.load(Ordering::Relaxed), 0);
+            let result = |id: &str| run.path().join("work/call-results").join(format!("{id}.json"));
+            assert!(!result(before).exists());
+            assert!(!result(after).exists());
+
+            let announcement = view.incoming_announcement(&member, confirmed, now).unwrap();
+            Arc::make_mut(&mut view.announced).insert(encode(&key), announcement);
+            assert!(view.work_admitted(&encode(&key)));
+            published.send_replace(Arc::new(view));
+            let done = result(after);
+            file_changed(&done, || done.is_file()).await;
+            assert_eq!(engine.0.load(Ordering::Relaxed), 1);
+            assert!(!result(before).exists());
+            drop(offers);
+            worker.await.unwrap();
+        }).await.expect("the remote-work actor should resume on publication without another packet");
     }
 }
