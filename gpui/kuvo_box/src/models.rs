@@ -55,6 +55,9 @@ pub struct Action {
 pub struct ModelState {
     /// The model it runs on (its own, else the engine's default); none when there's none to run on.
     pub model: Option<ModelRef>,
+    /// The agent's effective thinking level when the selection is implicit.
+    #[serde(default, rename = "effectiveEffort")]
+    pub effective_effort: Option<String>,
     /// As its provider or coding agent lists it.
     #[serde(default)]
     pub name: Option<String>,
@@ -92,6 +95,7 @@ impl ModelState {
     /// runs, as far as this client says, with no refusal of its own.
     pub fn unsaid(&mut self) {
         self.runs = true;
+        self.effective_effort = None;
         self.missing = None;
         self.account = None;
         self.plan = None;
@@ -283,33 +287,6 @@ impl Offered {
     /// Whether both sides could say their models.
     pub fn is_whole(&self) -> bool {
         self.known.engine && self.known.agents && self.unavailable.is_empty()
-    }
-
-    /// This answer, with what `before` said of a side this one couldn't (PROTOCOL.md, "The models
-    /// offered": a client keeps what the box said of that side before, and asks again in a moment),
-    /// as KuvoClient's `OfferedModels.keeping`: the engine's ahead, the agents' (and their
-    /// `listing`) after.
-    pub fn keeping(mut self, before: Option<&Offered>) -> Offered {
-        let Some(before) = before else { return self };
-        let on = |side: Side| move |model: &&OfferedModel| model.side == side;
-        if !self.known.engine && before.known.engine {
-            let kept: Vec<OfferedModel> = before.models.iter().filter(on(Side::Engine)).cloned().collect();
-            self.models.splice(0..0, kept);
-            self.known.engine = true;
-        }
-        for each in &self.unavailable {
-            let same_account = self.generations.get(&each.id).is_some_and(|generation| before.generations.get(&each.id) == Some(generation));
-            if same_account && !self.models.iter().any(|model| model.side == Side::Agents && model.provider_id == each.id) {
-                self.models.extend(before.models.iter().filter(|model| model.side == Side::Agents && model.provider_id == each.id).cloned());
-            }
-        }
-        // (The names of the providers of what was kept.)
-        for provider in &before.providers {
-            if !self.providers.iter().any(|each| each.id == provider.id) && self.models.iter().any(|model| model.provider_id == provider.id) {
-                self.providers.push(provider.clone());
-            }
-        }
-        self
     }
 }
 
@@ -584,40 +561,6 @@ mod tests {
         assert!(gone.choose);
         gone.unsaid();
         assert_eq!((gone.runs, gone.choose, gone.refusal, gone.action), (true, false, None, None));
-    }
-
-    fn offered(value: Value) -> Offered {
-        serde_json::from_value(value).unwrap()
-    }
-
-    #[test]
-    fn a_side_that_cant_say_keeps_what_it_said_before() {
-        let engine = json!({ "providerID": "anthropic", "id": "opus", "name": "Opus", "side": "engine", "efforts": ["low", "high"], "aliases": [] });
-        let agents = json!({ "providerID": "claude-code", "id": "opus", "name": "Claude Code · Opus", "side": "agents", "efforts": [], "aliases": ["default"] });
-        let before = offered(json!({ "models": [engine, agents], "known": { "engine": true, "agents": true }, "listing": ["codex"] }));
-        // The bridge started again: its side isn't said now; what it said before stays.
-        let now = offered(json!({ "models": [engine], "known": { "engine": true, "agents": false } })).keeping(Some(&before));
-        assert_eq!(now.models.iter().map(|model| model.provider_id.as_str()).collect::<Vec<_>>(), ["anthropic"]);
-        assert!(!now.is_whole());
-        assert_eq!(now.models[0].efforts, ["low", "high"]);
-        // The engine's, the same, ahead.
-        let now = offered(json!({ "models": [agents], "known": { "engine": false, "agents": true } })).keeping(Some(&before));
-        assert_eq!(now.models.iter().map(|model| model.side).collect::<Vec<_>>(), [Side::Engine, Side::Agents]);
-        // Nothing before: as said, not whole.
-        assert!(!offered(json!({ "models": [], "known": { "engine": false, "agents": true } })).keeping(None).is_whole());
-    }
-
-    #[test]
-    fn a_failed_provider_keeps_only_its_own_previous_models_if_allowed() {
-        let model = |provider: &str, id: &str| json!({ "providerID": provider, "id": id, "name": id, "side": "agents", "efforts": [], "aliases": [] });
-        let before = offered(json!({ "models": [model("claude", "old"), model("codex", "kept"), model("grok", "other-account")], "generations": { "codex": "codex-A", "grok": "grok-A" }, "known": { "engine": true, "agents": true } }));
-        let now = offered(json!({
-            "models": [model("claude", "new")], "known": { "engine": true, "agents": true },
-            "generations": { "codex": "codex-A", "grok": "grok-B" },
-            "unavailable": [{ "id": "codex" }, { "id": "grok" }]
-        })).keeping(Some(&before));
-        assert_eq!(now.models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["new", "kept"]);
-        assert!(!now.is_whole());
     }
 
     #[test]

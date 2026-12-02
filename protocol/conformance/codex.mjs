@@ -268,6 +268,7 @@ process.stdin.on("data", (chunk) => {
         send({ method: "account/login/completed", params: { loginId, success: true, error: null } });
       });
     } else if (method === "model/list") {
+      if (fs.existsSync(own("codex-refuses-models"))) { refuse(-32603, "Models temporarily unavailable"); continue; }
       const pages = read("codex-models.json", [[
         { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false,
           supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
@@ -281,12 +282,12 @@ process.stdin.on("data", (chunk) => {
       const thread = "0199a000-0000-7000-8000-" + String(process.pid % 100000).padStart(6, "0") + String(++made).padStart(6, "0");
       threads.set(thread, []);
       saveHistory(thread);
-      answer({ thread: { id: thread, ...historyMode } });
+      answer({ thread: { id: thread, ...historyMode }, ...read("codex-thread-effort.json", {}) });
     } else if (method === "thread/resume") {
       if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
       else {
         if (!threads.has(params.threadId)) threads.set(params.threadId, rewindMode ? read("codex-history-" + params.threadId + ".json", []) : []);
-        answer({ thread: { id: params.threadId, ...historyMode } });
+        answer({ thread: { id: params.threadId, ...historyMode }, ...read("codex-thread-effort.json", {}) });
       }
     } else if (method === "thread/turns/list") {
       if (rewindMode !== "paginated") refuse(-32601, "Unknown method");
