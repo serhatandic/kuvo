@@ -48,6 +48,9 @@ pub struct Queue {
     /// It's a box from before it placed each sub-item under its parent (`under`) and counted each
     /// lane as it's drawn: it names a sub-item's parent alone.
     pub older: bool,
+    /// It's a box from before it counted each label's open items and the whole queue's, and
+    /// narrowed a view by status: it says none of those counts and lists every status.
+    pub before_open_counts: bool,
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -131,6 +134,7 @@ struct Filters {
     sources: Option<Vec<String>>,
     owners: Option<Vec<String>>,
     labels: Option<Vec<String>>,
+    statuses: Option<Vec<String>>,
     rows: Option<usize>,
     further: HashMap<String, usize>,
 }
@@ -148,7 +152,7 @@ impl Filters {
 
     fn said(&self) -> Option<Value> {
         let mut said = serde_json::Map::new();
-        for (name, list) in [("computers", &self.computers), ("sources", &self.sources), ("owners", &self.owners), ("labels", &self.labels)] {
+        for (name, list) in [("computers", &self.computers), ("sources", &self.sources), ("owners", &self.owners), ("labels", &self.labels), ("statuses", &self.statuses)] {
             if let Some(list) = list {
                 said.insert(name.into(), json!(list));
             }
@@ -411,7 +415,9 @@ impl Queue {
                     let (status, rows) = pair.split_once(':')?;
                     Some((status.to_owned(), rows.parse().ok()?))
                 }).collect()).unwrap_or_default();
-                let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), rows, further };
+                // (A box from before the statuses narrowed a view doesn't take them.)
+                let statuses = list("statuses").filter(|_| !self.older && !self.before_open_counts);
+                let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), statuses, rows, further };
                 (200, self.view(words.as_deref(), &filters, now))
             }
             ("POST", ["refs"]) => (200, json!({ "mentions": self.mention_replies.get(body["text"].as_str().unwrap_or_default()).cloned().unwrap_or_else(|| json!([])) })),
@@ -505,7 +511,28 @@ impl Queue {
         let takes = |item: &&Value| q.is_none_or(|q| self.has(item, q)) && filters.keeps(item);
         let mut items: Vec<&Value> = self.items.iter().filter(takes).collect();
         items.sort_by(|a, b| place(a).cmp(&place(b)).then(a["order"].as_f64().unwrap_or(0.).total_cmp(&b["order"].as_f64().unwrap_or(0.))));
-        let removed: Vec<&Value> = self.removed.iter().filter(takes).collect();
+        let mut removed: Vec<&Value> = self.removed.iter().filter(takes).collect();
+        let is_open = |item: &Value| !closed(item["status"].as_str().unwrap_or_default());
+        let by_status_of = |items: &[&Value]| {
+            let mut counts = serde_json::Map::new();
+            for status in statuses.as_array().into_iter().flatten() {
+                counts.insert(status["id"].as_str().unwrap_or_default().to_owned(), json!(items.iter().filter(|item| item["status"] == status["id"]).count()));
+            }
+            for (status, counted) in &self.counted {
+                counts.insert(status.clone(), json!(counted));
+            }
+            counts
+        };
+        // The status chips' counts and the Open chip's, before the statuses narrow it; then the
+        // statuses picked (Deleted among them as `removed`).
+        let chips = by_status_of(&items);
+        let open_matching = items.iter().filter(|item| is_open(item)).count();
+        if let Some(picked) = &filters.statuses {
+            items.retain(|item| picked.iter().any(|status| item["status"] == status.as_str()));
+            if !picked.iter().any(|status| status == "removed") {
+                removed.clear();
+            }
+        }
         let count = |list: &Value, of: &dyn Fn(&Value, &Value) -> bool| {
             let mut counts = serde_json::Map::new();
             for each in list.as_array().into_iter().flatten() {
@@ -513,10 +540,7 @@ impl Queue {
             }
             counts
         };
-        let mut by_status = count(&statuses, &|item, id| &item["status"] == id);
-        for (status, counted) in &self.counted {
-            by_status.insert(status.clone(), json!(counted));
-        }
+        let by_status = by_status_of(&items);
         let on = |key: &str| items.iter().filter(|item| item["computer"]["key"].as_str().unwrap_or("") == key).count();
         // From each outside source, by its kind: an issue's and a pull request's are two.
         let mut sources = serde_json::Map::new();
@@ -528,7 +552,7 @@ impl Queue {
         let whole: Vec<Value> = items.iter().map(|item| self.listed(item, &today)).collect();
         let lanes = (!self.older).then(|| lanes(&whole, &by_status));
         let mut counts = json!({
-            "open": items.iter().filter(|item| !closed(item["status"].as_str().unwrap_or_default())).count(),
+            "open": items.iter().filter(|item| is_open(item)).count(),
             "statuses": by_status,
             "priorities": count(&priorities(), &|item, id| &item["priority"] == id),
             "labels": count(&json!(self.labels), &|item, id| item["labels"].as_array().is_some_and(|labels| labels.contains(id))),
@@ -538,6 +562,18 @@ impl Queue {
         });
         if let Some(lanes) = lanes {
             counts["lanes"] = lanes;
+        }
+        // The whole queue's open items and each label's, whatever narrows the view; the chips'.
+        if !self.older && !self.before_open_counts {
+            let open: Vec<&Value> = self.items.iter().filter(|item| is_open(item)).collect();
+            let labels_open: serde_json::Map<String, Value> = self.labels.iter().filter_map(|label| label["id"].as_str()).map(|id| {
+                (id.to_owned(), json!(open.iter().filter(|item| item["labels"].as_array().is_some_and(|labels| labels.iter().any(|each| each == id))).count()))
+            }).collect();
+            counts["labels_open"] = labels_open.into();
+            counts["open_total"] = json!(open.len());
+            counts["open_matching"] = json!(open_matching);
+            counts["selected_statuses"] = counts["statuses"].clone();
+            counts["statuses"] = chips.into();
         }
         let computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
             json!([

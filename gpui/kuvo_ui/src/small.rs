@@ -6,7 +6,7 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-    AnimationExt as _, App, ElementId, Hsla, InteractiveElement, IntoElement,
+    AnimationExt as _, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement,
     ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
     Transformation, Window, div, percentage, prelude::FluentBuilder as _, px, svg,
 };
@@ -285,6 +285,80 @@ impl RenderOnce for Chip {
                     .tooltip(|_, cx| crate::menu::Tooltip::new("Remove").build(cx))
                     .child(Icon::new(IconName::Close).size(IconSize::Nav).color(text))
             }))
+    }
+}
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A filter over a list, as a pill: its name, the box's count of what it lets through where one is
+/// said, filled while it's on. A row of them narrows a list (the Marketplace's categories, the Work
+/// Queue's statuses). Its selectors: the id, `{id}-on` while on, and `{id}-count-{n}`.
+#[derive(IntoElement)]
+pub struct FilterChip {
+    id: SharedString,
+    label: SharedString,
+    count: Option<usize>,
+    on: bool,
+    quiet: bool,
+    on_click: Option<ClickHandler>,
+}
+
+impl FilterChip {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), label: label.into(), count: None, on: false, quiet: false, on_click: None }
+    }
+
+    pub fn count(mut self, count: Option<usize>) -> Self {
+        self.count = count;
+        self
+    }
+
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// Drawn fainter while off: a filter that lets nothing through now.
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for FilterChip {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let c = &cx.theme().colors;
+        let (on, quiet) = (self.on, self.quiet && !self.on);
+        let selector = self.id.to_string();
+        let on_selector = format!("{selector}-on");
+        let count_selector = self.count.map(|count| format!("{selector}-count-{count}"));
+        let (hover, hover_text) = (c.hover, c.text);
+        div()
+            .id(ElementId::Name(self.id))
+            .debug_selector(move || selector)
+            .flex_none()
+            .h(px(28.))
+            .px(space::S3)
+            .rounded(radius::PILL)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(space::S1_5)
+            .text_ui(TypeSize::Caption)
+            .when(on, |d| d.bg(c.primary).medium().text_color(c.text_on_primary))
+            .when(!on, |d| {
+                d.bg(c.element).border_1().border_color(c.border).text_color(if quiet { c.text_faint } else { c.text_muted }).hover(move |s| s.bg(hover).text_color(hover_text))
+            })
+            .child(div().when(on, |d| d.debug_selector(move || on_selector)).child(self.label))
+            .children(self.count.zip(count_selector).map(|(count, selector)| {
+                div().debug_selector(move || selector).text_color(if on { c.text_on_primary.opacity(0.7) } else { c.text_faint }).child(count.to_string())
+            }))
+            .when_some(self.on_click, |d, click| d.on_click(move |event, window, cx| click(event, window, cx)))
     }
 }
 
