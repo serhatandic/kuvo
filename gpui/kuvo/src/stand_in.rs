@@ -803,14 +803,14 @@ impl StandIn {
     pub fn fleet_sample(&self, failed: bool, finished: bool, _now: f64) {
         let target = "0.8.0-beta.38";
         let current = "0.8.0-beta.35";
-        let up = json!({ "current": target, "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.38 · Up to date", "tone": "done" } });
-        let ready = json!({ "current": current, "target": target, "state": "ready", "canRetry": false, "line": { "words": "Ready for beta.38", "tone": "done" } });
-        let off = json!({ "current": current, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "tone": "off" } });
+        let up = json!({ "current": target, "target": target, "state": "up-to-date", "canRetry": false, "line": { "words": "beta.38 · Up to date", "tone": "done", "brief": "Up to date" } });
+        let ready = json!({ "current": current, "target": target, "state": "ready", "canRetry": false, "line": { "words": "Ready for beta.38", "tone": "done", "brief": "Ready" } });
+        let off = json!({ "current": current, "target": target, "state": "off", "canRetry": false, "line": { "words": "beta.35 · Can’t be reached: updates when it’s back", "tone": "off", "brief": "Can’t be reached" } });
         let reason = "There isn’t room to prepare the release.";
         let devbox = if failed {
-            json!({ "current": current, "target": target, "state": "cannot", "reason": reason, "fixable": true, "canRetry": true, "line": { "words": format!("beta.35 · {reason}"), "tone": "warning", "short": "Can’t update" } })
+            json!({ "current": current, "target": target, "state": "cannot", "reason": reason, "fixable": true, "canRetry": true, "line": { "words": format!("beta.35 · {reason}"), "tone": "warning", "short": "Can’t update", "brief": "Can’t update" } })
         } else {
-            json!({ "current": current, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "tone": "working" } })
+            json!({ "current": current, "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": "Getting beta.38 ready…", "tone": "working", "brief": "Getting ready…" } })
         };
         let rows = if finished {
             vec![("key_stand_in", up.clone()), ("key_devbox", up.clone()), ("key_studio", up.clone()), ("key_more_0", up)]
@@ -822,11 +822,11 @@ impl StandIn {
                 "dismissed": false, "failures": [], "shown": false })
         } else if failed {
             json!({ "target": target, "stage": "failed", "done": 2, "updating": 0, "behind": 1, "failed": 1,
-                "dismissed": false, "failures": [], "shown": true, "warning": true, "title": "devbox can’t update to beta.38", "detail": format!("devbox: {reason}") })
+                "dismissed": false, "failures": [], "shown": true, "warning": true, "title": "devbox can’t update to beta.38", "detail": format!("devbox: {reason}"), "note": "2 of 4 up to date." })
         } else {
             json!({ "target": target, "stage": "downloading", "done": 2, "updating": 1, "behind": 1, "failed": 0,
                 "dismissed": false, "failures": [], "shown": true, "warning": false, "title": "Updating to beta.38 · 2 of 3 ready",
-                "detail": "Everything works on beta.35 while your computers get ready." })
+                "detail": "Everything works on beta.35 while your computers get ready.", "note": "Everything works on beta.35 while your computers get ready." })
         };
         self.more_computers(1);
         self.fleet_update(summary, rows);
@@ -837,17 +837,18 @@ impl StandIn {
     pub fn fleet_phase(&self, phase: usize) {
         let (target, current) = ("0.8.0-beta.44", "0.8.0-beta.43");
         let row = |step: &str| -> Value {
-            let (state, words, tone, phase, fill): (&str, String, &str, &str, Option<f64>) = match step {
-                "ready" => ("ready", "Ready for beta.44".into(), "done", "ready", None),
-                "switching" => ("updating", "Switching to beta.44…".into(), "working", "switching", None),
-                "done" => ("up-to-date", "beta.44 · Up to date".into(), "done", "done", None),
-                "off" => ("off", "beta.43 · seen 2h ago".into(), "off", "off", None),
+            let (state, words, brief, tone, phase, fill): (&str, String, String, &str, &str, Option<f64>) = match step {
+                "ready" => ("ready", "Ready for beta.44".into(), "Ready".into(), "done", "ready", None),
+                "switching" => ("updating", "Switching to beta.44…".into(), "Switching…".into(), "working", "switching", None),
+                "done" => ("up-to-date", "beta.44 · Up to date".into(), "Up to date".into(), "done", "done", None),
+                "off" => ("off", "beta.43 · seen 2h ago".into(), "beta.43 · seen 2h ago".into(), "off", "off", None),
                 filling => {
                     let fill: f64 = filling.parse().unwrap_or(0.);
-                    ("getting-ready", format!("Getting ready · {}%", (fill * 100.).round()), "working", "getting-ready", Some(fill))
+                    let words = format!("Getting ready · {}%", (fill * 100.).round());
+                    ("getting-ready", words.clone(), words, "working", "getting-ready", Some(fill))
                 }
             };
-            let mut line = json!({ "words": words, "tone": tone, "phase": phase });
+            let mut line = json!({ "words": words, "tone": tone, "phase": phase, "brief": brief });
             if let Some(fill) = fill { line["fill"] = json!(fill); }
             let mut row = json!({ "current": if state == "up-to-date" { target } else { current }, "target": target, "state": state, "canRetry": false, "line": line });
             if state == "updating" { row["stage"] = json!("switching"); }
@@ -866,9 +867,21 @@ impl StandIn {
         let done = steps.iter().filter(|step| **step == "done").count();
         let mut summary = json!({ "target": target, "stage": "downloading", "done": done, "updating": 0, "behind": 0, "failed": 0,
             "dismissed": false, "failures": [], "shown": true, "warning": false, "title": title, "phase": summary_phase });
-        if let Some(detail) = detail { summary["detail"] = json!(detail); }
+        if let Some(detail) = detail {
+            summary["detail"] = json!(detail);
+            summary["note"] = json!(detail);
+        }
         self.more_computers(0);
         self.fleet_update(summary, rows);
+    }
+
+    /// The setup's update waits on old-mini, off, since `since`, shown as waiting, still, from
+    /// `still` (as the box says once the rest are up to date: `fleet_phase(4)`).
+    pub fn fleet_waiting(&self, since: f64, still: f64) {
+        let mut state = self.state();
+        if let Some(summary) = state.areas.fleet.as_mut() {
+            summary["waiting"] = json!({ "computers": ["old-mini"], "since": since as i64, "still": still as i64 });
+        }
     }
 
     /// Its Help's What's New is for `version`, as a box that has just switched to it says.

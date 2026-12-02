@@ -575,3 +575,7 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
         Err(_) => true,
     }
 }
+
+// Peer-only, temporary capabilities: the installed move worker is not attached yet.
+pub(crate) const STARTING: &str = "moves.starting";
+pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";

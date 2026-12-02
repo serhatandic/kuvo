@@ -5,7 +5,8 @@ use super::*;
 /// instructions for every session.
 pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
-const SETUP_VALUES: [&str; 2] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS];
+pub const SETUP_QUEUE_USE: &str = "queueUse";
+const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
 
 #[derive(Clone)]
 pub struct View {
@@ -421,6 +422,10 @@ impl View {
         self.announced.get(key)
     }
 
+    pub(crate) fn agent_moves_starting(&self) -> bool {
+        self.served.contains(&"moves.agents") && !self.agent_moves
+    }
+
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
@@ -482,6 +487,14 @@ impl View {
             if ready {
                 features.extend(names);
             }
+        }
+        // A capability withheld until its worker is attached is not evidence of an old
+        // release. Tell peers which move capabilities are still coming up.
+        if self.served.contains(&"moves") && !self.transfers {
+            features.push(crate::moves::STARTING);
+        }
+        if self.agent_moves_starting() {
+            features.push(crate::moves::AGENTS_STARTING);
         }
         features.sort_unstable();
         features.dedup();

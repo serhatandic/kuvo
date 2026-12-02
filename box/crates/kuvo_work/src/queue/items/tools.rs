@@ -20,12 +20,12 @@ use kuvo_protocol::routes::{
 
 impl Writer {
     pub(super) fn register_tools(&self, registry: &mut Registry, engine: Engine, home: &Path) {
-        preferences::register(registry, home);
+        preferences::register(registry, home, self.setup.clone());
         let here = home.to_owned();
         registry.register::<list::Spec, _, _>(Access::Any, move |_| {
             let home = here.clone();
             async move {
-                typed(definitions::offered(kuvo_store::queue_preferences::visible(&home)))
+                typed(definitions::offered(&home))
             }
         });
         let home = home.to_owned();
@@ -40,14 +40,14 @@ impl Writer {
                 let session = given["session"].as_str().unwrap_or_default();
                 let empty = json!({});
                 let args = given.get("arguments").filter(|args| args.is_object()).unwrap_or(&empty);
-                if !matches!(name, "queue_add" | "queue_update" | "queue_list" | "queue_show" | "queue_hand" | "queue_import" | "queue_remove" | "queue_labels") {
+                if !matches!(name, "queue_add" | "queue_update" | "queue_list" | "queue_show" | "queue_hand" | "queue_import" | "queue_remove" | "queue_labels" | "queue_use") {
                     let name = given["name"].as_str().unwrap_or("undefined");
                     return typed(refused(format!("There's no tool {name}.")));
                 }
                 let reading = matches!(name, "queue_list" | "queue_show") ||
                     (name == "queue_labels" && !["add","rename","recolor","remove"].iter()
                     .any(|key| args[*key].as_str().is_some_and(|value| !value.trim().is_empty())));
-                let operation = if reading { None } else { receipt::Operation::for_call(&call.request.headers, &given)? };
+                let operation = if reading || name == "queue_use" { None } else { receipt::Operation::for_call(&call.request.headers, &given)? };
                 let _flight = operation.as_ref()
                     .map(|operation| writer.tool_operations.enter(&operation.id)).transpose()?;
                 let previous = if let Some(operation) = operation.as_ref() {
@@ -86,7 +86,7 @@ impl Writer {
                             .is_some_and(|current| current.root == caller.root && current.call == caller.call) =>
                         refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                     Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
-                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::visible(&home)).await {
+                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::enabled(&home)).await {
                         Ok(answer) => answer,
                         Err(error) => {
                             let reply = error.reply();
@@ -100,7 +100,7 @@ impl Writer {
                     },
                     None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
-                if !reading {
+                if !reading && name != "queue_use" {
                     writer.copies.confirm().await;
                 }
                 if let Some(operation) = operation {
@@ -121,6 +121,19 @@ impl Writer {
         engine: &Engine,
         visible: bool,
     ) -> Result<Value, Refusal> {
+        // A conversation preference belongs to the conversation's own computer,
+        // even when another computer keeps the queue.
+        if name == "queue_use" {
+            let enabled = args["enabled"].as_bool().ok_or_else(|| bad("Give enabled: true or false."))?;
+            if !engine.set_queue_session_enabled(&caller.root, enabled).await.map_err(internal)? {
+                return Ok(refused("The conversation's Work Queue choice could not be saved."));
+            }
+            return Ok(said(if enabled {
+                "This conversation follows the Work Queue settings again."
+            } else {
+                "This conversation won't use the Work Queue unless the user asks again."
+            }));
+        }
         if args.get("category").is_some() && name != "queue_import" {
             return Err(bad(format!(
                 "Items have a status and labels now, not a category. Give status ({}) for where it stands, and labels for what kind of work it is (queue_labels lists them).",
@@ -309,6 +322,11 @@ impl Writer {
                 "{} is on {name}. Update Kuvo there so it can record which agent made the change.",
                 read::item_name(target)
             )));
+        }
+        if args.get("_kuvoLifecycle").is_some()
+            && !self.peers.view().advertises(&key, "work-queue.lifecycle")
+        {
+            return Ok(said("Automatic Work Queue updates wait for that computer to update."));
         }
         let body = args.as_object_mut().expect("tool arguments");
         body.remove("item");

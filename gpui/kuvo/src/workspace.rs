@@ -2388,6 +2388,13 @@ impl Workspace {
     }
 
     fn tick_wake_labels(&self, cx: &mut Context<Self>) {
+        // The update's header turns still at the box's moment: draw it again once that has come.
+        if let Some(waiting) = self.fleet_header().and_then(|summary| summary.waiting.as_ref()) {
+            let (now, still) = (time::now_ms(), waiting.still as f64);
+            if now >= still && now - 30_000. < still {
+                cx.notify();
+            }
+        }
         // The landing's sky moves on a step every five minutes: draw it again when it has.
         if self.is_landing() && self.sky_hour.is_none() {
             let now = time::now_ms();
