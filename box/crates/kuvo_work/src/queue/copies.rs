@@ -38,6 +38,8 @@ const CONFIRM: Duration = Duration::from_secs(2);
 const ASKING: Duration = Duration::from_secs(5);
 /// How long a new main waits for the furthest copy to arrive.
 const GIVING: Duration = Duration::from_secs(30);
+/// How long a write waits for a main that's catching up before it's refused.
+const SETTLING: Duration = Duration::from_secs(8);
 /// How often the main says where it stands, for members that missed a change.
 const SAYING: i64 = 60_000;
 /// How long a member waits for an answer before asking the main again.
@@ -197,6 +199,16 @@ impl Copies {
             main,
             json!({"key":kuvo_wire::keys::encode(&main),"name":member.name,"kind":member.kind}),
         ))
+    }
+
+    /// Where this computer is the main and still catching up: waits a while for it, so a write
+    /// made just as it takes over (or as a computer that never held the queue first keeps it) is
+    /// made rather than refused.
+    pub async fn settle(&self) {
+        let until = Instant::now() + SETTLING;
+        while self.refusal().is_some() && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// Whether this computer is the main and caught up: it takes writes. Where it's the main and
@@ -605,7 +617,7 @@ impl Copies {
                     let _guard = self.lock().await?;
                     self.blocking(move |store| files::merge_own(store, rows)).await?;
                 }
-                drop(self.publish(&setup, term).await?);
+                self.publish(&setup, term).await?;
             }
         } else if let Some(asked) = field("copyGive") {
             self.give(&setup, &from, &asked["term"]).await?;

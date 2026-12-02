@@ -567,6 +567,8 @@ pub(super) fn shown_elsewhere(
     let copied = super::copies::files::read_mark(store).map(|mark| mark.main);
     for other in &view.roster.members {
         if copied.as_deref() == Some(encode(&other.key).as_str()) {
+            // (Its items are here whole: nothing of it is waited for.)
+            seen.insert(other.key);
             continue;
         }
         let page = answered.get(&other.key);
