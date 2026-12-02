@@ -446,11 +446,15 @@ export type FleetUpdate = Infer<typeof FLEET_UPDATE>;
 /** The setup's update, in the box's words (`title`, `detail`), and where it is (`phase`: computers
  * getting it ready, all ready, switching, done but for ones that are off, or done), PROTOCOL.md
  * "Updates". `note`: the quiet line a list of the computers draws under `title` (where it's a
- * `warning`, how the rest stand, "2 of 3 up to date.": the reason is `detail`, and under its row). */
+ * `warning`, how the rest stand, "2 of 3 up to date.": the reason is `detail`, and under its row).
+ * `waiting`: the rest are up to date and it waits on computers that are off (`computers`, their
+ * names), since when (`since`), and from when a client shows it as waiting, still, rather than at
+ * work (`still`). Timestamps are in ms. */
 export const FLEET_SUMMARY = object({
   target: string, "targetSha256?": string, done: number, updating: number, behind: number, failed: number,
   stage: words("behind", "downloading", "waiting", "switching", "failed", "finished"), dismissed: bool, failures: list(string),
   "shown?": bool, "title?": string, "detail?": string, "note?": string, "warning?": bool,
+  "waiting?": object({ computers: list(string), since: number, still: number }),
   "phase?": words("getting-ready", "ready", "switching", "waiting", "done"),
 });
 export type FleetSummary = Infer<typeof FLEET_SUMMARY>;

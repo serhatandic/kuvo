@@ -8,6 +8,7 @@ use kuvo_protocol::{
     routes::types::{
         GetKuvoComputersStatus200FleetUpdate as Summary,
         GetKuvoComputersStatus200FleetUpdatePhase as Phase,
+        GetKuvoComputersStatus200FleetUpdateWaiting as Waiting,
         GetKuvoComputersStatus200FleetUpdateStage2 as Stage, PostKuvoUpdateRetryStatus202 as Row,
         PostKuvoUpdateRetryStatus202ObjectState as State,
     },
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use super::progress::short;
 
 const SETTLED_SHOWN: i64 = 600_000;
+/// Waiting on computers that are off this long, the update shows as waiting, still, not at work.
+const STILL_AFTER: i64 = 60_000;
 
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +33,8 @@ struct Observation {
 pub(super) struct History {
     path: PathBuf,
     observed: Option<Observation>,
+    /// The release the rest are up to date on while computers that are off wait, and since when.
+    waiting: Option<(String, i64)>,
 }
 
 impl History {
@@ -39,7 +44,11 @@ impl History {
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        Self { path, observed }
+        Self {
+            path,
+            observed,
+            waiting: None,
+        }
     }
 
     pub(super) fn summarize<'a>(
@@ -58,6 +67,7 @@ impl History {
         let shown = self.shown(release.version(), phase, warning, now);
         let (title, detail) = counts.words(short(release.version()), phase);
         let note = counts.note(detail.as_deref());
+        let waiting = self.waiting(release.version(), &counts, phase, warning, now);
         Summary {
             target: release.version().into(),
             target_sha256,
@@ -71,6 +81,7 @@ impl History {
             title: Some(title),
             detail: detail.filter(|_| shown),
             note: note.filter(|_| shown),
+            waiting: waiting.filter(|_| shown),
             warning: Some(warning),
             dismissed: false,
             failures: vec![],
@@ -104,6 +115,34 @@ impl History {
             finished_at: Some(now),
         });
         true
+    }
+
+    /// Where the rest are up to date and only computers that are off are left: which, since when
+    /// (kept while it lasts), and from when it shows as waiting, still.
+    fn waiting(
+        &mut self,
+        target: &str,
+        counts: &Counts,
+        phase: Option<Phase>,
+        warning: bool,
+        now: i64,
+    ) -> Option<Waiting> {
+        if warning || phase != Some(Phase::Waiting) || counts.off.is_empty() {
+            self.waiting = None;
+            return None;
+        }
+        let since = match &self.waiting {
+            Some((kept, since)) if kept == target => *since,
+            _ => {
+                self.waiting = Some((target.into(), now));
+                now
+            }
+        };
+        Some(Waiting {
+            computers: counts.off.iter().map(|name| (*name).to_owned()).collect(),
+            since: since.into(),
+            still: since.saturating_add(STILL_AFTER).into(),
+        })
     }
 
     fn remember(&mut self, observed: Observation) {
@@ -283,6 +322,38 @@ fn one_version<'a>(versions: &BTreeSet<Option<&'a str>>) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiting_on_a_computer_thats_off_turns_still_after_a_minute_from_when_it_began() {
+        let mut history = History {
+            path: PathBuf::new(),
+            observed: None,
+            waiting: None,
+        };
+        let waiting = Counts {
+            done: 2,
+            off: vec!["lokum"],
+            ..Counts::default()
+        };
+        let at = 1_794_916_800_000;
+        let first = history.waiting("0.8.0-beta.42", &waiting, waiting.phase(), false, at).expect("waiting");
+        assert_eq!(first.computers, ["lokum"]);
+        assert_eq!((first.since.as_i64(), first.still.as_i64()), (Some(at), Some(at + 60_000)));
+        // (Asked again later, it's waited since then.)
+        let later = history.waiting("0.8.0-beta.42", &waiting, waiting.phase(), false, at + 90_000).unwrap();
+        assert_eq!(later.since.as_i64(), Some(at));
+        // Not waiting (one is still getting ready, or one can't update): none, and it starts over.
+        let preparing = Counts {
+            done: 1,
+            preparing: 1,
+            off: vec!["lokum"],
+            ..Counts::default()
+        };
+        assert!(history.waiting("0.8.0-beta.42", &preparing, preparing.phase(), false, at + 100_000).is_none());
+        assert!(history.waiting("0.8.0-beta.42", &waiting, waiting.phase(), true, at + 100_000).is_none());
+        let again = history.waiting("0.8.0-beta.42", &waiting, waiting.phase(), false, at + 200_000).unwrap();
+        assert_eq!(again.since.as_i64(), Some(at + 200_000));
+    }
 
     #[test]
     fn under_a_warning_the_quiet_line_says_how_the_rest_stand() {
