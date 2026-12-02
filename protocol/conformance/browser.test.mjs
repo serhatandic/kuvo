@@ -673,7 +673,7 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
   write(path.join(box.home,"box","kind"),"mac\n");
   const bundle=path.join(box.env.HOME,"Fixture Browser.app"), desktop=path.join(box.env.HOME,"Fixture Desktop.app");
   const password="fixture-helper-password",token="fixture-browser-tool-token";
-  let starts=0, calls=0, record, tools, refuseOpen=false;
+  let starts=0, calls=0, record, tools, refuseOpen=false, ambiguous=false;
   const app={"x-kuvo-from":"app"},mac={"x-kuvo-from":"mac"};
   const host=http.createServer(async(req,res)=>{
     let body="";for await(const chunk of req)body+=chunk;
@@ -694,6 +694,7 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
       assert.equal(value.method,"tools/call");
       assert.equal(value.params.name,"browser_snapshot");
       assert.equal(req.headers["x-kuvo-session"],"ses_browser");
+      if(ambiguous){res.end("{}");return;}
       res.end(JSON.stringify({jsonrpc:"2.0",id:value.id,result:{content:[{type:"text",text:"Fixture Mac browser"}],isError:false}}));
     }else{res.statusCode=403;res.end("{}");}
   });
@@ -722,8 +723,17 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
   assert.equal((await ask("POST","kuvo/box/app/open",{gone:"older-fixture-token"},mac)).status,200);
   assert.equal(starts,1,"A stale report cannot retire a newer registration");
   const mcp=await browserMcp(box,record,relay);
-  try{assert.equal(said(await mcp.call("browser_snapshot")),"Fixture Mac browser");assert.equal(calls,1);}
-  finally{await mcp.close();}
+  try{
+    assert.equal(said(await mcp.call("browser_snapshot")),"Fixture Mac browser");assert.equal(calls,1);
+    if(rust){
+      ambiguous=true;
+      const result=await mcp.call("browser_snapshot");
+      assert.equal(result.isError,true);
+      assert.equal(calls,2,"An ambiguous app result must not be replayed");
+      assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
+      ambiguous=false;
+    }
+  }finally{await mcp.close();}
   assert.equal((await ask("POST","kuvo/box/app",{updating:true},app)).status,200);
   const waiting=ask("POST","kuvo/box/app/open",{},mac);
   await until(async()=>(await ask("GET","kuvo/box/app",undefined,mac)).json.opening===true,"Browser calls did not wait for the update");
@@ -743,12 +753,12 @@ test("a Mac opens only its registered browser app, once, and forwards the browse
   assert.equal((await ask("POST","kuvo/box/app",{tools},app)).status,200);
   assert.equal((await ask("POST","kuvo/box/app/open",{},mac)).status,200);
   assert.equal(starts,2);
-  assert.equal((await ask("GET","kuvo/browser/view")).status,404);
+  assert.equal((await ask("GET","kuvo/browser/view")).status,rust?426:404);
   assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
   }catch(error){t.diagnostic(child.log());throw error;}
 });
 
-test("a Mac refuses a browser view through the relay without starting Chrome",{timeout:45000,skip:process.platform!=="darwin"},async t=>{
+test("a Mac reports browser availability through the relay without starting Chrome",{timeout:45000,skip:process.platform!=="darwin"},async t=>{
   const {hasWire,loadWire,relayDesktop}=await import("./paired.mjs");
   if(!hasWire())return t.skip("The TypeScript wire fixture is not available");
   const {computer,relay}=await bench(t),{write,boxBinary}=await import("./adapter.mjs"),{randomBytes,createHmac}=await import("node:crypto");
@@ -773,9 +783,20 @@ test("a Mac refuses a browser view through the relay without starting Chrome",{t
   const ask=box.connect(await box.start().ready());
   assert.equal((await ask("GET","kuvo/info")).status,200);
   const desktop=await relayDesktop(t,relay,box,ask,randomBytes(32),401,"Browser viewer",{relaySecret:secret});
-  const refused=await desktop.refusedSocket("kuvo/browser/view");
-  assert.equal(refused.status,boxBinary().typescript?502:404);
-  assert.match(refused.text,/no browser of its own/);
+  if(!rust){
+    const refused=await desktop.refusedSocket("kuvo/browser/view");
+    assert.equal(refused.status,502);
+    assert.match(refused.text,/no browser of its own/);
+  }else{
+    const socket=await desktop.socket("kuvo/browser/view");
+    try{
+      assert.equal(socket.status,101);
+      const message=JSON.parse((await socket.next()).text);
+      assert.equal(message.method,"Kuvo.error");
+      assert.equal(message.params.kind,"failed");
+      assert.match(message.params.message,/Only a machine's own Kuvo Code folder/);
+    }finally{socket.close();}
+  }
   assert.ok(!existsSync(path.join(box.home,"run","browser.pid")));
 });
 
@@ -793,4 +814,169 @@ test("the shared capture clock backs off still images and keeps the input wake-u
   assert.equal(policy.due(199),false);
   assert.equal(policy.due(200),true);
   assert.equal(policy.captured("changed",200,10),true);
+});
+
+// Only the pinned browser download and Chrome's DevTools pipe are stand-ins.
+// The box, installer, launcher, MCP relay, and browser tool run for real.
+async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac"}={}) {
+  const fs=await import("node:fs"),{write}=await import("./adapter.mjs");
+  const {makeZip,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const executable="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const script=`#!${process.execPath}
+const fs=require("node:fs");
+let url="about:blank",title="",text="",pending="";
+const info=()=>({targetId:"page",type:"page",url,title});
+const answer=async({id,method,params})=>{
+  let result={};
+  switch(method){
+    case "Target.getTargets":result={targetInfos:[info()]};break;
+    case "Target.getTargetInfo":result={targetInfo:info()};break;
+    case "Target.attachToTarget":result={sessionId:"fixture-session"};break;
+    case "Page.getFrameTree":case "Page.getResourceTree":result={frameTree:{frame:{id:"frame",url}}};break;
+    case "Page.createIsolatedWorld":result={executionContextId:1};break;
+    case "Browser.setPermission":
+      fs.appendFileSync("permission-fixture.jsonl",JSON.stringify(params)+"\\n");break;
+    case "Browser.setDownloadBehavior":
+      fs.writeFileSync("download-fixture.json",JSON.stringify(params));break;
+    case "Page.navigate":
+      if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Sensitive permissions were not denied before navigation");
+      url=params.url;
+      const body=await (await fetch(url)).text();
+      title=/<title>([^<]*)/.exec(body)?.[1]||"";
+      text=/<h1>([^<]*)/.exec(body)?.[1]||"";
+      break;
+    case "Runtime.evaluate":
+      result={result:{value:params.expression==="document.readyState"?"complete":params.expression.includes("kuvoHandlers")?{url,title,text}:[]}};break;
+  }
+  fs.writeSync(4,JSON.stringify({id,result})+"\\0");
+  if(method==="Browser.close")process.exit(0);
+};
+const input=fs.createReadStream(null,{fd:3});
+let work=Promise.resolve();
+input.on("data",bytes=>{
+  pending+=bytes.toString();
+  const frames=pending.split("\\0");pending=frames.pop();
+  for(const frame of frames)work=work.then(()=>answer(JSON.parse(frame))).catch(e=>{console.error(e);process.exit(1);});
+});
+input.on("end",()=>process.exit(0));
+`;
+  const zip=makeZip([{name:"chrome-mac-arm64/"+executable,data:script,mode:0o755}]);
+  const {pins,files}=served({darwin:{version:"158.0.8127.91",aarch64:zip,x86_64:zip}});
+  const source=await startSource(files,corrupt?address=>{
+    const body=Buffer.from(files.get(address));body[0]^=1;return {status:200,body};
+  }:undefined);
+  t.after(()=>source.close());
+  const {computer,relay}=await bench(t);
+  const box=await computer("Mac Chrome",undefined,folder=>{
+    const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
+    return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:"darwin"};
+  });
+  write(path.join(box.home,"box","kind"),kind+"\n");
+  if(older){
+    const build=path.join(box.home,"browser","155.0.8059.79-mac-fixture");
+    write(path.join(build,"chromium-version"),"155.0.8059.79\n");
+    write(path.join(build,"chrome"),script);
+    fs.chmodSync(path.join(build,"chrome"),0o755);
+    fs.symlinkSync(build,path.join(box.home,"browser","current"));
+  }
+  if(stale){
+    write(path.join(box.home,"run","app.json"),JSON.stringify({bundle:path.join(box.env.HOME,"Retired Browser.app")}));
+    // The former app was unavailable on its last opening attempt.
+    write(path.join(box.home,"run","app-open-failed.json"),JSON.stringify({at:Date.now(),message:"The retired browser did not open."}));
+  }
+  const requests=[],url=await webPage(t,requests);
+  conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
+  const record=await box.start().ready(),ask=box.connect(record);
+  const info=await ask("GET","kuvo/info");
+  const mcp=await browserMcp(box,record,relay);
+  return {box,ask,info,mcp,url,source,fs,executable,record,requests};
+}
+
+for(const older of [false,true])test(older?"a Mac upgrades its older browser on use":"a fresh Mac downloads and uses its own browser on first use",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {box,ask,info,mcp,url,source,fs,executable,record,requests}=await macBrowserDownload(t,{older});
+  const {until}=await import("./adapter.mjs");
+  try{
+    const before=(await ask("GET","kuvo/browser")).json;
+    assert.equal(before.state,older?"ready":"missing");
+    assert.equal(source.asked.length,0,"No download before first browser use");
+    if(!older){
+      // The GPUI desktop registers itself, not a native browser driver.
+      assert.equal((await ask("POST","kuvo/box/app",{desktop:path.join(box.env.HOME,"Fixture Desktop.app")},{"x-kuvo-from":"app"})).status,200);
+    }
+    const result=await mcp.call("browser_navigate",{url});
+    t.diagnostic(JSON.stringify({before,result}));
+    assert.match(said(result),/Local browser fixture/);
+    assert.ok(requests.includes("/"),"Chrome stand-in reached the local page");
+    assert.equal(before.chromium,"158.0.8127.91");
+    assert.equal(before.installed,older?"155.0.8059.79":null);
+    assert.ok(info.json.features.includes("browser.view"));
+    const browser=path.join(box.home,"browser");
+    await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91";},"The pinned browser did not become current",30000);
+    const build=fs.realpathSync(path.join(browser,"current"));
+    assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"158.0.8127.91");
+    assert.equal(source.asked.length,1);
+    const {execFileSync}=await import("node:child_process");
+    assert.doesNotMatch(execFileSync("/usr/bin/xattr",["-lr",build],{encoding:"utf8"}),/com\.apple\.quarantine/);
+    assert.ok(fs.existsSync(path.join(build,executable)));
+    const permissions=fs.readFileSync(path.join(browser,"home","permission-fixture.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(permissions.sort((a,b)=>a.permission.name.localeCompare(b.permission.name)),["camera","geolocation","microphone","notifications"].map(name=>({permission:{name},setting:"denied"})));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(browser,"home","download-fixture.json"),"utf8")).downloadPath,path.join(browser,"downloads"));
+    const view=await openView(record);
+    try{
+      await view.until(message=>message.method==="Kuvo.hello");
+      const address=new URL(url).href;
+      const pages=await view.until(message=>message.method==="Kuvo.pages"&&message.params.pages.some(page=>page.url===address));
+      assert.equal(pages.params.pages.find(page=>page.url===address).title,"Browser fixture");
+    }finally{await view.close();}
+  }finally{await mcp.close();}
+});
+
+test("a Mac refuses a changed browser checksum",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{corrupt:true});
+  try{
+    const result=await mcp.call("browser_navigate",{url});
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,/checksum/);
+    assert.equal((await ask("GET","kuvo/browser")).json.state,"failed");
+    assert.equal(source.asked.length,1);
+    assert.ok(!fs.existsSync(path.join(box.home,"browser","current")));
+  }finally{await mcp.close();}
+});
+
+test("a Mac keeps its older browser working if the new download fails",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{older:true,corrupt:true});
+  const {until}=await import("./adapter.mjs");
+  try{
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    const failed=await until(async()=>{const state=(await ask("GET","kuvo/browser")).json;return state.state==="failed"&&state;},"The update failure was not reported",30000);
+    assert.match(failed.message,/checksum/);
+    assert.equal(failed.installed,"155.0.8059.79");
+    assert.equal(source.asked.length,1);
+    const build=fs.realpathSync(path.join(box.home,"browser","current"));
+    assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"155.0.8059.79");
+    assert.match(said(await mcp.call("browser_snapshot")),/Local browser fixture/);
+  }finally{await mcp.close();}
+});
+
+test("a Mac with a retired app browser registration uses its own Chrome",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {mcp,url,source}=await macBrowserDownload(t,{stale:true});
+  try{
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    assert.equal(source.asked.length,1);
+  }finally{await mcp.close();}
+});
+
+
+test("a Mac recorded as a machine prepares the new pin and can browse",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {box,ask,mcp,url,source,fs}=await macBrowserDownload(t,{older:true,kind:"machine"});
+  const {until}=await import("./adapter.mjs");
+  try{
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    const ready=await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91"&&status;},"The machine did not prepare the new pin",30000);
+    assert.equal(ready.chromium,"158.0.8127.91");
+    assert.equal(source.asked.length,1);
+    const build=fs.realpathSync(path.join(box.home,"browser","current"));
+    assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"158.0.8127.91");
+    assert.match(said(await mcp.call("browser_snapshot")),/Local browser fixture/);
+  }finally{await mcp.close();}
 });

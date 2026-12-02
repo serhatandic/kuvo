@@ -266,7 +266,7 @@ impl Setup {
             .then(|| std::env::var("KUVO_BROWSER_SOURCE").ok())
             .flatten()
             .filter(|s| !s.is_empty());
-        let downloads = !mac && (real || source.is_some());
+        let downloads = real || source.is_some();
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .read_timeout(Duration::from_secs(60))
@@ -298,12 +298,6 @@ impl Setup {
             message: None,
             retry_at: None,
         };
-        if self.mac {
-            status.chromium = None;
-            status.installed = None;
-            status.message = Some("This Mac's agents browse in its app's panel.".into());
-            return status;
-        }
         let pin = match &self.pin {
             Ok(pin) => pin,
             Err(why) => {
@@ -423,6 +417,7 @@ pub(super) struct Installer {
     home: PathBuf,
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<Status>,
+    prepare_on_use: bool,
 }
 pub struct InstallTask {
     handle: Installer,
@@ -433,6 +428,7 @@ impl InstallTask {
     pub fn start(home: PathBuf, mac: bool) -> io::Result<Self> {
         let setup = Arc::new(Setup::new(home.clone(), mac)?);
         let record = setup.record();
+        let prepare_on_use = setup.mac && setup.downloads;
         let (updates, status) = watch::channel(setup.status(&record, false));
         let (requests, inbox) = mpsc::channel(8);
         let stop = CancellationToken::new();
@@ -442,6 +438,7 @@ impl InstallTask {
                 home,
                 requests,
                 status,
+                prepare_on_use,
             },
             stop,
             task: Some(task),
@@ -487,10 +484,30 @@ impl Drop for InstallTask {
     }
 }
 impl Installer {
-    pub(super) async fn ensure(&self) -> io::Result<PathBuf> {
+    /// Hold publication while selecting and starting Chrome. A pin can be
+    /// prepared while an older build is running, but not replace its files
+    /// between resolving the current link and spawning the process.
+    pub(super) async fn starting(&self) -> io::Result<(PathBuf, OwnedLock)> {
+        self.ensure().await?;
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let guard = build_lock(&home)?;
+            let (build, _) = in_use(&home.join("browser"))
+                .ok_or_else(|| io::Error::other("The browser isn't installed."))?;
+            Ok((build, guard))
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+    async fn ensure(&self) -> io::Result<()> {
         let folder = self.home.join("browser");
-        if let Some((build, _)) = in_use(&folder) {
-            return Ok(build);
+        if in_use(&folder).is_some() {
+            // Keep the existing browser available while preparing the new pin.
+            // The next Chrome launch picks up the new build.
+            if self.prepare_on_use {
+                self.ask(Ask::default()).await;
+            }
+            return Ok(());
         }
         let first = self.ask(Ask::default()).await;
         let mut status = self.status.clone();
@@ -506,8 +523,8 @@ impl Installer {
         }
         tokio::time::timeout(Duration::from_secs(900), async {
             loop {
-                if let Some((build, _)) = in_use(&folder) {
-                    return Ok(build);
+                if in_use(&folder).is_some() {
+                    return Ok(());
                 }
                 let current = status.borrow().clone();
                 if current.state == Step::Failed {
@@ -542,7 +559,14 @@ async fn actor(
     mut inbox: mpsc::Receiver<Request>,
     stop: CancellationToken,
 ) {
-    let mut next = Some(Instant::now());
+    // A desktop Mac needs no browser download until its own Chrome is requested.
+    // Machine installs retain their existing background preparation.
+    let previously_requested = matches!(
+        record.state,
+        Some(Step::Checking | Step::Downloading | Step::Installing)
+    ) || (record.state == Some(Step::Failed)
+        && record.retry_at.is_some());
+    let mut next = (!setup.mac || previously_requested).then(Instant::now);
     loop {
         let (ask, reply) = tokio::select! {
             ()=stop.cancelled()=>return,
@@ -823,6 +847,10 @@ fn put_build(
         ));
     }
     archive::links_inside(&bundle)?;
+    let home = folder
+        .parent()
+        .ok_or_else(|| io::Error::other("No browser home."))?;
+    let _publishing = build_lock(home)?;
     let target = folder.join(id);
     if !(target.is_dir() && has_browser(&target) && running(&target)) {
         files::remove_tree_synced(&target)?;
@@ -854,6 +882,12 @@ fn put_build(
         }
     }
     Ok(())
+}
+fn build_lock(home: &Path) -> io::Result<OwnedLock> {
+    OwnedLock::acquire(
+        &home.join("run/.browser-build-use"),
+        Duration::from_secs(90),
+    )
 }
 fn running(build: &Path) -> bool {
     kuvo_os::process::program_running_in(build)
