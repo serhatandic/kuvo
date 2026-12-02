@@ -225,7 +225,7 @@ fn new_group_is_made_by_the_box_and_opens(cx: &mut TestAppContext) {
 fn scroll(cx: &mut VisualTestContext, selector: &str, by: f32) {
     let position = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
     cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-by))), ..Default::default() });
     cx.run_until_parked();
 }
 

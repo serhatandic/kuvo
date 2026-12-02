@@ -22,8 +22,8 @@ use kuvo_box::messages::{Content, Message, Step, Time, UserMessage};
 use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     chat_list::{ChatListState, chat_list},
-    menu::{ContextMenuArea, Menu, MenuEntry},
-    selection::{self, SelectionArea, SelectionState},
+    menu::{Menu, MenuEntry},
+    selection::{self, SelectionState},
     small::spinner,
     theme::{radius, space},
 };
@@ -128,6 +128,8 @@ impl GroupChatView {
     pub fn new(client: BoxClient, id: String, group: Option<Group>, live: bool, cx: &mut Context<Self>) -> GroupChatView {
         let name = group.as_ref().map(|group| group.name.clone()).unwrap_or_default();
         let composer = cx.new(|cx| Composer::for_group(client.clone(), id.clone(), &name, live, cx));
+        // (Its notices are said with the chat's, in one slot: #5103.)
+        composer.update(cx, |composer, cx| composer.set_docked(true, cx));
         if let Some(group) = &group {
             let members = group.members.clone();
             composer.update(cx, |composer, cx| composer.set_members(members, cx));
@@ -927,23 +929,8 @@ impl Render for GroupChatView {
                 list_view.read(cx).row(ix, &list_view, cx)
             });
             let scroller = self.list.clone();
-            let area = SelectionArea::new(self.selection.clone(), self.transcript.clone(), list).on_scroll(move |by, _, _| scroller.scroll_by(by));
-            let menu_view = view.clone();
-            div()
-                .key_context(selection::CONTEXT)
-                .track_focus(&self.transcript)
-                .on_action(cx.listener(Self::copy))
-                .on_action(cx.listener(Self::select_all))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" && this.selection.is_finished() {
-                        this.selection.clear();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .size_full()
-                .child(ContextMenuArea::new("group-transcript-menu", area, move |window, cx| Self::transcript_menu(&menu_view, window, cx)).fill())
-                .into_any_element()
+            let transcript = self.transcript.clone();
+            crate::composer::dock::transcript("group-transcript-menu", &self.selection, &transcript, list, move |by| scroller.scroll_by(by), cx)
         };
         // A problem while it's shown: said above the composer; it's tried again meanwhile.
         let banner = self.problem.clone().filter(|_| self.read).or_else(|| self.act_failed.clone());
@@ -957,36 +944,32 @@ impl Render for GroupChatView {
             .flex_col()
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
-            .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .px(space::S6)
-                    .pb(space::S5)
-                    .child(self.list.floating())
-                    .child(kuvo_ui::chat_list::composer_floor(space::S5, cx))
-                    .child(
-                        div()
-                            .id("group-composer-stack")
-                            // (A wheel over the composer is its own, never the chat's behind it.)
-                            .occlude()
-                            .w_full()
-                            .max_w(px(COLUMN))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .children(banner.map(|why| div().w_full().max_w(px(COLUMN)).pb(space::S2).child(kuvo_ui::Notice::said("group-problem", kuvo_ui::Tone::Warning, why))))
-                            .children(self.paused_bar(cx))
-                            .child(div().w_full().max_w(px(COLUMN)).child(self.composer.clone())),
-                    ),
-            ))
+            .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child({
+                // The chat's notices with its composer's, in the one slot; its pause over the box.
+                let notices: Vec<kuvo_ui::Said> = banner.map(|why| kuvo_ui::Said::new("group-problem", kuvo_ui::Tone::Warning, why)).into_iter().chain(self.composer.read(cx).notices()).collect();
+                let over: Vec<AnyElement> = self.paused_bar(cx).into_iter().map(IntoElement::into_any_element).collect();
+                crate::composer::dock::dock("group-composer-stack", &self.list, notices, over, self.composer.clone().into_any_element(), cx)
+            }))
             .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
+    }
+}
+
+impl crate::composer::dock::Transcript for GroupChatView {
+    fn selection(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    fn copy(&mut self, action: &selection::Copy, window: &mut Window, cx: &mut Context<Self>) {
+        GroupChatView::copy(self, action, window, cx)
+    }
+
+    fn select_all(&mut self, action: &selection::SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        GroupChatView::select_all(self, action, window, cx)
+    }
+
+    fn menu(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Menu> {
+        GroupChatView::transcript_menu(view, window, cx)
     }
 }
 

@@ -14,6 +14,7 @@ pub mod limits_menu;
 pub mod mac_app;
 pub mod mac_permissions;
 pub mod marketplace;
+mod pictures;
 pub mod programs;
 pub mod settings;
 pub mod sign_in_return;

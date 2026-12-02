@@ -1697,6 +1697,7 @@ dependencies = [
  "p384",
  "p521",
  "percent-encoding",
+ "quick-xml",
  "regex",
  "reqwest",
  "rsa 0.10.0",

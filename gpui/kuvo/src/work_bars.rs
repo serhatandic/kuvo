@@ -2898,7 +2898,7 @@ fn context_words(context: &ContextSize) -> String {
 }
 
 /// Near (or past) where it's summarized by itself.
-fn context_near(context: &ContextSize) -> bool {
+pub(crate) fn context_near(context: &ContextSize) -> bool {
     context.summarize_at.is_some_and(|at| context.used as f64 >= at as f64 * NEAR_SUMMARY)
 }
 

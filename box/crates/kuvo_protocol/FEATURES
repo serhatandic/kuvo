@@ -1,6 +1,7 @@
 agents.edit-resend
 agents.undo.status
 bots.make.job
+file.preview
 marketplace.integrations
 outputs.pages
 projects.remove
