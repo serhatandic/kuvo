@@ -2779,3 +2779,14 @@ http.createServer((req, res) => {
     if (pid) await stopPids([pid]);
   }
 });
+
+test("unreadable worktree settings never show a raw Rust error", { skip: !rust }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Unreadable worktrees");
+  write(path.join(box.home, settingsFile), "{}");
+  const ask = box.connect(await box.start().ready());
+  write(path.join(box.home, "box/work.json"), Buffer.from([0xff]));
+  const page = await ask("GET", "kuvo/settings/worktrees");
+  assert.equal(page.status, 200, page.text);
+  assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
+});
