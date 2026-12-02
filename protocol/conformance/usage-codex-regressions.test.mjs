@@ -67,7 +67,11 @@ test('Codex provenance: two accounts cannot share an unattributed native quota l
   assert.equal(pro.rings.long.used,.78);
   assert.equal(pro.windows[0].resetsAt,realReset*1000);
   assert.equal(pro.card.title,'Codex · Prolite');
-  assert.equal(settled.rail.filter(r=>r.key==='codex').length,2);
+  // (Two accounts: one ring, a row each.)
+  const shared=settled.rail.filter(r=>r.key==='codex');
+  assert.equal(shared.length,1);
+  assert.equal(shared[0].count,2);
+  assert.deepEqual([...shared[0].rows].sort(),rows(settled).map(r=>r.id).sort());
 });
 
 test('Codex provenance: a reading on a named account keeps its name even if another signed-in account has no reading', async t => {
@@ -83,7 +87,10 @@ test('Codex provenance: a reading on a named account keeps its name even if anot
   const listener=await codex.start();
   const data=await read((method,route)=>request(listener,method,route));
   assert.equal(rows(data).length,2);
-  assert.equal(data.rail.filter(r=>r.key==='codex').length,1);
+  // (Only the read account is on the rail: a ring of its own, not one shared with the unread.)
+  const railed=data.rail.filter(r=>r.key==='codex');
+  assert.equal(railed.length,1);
+  assert.deepEqual([railed[0].count,railed[0].rows.length],[undefined,1]);
   assert.equal(rows(data).find(r=>r.provider==='codex-cli').card.title,'Codex · Prolite');
 });
 
@@ -115,7 +122,9 @@ test('Codex provenance: old peer mail without a maker identity cannot add a 100%
   const codexRows=rows(data);
   assert.ok(codexRows.some(r=>r.identity===identity('fixture-work')&&r.rings.long?.used===.78),JSON.stringify(data));
   assert.ok(!codexRows.some(r=>!r.identity&&r.rings.long),JSON.stringify(codexRows));
-  assert.equal(data.rail.filter(r=>r.key==='codex').length,1);
+  const railed=data.rail.filter(r=>r.key==='codex');
+  assert.equal(railed.length,1);
+  assert.equal(railed[0].rows.length,1);
 });
 
 test('Codex provenance: a fresh maker read and previous matching weekly evidence can correct a false empty peer window', {timeout:90000}, async t => {
@@ -162,7 +171,9 @@ test('Codex provenance: a fresh maker read and previous matching weekly evidence
   assert.ok(account,JSON.stringify(data.rows));
   assert.equal(account.rings.long?.used,.78,JSON.stringify(account));
   assert.equal(account.rings.long?.resetsAt,goodReset);
-  assert.equal(data.rail.filter(r=>r.key==='codex').length,1);
+  const railed=data.rail.filter(r=>r.key==='codex');
+  assert.equal(railed.length,1);
+  assert.equal(railed[0].rows.length,1);
 });
 
 test('Codex provenance: a retained unproven turn reading is withdrawn on upgrade with multiple accounts', async t=>{

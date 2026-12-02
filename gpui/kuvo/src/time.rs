@@ -184,6 +184,13 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_reads_as_how_long_until_it() {
+        let now = 1_794_622_400_000.;
+        let at = |minutes: f64| span(now + minutes * 60_000., now);
+        assert_eq!([at(-1.), at(0.), at(0.5), at(45.), at(60.), at(130.), at(4. * 1440. + 600.)], ["now", "now", "1m", "45m", "1h", "2h 10m", "4d"]);
+    }
+
+    #[test]
     fn a_due_day_reads_from_today() {
         // 2026-11-14T02:13:20Z; a clock three hours behind UTC still shows the 13th.
         let ms = 1_794_622_400_000.0;
@@ -242,6 +249,22 @@ pub fn moment(ms: f64, now: f64) -> String {
         return format!("{weekday} {}", clock(ms));
     }
     format!("{}, {}", date(ms, now), clock(ms))
+}
+
+/// How long until `ms`, as a usage card's last column writes it: "45m", "2h 10m", "4d"; "now" once
+/// it's come.
+pub fn span(ms: f64, now: f64) -> String {
+    let minutes = ((ms - now) / 60_000.).ceil();
+    if !minutes.is_finite() || minutes <= 0. {
+        return "now".into();
+    }
+    let minutes = minutes as u64;
+    match minutes {
+        ..60 => format!("{minutes}m"),
+        60..1440 if minutes % 60 == 0 => format!("{}h", minutes / 60),
+        60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        _ => format!("{}d", minutes / 1440),
+    }
 }
 
 /// A day on a usage card: "Nov 30", with its year in another year ("Jan 2, 2027").

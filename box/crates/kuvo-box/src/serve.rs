@@ -246,6 +246,7 @@ pub async fn run(
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
+    let mut agent_turns = None;
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
@@ -348,7 +349,7 @@ pub async fn run(
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
-        agents::turns::register(runs, accounts.feed().clone(), engine.clone(), &mut routes);
+        agent_turns = Some((runs, accounts.feed().clone()));
         engine
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
@@ -405,6 +406,9 @@ pub async fn run(
     let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
         kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
     });
+    if let Some((runs, feed)) = agent_turns {
+        agents::turns::register(runs, feed, engine.clone(), sessions.clone(), &mut routes);
+    }
     agents::background::register(
         home,
         agent_background,
