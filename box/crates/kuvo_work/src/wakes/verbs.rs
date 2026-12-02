@@ -1,8 +1,9 @@
 //! `kuvo-wake`'s verbs for a conversation's or a bot's own wake-ups (add, watch, list, cancel), for
 //! a computer that can't run the script (native Windows): the same folders, checks and words.
 
+#[cfg(test)]
+use std::fs;
 use std::{
-    fs,
     future::Future,
     path::{Path, PathBuf},
 };
@@ -211,17 +212,22 @@ fn canceled(folder: &Path, id: &str) -> Result<String, String> {
             .all(|c| c.is_ascii_alphanumeric() || c == '@' || c == '-');
     let mut found = false;
     if fits && folder::letters(letters) {
-        for name in names(&folder.join("wakes")) {
+        for name in folder::names_checked(&folder.join("wakes")).map_err(|error| format!("Couldn't list wake-ups: {error}"))? {
             if folder::WakeName::parse(&name).is_some_and(|wake| wake.letters == letters) {
-                found |= fs::remove_file(folder.join("wakes").join(name)).is_ok();
+                kuvo_store::files::remove_file_synced(&folder.join("wakes").join(name))
+                    .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
+                found = true;
             }
         }
         if found {
-            let _ = fs::remove_file(folder.join("summaries").join(letters));
+            kuvo_store::files::remove_file_synced(&folder.join("summaries").join(letters))
+                .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
         }
         let watch = folder.join("watches").join(letters);
         if letters == id && watch.is_dir() {
-            found |= fs::remove_dir_all(watch).is_ok();
+            kuvo_store::files::remove_tree_synced(&watch)
+                .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
+            found = true;
         }
     }
     if found {
@@ -242,7 +248,7 @@ impl Wakes {
     ) -> Result<String, String> {
         let own = self.roots().sessions.join(session);
         let folder = bot.map_or(own, Path::to_path_buf);
-        let fresh = bot.is_none() && !folder.is_dir();
+        let fresh = bot.is_none() && !folder.join("session").is_file();
         let said = verb_in(folder, fresh, verb, || self.folder_for(session)).await;
         if said.is_ok() {
             self.changed();

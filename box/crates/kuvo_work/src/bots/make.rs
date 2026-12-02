@@ -413,7 +413,7 @@ impl Bots {
         if project.is_none() {
             std::fs::create_dir_all(folder.join("memory")).map_err(fail)?;
         }
-        std::fs::write(folder.join("MEMORY.md"), kit.memory_for(name)).map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("MEMORY.md"), kit.memory_for(name).as_bytes()).map_err(fail)?;
         let job = match setup {
             Some(Setup { job, prepare }) => {
                 self.zone_files().write(folder).map_err(fail)?;
@@ -484,7 +484,7 @@ impl Bots {
         if !reach::tell(engine, &made, &told).await {
             return Err("Its conversation wasn’t told what it is.".into());
         }
-        std::fs::write(folder.join("session"), &made).map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("session"), made.as_bytes()).map_err(fail)?;
         note_told(
             folder,
             &[
@@ -493,8 +493,8 @@ impl Bots {
                 ("rules", &folder.display().to_string()),
             ],
         );
-        std::fs::write(folder.join("directory"), directory).map_err(fail)?;
-        std::fs::write(folder.join("via"), "bridge").map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("directory"), directory.as_bytes()).map_err(fail)?;
+        kuvo_store::files::write_atomic(&folder.join("via"), b"bridge").map_err(fail)?;
         // Its wake-ups go by your time zone.
         self.zone_files().write(folder).map_err(fail)?;
         let now = stamp();
@@ -517,9 +517,15 @@ impl Bots {
         }
         described.insert("updated".into(), json!(now));
         let text = serde_json::to_string_pretty(&Value::Object(described)).expect("JSON");
+        // The final description is the creation receipt. Seal the prepared
+        // tree, including empty workspace and wake folders, before exposing it.
+        kuvo_store::files::sync_tree(folder, folder.parent().expect("bot folder has a parent")).map_err(fail)?;
         kuvo_store::files::write_atomic(&folder.join("bot.json"), text.as_bytes()).map_err(fail)?;
         // (Whole now: a marker left behind is cleared as the box starts, the bot kept.)
-        let _ = std::fs::remove_file(folder.join(MAKING));
+        // The marker is recoverable bookkeeping after the description commit.
+        if let Err(error) = kuvo_store::files::remove_file_synced(&folder.join(MAKING)) {
+            eprintln!("Kuvo could not retire a finished bot creation marker: {error}");
+        }
         Ok(())
     }
 }

@@ -2,8 +2,8 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    fs::{self, File},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -162,6 +162,8 @@ struct Inner {
     clock: Clock,
     items: HashMap<String, Item>,
     lines: usize,
+    journal_length: u64,
+    journal_uncertain: bool,
     changes: broadcast::Sender<Item>,
     images: Option<Images>,
 }
@@ -198,6 +200,8 @@ impl LibraryStore {
             clock: clock.unwrap_or_else(|| Arc::new(system_clock)),
             items: HashMap::new(),
             lines: 0,
+            journal_length: 0,
+            journal_uncertain: false,
             changes,
             images: None,
         };
@@ -211,6 +215,7 @@ impl LibraryStore {
 
     pub fn hand(&self, handover: Handover) -> Option<Item> {
         let mut inner = self.inner.lock().unwrap();
+        if inner.journal_uncertain { return None; }
         if !Path::new(&handover.path).is_absolute() || !handed_over(&handover.path, inner.bots.as_deref()) {
             return None;
         }
@@ -253,6 +258,7 @@ impl LibraryStore {
 
     pub fn hide(&self, id: &str, hidden: bool) -> Option<Item> {
         let mut inner = self.inner.lock().unwrap();
+        if inner.journal_uncertain { return None; }
         if inner.items.get(id)?.hidden.is_some() == hidden {
             return inner.items.get(id).cloned();
         }
@@ -280,6 +286,7 @@ impl LibraryStore {
     pub fn backfill_images_batch(&self, limit: usize) -> usize {
         let mut ids: Vec<_> = {
             let mut inner = self.inner.lock().unwrap();
+            if inner.journal_uncertain { return 0; }
             inner.images();
             inner.items.values().filter(|item| item.kind == LibraryKind::Image && item.hidden.is_none())
                 .map(|item| item.id.clone()).collect()
@@ -335,10 +342,10 @@ impl Inner {
             for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
                 let path = entry.path();
                 let Some(hash) = blob_hash(&path) else {
-                    if entry.file_name().to_string_lossy().starts_with(".kuvo-write-") { let _ = fs::remove_file(path); }
+                    if !self.journal_uncertain && entry.file_name().to_string_lossy().starts_with(".kuvo-write-") { let _ = fs::remove_file(path); }
                     continue;
                 };
-                if !used.contains(&path) && fs::remove_file(&path).is_ok() { continue; }
+                if !self.journal_uncertain && !used.contains(&path) && fs::remove_file(&path).is_ok() { continue; }
                 if let Ok(meta) = entry.metadata() && meta.is_file() {
                     images.bytes = images.bytes.saturating_add(meta.len());
                     images.by_hash.insert(hash.to_owned(), Blob { path, size: meta.len() });
@@ -365,6 +372,7 @@ impl Inner {
         let path = if let Some(blob) = images.by_hash.get(&hash)
             && blob.path.is_file()
         {
+            if kuvo_store::files::seal_file(&blob.path).is_err() { return false; }
             blob.path.clone()
         } else {
             if let Some(old) = images.by_hash.remove(&hash) { images.bytes = images.bytes.saturating_sub(old.size); }
@@ -403,9 +411,12 @@ impl Inner {
     }
 
     fn commit(&mut self, item: Item) -> Option<Item> {
+        if self.journal_uncertain { return None; }
         if self.write(&item).is_err() {
             // The append could have reached the disk before its final sync failed.
-            // Leave the copy until a restart can determine whether it is referenced.
+            // Refuse further mutations and reclamation until a strict restart read
+            // identifies the authoritative prefix.
+            self.journal_uncertain = true;
             return None;
         }
         if let Some(previous) = self.items.insert(item.id.clone(), item.clone()) {
@@ -418,46 +429,63 @@ impl Inner {
 
     fn write(&mut self, item: &Item) -> io::Result<()> {
         let path = self.root.join("log.jsonl");
-        let new = !path.exists();
-        let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path)?;
-        // A killed writer can leave an incomplete final line. Never append a valid record
-        // to that partial JSON: separate it first so the next load can ignore just that line.
-        if file.metadata()?.len() > 0 {
-            file.seek(SeekFrom::End(-1))?;
-            let mut last = [0];
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' { file.write_all(b"\n")?; }
-        }
-        file.write_all(format!("{}\n", encode_item(item)?).as_bytes())?;
-        file.sync_all()?;
-        if new { kuvo_store::files::sync_parent(&path)?; }
+        let line = format!("{}\n", encode_item(item)?);
+        kuvo_store::files::append_journal_line(&path, &mut self.journal_length, line.as_bytes())?;
         self.lines += 1;
         Ok(())
     }
 
     fn compact(&mut self) {
-        let (file, tmp) = (self.root.join("log.jsonl"), self.root.join("log.jsonl.new"));
-        let res = (|| -> io::Result<()> {
-            let mut out = File::create(&tmp)?;
-            for item in self.items.values() { writeln!(out, "{}", encode_item(item)?)?; }
-            out.flush()?;
-            out.sync_all()?;
-            drop(out);
-            kuvo_store::files::replace_synced(&tmp, &file)?;
-            self.lines = self.items.len();
+        let file = self.root.join("log.jsonl");
+        let mut bytes = 0;
+        let res = kuvo_store::files::write_generated(&file, |out| {
+            for item in self.items.values() {
+                let line = format!("{}\n", encode_item(item)?);
+                out.write_all(line.as_bytes())?;
+                bytes += line.len() as u64;
+            }
             Ok(())
-        })();
-        if res.is_err() { let _ = fs::remove_file(&tmp); }
+        });
+        if res.is_ok() {
+            self.lines = self.items.len();
+            self.journal_length = bytes;
+        } else {
+            // Replacement may have happened even though its barrier failed.
+            self.journal_uncertain = true;
+        }
+    }
+
+    fn require_no_unindexed_images(&self) -> io::Result<()> {
+        match fs::read_dir(self.root.join("images")) {
+            Ok(entries) => for entry in entries {
+                if blob_hash(&entry?.path()).is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Library images exist without their index"));
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     fn load(&mut self) -> Result<(), LibraryStoreError> {
-        let Some(text) = kuvo_store::files::text_of(&self.root.join("log.jsonl")) else { return Ok(()) };
-        for line in text.split('\n').filter(|l| !l.is_empty()) {
+        let file = self.root.join("log.jsonl");
+        let Some(bytes) = kuvo_store::files::read(&file)? else {
+            // A missing index beside existing copies is ambiguous (including
+            // old installations that lost their first index write). Preserve
+            // those bytes, rather than declaring them orphans.
+            self.require_no_unindexed_images()?;
+            // Publish the empty authoritative index before creating any blobs.
+            kuvo_store::files::write_new(&file, &[])?;
+            return Ok(());
+        };
+        let prefix = kuvo_store::files::complete_journal_prefix(&bytes);
+        self.journal_length = prefix.len() as u64;
+        for line in prefix.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
             self.lines += 1;
-            let Ok(saved) = serde_json::from_str::<Value>(line) else { continue };
-            if !saved.is_object() { continue; }
+            let saved: Value = serde_json::from_slice(line).map_err(io::Error::other)?;
             let decoded = LIBRARY_INDEX_FORMAT.decode(saved)?;
-            let Ok(mut item) = serde_json::from_value::<Item>(Value::Object(decoded.fields)) else { continue };
+            let mut item: Item = serde_json::from_value(Value::Object(decoded.fields)).map_err(io::Error::other)?;
             // The Library is portable: its copied files live below its own root, never
             // below the old computer's home from a restored index.
             if item.original_path.is_some() {
@@ -466,9 +494,20 @@ impl Inner {
                     item.path = self.root.join("images").join(name).to_string_lossy().into_owned();
                 }
             }
-            if !item.id.is_empty() && !item.path.is_empty() && !item.at.is_empty() {
-                self.items.insert(item.id.clone(), item);
+            if item.id.is_empty() || item.path.is_empty() || item.at.is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid Library entry").into());
             }
+            self.items.insert(item.id.clone(), item);
+        }
+        if self.items.is_empty() {
+            self.require_no_unindexed_images()?;
+        }
+        // Validate every complete record before modifying the interrupted tail.
+        // This also seals a complete but previously unacknowledged last append.
+        if prefix.len() != bytes.len() {
+            kuvo_store::files::write_atomic(&file, prefix)?;
+        } else {
+            kuvo_store::files::seal_file(&file)?;
         }
         Ok(())
     }

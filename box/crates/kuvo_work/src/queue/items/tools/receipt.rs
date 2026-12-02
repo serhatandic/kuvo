@@ -61,13 +61,14 @@ impl Operation {
     pub fn claim(&self, store: &Store) -> Result<Option<Value>, Refusal> {
         let _lock = lock(store).map_err(storage_refusal)?;
         let path = self.path(store);
-        if let Some(previous) = store::read(&path, RECEIPT).map_err(storage_refusal)? {
+        if let Some(previous) = RECEIPT.read(&path).map_err(Error::from).map_err(storage_refusal)?.map(|record| record.fields) {
             if previous.get("digest").and_then(Value::as_str) != Some(&self.digest) {
                 return Err(Refusal::new(
                     StatusCode::CONFLICT,
                     "That operation id is already in use.",
                 ));
             }
+            files::seal_file(&path).map_err(Error::from).map_err(storage_refusal)?;
             if let Some(answer) = previous.get("answer") {
                 if answer["status"] != 200 {
                     let status = answer["status"]
@@ -79,10 +80,7 @@ impl Operation {
                 }
                 return Ok(Some(answer["value"].clone()));
             }
-            return Ok(kept_answer(
-                &store.kept().map_err(storage_refusal)?,
-                &self.id,
-            ));
+            return kept_answer(store, &store.kept().map_err(storage_refusal)?, &self.id);
         }
         let fields = Fields::from_iter([("digest".into(), self.digest.clone().into())]);
         store::write(&path, RECEIPT, fields).map_err(|error| storage_refusal(error.into()))?;
@@ -92,9 +90,9 @@ impl Operation {
     pub fn finish(&self, store: &Store, answer: Value) -> Result<Value, Refusal> {
         let _lock = lock(store).map_err(storage_refusal)?;
         let path = self.path(store);
-        let mut fields = store::read(&path, RECEIPT)
-            .map_err(storage_refusal)?
-            .unwrap_or_default();
+        let mut fields = RECEIPT.read(&path)
+            .map_err(Error::from).map_err(storage_refusal)?
+            .map(|record| record.fields).unwrap_or_default();
         if fields.get("digest").and_then(Value::as_str) != Some(&self.digest) {
             return Err(Refusal::new(
                 StatusCode::CONFLICT,
@@ -102,6 +100,7 @@ impl Operation {
             ));
         }
         if let Some(previous) = fields.get("answer") {
+            files::seal_file(&path).map_err(Error::from).map_err(storage_refusal)?;
             return Ok(previous["value"].clone());
         }
         let now = Timestamp::now().as_millisecond();
@@ -112,16 +111,20 @@ impl Operation {
     }
 }
 
-pub(in crate::queue::items) fn kept_answer(items: &[Item], operation: &str) -> Option<Value> {
-    kept(items, operation).map(|(answer, _)| answer)
+pub(in crate::queue::items) fn kept_answer(store: &Store, items: &[Item], operation: &str) -> Result<Option<Value>, Refusal> {
+    Ok(kept(store, items, operation)?.map(|(answer, _)| answer))
 }
 
 /// What a call already made said, and the item it was made on.
-pub(super) fn kept(items: &[Item], operation: &str) -> Option<(Value, String)> {
-    items.iter().find_map(|item| {
-        let answer = item.saved.get("toolReplies")?.get(operation)?.clone();
-        Some((answer, item.id.clone()))
-    })
+pub(super) fn kept(store: &Store, items: &[Item], operation: &str) -> Result<Option<(Value, String)>, Refusal> {
+    for item in items {
+        if let Some(answer) = item.saved.get("toolReplies").and_then(|replies| replies.get(operation)) {
+            files::seal_file(&store.root.join("queues").join(format!("{}.json", item.owner)))
+                .map_err(Error::from).map_err(storage_refusal)?;
+            return Ok(Some((answer.clone(), item.id.clone())));
+        }
+    }
+    Ok(None)
 }
 
 fn data(store: &Store) -> PathBuf {
