@@ -180,10 +180,10 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     }))).await;
     assert_eq!(cust_st, 200);
     assert_eq!(cust["id"], "docs-mcp");
-    let cfg: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/opencode.json")).unwrap()).unwrap();
+    let cfg: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/kuvo-settings-v1.json")).unwrap()).unwrap();
     assert_eq!(cfg["mcp"]["servers"]["marketplace-docs-mcp"]["url"], "https://docs.example.com/mcp");
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/docs-mcp", None).await.0, 200);
-    let cfg_after: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/opencode.json")).unwrap()).unwrap();
+    let cfg_after: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/kuvo-settings-v1.json")).unwrap()).unwrap();
     assert!(cfg_after["mcp"]["servers"]["marketplace-docs-mcp"].is_null());
 
     // Keep key variable used

@@ -10,7 +10,7 @@ impl Writer {
     /// The Work Queue across your computers, as the list shows it (each other computer that
     /// answers asked for its own part, filtered there): open items unless `done`, a page of
     /// [`LIST_PAGE`] at a time, and where the next page is when there's more.
-    pub(super) async fn list_words(&self, args: Value, owner: String) -> Result<Value, Refusal> {
+    pub(super) async fn list_words(&self, args: Value, owner: String, visible: bool) -> Result<Value, Refusal> {
         let qs = given(&args, "query").trim().to_owned();
         let owner_filter = given(&args, "owner").trim().to_owned();
         let status_filter = match given(&args, "status").trim() {
@@ -122,8 +122,10 @@ impl Writer {
                     || label_filter.is_some();
                 return Ok(said(if filtered {
                     "Nothing in the Work Queue matches."
-                } else {
+                } else if visible {
                     "The Work Queue is empty. Add items with queue_add."
+                } else {
+                    "The Work Queue is empty."
                 }));
             }
             let first = (page - 1).saturating_mul(LIST_PAGE);
@@ -201,7 +203,7 @@ impl Writer {
         .map_err(internal)?
     }
 
-    pub(super) async fn show_words(&self, item: &Value, owner: String) -> Result<Value, Refusal> {
+    pub(super) async fn show_words(&self, item: &Value, owner: String, visible: bool) -> Result<Value, Refusal> {
         let reference = self.tool_item_reference(item)?;
         let answer = match self.reads.item_for_tool(reference.clone()).await {
             Ok(answer) => answer,
@@ -214,8 +216,9 @@ impl Writer {
                 match self.refs.parse(&reference).expect("parsed reference") {
                     Reference::Source(_) => {
                         return Err(bad(format!(
-                            "{} isn't in the Work Queue on {here} or your other computers: queue_add with issue adds it.",
-                            reference.trim()
+                            "{} isn't in the Work Queue on {here} or your other computers{}",
+                            reference.trim(),
+                            if visible { ": queue_add with issue adds it." } else { "." }
                         )));
                     }
                     Reference::Number { number, .. } => {

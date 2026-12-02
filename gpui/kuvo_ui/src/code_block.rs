@@ -171,7 +171,7 @@ fn color(kind: Kind, syntax: &Syntax) -> Hsla {
         Kind::Number => syntax.number,
         Kind::Function => syntax.function,
         Kind::Type => syntax.type_name,
-        Kind::Constant => syntax.constant,
+        Kind::Constant => syntax.number,
         Kind::Property => syntax.property,
         Kind::Punctuation => syntax.punctuation,
     }

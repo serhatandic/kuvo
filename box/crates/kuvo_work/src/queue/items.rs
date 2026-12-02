@@ -125,6 +125,7 @@ struct Writer {
 
 pub(super) fn register(
     registry: &mut Registry,
+    home: &Path,
     setup: SetupHandle,
     engine: Engine,
     relay: Option<RelayHandle>,
@@ -251,7 +252,7 @@ pub(super) fn register(
     });
     writer.register_edits(registry);
     writer.register_import(registry);
-    writer.register_tools(registry, engine);
+    writer.register_tools(registry, engine, home);
     writer.start(relay)
 }
 
@@ -369,7 +370,7 @@ impl Writer {
                         if changed { exchange.snapshots.invalidate(); }
                         changed
                     }
-                    changed = sessions.changed() => {
+                    changed = sessions.changed_beyond_moments() => {
                         if !changed { return; }
                         exchange.snapshots.invalidate();
                         true

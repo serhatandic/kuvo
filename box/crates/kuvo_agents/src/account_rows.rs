@@ -592,10 +592,11 @@ impl AccountRows {
     }
 
     /// One seen, for every client.
-    pub fn seen(&self, id: &str) {
-        if self.0.notices.seen(id) {
+    pub fn seen(&self, id: &str) -> std::io::Result<()> {
+        if self.0.notices.seen(id)? {
             self.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
+        Ok(())
     }
 
     /// Its program installed with its maker's installer; then what it lists.

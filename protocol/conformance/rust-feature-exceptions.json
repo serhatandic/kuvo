@@ -6,7 +6,7 @@
     "approval.held": "Auto held-back option retired with Auto approval; legacy held refusal fields may still be read. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
     "approval.reviewer": "Auto approval reviewer removed with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
     "approval.seen": "Auto reviewer decisions seen acknowledgement retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
-    "approval.stopped": "Auto reviewer handling of sandbox-stopped commands retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
+    "approval.stopped": "Auto reviewer handling of sandbox-stopped commands was dropped along with Auto approval.",
     "box.appKeys": "Old Mac app key proof path; Swift app front is retired (rust-box.md §5).",
     "box.rehome.run": "Old in-place app-folder move; migration runs once during installation (rust-box.md §5).",
     "box.serve": "Old split-launch kept-for-client server; the resident and keeper own the server now (rust-box.md §5).",
@@ -22,15 +22,15 @@
     "machines": "Retired Swift app machine management front (rust-box.md §5).",
     "named": "No desktop caller; the merged lists supply mentions.",
     "phones.pair": "Phone app retired; desktop pairing is devices.pair (rust-box.md §5).",
-    "sandbox": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.asks": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.check": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.needsYou": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.opens": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.report": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
-    "sandbox.reviews.settled": "Settlement of Auto reviewer asks retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
-    "sandbox.reviews.whole": "Auto reviewer whole asks projection retired with Auto approval. Auto and its reviewer are postponed past 0.8 (rust-settings-coverage.md, 11-25).",
-    "sandbox.words": "Sandbox and Auto approval are postponed past 0.8; compatibility reads can report unavailable, but the native sandbox feature is not offered (rust-settings-coverage.md, user decision 11-25).",
+    "sandbox": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.asks": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.check": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.needsYou": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.opens": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.report": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
+    "sandbox.reviews.settled": "Settlement of Auto reviewer asks was dropped with Auto approval.",
+    "sandbox.reviews.whole": "Auto reviewer whole asks projection was dropped with Auto approval.",
+    "sandbox.words": "The Kuvo sandbox and its compatibility routes were dropped; the native box does not offer this feature.",
     "sessions.agents": "Old engine-to-bridge conversion route has no desktop caller; agent conversations and carry are native (4.6).",
     "sessions.glance": "No desktop caller.",
     "setup.merge": "Setup merge was never offered; not ported (rust-box.md §5)."
@@ -75,14 +75,6 @@
     "providers.models": {
       "row": "4.7e",
       "why": "Provider model mutation route missing; OpenCode provider settings belong to its agent."
-    },
-    "sessions.move": {
-      "row": "2.4",
-      "why": "Moves service exists, but old session-specific move route missing."
-    },
-    "sessions.read": {
-      "row": "4.1b",
-      "why": "POST kuvo/sessions/read missing; confirm native conversation/read acknowledgement."
     }
   },
   "conditional": {

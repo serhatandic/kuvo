@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EventEmitter, Hsla, Image, IntoElement, ObjectFit, Pixels, Render,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, hsla, img, point,
+    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, canvas, div, img, point,
     prelude::*, px, size, uniform_list,
 };
 use kuvo_box::areas::Look;
@@ -558,15 +558,14 @@ impl LibraryView {
     /// bot, Your sessions.
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let search = div()
             .debug_selector(|| "library-search".into())
             .h(px(30.))
             .px(px(9.))
             .rounded(radius::NAV)
-            .bg(if dark { hsla(0., 0., 1., 0.04) } else { hsla(0., 0., 1., 0.82) })
+            .bg(c.element)
             .border_1()
-            .border_color(if dark { hsla(0., 0., 1., 0.08) } else { hsla(0., 0., 0., 0.07) })
+            .border_color(c.border)
             .flex()
             .items_center()
             .gap(space::S1_5)
@@ -586,9 +585,9 @@ impl LibraryView {
                 .items_center()
                 .gap(space::S2)
                 .when(selected, |d| {
-                    d.bg(if dark { hsla(0., 0., 1., 0.105) } else { c.selected_card })
+                    d.bg(c.card)
                         .border_1()
-                        .border_color(if dark { hsla(0., 0., 1., 0.14) } else { c.selected_edge })
+                        .border_color(c.border)
                         .shadow(cx.theme().selected_shadow())
                 })
                 .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
@@ -651,7 +650,6 @@ impl LibraryView {
 
     fn top_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let tabs = div().flex().items_center().gap(px(20.)).children(Tab::ALL.into_iter().map(|tab| {
             let active = self.tab == tab;
             div()
@@ -682,9 +680,9 @@ impl LibraryView {
                 .items_center()
                 .justify_center()
                 .when(active, |d| {
-                    d.bg(if dark { hsla(0., 0., 1., 0.105) } else { hsla(0., 0., 1., 0.96) })
+                    d.bg(c.element_raised)
                         .border_1()
-                        .border_color(if dark { hsla(0., 0., 1., 0.14) } else { hsla(0., 0., 0., 0.075) })
+                        .border_color(c.border)
                         .shadow(cx.theme().card_shadow())
                 })
                 .when(!active, |d| d.hover(|s| s.bg(c.hover)))
@@ -694,9 +692,9 @@ impl LibraryView {
         };
         let track = div()
             .rounded(radius::NAV)
-            .bg(if dark { hsla(0., 0., 1., 0.035) } else { hsla(0., 0., 0., 0.038) })
+            .bg(c.element)
             .border_1()
-            .border_color(if dark { hsla(0., 0., 1., 0.07) } else { hsla(0., 0., 0., 0.055) })
+            .border_color(c.border)
             .p(px(2.))
             .flex()
             .items_center()
@@ -727,7 +725,7 @@ impl LibraryView {
         }
         if let Reading::Ready(library) = &self.library {
             for computer in &library.computers {
-                if matches!(computer.state, PartState::Away | PartState::Older | PartState::Failed)
+                if computer.state != PartState::Here
                     && let Some(message) = &computer.message
                 {
                     lines.push((message.clone(), false));
@@ -747,7 +745,9 @@ impl LibraryView {
                 .flex_col()
                 .gap(px(4.))
                 .children(lines.into_iter().map(|(line, problem)| {
+                    let selector = format!("library-note-{line}");
                     div()
+                        .debug_selector(move || selector)
                         .flex()
                         .items_center()
                         .gap(space::S1_5)
@@ -766,6 +766,9 @@ impl LibraryView {
         let (icon, line, again): (IconName, String, bool) = match &self.library {
             Reading::NotYet => (IconName::Library, "Loading…".into(), false),
             Reading::Failed(why) => (IconName::Warning, why.clone(), true),
+            // (A computer's copy is still arriving: what's listed isn't all there is; the notes
+            // line names it.)
+            Reading::Ready(library) if library.computers.iter().any(|computer| computer.state == PartState::Receiving) => (IconName::Library, "Loading…".into(), false),
             Reading::Ready(_) if !words.is_empty() => (IconName::Search, format!("Nothing matches “{words}”."), false),
             Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => (IconName::Library, "Nothing here yet.".into(), false),
             Reading::Ready(_) => (IconName::Library, "Files you attach and results agents hand over appear here.".into(), false),
@@ -781,7 +784,7 @@ impl LibraryView {
             .pb(px(72.))
             .gap(space::S3)
             .child(Icon::new(icon).size(IconSize::Card).color(c.text_faint))
-            .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
+            .child(div().debug_selector({ let selector = format!("library-empty-line-{line}"); move || selector }).max_w(px(420.)).text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
             .when(again, |d| d.child(Button::new("library-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_again(cx)))))
             .into_any_element()
     }
@@ -823,13 +826,13 @@ impl LibraryView {
 
     /// Its picture, filling a frame whose corners are `corners` round, rounded inside its edge itself.
     fn picture(&mut self, item: &LibraryItem, corners: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let dark = cx.theme().appearance.is_dark();
+        let thumb_colors = cx.theme().colors.art.thumb;
         let thumb = self.thumb(item, cx);
         let hue = hue_of(&item.id);
         match thumb {
             Thumb::Ready(image) => {
                 let fit = if item.kind == LibraryKind::Image { ObjectFit::Cover } else { ObjectFit::Contain };
-                let stage = stage_color(item.kind, hue, dark);
+                let stage = stage_color(item.kind, hue, &thumb_colors);
                 div()
                     .size_full()
                     .rounded(corners)
@@ -838,17 +841,16 @@ impl LibraryView {
                     .child(img(image).size_full().when(item.kind == LibraryKind::Image, |d| d.rounded(corners)).object_fit(fit))
                     .into_any_element()
             }
-            Thumb::Reading => div().size_full().rounded(corners).bg(stage_color(item.kind, hue, dark)).into_any_element(),
+            Thumb::Reading => div().size_full().rounded(corners).bg(stage_color(item.kind, hue, &thumb_colors)).into_any_element(),
             Thumb::None => {
                 let kind = item.kind;
-                canvas(|_, _, _| {}, move |bounds, (), window, _| paint_kind(bounds, kind, hue, dark, window)).size_full().into_any_element()
+                canvas(|_, _, _| {}, move |bounds, (), window, _| paint_kind(bounds, kind, hue, &thumb_colors, window)).size_full().into_any_element()
             }
         }
     }
 
     fn tile(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let handle = self.menu_handle(&item.id);
         let open = handle.is_open();
         let build = self.menu_builder(item, cx);
@@ -858,9 +860,9 @@ impl LibraryView {
                 .id(SharedString::from(format!("library-more-button-{}", item.id)))
                 .size(px(24.))
                 .rounded(radius::SMALL)
-                .bg(if dark { hsla(0., 0., 0.12, 0.86) } else { hsla(0., 0., 1., 0.92) })
+                .bg(c.elevated.opacity(0.9))
                 .border_1()
-                .border_color(if dark { hsla(0., 0., 1., 0.14) } else { hsla(0., 0., 0., 0.08) })
+                .border_color(c.border)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -879,7 +881,7 @@ impl LibraryView {
             .rounded(px(10.))
             .overflow_hidden()
             .border_1()
-            .border_color(if open { c.accent } else if dark { hsla(0., 0., 1., 0.08) } else { hsla(0., 0., 0., 0.07) })
+            .border_color(if open { c.accent } else { c.border })
             .when(!item.there, |d| d.opacity(0.55))
             .child(self.picture(item, px(9.), cx))
             .child(div().absolute().top(px(8.)).right(px(8.)).when(!open, |d| d.invisible().group_hover(group.clone(), |s| s.visible())).child(more));
@@ -914,7 +916,6 @@ impl LibraryView {
 
     fn row(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let open = self.menus.get(&item.id).is_some_and(PopoverMenuHandle::is_open);
         let several = self.several_computers();
         let item_for_click = item.clone();
@@ -945,7 +946,7 @@ impl LibraryView {
                     .rounded(px(6.))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(if dark { hsla(0., 0., 1., 0.08) } else { hsla(0., 0., 0., 0.07) })
+                    .border_color(c.border)
                     .child(self.picture(item, px(5.), cx)),
             )
             .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(item.name.clone()))
@@ -1128,15 +1129,15 @@ fn hue_of(id: &str) -> f32 {
 }
 
 /// The calm tinted stage a document's page or a page's preview sits on.
-fn stage_color(kind: LibraryKind, hue: f32, dark: bool) -> Hsla {
+fn stage_color(kind: LibraryKind, hue: f32, t: &kuvo_ui::theme::Thumb) -> Hsla {
     match kind {
-        LibraryKind::Image => if dark { hsla(0., 0., 1., 0.04) } else { hsla(0., 0., 0., 0.03) },
-        _ => kuvo_ui::bot::look::oklch(if dark { 0.21 } else { 0.94 }, 0.014, hue, 1.0),
+        LibraryKind::Image => t.picture_stage,
+        _ => kuvo_ui::bot::look::oklch(t.stage_lightness, t.stage_chroma, hue, 1.0),
     }
 }
 
 /// An item with no thumbnail, drawn as its kind: a page of a document, a page's window, a file.
-fn paint_kind(bounds: Bounds<Pixels>, kind: LibraryKind, hue: f32, dark: bool, window: &mut Window) {
+fn paint_kind(bounds: Bounds<Pixels>, kind: LibraryKind, hue: f32, t: &kuvo_ui::theme::Thumb, window: &mut Window) {
     let (x, y) = (bounds.left(), bounds.top());
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if w <= 1. || h <= 1. {
@@ -1144,27 +1145,21 @@ fn paint_kind(bounds: Bounds<Pixels>, kind: LibraryKind, hue: f32, dark: bool, w
     }
     let rect = |fx: f32, fy: f32, fw: f32, fh: f32| Bounds::new(point(x + px(fx * w), y + px(fy * h)), size(px(fw * w), px(fh * h)));
     let fill = |window: &mut Window, fx: f32, fy: f32, fw: f32, fh: f32, r: f32, color: Hsla| window.paint_quad(gpui::fill(rect(fx, fy, fw, fh), color).corner_radii(px(r)));
-    let oklch = kuvo_ui::bot::look::oklch;
-    window.paint_quad(gpui::fill(bounds, stage_color(if kind == LibraryKind::Image { LibraryKind::Other } else { kind }, hue, dark)));
-    let ink_strong = hsla(0., 0., 0.16, 0.7);
-    let ink_soft = hsla(0., 0., 0.16, 0.16);
-    let accent = oklch(if dark { 0.66 } else { 0.56 }, 0.10, hue, 1.0);
-    let line = if dark { hsla(0., 0., 1., 0.12) } else { hsla(0., 0., 0., 0.10) };
+    window.paint_quad(gpui::fill(bounds, stage_color(if kind == LibraryKind::Image { LibraryKind::Other } else { kind }, hue, t)));
+    let accent = kuvo_ui::bot::look::oklch(t.mark_lightness, 0.10, hue, 1.0);
+    let line = t.line;
     match kind {
         LibraryKind::Document => {
-            let paper: Hsla = if dark { hsla(60. / 360., 0.07, 0.95, 1.) } else { hsla(0., 0., 1., 1.) };
-            fill(window, 0.22, 0.08, 0.56, 0.84, 3., paper);
-            fill(window, 0.28, 0.17, 0.30, 0.055, 1.5, ink_strong);
+            fill(window, 0.22, 0.08, 0.56, 0.84, 3., t.paper);
+            fill(window, 0.28, 0.17, 0.30, 0.055, 1.5, t.ink);
             for i in 0..7 {
                 let row = 0.28 + i as f32 * 0.082;
-                fill(window, 0.28, row, if i % 3 == 2 { 0.32 } else { 0.44 }, 0.032, 1., ink_soft);
+                fill(window, 0.28, row, if i % 3 == 2 { 0.32 } else { 0.44 }, 0.032, 1., t.ink_soft);
             }
         }
         LibraryKind::Page => {
-            let frame: Hsla = if dark { hsla(220. / 360., 0.12, 0.11, 1.) } else { hsla(0., 0., 1., 1.) };
-            let bar: Hsla = if dark { hsla(220. / 360., 0.12, 0.15, 1.) } else { hsla(220. / 360., 0.14, 0.96, 1.) };
-            fill(window, 0.08, 0.10, 0.84, 0.80, 5., frame);
-            fill(window, 0.08, 0.10, 0.84, 0.12, 4., bar);
+            fill(window, 0.08, 0.10, 0.84, 0.80, 5., t.frame);
+            fill(window, 0.08, 0.10, 0.84, 0.12, 4., t.bar);
             fill(window, 0.32, 0.14, 0.36, 0.04, 2., line);
             fill(window, 0.26, 0.34, 0.48, 0.075, 2., accent.opacity(0.85));
             fill(window, 0.32, 0.46, 0.36, 0.04, 1.5, line);
@@ -1173,10 +1168,9 @@ fn paint_kind(bounds: Bounds<Pixels>, kind: LibraryKind, hue: f32, dark: bool, w
             fill(window, 0.64, 0.62, 0.20, 0.16, 3., line);
         }
         LibraryKind::Image | LibraryKind::Other => {
-            let file = accent.opacity(if dark { 0.5 } else { 0.4 });
-            fill(window, 0.40, 0.24, 0.20, 0.52, 4., file);
-            fill(window, 0.44, 0.34, 0.12, 0.035, 1., hsla(0., 0., 1., 0.55));
-            fill(window, 0.44, 0.42, 0.10, 0.035, 1., hsla(0., 0., 1., 0.4));
+            fill(window, 0.40, 0.24, 0.20, 0.52, 4., accent.opacity(t.file_alpha));
+            fill(window, 0.44, 0.34, 0.12, 0.035, 1., t.file_lines[0]);
+            fill(window, 0.44, 0.42, 0.10, 0.035, 1., t.file_lines[1]);
         }
     }
 }

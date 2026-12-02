@@ -100,6 +100,8 @@ pub struct Button {
     loading: bool,
     selected: bool,
     full_width: bool,
+    /// Its icon and words from its start, as a menu's row has them (else centred).
+    start: bool,
     truncate_at: Option<Pixels>,
     focus: Option<FocusHandle>,
     /// Its words in the second level and regular weight (a ghost button that says where you are,
@@ -130,6 +132,7 @@ impl Button {
             loading: false,
             selected: false,
             full_width: false,
+            start: false,
             truncate_at: None,
             focus: None,
             quiet: false,
@@ -237,6 +240,12 @@ impl Button {
 
     pub fn full_width(mut self) -> Self {
         self.full_width = true;
+        self
+    }
+
+    /// Its icon and words from its start, as a menu's row has them.
+    pub fn align_start(mut self) -> Self {
+        self.start = true;
         self
     }
 
@@ -369,6 +378,9 @@ impl RenderOnce for Button {
         }
         if self.full_width {
             button = button.w_full();
+        }
+        if self.start {
+            button = button.justify_start();
         }
         if let Some(fill) = look.fill {
             button = button.bg(fill);

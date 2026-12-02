@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 const INSTRUCTIONS: &str = " Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done, In review, or Needs you if only the user can proceed.";
 
-pub(super) fn offered() -> Value {
+pub(super) fn offered(visible: bool) -> Value {
     let item = field(
         json!(["string", "integer"]),
         "Like #243 or gh:owner/repo#12.",
@@ -127,7 +127,19 @@ pub(super) fn offered() -> Value {
         },"required":["number","title"]}}}),
         &["items"],
     );
-    json!({"tools":[list,show,add,update,hand,remove,labeling,import],"instructions":INSTRUCTIONS})
+    let mut tools = [list, show, add, update, hand, remove, labeling, import];
+    let instructions = if visible {
+        INSTRUCTIONS.to_owned()
+    } else {
+        for tool in &mut tools {
+            tool["description"] = format!(
+                "Use only when the user asks you to use the Work Queue. {}",
+                tool["description"].as_str().unwrap_or_default()
+            ).into();
+        }
+        format!(" {}", kuvo_store::queue_preferences::HIDDEN_INSTRUCTIONS)
+    };
+    json!({"tools":tools,"instructions":instructions})
 }
 
 fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str]) -> Value {

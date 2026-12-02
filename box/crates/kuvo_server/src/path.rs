@@ -49,6 +49,7 @@ const FOLDER_PATHS: &[(&str, &str)] = &[
     ("kuvo/git/files", "directory"),
     ("kuvo/git/files/events", "directory"),
     ("kuvo/projects", "directory"),
+    ("kuvo/projects/remove", "directory"),
     ("kuvo/worktrees/where", "directory"),
 ];
 

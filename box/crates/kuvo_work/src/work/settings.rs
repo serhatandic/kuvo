@@ -288,7 +288,7 @@ impl WorkSettings {
                 let retry = wanted && held.is_none();
                 let pause = if retry { Duration::from_secs(10) } else { Duration::from_secs(60) };
                 tokio::select! {
-                    changed = sessions.changed() => if !changed { return; },
+                    changed = sessions.changed_beyond_moments() => if !changed { return; },
                     _ = files.changed() => {},
                     _ = async { match &mut held {
                         Some(child) => { let _ = child.wait().await; },

@@ -311,7 +311,49 @@ fn bot_wake_list(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
     open_activity(workspace, cx);
 }
 
+/// Edit on one of your sent messages (#5273): the conversation it's drawn on, your second message's
+/// words, and those words edited.
+const EDIT_ASKED: &str = "Make the toggle remember the choice, and add a Light / Dark / System picker.";
+const EDIT_EDITED: &str = "Make the toggle remember the choice, and add a Light / Dark / System picker at the top of Appearance.";
+
+/// "Dark mode for the settings page" with three messages of yours, each its box offers to edit; or,
+/// `after`, as it goes on once the second was edited and sent: it and what came after it replaced
+/// by the edited words and the agent's new turn, with nothing saying so.
+fn edit_sent_conversation(stand_in: &StandIn, after: bool) {
+    use serde_json::json;
+    let t = NOW - 50.0 * 60_000.;
+    let user = |id: &str, at: f64, words: &str| json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "canEdit": true, "metadata": { "kuvo": { "parts": { "words": words } } } });
+    let patch = |file: &str, added: usize, removed: usize| json!({ "file": file, "additions": added, "deletions": removed, "status": (if removed == 0 && added > 20 { "added" } else { "modified" }), "patch": format!("--- a/{file}\n+++ b/{file}\n@@ -1,3 +1,4 @@\n import {{ tokens }} from './tokens';\n+export const theme = tokens.dark;\n") });
+    let edit = |id: &str, file: &str, added: usize, removed: usize| json!({ "type": "tool", "id": id, "name": "edit", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") }, "metadata": { "files": [patch(file, added, removed)] } } });
+    let read = |id: &str, file: &str| json!({ "type": "tool", "id": id, "name": "read", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}") } } });
+    let reply = |id: &str, at: f64, mut content: Vec<serde_json::Value>, words: &str| {
+        content.push(json!({ "type": "text", "text": words }));
+        json!({ "type": "assistant", "id": id, "time": { "created": at, "completed": at + 30_000. }, "agent": "build", "finish": "stop", "content": content })
+    };
+    let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+    stand_in.add_message("ses_dark", user("msg_d1", t, "Add a dark mode to the settings page that follows the system setting."));
+    stand_in.add_message("ses_dark", reply("msg_d2", t + 1000., vec![read("d_r1", "src/settings/Settings.tsx"), edit("d_e1", "src/theme/tokens.ts", 48, 2)], "Added dark tokens and switched the settings page to follow `prefers-color-scheme`."));
+    stand_in.add_message("ses_dark", idle("msg_d2i", t + 31_000.));
+    if after {
+        stand_in.add_message("ses_dark", user("msg_d7", NOW - 3. * 60_000., EDIT_EDITED));
+        stand_in.add_message("ses_dark", reply("msg_d8", NOW - 3. * 60_000. + 1000., vec![read("d_r9", "src/settings/Theme.tsx"), edit("d_e9", "src/settings/Theme.tsx", 40, 6), edit("d_e10", "src/settings/ThemePicker.tsx", 61, 0)], "The choice is kept in local storage and read before the first paint. The picker is now the first row of Appearance."));
+        stand_in.add_message("ses_dark", idle("msg_d8i", NOW - 3. * 60_000. + 31_000.));
+        return;
+    }
+    stand_in.add_message("ses_dark", user("msg_d3", t + 10. * 60_000., EDIT_ASKED));
+    stand_in.add_message("ses_dark", reply("msg_d4", t + 10. * 60_000. + 1000., vec![read("d_r2", "src/settings/Theme.tsx"), edit("d_e2", "src/settings/Theme.tsx", 42, 6), edit("d_e3", "src/settings/ThemePicker.tsx", 58, 0), edit("d_e4", "src/lib/storage.ts", 12, 1), edit("d_e6", "src/settings/theme.test.ts", 31, 0)], "The choice is kept in local storage and read before the first paint, so there's no flash. The picker sits at the top of Appearance; the tests cover all three choices."));
+    stand_in.add_message("ses_dark", idle("msg_d4i", t + 10. * 60_000. + 31_000.));
+    stand_in.add_message("ses_dark", user("msg_d5", t + 20. * 60_000., "The picker's labels are cut off on narrow screens."));
+    stand_in.add_message("ses_dark", reply("msg_d6", t + 20. * 60_000. + 1000., vec![edit("d_e5", "src/settings/ThemePicker.tsx", 3, 2)], "The labels wrap now under 360 points instead of being cut off."));
+    stand_in.add_message("ses_dark", idle("msg_d6i", t + 20. * 60_000. + 31_000.));
+}
+
 const SCREENS: &[Screen] = &[
+    // Edit on one of your sent messages (#5273): the pointer on Edit under yours, the message in
+    // its editing card, and the conversation going on once it was sent.
+    Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "edit-sent-editing", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "edit-sent-after", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's answer before its last tool calls and its closing line, both replies, with its
     // finished thinking and steps done (#5250, #5166).
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -517,6 +559,21 @@ const SCREENS: &[Screen] = &[
     // Delete Bot hovered, its fill the card's shape (#5327); the title bar in a wide window, back
     // and forward at the sidebar side's end (#5315); a priority mark's tooltip and the queue's
     // total (#5174, #5173); a long Chats list, open and folded (#5170).
+    // Batch 2: the last icon-only marks' tooltips (#5174); sub-items under their parent and an
+    // item's Related (#5247); Remove Project (#5169); the rail's sections (#5178); Chats' + and
+    // Move to Project (#5204).
+    Screen { slug: "tooltip-rail-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
+    Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
+    Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
+    Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
+    // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
+    Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
+    Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
+    Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "titlebar-wide-folded", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar_folded) },
@@ -655,6 +712,8 @@ const SCREENS: &[Screen] = &[
     // Settings (#5111): each topic and tab.
     Screen { slug: "settings1129-general", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_general) },
     Screen { slug: "settings1129-appearance", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
+    // (#5268) The light theme's menu open, Paper pointed at: the whole window tried in it.
+    Screen { slug: "themes1202-trying", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_appearance) },
     Screen { slug: "settings1129-notifications", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_notifications) },
     Screen { slug: "settings1129-keyboard", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_keyboard) },
     Screen { slug: "settings1129-privacy", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_privacy) },
@@ -678,6 +737,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "bell1202-agents", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_agents) },
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_updating) },
+    // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
+    // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
+    Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -702,6 +768,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "rail-card-antigravity-4", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
     Screen { slug: "rail-card-codex-no-resets", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "rail-card-antigravity-as-of", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    // #5283: the Ledger: one account open, several closed (one used up, one running out, named at
+    // the foot), one of them opened in place.
+    Screen { slug: "rail-card-ledger-one", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
+    Screen { slug: "rail-card-ledger-several", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card) },
+    Screen { slug: "rail-card-ledger-open", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_opened) },
     Screen { slug: "rail-card-codex-old-week", width: 1100., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(ring_card_1) },
     Screen { slug: "settings-row-archived", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_archived) },
     // Settings › MCP Servers (`kuvo/settings/mcp`), the first flow section: its servers with how
@@ -974,6 +1045,36 @@ fn bot_deleted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         page.act(BotAct::Delete, cx);
         page.save_editor(cx);
     });
+}
+
+/// #231's sub-items folded under it.
+fn queue_sub_items_folded(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_all(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::FoldSubItems("wqi_231".into()), cx));
+}
+
+/// #234's page: its sub-item once under Sub-items, and Related with a long title, in a narrow window.
+fn queue_item_related(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Queue, "item:wqi_234", window, cx);
+}
+
+/// Remove Project's confirm for Website.
+fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project(&format!("{}/Projects/website", kuvo::stand_in::HOME), window, cx);
+}
+
+/// Remove Project's confirm for Website, its folder to go to the Trash too.
+fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_project_confirm(workspace, window, cx);
+    workspace.pick_delete_folder(true, cx);
+}
+
+/// Settings › Appearance with the Work Queue and Insights hidden from the rail.
+fn yours_appearance_sidebar(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    for slug in ["queue", "insights"] {
+        kuvo::yours::change(kuvo::yours::Change::ShowInSidebar(slug.into(), false), cx);
+    }
+    yours_appearance(workspace, window, cx);
 }
 
 /// Chats folded under their header.
@@ -1652,6 +1753,20 @@ fn bell1202_agents(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
 fn bell1202_updating(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let notifier = bell_with_agents_updates(w, cx);
     notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
+    w.toggle_notifications(cx);
+}
+
+/// The bell with Claude Code's update waiting on devbox (#5176): told before the app was there, and
+/// named with its computer.
+fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let told = serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": [
+        { "id": "ntc_update_key_devbox_claude-available-2.4.2", "at": 1, "notice": { "title": "Claude Code 2.4.2 is available", "subtitle": "devbox", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude",
+          "data": { "notice": "claude-available-2.4.2", "pending": "1", "service": "claude", "provider": "claude-code", "update": "available", "action": "update", "version": "2.4.2", "computerID": "key_devbox", "computerName": "devbox" } } },
+    ] })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told, cx));
     w.toggle_notifications(cx);
 }
 
@@ -3074,6 +3189,14 @@ fn rings_more_card(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<W
     });
 }
 
+/// Claude's two accounts, Max opened in place.
+fn ring_card_opened(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.rings().update(cx, |rings, cx| {
+        rings.show_card(0, cx);
+        rings.toggle_account("claude#max".into(), cx);
+    });
+}
+
 fn ring_card_1(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.rings().update(cx, |rings, cx| rings.show_card(1, cx));
 }
@@ -3271,7 +3394,7 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -3397,11 +3520,17 @@ fn main() -> anyhow::Result<()> {
         // The app's updater, made up: a release that updates itself, last checked two hours ago.
         kuvo::updates::Updates::install(std::rc::Rc::new(kuvo::updates::stand_in::StandIn::new("0.8.0", Some(NOW - 2.0 * 3_600_000.0))), None, cx);
     });
+    // Each screen in light and dark, or, with SHOTS_THEMES (`paper,dusk`), in each theme named
+    // (`screens-<screen>-<theme>.png`).
+    let themes: Vec<(Appearance, Option<&'static str>)> = match std::env::var("SHOTS_THEMES") {
+        Ok(ids) => ids.split(',').map(|id| kuvo_ui::theme::built_in(id.trim()).map(|theme| (theme.appearance, Some(theme.id))).ok_or_else(|| anyhow::anyhow!("SHOTS_THEMES: no theme {id:?}"))).collect::<anyhow::Result<_>>()?,
+        Err(_) => vec![(Appearance::Light, None), (Appearance::Dark, None)],
+    };
     for screen in SCREENS {
         if !only.is_empty() && !only.iter().any(|slug| slug == screen.slug) {
             continue;
         }
-        for appearance in [Appearance::Light, Appearance::Dark] {
+        for (appearance, theme) in themes.iter().copied() {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             // The text size: the default, but where a screen's name says (kept only while the
             // shots run).
@@ -3415,6 +3544,10 @@ fn main() -> anyhow::Result<()> {
             cx.update(|cx| {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
+                // (Every area in the rail again: a screen that hid some kept it only for itself.)
+                for area in Area::HIDEABLE {
+                    change(Change::ShowInSidebar(area.slug().into(), true), cx);
+                }
                 let width = match screen.slug {
                     "sidebar-wide" => 420.,
                     "sidebar-narrow-sessions" => 228.,
@@ -3423,6 +3556,8 @@ fn main() -> anyhow::Result<()> {
                 };
                 change(Change::SidebarWidth(width), cx);
             });
+            // (After your settings are read: the theme named, for light and dark.)
+            cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
@@ -3434,6 +3569,21 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "thinking-replies" {
                 thinking_replies(&stand_in);
+            }
+            if screen.slug == "tooltip-rail-dot" {
+                stand_in.set_bot_now("bot_inbox", serde_json::json!({ "working": 0, "asking": 1, "state": "needsYou", "since": NOW - 600_000. }));
+            }
+            if screen.slug == "tooltip-bot-mark" {
+                stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. }));
+            }
+            if screen.slug.starts_with("queue-sub-items-") {
+                stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
+            }
+            if screen.slug == "queue-item-related" {
+                stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
+                stand_in.work_item_fixture("wqi_234", serde_json::json!({ "relations": [
+                    { "item": "wqi_245", "kind": "parent-of" }, { "item": "wqi_245", "kind": "mentions" }, { "item": "wqi_244", "kind": "mentioned-in" },
+                ] }), None);
             }
             if screen.slug.starts_with("sidebar-chats-") {
                 use kuvo_box::transport::{Request, Transport as _};
@@ -3484,6 +3634,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "warn-bot-away" {
                 stand_in.set_elsewhere(true);
+            }
+            if screen.slug.starts_with("edit-sent-") {
+                edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
             }
             if screen.slug == "warn-stopped-turn" {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
@@ -4375,6 +4528,22 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "reply-items" || screen.slug == "reply-items-hover" {
                 stage_reply_items(&stand_in);
             }
+            // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).
+            if screen.slug.starts_with("send-refused") {
+                use serde_json::json;
+                let raw = "Say what to write (text).\n\nInput schema: {\"type\":\"object\"}";
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_send_u", "time": { "created": NOW - 50_000. }, "text": "Tell the Rust box to ship 4.8." }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_send_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "tool", "id": "s_read", "name": "read", "state": { "status": "completed", "input": { "filePath": "/Users/sam/Projects/website/RELEASE.md" }, "content": [{ "type": "text", "text": "4.8" }] } },
+                    { "type": "tool", "id": "s_git", "name": "shell", "state": { "status": "completed", "input": { "command": "git log --oneline -1" }, "content": [{ "type": "text", "text": "a1b2c3d Ship 4.8" }] } },
+                    { "type": "tool", "id": "s_bad", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "refused", "target": "Rust box 4.8", "words": "It had no text." },
+                      "state": { "status": "error", "input": { "to": "Rust box 4.8", "message": "Ship 4.8." }, "error": raw } },
+                    { "type": "tool", "id": "s_ok", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "sent", "target": "Rust box 4.8", "words": "Sent." },
+                      "state": { "status": "completed", "input": { "to": "Rust box 4.8", "text": "Ship 4.8 once the checks are green." }, "content": [{ "type": "text", "text": "Sent to Rust box 4.8." }] } },
+                    { "type": "text", "text": "Told the Rust box to ship 4.8 once the checks are green." }
+                ] }));
+                stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
+            }
             if screen.slug == "mode-chip-held" {
                 stand_in.set_approvals(false, Some("The sandbox isn’t running on this computer."));
             }
@@ -4543,6 +4712,53 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             // The pointer resting on a row or mark, where the batch's screens say.
+            // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
+            // right-click on the rail's Work Queue.
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+                let name = match screen.slug {
+                    "tooltip-rail-dot" => "rail-bots",
+                    "tooltip-bot-mark" => "bot-bot_mira-mark",
+                    "tooltip-computer-dot" => "computer-dot-key_studio",
+                    "projects-menu-read-all" => "header-projects",
+                    "project-menu-read" => "project-Website",
+                    _ => "rail-queue",
+                };
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(name).copied()).expect("the mark is drawn").center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+                        mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
+                        // (On the menu, as a hand would go: the button's tooltip doesn't show.)
+                        let on_menu = position + if screen.slug == "rail-menu-hide" { gpui::point(px(90.), px(150.)) } else { gpui::point(px(110.), px(24.)) };
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: on_menu, pressed_button: None, modifiers: Modifiers::default() }));
+                    }
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
+            // A right-click on the chat "Recipe ideas" (its row under Chats), then Move to Project….
+            if screen.slug == "chat-move-to-project" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                let position = gpui::point(px(180.), px(674.));
+                cx.update_window(any, |root, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.move_to_project_menu("ses_recipes", &kuvo::session_menu::PopoverAnchor::Row("session-chat:ses_recipes".into()), window, cx);
+                    });
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+            }
             if matches!(screen.slug, "bot-delete-row-hover" | "queue-priority-tooltip") {
                 use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
                 cx.update_window(any, |root, window, cx| {
@@ -4576,6 +4792,8 @@ fn main() -> anyhow::Result<()> {
                 "settings-a-models-picker" => Some(gpui::point(px(1056.), px(196.))),
                 // A computer's Agents › New Sessions › Agent: its menu (#5209).
                 "settings1130-agent-menu" => Some(gpui::point(px(1057.), px(534.))),
+                // Appearance › Light theme: its menu (#5268).
+                "themes1202-trying" => Some(gpui::point(px(1037.), px(267.))),
                 _ => None,
             } {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
@@ -4584,6 +4802,16 @@ fn main() -> anyhow::Result<()> {
                     mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                     mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 1 }));
                 })?;
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            // Paper pointed at in the light theme's menu: the whole window tried in it (#5268).
+            if screen.slug == "themes1202-trying" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, cx| mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent {
+                    position: gpui::point(px(1010.), px(336.)), pressed_button: None, modifiers: Modifiers::default(),
+                })))?;
                 cx.run_until_parked();
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
@@ -4697,6 +4925,48 @@ fn main() -> anyhow::Result<()> {
                 cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }
+            // Edit under your second message, the pointer on it (its tooltip shown); or the message
+            // open in its card, edited.
+            if matches!(screen.slug, "edit-sent-hover" | "edit-sent-editing") {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                // (Drawn first, so where its rows are is known.)
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let view = workspace.read(cx).conversation().expect("the conversation").clone();
+                    if screen.slug == "edit-sent-hover" {
+                        // Edit is the last of the actions at the end of the row under the bubble,
+                        // whose words end its one line 16 in from its edge, 10 above its foot.
+                        let end = spot_of(workspace.read(cx), EDIT_ASKED, true, cx);
+                        let line = kuvo_ui::TypeSize::Body.line_height();
+                        let (right, bottom) = (end.x - px(1.) + kuvo_ui::theme::space::S4, end.y + line / 2. + px(10.));
+                        let position = gpui::point(right - px(12.), bottom + kuvo_ui::theme::space::S5 / 2.);
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                    } else {
+                        view.update(cx, |view, cx| {
+                            view.edit_sent("msg_d3", window, cx);
+                            let field = view.edit_sent_field().expect("the editing card");
+                            field.update(cx, |field, cx| field.set_text(EDIT_EDITED, cx));
+                        });
+                    }
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                // (Edit shows only once the pointer is on the row: moved again onto it, drawn now, so
+                // its tooltip comes.)
+                if screen.slug == "edit-sent-hover" {
+                    cx.update_window(any, |_, window, cx| {
+                        let position = window.mouse_position() + gpui::point(px(0.5), px(0.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             // A menu or card that just opened is shown fully in, not on the first frame of its
             // entry motion: its clock is the executor's, moved on by just the motion's length.
             cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
@@ -4749,7 +5019,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{}-{}.png", screen.slug, if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{}-{}.png", screen.slug, theme.unwrap_or(appearance.slug()));
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, cx| {
@@ -4761,6 +5031,8 @@ fn main() -> anyhow::Result<()> {
             cx.run_until_parked();
         }
     }
+    // (The screens after these are drawn in Kuvo Light and Dark.)
+    cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks::default(), cx));
     first_run_shots(&mut cx, &only, &out)?;
     launch_shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
@@ -4802,7 +5074,7 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
         cx.update_window(any, |_, window, _| window.refresh())?;
         cx.run_until_parked();
         let image = cx.capture_screenshot(any)?;
-        let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        let name = format!("{slug}-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
         cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -4887,7 +5159,7 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
             let image = cx.capture_screenshot(any)?;
-            let name = format!("{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("{slug}-{}.png", appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -4912,7 +5184,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         cx.update_window(any, |_, window, _| window.refresh())?;
         cx.run_until_parked();
         let image = cx.capture_screenshot(any)?;
-        let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+        let name = format!("screens-{slug}-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
         cx.update_window(any, |_, window, _| window.remove_window())?;
@@ -5075,7 +5347,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: an older machine's page with its one card, waiting with Update Now, failing with
     // Try Again, under way, and offered by the box that lists it; a computer that can't be used,
     // older or out of reach, as the window shows it.)
-    for slug in ["elsewhere", "quit-note", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6"] {
+    for slug in ["elsewhere", "quit-note", "update-waiting", "update-running", "update-setup", "update-ssh", "update-own-waiting", "update-own-running", "page-update-waiting", "page-update-failed", "page-update-running", "page-older-offer", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-header-spinner"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -5111,6 +5383,10 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
                 // (2026-11-23, option A: each of an update's phases, its card open.)
                 stand_in.fleet_phase(phase.parse::<usize>().unwrap_or(1) - 1);
+                // (All done: What's New for the release they're on now, as Help says it.)
+                if phase == "6" {
+                    stand_in.news_for("0.8.0-beta.44");
+                }
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
             }
@@ -5227,7 +5503,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 cx.run_until_parked();
             }
             let image = cx.capture_screenshot(any)?;
-            let name = format!("screens-{slug}-{}.png", if appearance.is_dark() { "dark" } else { "light" });
+            let name = format!("screens-{slug}-{}.png", appearance.slug());
             image.save(out.join(&name))?;
             println!("{name}: {}x{}", image.width(), image.height());
             cx.update_window(any, |_, window, _| window.remove_window())?;

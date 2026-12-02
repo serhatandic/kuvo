@@ -27,7 +27,7 @@ use kuvo_ui::markdown::Markdown;
 use kuvo_ui::text_field::TextFieldEvent;
 use kuvo_ui::{Button, IconName, StyledType, TextField, TypeSize, theme::{radius, space}};
 
-use super::{Load, glass, run};
+use super::{Load, run};
 
 /// What a side chat tells the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -335,7 +335,7 @@ impl SideChatView {
     }
 
     fn transcript(&self, cx: &mut Context<Self>) -> AnyElement {
-        let glass = glass(cx);
+        let (tile_hover, tile_edge) = { let c = &kuvo_ui::ActiveTheme::theme(&**cx).colors; (c.selected, c.border) };
         let inset = self.inset.get();
         let Some(thread) = self.thread() else {
             let (title, detail) = match (&self.threads, &self.thread) {
@@ -381,16 +381,16 @@ impl SideChatView {
                                 .px(space::S3)
                                 .py(space::S2)
                                 .rounded(radius::POPOVER)
-                                .bg(glass.tile_hover)
+                                .bg(tile_hover)
                                 .border_1()
-                                .border_color(glass.tile_edge)
+                                .border_color(tile_edge)
                                 .text_ui(TypeSize::Body)
                                 .flex()
                                 .flex_col()
                                 .gap(space::S1_5)
                                 // (What it asks about, quoted, over the question.)
                                 .children(kuvo_box::quoting::segments(&question.question).into_iter().flat_map(|(quoted, words)| {
-                                    let quoted = quoted.map(|quoted| div().pl(space::S2).border_l_2().border_color(glass.tile_edge).text_ui(TypeSize::Small).opacity(0.75).line_clamp(3).child(quoted).into_any_element());
+                                    let quoted = quoted.map(|quoted| div().pl(space::S2).border_l_2().border_color(tile_edge).text_ui(TypeSize::Small).opacity(0.75).line_clamp(3).child(quoted).into_any_element());
                                     let words = (!words.is_empty()).then(|| div().child(words).into_any_element());
                                     quoted.into_iter().chain(words)
                                 })),

@@ -6,7 +6,7 @@ use http::StatusCode;
 use kuvo_protocol::routes::post_kuvo_sessions_id_read as route;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 
-use crate::{Engine, sessions::id};
+use crate::{Engine, LocalSessions, sessions::id};
 
 /// What reading a conversation did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +40,11 @@ impl Engine {
     }
 }
 
-pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
+pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) {
     let engine = engine.clone();
     routes.register::<route::Spec, _, _>(Access::Any, move |call| {
         let engine = engine.clone();
+        let list = list.clone();
         async move {
             let session = id(&call)?;
             match engine.mark_read(&session, None).await? {
@@ -51,9 +52,14 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                     StatusCode::NOT_FOUND,
                     "That conversation isn't here.",
                 )),
-                read => Ok(RouteReply::json::<200>(route::Status200 {
-                    read: read == Read::Now,
-                })),
+                read => {
+                    // A saved write may have raced the directory watch; refresh the inventory
+                    // after it is committed, even if it had already been read.
+                    list.refresh();
+                    Ok(RouteReply::json::<200>(route::Status200 {
+                        read: read == Read::Now,
+                    }))
+                }
             }
         }
     });

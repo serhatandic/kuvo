@@ -30,7 +30,7 @@ pub use icon::{Assets, Icon, IconName, IconSize};
 pub use notice::{Notice, Tone};
 pub use row::{TextRow, TextRowMode};
 pub use text_field::{Pasted, TextField, TextFieldEvent};
-pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, TypeSize};
+pub use theme::{ActiveTheme, Appearance, StyledType, TextRole, TextSize, Theme, ThemePicks, TypeSize};
 
 /// Binds the keys the blocks use (text editing, menus). Call once at start-up.
 pub fn bind_keys(cx: &mut gpui::App) {

@@ -17,7 +17,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -46,6 +46,107 @@ pub(crate) struct Inventory {
     /// The conversations' events in the engine's words, fed once for every listener (made as the
     /// first one follows them).
     pub events: Arc<std::sync::OnceLock<AgentEventHub>>,
+}
+
+/// Files are released only when the saved conversation store and OpenCode's old
+/// history can both account for them. Neither requires an agent process to run.
+pub(crate) struct AttachmentInventory {
+    pub store: SessionStore,
+    pub opencode: OpenCodeHistory,
+    pub home: std::path::PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionHeader {
+    id: String,
+    #[serde(rename = "parentID")]
+    parent: Option<String>,
+    metadata: Option<RetentionMetadata>,
+}
+
+#[derive(serde::Deserialize)]
+struct RetentionMetadata {
+    kuvo: Option<RetentionAncestry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetentionAncestry {
+    branched_from: Option<String>,
+    handoff_from: Option<String>,
+    carried_from: Option<String>,
+    started_by: Option<String>,
+    beside: Option<String>,
+}
+
+impl RetentionHeader {
+    fn conversation(self) -> kuvo_engine::AttachmentConversation {
+        let mut ancestors = Vec::new();
+        ancestors.extend(self.parent);
+        if let Some(from) = self.metadata.and_then(|metadata| metadata.kuvo) {
+            ancestors.extend(
+                [from.branched_from, from.handoff_from, from.carried_from,
+                    from.started_by, from.beside]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        kuvo_engine::AttachmentConversation { id: self.id, ancestors }
+    }
+}
+
+impl kuvo_engine::AttachmentSource for AttachmentInventory {
+    fn conversations(
+        &self,
+    ) -> kuvo_engine::AttachmentRead<'_, Vec<kuvo_engine::AttachmentConversation>> {
+        Box::pin(async move {
+            let saved = self.store.retention_headers().await?;
+            let kept: BTreeSet<_> = saved.iter().map(|header| header.id().to_owned()).collect();
+            let home = kuvo_store::home::Home::new(self.home.clone())?;
+            let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+            if !runtime.retention_held_sessions().await?.is_subset(&kept) {
+                return Err(io::Error::other("A held coding-agent conversation couldn't be read."));
+            }
+            let older = self.opencode.retention_headers().await?;
+            saved
+                .into_iter()
+                .map(|header| header.into_fields())
+                .chain(older)
+                .map(|header| {
+                    let header: RetentionHeader = serde_json::from_value(Value::Object(header))?;
+                    Ok(header.conversation())
+                })
+                .collect()
+        })
+    }
+
+    fn transcript<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> kuvo_engine::AttachmentRead<'a, Vec<Value>> {
+        Box::pin(async move {
+            let saved = self.store.retention_transcript(session).await?;
+            let older = self.opencode.retention_transcript(session).await?;
+            if saved.is_none() && older.is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "A conversation changed during attachment retention.",
+                ));
+            }
+            let mut messages = saved.unwrap_or_default();
+            messages.extend(older.unwrap_or_default());
+            Ok(messages)
+        })
+    }
+
+    fn protected(&self, session: &str) -> bool {
+        kuvo_peers::moves::protects_attachments(
+            &self.home.join("run"),
+            session,
+            kuvo_peers::setup_lists::system_clock(),
+        )
+    }
 }
 
 impl Inventory {
@@ -183,6 +284,40 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move {
+            let active = self.running.as_ref().map(SessionRuns::running);
+            let saved = self.store.listing().await?;
+            let mut rows: Vec<_> = saved
+                .iter()
+                .map(|saved| AgentListedRow {
+                    header: Arc::clone(saved.shared_fields()),
+                    running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
+                })
+                .collect();
+            // (And OpenCode's older ones the store doesn't have, read again only once its
+            // database is written: none of them runs.)
+            if let Some(history) = &self.opencode {
+                match history.all().await {
+                    Ok(older) => rows.extend(
+                        older
+                            .iter()
+                            .filter(|header| {
+                                header.get("id").and_then(Value::as_str).is_some_and(|id| {
+                                    saved.binary_search_by(|saved| saved.id().cmp(id)).is_err()
+                                })
+                            })
+                            .map(|header| AgentListedRow { header: Arc::clone(header), running: false }),
+                    ),
+                    Err(error) => {
+                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                    }
+                }
+            }
+            Ok(rows)
+        })
+    }
+
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
             let mut rows = self.inventory().await?;
@@ -288,6 +423,28 @@ impl AgentSessionSource for Inventory {
                 }
             }
             Ok(Some(session_view::for_clients(fields, &self.home)))
+        })
+    }
+
+    fn can_move_project(&self, header: &Map<String, Value>) -> bool {
+        kuvo_agents::session_store::can_move_project(header)
+    }
+
+    fn move_project<'a>(&'a self, id: &'a str, directory: &'a str, folders: Vec<String>)
+        -> AgentCall<'a, Option<Map<String, Value>>>
+    {
+        Box::pin(async move {
+            self.taken(id).await?;
+            let runtime = kuvo_agents::runtime::Runtime::for_home(
+                &kuvo_store::home::Home::new(self.home.clone())?);
+            if runtime.held_sessions().await?.contains(id) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Wait until the conversation has finished working."));
+            }
+            let info = match &self.running {
+                Some(runs) => runs.move_project(id.to_owned(), directory.to_owned(), folders).await?,
+                None => self.store.move_project(id, directory.to_owned(), folders).await?,
+            };
+            Ok(info.map(|header| session_view::for_clients(header, &self.home)))
         })
     }
 
@@ -401,6 +558,9 @@ impl AgentSessionSource for Inventory {
 
     fn view<'a>(&'a self, id: &'a str, idle: Option<u64>) -> AgentCall<'a, Option<bool>> {
         Box::pin(async move {
+            // Older OpenCode conversations, including children, are listed before they are
+            // taken into the portable store. A read can arrive before their transcript opens.
+            self.taken(id).await?;
             let viewed = self.store.view(id, idle).await?;
             let Viewed::Read { idle } = viewed else {
                 return Ok((viewed == Viewed::Unchanged).then_some(false));

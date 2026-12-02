@@ -293,6 +293,7 @@ impl Work {
                     delivery: None,
                     started_session: None,
                     answered_session: None,
+                    send_result: None,
                 };
             }
         }
@@ -312,6 +313,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                send_result: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",
@@ -362,6 +364,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                send_result: None,
             };
         }
         let mut reset =
@@ -392,6 +395,7 @@ impl Work {
                 delivery: None,
                 started_session: None,
                 answered_session: None,
+                send_result: None,
             },
             None => said(format!(
                 "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",

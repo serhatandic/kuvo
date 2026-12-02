@@ -10,6 +10,7 @@ use kuvo_protocol::{
     json::{BoolLiteral, Null, Nullable},
     routes::{types::*, *},
 };
+use kuvo_os::timer_fires::{self, Timer};
 use kuvo_server::{Access, Caller, JsonLine, Refusal, Registry, RouteReply, Transport};
 use kuvo_wire::keys::encode;
 use serde_json::{Number, json};
@@ -284,6 +285,11 @@ fn follow_with_changes<R>(
                             let next = if let Some(first) = initial.take() {
                                 first
                             } else {
+                                // (What's shown judges the other computers by the clock too: the
+                                // view isn't told again for that, only when it changes.)
+                                let now = peers.now();
+                                let due = peers.view().next_shown_change(now)
+                                    .map(|at| std::time::Duration::from_millis(at.saturating_sub(now).max(1) as u64));
                                 tokio::select! {
                                     result = peers.changed() => if result.is_err() { return None; },
                                     result = async {
@@ -292,6 +298,12 @@ fn follow_with_changes<R>(
                                             None => std::future::pending().await,
                                         }
                                     } => if result.is_err() { changes = None; },
+                                    () = async {
+                                        match due {
+                                            Some(due) => timer_fires::sleep(Timer::PeersFollow, due).await,
+                                            None => std::future::pending().await,
+                                        }
+                                    } => {},
                                 }
                                 snapshot(&peers.view(), peers.now())
                             };

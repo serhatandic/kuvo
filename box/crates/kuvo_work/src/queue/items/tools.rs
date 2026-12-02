@@ -2,6 +2,7 @@
 
 mod definitions;
 mod mutate;
+mod preferences;
 mod read;
 mod receipt;
 mod relate;
@@ -18,13 +19,21 @@ use kuvo_protocol::routes::{
 };
 
 impl Writer {
-    pub(super) fn register_tools(&self, registry: &mut Registry, engine: Engine) {
-        registry
-            .register::<list::Spec, _, _>(Access::Any, |_| async { typed(definitions::offered()) });
+    pub(super) fn register_tools(&self, registry: &mut Registry, engine: Engine, home: &Path) {
+        preferences::register(registry, home);
+        let here = home.to_owned();
+        registry.register::<list::Spec, _, _>(Access::Any, move |_| {
+            let home = here.clone();
+            async move {
+                typed(definitions::offered(kuvo_store::queue_preferences::visible(&home)))
+            }
+        });
+        let home = home.to_owned();
         let writer = self.clone();
         registry.register::<route::Spec, _, _>(Access::Any, move |call| {
             let engine = engine.clone();
             let writer = writer.clone();
+            let home = home.clone();
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
@@ -77,7 +86,7 @@ impl Writer {
                             .is_some_and(|current| current.root == caller.root && current.call == caller.call) =>
                         refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                     Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
-                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine).await {
+                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::visible(&home)).await {
                         Ok(answer) => answer,
                         Err(error) => {
                             let reply = error.reply();
@@ -110,6 +119,7 @@ impl Writer {
         caller: ActiveTool,
         operation: Option<String>,
         engine: &Engine,
+        visible: bool,
     ) -> Result<Value, Refusal> {
         if args.get("category").is_some() && name != "queue_import" {
             return Err(bad(format!(
@@ -176,10 +186,10 @@ impl Writer {
             }
             "queue_list" => {
                 let owner = self.tool_owner(&caller, false)?;
-                self.list_words(args, owner).await
+                self.list_words(args, owner, visible).await
             }
             "queue_show" => {
-                self.show_words(&args["item"], self.tool_owner(&caller, false)?)
+                self.show_words(&args["item"], self.tool_owner(&caller, false)?, visible)
                     .await
             }
             "queue_remove" => self.remove_words(args, caller, operation).await,

@@ -239,16 +239,8 @@ async fn create_as(
             .filter(|agent| *agent != "plan"),
     };
 
-    let config = if engine.is_mac_box().await {
-        "config/opencode/opencode.json"
-    } else {
-        "box/opencode.json"
-    };
-    let settings = disk::read::<Value>(&engine.home.join(config))
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let settings = kuvo_store::settings::value_async(&engine.home, engine.is_mac_box().await).await
+        .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
     let approval_file = engine.home.join("box/approval.json");
     let approvals = disk::read::<Value>(&approval_file)
         .await
@@ -1249,6 +1241,53 @@ fn held_there(wanted: Approval, _applied: Approval, allows_full: bool) -> String
     why.join(" ")
 }
 
+/// Projects as saved by this computer. Unlike the list's last known snapshot, a move
+/// must not guess if the project records cannot be read.
+async fn move_projects(engine: &Engine) -> Result<Vec<Project>, Refusal> {
+    disk::read::<Projects>(&engine.home.join("box/projects.json")).await
+        .map(|saved| saved.map_or_else(Vec::new, |file| file.projects))
+        .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE,
+            format!("Couldn't read the projects here: {error}")))
+}
+
+/// Additional folders of an active destination project, not a folder merely on disk.
+pub(crate) async fn project_folders(engine: &Engine, directory: &str) -> Result<Vec<String>, Refusal> {
+    move_projects(engine).await?.into_iter()
+        .find(|project| !project.removed && project.directory == Path::new(directory))
+        .map(|project| project.folders.into_iter().map(|folder| folder.to_string_lossy().into_owned()).collect())
+        .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That project isn't listed here."))
+}
+
+/// Only chats, not conversations already in a project, worktree or bot, change
+/// their working directory this way. Consult current project records so retries
+/// do not depend on the asynchronous session list having caught up.
+pub(crate) async fn standalone_chat(engine: &Engine, session: &Session) -> Result<bool, Refusal> {
+    let directory = Path::new(session.directory());
+    if directory.starts_with(engine.home.join("bots")) {
+        return Ok(false);
+    }
+    if session.notes().and_then(|notes| notes.get("chat")).and_then(Value::as_str) == Some(session.directory())
+        || directory.starts_with(engine.home.join("chats")) {
+        return Ok(true);
+    }
+    let projects = move_projects(engine).await?;
+    let records = crate::worktree_notes::read(&engine.home).await.map_err(|error|
+        Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
+    if records.at(session.directory()).is_some() || records.filed.contains_key(session.directory()) {
+        return Ok(false);
+    }
+    if let Some(filed) = session.notes().and_then(|notes| notes.get("filed"))
+        && filed["folder"].as_str() == Some(session.directory())
+        && projects.iter().any(|project| filed["project"].as_str().is_some_and(|named| project.directory == Path::new(named)))
+    {
+        return Ok(false);
+    }
+    let linked = linked_location(directory).await;
+    Ok(projects.iter().all(|project| project.directory != directory
+        && !project.folders.iter().any(|folder| folder == directory))
+        && touched_project(directory, linked.as_deref(), &projects).await.is_none())
+}
+
 fn project_name(project: &Project) -> String {
     project.name.clone().unwrap_or_else(|| {
         project
@@ -1378,16 +1417,8 @@ impl Engine {
     }
 
     async fn make_worktree(&self, project: &Path) -> Result<Value, Refusal> {
-        let config = if self.is_mac_box().await {
-            "config/opencode/opencode.json"
-        } else {
-            "box/opencode.json"
-        };
-        let settings = disk::read::<Value>(&self.home.join(config))
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let settings = kuvo_store::settings::value_async(&self.home, self.is_mac_box().await).await
+            .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
         make_tree(self, &settings, project)
             .await
             .map(|tree| tree.record)

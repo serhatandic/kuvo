@@ -207,15 +207,12 @@ fn ranked(files: &[File], typed: &str, limit: usize) -> Vec<Value> {
         .collect()
 }
 
-fn roots(home: &Path, facts: &Value) -> Result<Vec<String>, Refusal> {
-    let Some(folder) = facts["directory"]
-        .as_str()
-        .filter(|folder| !folder.is_empty())
-    else {
+fn roots(home: &Path, folder: &str, project: Option<&str>) -> Result<Vec<String>, Refusal> {
+    if folder.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let mut roots = vec![folder.to_owned()];
-    let project = facts["project"].as_str().unwrap_or(folder);
+    let project = project.unwrap_or(folder);
     let projects = kuvo_services::git::read_projects(home).map_err(|error| {
         Refusal::unsupported_record(kuvo_protocol::version::UnsupportedFormatVersion {
             code: kuvo_protocol::version::FormatRefusalCode::UnsupportedFormatVersion,
@@ -254,8 +251,10 @@ pub fn register(
     peers: Reader,
 ) {
     let cache = Arc::new(Cache::default());
+    // (The list as last read here: read again, only its changed rows are, #5263.)
+    let followed = Arc::new(std::sync::Mutex::new(None::<kuvo_peers::lists::LocalList>));
     routes.register::<route::Spec, _, _>(Access::Any, move |call| {
-        let (home, places, sessions, peers, cache) = (home.clone(), places.clone(), sessions.clone(), peers.clone(), cache.clone());
+        let (home, places, sessions, peers, cache, followed) = (home.clone(), places.clone(), sessions.clone(), peers.clone(), cache.clone(), followed.clone());
         async move {
             let session = percent_encoding::percent_decode_str(call.param("id").unwrap_or_default()).decode_utf8_lossy();
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
@@ -264,17 +263,21 @@ pub fn register(
             let limit = query.get("limit").and_then(|value| value.parse::<usize>().ok()).filter(|limit| *limit > 0).map_or(DEFAULT, |limit| limit.min(MOST));
             let kind = query.get("for").map(|value| value.as_ref());
             if !matches!(kind, Some("files" | "agents")) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what's suggested: for=files (\"@\") or for=agents (\"&\").")); }
-            let record = sessions.latest_record().ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running."))?;
-            let facts = &record["sessions"][session.as_ref()]["facts"];
-            if facts.is_null() || facts["away"] == true { return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")); }
+            let catalog = sessions.catalog();
+            if !catalog.is_listed() { return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The engine isn't running.")); }
+            let Some(row) = catalog.row(session.as_ref()).filter(|row| !row.flag("away")) else { return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")); };
             let result = if kind == Some("agents") {
                 let view = peers.view();
-                let local = <kuvo_peers::lists::LocalList as serde::Deserialize>::deserialize(&*record).ok();
+                let local = {
+                    let mut followed = followed.lock().expect("the list followed");
+                    *followed = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &catalog);
+                    followed.clone()
+                };
                 let mut directory = crate::groups::named::directory(&home, &view, local.as_ref().or(view.local.list.as_ref()), false);
                 directory.agents.retain(|agent| agent.session != session);
                 serde_json::to_value(crate::groups::named::mentions(typed, &[], &directory.agents, limit)).map_err(|error|Refusal::new(StatusCode::INTERNAL_SERVER_ERROR,error.to_string()))?
             } else {
-                let roots = roots(&home, facts)?;
+                let roots = roots(&home, row.directory(), row.text("project"))?;
                 if roots.is_empty() { json!([]) } else {
                     let dated = typed.is_empty();
                     let waiter = cache.entry(roots, dated, places);

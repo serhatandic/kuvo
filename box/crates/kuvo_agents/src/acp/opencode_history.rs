@@ -39,7 +39,13 @@ struct Inner {
     store: SessionStore,
     /// One conversation taken at a time.
     taking: Mutex<()>,
+    /// Every conversation in its database as last read (`all`), and the database's files' stamps
+    /// then: read again only once they change.
+    all: std::sync::Mutex<Option<(Stamps, Arc<Vec<Arc<Map<String, Value>>>>)>>,
 }
+
+/// The stamps (which file, its size, when it was written) of the database and its write-ahead log.
+type Stamps = [Option<(u64, u128, u64, i128)>; 2];
 
 impl OpenCodeHistory {
     /// OpenCode's database in the box's `home` (its `data`), its program environment, to
@@ -52,12 +58,39 @@ impl OpenCodeHistory {
             program,
             store,
             taking: Mutex::new(()),
+            all: std::sync::Mutex::default(),
         }))
     }
 
     pub fn with_server(mut self, server: Option<crate::opencode::Server>) -> Self {
         Arc::get_mut(&mut self.0).expect("new history").server = server;
         self
+    }
+
+    /// Every conversation in its database, each as its header (as `listed` gives them), shared:
+    /// the same ones for as long as the database isn't written (#5263). Those the store has
+    /// are among them.
+    pub async fn all(&self) -> io::Result<Arc<Vec<Arc<Map<String, Value>>>>> {
+        let database = self.0.database.clone();
+        let stamp = |path: &Path| {
+            kuvo_store::files::file_stamp(path)
+                .ok()
+                .flatten()
+                .map(|stamp| (stamp.device, stamp.file, stamp.size, stamp.modified_ns))
+        };
+        let mut wal = database.as_os_str().to_owned();
+        wal.push("-wal");
+        let stamps = [stamp(&database), stamp(Path::new(&wal))];
+        if let Some((was, all)) = &*self.0.all.lock().expect("OpenCode's conversations")
+            && *was == stamps
+        {
+            return Ok(Arc::clone(all));
+        }
+        let all = Arc::new(
+            self.listed(BTreeSet::new()).await?.into_iter().map(Arc::new).collect::<Vec<_>>(),
+        );
+        *self.0.all.lock().expect("OpenCode's conversations") = Some((stamps, Arc::clone(&all)));
+        Ok(all)
     }
 
     /// Its conversations the store doesn't have (`kept`), each as its header: the fields OpenCode's
@@ -82,6 +115,36 @@ impl OpenCodeHistory {
             Ok(rows)
         })
         .await?
+    }
+
+    /// An exhaustive read for retention: unreadable rows or metadata cannot look like
+    /// deleted conversations. Do not start OpenCode to inspect the old database.
+    pub async fn retention_headers(&self) -> io::Result<Vec<Map<String, Value>>> {
+        let database = self.0.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open_for_retention(&database)? else {
+                return Ok(Vec::new());
+            };
+            let mut query = db.prepare("SELECT id, parent_id, metadata FROM session_v2")
+                .map_err(io::Error::other)?;
+            let mut rows = query.query([]).map_err(io::Error::other)?;
+            let mut headers = Vec::new();
+            while let Some(row) = rows.next().map_err(io::Error::other)? {
+                let id: String = row.get(0).map_err(io::Error::other)?;
+                let parent: Option<String> = row.get(1).map_err(io::Error::other)?;
+                let metadata: Option<String> = row.get(2).map_err(io::Error::other)?;
+                let mut header = Map::new();
+                header.insert("id".into(), id.into());
+                if let Some(parent) = parent {
+                    header.insert("parentID".into(), parent.into());
+                }
+                if let Some(metadata) = metadata {
+                    header.insert("metadata".into(), serde_json::from_str(&metadata)?);
+                }
+                headers.push(header);
+            }
+            Ok(headers)
+        }).await?
     }
 
     /// One conversation's header, as [`OpenCodeHistory::listed`] gives it; none where OpenCode has
@@ -147,6 +210,32 @@ impl OpenCodeHistory {
             Ok(Some(rows))
         })
         .await?
+    }
+
+    /// The transcript for retention must be complete, not a best-effort search result.
+    pub async fn retention_transcript(&self, id: &str) -> io::Result<Option<Vec<Value>>> {
+        let (database, id) = (self.0.database.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let Some(db) = open_for_retention(&database)? else {
+                return Ok(None);
+            };
+            let known = db.query_row("SELECT 1 FROM session_v2 WHERE id = ?1", [&id], |_| Ok(()))
+                .optional().map_err(io::Error::other)?;
+            if known.is_none() {
+                return Ok(None);
+            }
+            let mut kept = crate::session_store::RetentionRows::default();
+            kept.read(&db, "SELECT data FROM session_message WHERE session_id = ?1", [&id])?;
+            let parts: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part')",
+                [],
+                |row| row.get(0),
+            ).map_err(io::Error::other)?;
+            if parts {
+                kept.read(&db, "SELECT data FROM session_part WHERE session_id = ?1", [&id])?;
+            }
+            Ok(Some(kept.messages))
+        }).await?
     }
 
     /// Takes `id` into the store, if it's one of OpenCode's and isn't there yet. False when
@@ -251,6 +340,15 @@ fn open(database: &Path) -> io::Result<Option<Connection>> {
         )
         .map_err(io::Error::other)?;
     Ok(current.then_some(db))
+}
+
+/// Missing is the only reason to treat an old database as an empty inventory.
+fn open_for_retention(database: &Path) -> io::Result<Option<Connection>> {
+    match std::fs::metadata(database) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+        Ok(_) => open(database)?.map(Some).ok_or_else(unreadable),
+    }
 }
 
 /// How many messages OpenCode has for `id`; none when it has no such conversation.

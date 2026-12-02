@@ -69,7 +69,106 @@ fn kept_notes(before: Option<&Value>, mut given: Map<String, Value>) -> Value {
     Value::Object(given)
 }
 
+/// The other coding agents' native conversations keep the directory they began in.
+pub fn can_move_project(header: &Map<String, Value>) -> bool {
+    let opencode = |model: &Value| {
+        model["providerID"].as_str()
+            .and_then(crate::accounts::Provider::of_model)
+            .is_some_and(|provider| provider.kind == crate::accounts::AgentKind::OpenCode)
+    };
+    header.get("model").is_some_and(opencode)
+        && header.get("contextModel").is_none_or(|model| model.is_null() || opencode(model))
+}
+
 impl SessionStore {
+    /// Refile an idle conversation in place. As in a move between computers, the
+    /// stored transcript stays; native threads and file snapshots of the former
+    /// folder cannot be taken up at the new one. The next turn hands over history
+    /// to the fresh native session in the new directory.
+    pub async fn move_project(&self, id: &str, directory: String, folders: Vec<String>)
+        -> io::Result<Option<Map<String, Value>>>
+    {
+        let id = id.to_owned();
+        let session = id.to_owned();
+        self.mutate_existing_with(&id, move |folder| {
+            let mut header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?.into_fields();
+            if !can_move_project(&header) {
+                return Err(io::Error::new(ErrorKind::Unsupported,
+                    "Moving a chat into a project isn't available in sessions with this agent."));
+            }
+            let current = header.get("location").and_then(|location| location["directory"].as_str());
+            let chat = header.get("metadata").and_then(|metadata| metadata.pointer("/kuvo/chat")).and_then(Value::as_str);
+            if current == Some(&directory) && chat != current {
+                return Ok(header);
+            }
+            let original = header.clone();
+            let previous = super::read_agent(folder)?;
+            let mut agent = previous.clone();
+            let threads = super::slots(folder, &super::SessionHeader {
+                id: session.clone(), fields: std::sync::Arc::new(header.clone()),
+            }, &mut agent)?;
+            threads.clear();
+            for key in ["snapshots", "revertNow", "revertAt", "revertFiles"] {
+                agent.remove(key);
+            }
+            if let Some(entries) = agent.get_mut("kuvoInstructions").and_then(Value::as_object_mut) {
+                entries.remove("kuvo.project-folders");
+            }
+            // The new instructions belong to the committed destination header, not
+            // this preliminary native-state write. If interrupted between writes,
+            // the next turn can safely hand over in the old directory instead.
+            let agent_path = folder.join("agent.json");
+            super::carry::place_header(&mut header, std::path::Path::new(&directory), false);
+            if let Some(notes) = header.get_mut("metadata").and_then(|metadata| metadata.get_mut("kuvo")).and_then(Value::as_object_mut) {
+                notes.remove("filed");
+            }
+            if !folders.is_empty() {
+                let note = header.entry("metadata").or_insert_with(|| serde_json::json!({}));
+                let kuvo = note.as_object_mut().ok_or(ErrorKind::InvalidData)?
+                    .entry("kuvo").or_insert_with(|| serde_json::json!({}));
+                let kuvo = kuvo.as_object_mut().ok_or(ErrorKind::InvalidData)?;
+                kuvo.insert("projectFoldersInstruction".into(), serde_json::json!({
+                    "directory": directory, "folders": folders
+                }));
+            }
+            if !folders.is_empty() {
+                let permissions = header.entry("permissions").or_insert_with(|| serde_json::json!([]));
+                if let Some(rules) = permissions.as_array_mut() {
+                    // Project folders override the normal outside-folder ask, not
+                    // the session's explicit rules or inherited restrictions.
+                    let place = rules.iter().rposition(|rule| rule["action"] == "external_directory"
+                        && rule["resource"] == "*" && rule["effect"] == "ask").map_or(0, |at| at + 1);
+                    let paths = folders.iter().flat_map(|folder| {
+                        let path = std::path::PathBuf::from(folder);
+                        let real = path.canonicalize().ok();
+                        std::iter::once(path).chain(real)
+                    }).collect::<std::collections::BTreeSet<_>>();
+                    let adding = paths.into_iter().map(|path| serde_json::json!(path.join("*")))
+                        .filter(|resource| !rules.iter().any(|rule| rule["action"] == "external_directory" && rule["resource"] == *resource))
+                        .map(|resource| serde_json::json!({"action":"external_directory","resource":resource,"effect":"allow"}))
+                        .collect::<Vec<_>>();
+                    rules.splice(place..place, adding);
+                }
+            }
+            files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)?;
+            if let Err(error) = files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?) {
+                // Best effort rollback on an ordinary failed header write; after
+                // a power cut the cleared native state is still safe in the old folder.
+                // Atomic writes can report a directory-sync failure *after*
+                // the rename. Never restore old native state over a possibly
+                // published new location.
+                if read_header(folder, &session).is_ok_and(|saved|
+                    saved.is_some_and(|saved| saved.into_fields() == original))
+                    && let Err(rollback) = files::write_atomic(&agent_path, &serde_json::to_vec(&previous)?)
+                {
+                    eprintln!("Couldn't restore the session's native state after a failed move: {rollback}");
+                }
+                return Err(error);
+            }
+            Ok(header)
+        }).await
+    }
+
     pub fn make_id(prefix: &str) -> io::Result<String> {
         let millis = SystemTime::UNIX_EPOCH
             .elapsed()
@@ -86,13 +185,17 @@ impl SessionStore {
             .and_then(Value::as_str)
             .ok_or(ErrorKind::InvalidInput)?;
         let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
-        tokio::task::spawn_blocking(move || {
+        let id = id.to_owned();
+        let made = tokio::task::spawn_blocking(move || {
             files::write_new(
                 &folder.join("session.json"),
                 &serde_json::to_vec(&FORMAT.encode(header))?,
             )
         })
-        .await?
+        .await?;
+        // (Listed again at once, not only once the folder's watch tells of it.)
+        self.listed.written(&id);
+        made
     }
 
     /// Save a new conversation's header. Answers it as saved.
@@ -442,7 +545,7 @@ impl SessionStore {
                     .or_insert_with(|| Value::Object(Map::new()))
                     .as_object_mut()
                     .ok_or_else(unreadable)?;
-                if matches!(key.as_str(), "startedSessions" | "answeredSessions") {
+                if matches!(key.as_str(), "startedSessions" | "answeredSessions" | "sendResults") {
                     let starts = kuvo
                         .entry(key)
                         .or_insert_with(|| Value::Object(Map::new()))

@@ -138,6 +138,17 @@ impl Runtime {
         Ok(held)
     }
 
+    /// The live held conversations as an exhaustive read for attachment retention.
+    pub async fn retention_held_sessions(&self) -> io::Result<std::collections::BTreeSet<String>> {
+        let mut held = std::collections::BTreeSet::new();
+        for record in self.holders.retention_records().await? {
+            held.extend(record.turns()?.into_values()
+                .filter(|turn| turn.turn.is_some())
+                .map(|turn| turn.session));
+        }
+        Ok(held)
+    }
+
     /// Read only the saved session header. Model routing does not need to open
     /// the conversation or resume the agent to find its working directory.
     pub async fn session_folder(&self, id: &str) -> io::Result<Option<String>> {

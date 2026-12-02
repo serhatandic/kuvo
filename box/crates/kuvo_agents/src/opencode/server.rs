@@ -618,6 +618,12 @@ impl Inner {
                     older: older.get(),
                 });
                 state.epoch += 1;
+                // (Its settings name the relay for the servers the box signs in to: the relay is
+                // told them again, as this box's relay didn't give them.)
+                let relay = self.relay.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                if let Some(relay) = relay {
+                    let _ = relay.engine_servers(&self.root).await;
+                }
                 // (Nothing here uses it yet: it stops in a while unless something does.)
                 if state.users == 0 && state.threads == 0 {
                     self.plan_stop(state.epoch);
@@ -637,6 +643,8 @@ impl Inner {
                 "Kuvo Code hasn't set OpenCode up on this computer yet.",
             ));
         }
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || kuvo_store::settings::project_opencode(&root)).await??;
         kuvo_store::files::private_folder(&self.folder)?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
@@ -735,9 +743,9 @@ impl Inner {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
-        let tools = match relay {
-            Some(relay) => relay.engine_tools().await.ok().flatten(),
-            None => None,
+        let (tools, signing) = match relay {
+            Some(relay) => (relay.engine_tools().await.ok().flatten(), relay.engine_servers(&self.root).await.unwrap_or_default()),
+            None => (None, Vec::new()),
         };
         if let (Some(tools), Ok(program)) = (tools, std::env::current_exe()) {
             let timeout = tools.timeout.as_millis();
@@ -751,6 +759,15 @@ impl Inner {
                 },
                 "timeout": {"execution": timeout},
             }}});
+        }
+        // The servers the box signs in to, through the relay with the box's sign-ins: OpenCode
+        // doesn't sign in to them itself.
+        for server in signing {
+            config["mcp"]["servers"][&server.name] = serde_json::json!({
+                "type": "remote", "url": server.url, "oauth": false,
+                "headers": {"Authorization": server.authorization},
+                "timeout": {"execution": server.timeout.as_millis()},
+            });
         }
         config
     }

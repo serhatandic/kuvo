@@ -16,10 +16,15 @@ pub const SKIPPED: &[&str] = &[
 ];
 
 const SCRATCH: &[&str] = &["tmp", "temp", ".tmp"];
-const CLOCK_SLACK_MS: i64 = 2000;
+pub const CLOCK_SLACK_MS: i64 = 2000;
 const WALK_LIMIT: usize = 20_000;
-const FILE_LIMIT: usize = 200;
 const COMMIT_LIMIT: usize = 100;
+
+/// More files than this made by commands at once are a copy, an archive, a checkout or a
+/// build, not outputs: none of them are recorded.
+pub const BULK: usize = 50;
+/// A scan stops once it has found more than `BULK`: that many is already bulk.
+pub const FILE_LIMIT: usize = BULK + 1;
 
 pub fn is_skipped(part: &str) -> bool { SKIPPED.contains(&part) }
 pub fn is_scratch_part(part: &str) -> bool { SCRATCH.contains(&part.to_ascii_lowercase().as_str()) }
@@ -51,12 +56,15 @@ async fn repository_of(folder: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Files under `folder` changed since `since_ms` (Unix ms), bounded to `FILE_LIMIT`.
+/// Files under `folder` changed since `since_ms` (Unix ms) and `unseen` (not recorded as they
+/// are now: a tool call's own aren't counted), bounded to `FILE_LIMIT`: as many means more than
+/// `BULK` changed.
 pub async fn changed_since(
     folder: &Path,
     since_ms: i64,
     keep: impl Fn(&str) -> bool,
     descend: impl Fn(&str) -> bool,
+    unseen: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
     let top = repository_of(folder).await;
     let folder_str = folder.to_string_lossy().into_owned();
@@ -77,7 +85,7 @@ pub async fn changed_since(
             .collect();
         for chunk in candidates.chunks(32) {
             if found.len() >= FILE_LIMIT { break; }
-            check_batch(chunk, cutoff, &mut found).await;
+            check_batch(chunk, cutoff, &unseen, &mut found).await;
         }
         return found;
     }
@@ -99,21 +107,22 @@ pub async fn changed_since(
                 if descend(rel) { children.push(path); }
             } else if (ft.is_file() || ft.is_symlink()) && keep(rel) {
                 pending.push(path);
-                if pending.len() == 32 { check_batch(&pending, cutoff, &mut found).await; pending.clear(); }
+                if pending.len() == 32 { check_batch(&pending, cutoff, &unseen, &mut found).await; pending.clear(); }
             }
         }
-        if !pending.is_empty() && found.len() < FILE_LIMIT { check_batch(&pending, cutoff, &mut found).await; }
+        if !pending.is_empty() && found.len() < FILE_LIMIT { check_batch(&pending, cutoff, &unseen, &mut found).await; }
         stack.extend(children.into_iter().rev());
     }
     found
 }
 
-async fn check_batch(paths: &[PathBuf], cutoff_ms: i64, found: &mut Vec<PathBuf>) {
+async fn check_batch(paths: &[PathBuf], cutoff_ms: i64, unseen: &impl Fn(&Path) -> bool, found: &mut Vec<PathBuf>) {
     for path in paths {
         if found.len() >= FILE_LIMIT { break; }
         if let Ok(meta) = tokio::fs::metadata(path).await && meta.is_file()
             && meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .is_some_and(|d| (d.as_millis() as i64) >= cutoff_ms)
+            && unseen(path)
         {
             found.push(path.clone());
         }
@@ -129,12 +138,32 @@ async fn git_output(folder: &Path, args: &[&str]) -> Option<String> {
     output.status.success().then(|| String::from_utf8(output.stdout).ok()).flatten()
 }
 
+/// Commits made since `since_ms` on this worktree's HEAD, by its reflog: only `commit`s, never
+/// what a merge, pull, checkout, rebase, cherry-pick or reset brought from other work.
+async fn commits_since(folder: &Path, since_ms: i64) -> Vec<String> {
+    let since_sec = since_ms.div_euclid(1000);
+    let Some(out) = git_output(folder, &["reflog", "show", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"]).await else {
+        return Vec::new();
+    };
+    let mut commits = Vec::new();
+    for line in out.lines().take(COMMIT_LIMIT) {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(hash), Some(selector), Some(subject)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let Some(at) = selector.rsplit_once("@{").and_then(|(_, at)| at.strip_suffix('}')?.parse::<i64>().ok()) else { continue };
+        if at < since_sec { break; }
+        if ["commit:", "commit (initial):", "commit (amend):"].iter().any(|kind| subject.starts_with(kind))
+            && !commits.iter().any(|known| known == hash)
+        {
+            commits.push(hash.to_owned());
+        }
+    }
+    commits
+}
+
 async fn from_git(top: &Path, folder: &Path, since_ms: i64) -> Option<Vec<PathBuf>> {
-    let (since_sec, limit) = (format!("--since=@{}", since_ms.div_euclid(1000)), format!("-n{COMMIT_LIMIT}"));
-    let log_args = ["log", &since_sec, &limit, "--no-merges", "--diff-filter=ACMR", "--name-only", "-z", "--format=", "HEAD", "--", "."];
-    let (status_out, log_out) = tokio::join!(
+    let (status_out, commits) = tokio::join!(
         git_output(folder, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."]),
-        git_output(folder, &log_args)
+        commits_since(folder, since_ms)
     );
     let (status_out, folder_str, mut paths) = (status_out?, folder.to_string_lossy().into_owned(), Vec::new());
     let entries: Vec<&str> = status_out.split('\0').collect();
@@ -149,6 +178,14 @@ async fn from_git(top: &Path, folder: &Path, since_ms: i64) -> Option<Vec<PathBu
         let path = top.join(&entry[3..]);
         if strip_folder_prefix(&path.to_string_lossy(), &folder_str).is_some() { paths.push(path); }
     }
+    let log_out = if commits.is_empty() {
+        None
+    } else {
+        let mut args = vec!["log", "--no-walk=unsorted", "--root", "--diff-filter=ACMR", "--name-only", "-z", "--format="];
+        args.extend(commits.iter().map(String::as_str));
+        args.extend(["--", "."]);
+        git_output(folder, &args).await
+    };
     let mut listed: HashSet<PathBuf> = paths.iter().cloned().collect();
     for name in log_out.unwrap_or_default().split('\0').map(|r| r.trim_start_matches('\n')).filter(|s| !s.is_empty()) {
         let path = top.join(name);

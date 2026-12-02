@@ -33,6 +33,7 @@ mod read;
 mod receipt_index;
 mod search;
 mod send;
+mod send_result;
 mod session_list;
 mod session_move;
 mod sessions;
@@ -59,6 +60,7 @@ pub const FEATURES: &[&str] = &[
     "search",
     "search.setup",
     "sessions.models",
+    "sessions.move",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -66,12 +68,13 @@ pub const FEATURES: &[&str] = &[
 ];
 
 pub use active_tool::{ActiveTool, QueueToolOrigin, StartedComputer, StartedSession};
+pub use send_result::{SendOutcome, SendResult};
 pub use agent_models::{
     AgentCatalog, AgentModel, AgentModelSource, AutoModel, CatalogRead, ModelAccount,
 };
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, NotHeard,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
@@ -98,9 +101,11 @@ pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
-pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
+pub use session_list::{
+    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, Revision, SessionCatalog,
+};
 pub use session_move::{
-    AgentMove, LetterDelivery, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
+    AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
     ParentLead, Permission as SessionPermission, RemoteLead, StartSteps, asks_with_its_tool,
@@ -135,8 +140,8 @@ impl Engine {
         queue::register(self, routes);
         queue::edit::register(self, list.clone(), routes);
         send::register(self, list.clone(), routes);
-        sessions::register(self, routes);
-        read::register(self, routes);
+        sessions::register(self, list.clone(), routes);
+        read::register(self, list.clone(), routes);
         start_session::register(self, list.clone(), routes);
         typed::register(self, list.clone(), routes);
         let delivery = delivery::register(self, list.clone(), routes);

@@ -17,7 +17,7 @@ use crate::{lease, model::Link, preferences, storage::Files};
 pub(crate) mod source;
 
 const MARK: &str = "run/seeded.json";
-const SETTINGS: &str = "box/opencode.json";
+const SETTINGS: &str = kuvo_store::settings::FILE;
 const INVALID: &str =
     "box seed takes JSON on its standard input: {credentials: [{integrationID, label, value}]}.";
 const KEYS_FAILED: &str = "The selected keys could not be saved.";
@@ -146,7 +146,8 @@ impl SshSeedCopy {
             path: self.files.path(SETTINGS),
             source,
         })?;
-        if let Some(settings) = self.files.read::<Value>(SETTINGS)? {
+        if let Some(settings) = kuvo_store::settings::load(self.files.root(), false).map_err(|source| crate::Error::File { action: "reading settings at", path: self.files.path(SETTINGS), source })? {
+            let settings = Value::Object(settings);
             let mcp = &settings["mcp"];
             let servers = if mcp["servers"].is_object() {
                 &mcp["servers"]
@@ -178,6 +179,7 @@ impl SshSeedCopy {
                     .map(|value| (name.to_owned(), value.clone()))
             })
             .collect();
+        kuvo_store::settings::validate(&settings).map_err(|_| crate::Error::Invalid("settings"))?;
         self.files.write(SETTINGS, &settings)?;
         Ok(kept)
     }
@@ -593,7 +595,7 @@ fn take_integrations(
         path: files.path(SETTINGS),
         source,
     })?;
-    let mut settings: Map<String, Value> = files.read(SETTINGS)?.unwrap_or_default();
+    let mut settings = kuvo_store::settings::load(files.root(), false).map_err(|source| crate::Error::File { action: "reading settings at", path: files.path(SETTINGS), source })?.unwrap_or_default();
     let mut changed = false;
     for entry in entries {
         let Some(id) = entry["id"]
@@ -653,6 +655,7 @@ fn take_integrations(
         changed = true;
     }
     if changed {
+        kuvo_store::settings::validate(&settings).map_err(|_| crate::Error::Invalid("settings"))?;
         let mut settings = Value::Object(settings);
         settings.sort_all_objects();
         let mut bytes = serde_json::to_vec_pretty(&settings).expect("JSON settings serialize");

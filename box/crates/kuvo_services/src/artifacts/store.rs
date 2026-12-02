@@ -120,6 +120,7 @@ struct Deferred {
     inner: OnceLock<Arc<Mutex<StoreInner>>>,
     opening: Mutex<()>,
     changes: broadcast::Sender<Artifact>,
+    tidying: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 struct WaitingGuard { inner: Arc<Mutex<StoreInner>>, paths: Vec<String> }
@@ -153,7 +154,10 @@ impl ArtifactStore {
         let policy = options.disk.clone().map_or_else(|| CopyPolicy::for_folder(root.clone()), CopyPolicy::new);
         let (changes, _) = broadcast::channel(256);
         Self {
-            deferred: Arc::new(Deferred { root, options, sessions, inner: OnceLock::new(), opening: Mutex::new(()), changes }),
+            deferred: Arc::new(Deferred {
+                root, options, sessions, inner: OnceLock::new(), opening: Mutex::new(()), changes,
+                tidying: Arc::new(tokio::sync::watch::Sender::new(false)),
+            }),
             policy,
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
@@ -216,7 +220,31 @@ impl ArtifactStore {
         if let Some((prev, checkpoints)) = citations && prev != checkpoints {
             super::prepare::save_citation_checkpoints(&d.root, &checkpoints);
         }
-        Ok(d.inner.get_or_init(|| Arc::new(Mutex::new(inner))))
+        let tidy = !upkeep::tidied(&d.root);
+        let shared = d.inner.get_or_init(|| Arc::new(Mutex::new(inner)));
+        if tidy { self.tidy_in_background(shared.clone()); }
+        Ok(shared)
+    }
+
+    /// Tidy the record once, on its own thread, holding the store's writes back only while it
+    /// drops a chunk or compacts.
+    fn tidy_in_background(&self, shared: Arc<Mutex<StoreInner>>) {
+        let (write_lock, tidying) = (self.write_lock.clone(), self.deferred.tidying.clone());
+        tidying.send_replace(true);
+        // (Done however it ends, a panic too: nothing waits for it forever.)
+        struct Done(Arc<tokio::sync::watch::Sender<bool>>);
+        impl Drop for Done { fn drop(&mut self) { self.0.send_replace(false); } }
+        let spawned = std::thread::Builder::new().name("outputs-tidy".into()).spawn(move || {
+            let _done = Done(tidying);
+            upkeep::tidy(&shared, &write_lock);
+        });
+        if spawned.is_err() { self.deferred.tidying.send_replace(false); }
+    }
+
+    /// Wait until the one-time tidy of the record (if this open started one) is done.
+    pub async fn tidied(&self) {
+        let mut tidying = self.deferred.tidying.subscribe();
+        let _ = tidying.wait_for(|running| !running).await;
     }
 
     pub fn id_of(path: &str) -> String { format!("art_{}", &hex::encode(Sha256::digest(path.as_bytes()))[..24]) }

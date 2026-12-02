@@ -1768,7 +1768,7 @@ impl ActivityCard {
             div()
                 .debug_selector(move || selector)
                 .text_ui(TypeSize::Caption)
-                .text_color(if near { c.warning } else { c.text_faint })
+                .text_color(if near { c.warning_text } else { c.text_faint })
                 .child(words)
         });
         // (A quiet title, as every section's, and how full it is at the right.)
@@ -1777,7 +1777,7 @@ impl ActivityCard {
             .children(figures);
         // (Where the box doesn't offer the point to pick, near it says so on a line of its own.)
         let note = context.and_then(|context| context.summarize_at).filter(|_| near && summarize.is_none()).map(|at| {
-            div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning)
+            div().debug_selector(|| "activity-context-near".into()).text_ui(TypeSize::Caption).text_color(c.warning_text)
                 .child(format!("Summarizes at {}", short_tokens(at)))
         });
         let picker = summarize.map(|summarize| self.summarize_row(summarize, near, cx));
@@ -1815,7 +1815,7 @@ impl ActivityCard {
             .cursor_pointer()
             .when(open, |d| d.bg(c.hover))
             .hover(|d| d.bg(c.hover))
-            .text_color(if near { c.warning } else { c.text })
+            .text_color(if near { c.warning_text } else { c.text })
             .child(current)
             .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(if near { c.warning } else { c.text_muted }));
         let label = summarize.label.clone();
@@ -1829,7 +1829,7 @@ impl ActivityCard {
             .items_center()
             .justify_between()
             .text_ui(TypeSize::Caption)
-            .text_color(if near { c.warning } else { c.text_muted })
+            .text_color(if near { c.warning_text } else { c.text_muted })
             .child(label)
             .child(menu)
             .into_any_element()
@@ -1851,9 +1851,11 @@ impl ActivityCard {
             return Some(self.section(bars, Section::Outputs, None, None, vec![note], cx));
         }
 
+        // (A computer that didn't answer, in the box's words: what's listed isn't all it made.)
+        let notes = self.output_notes(cx);
         // Never render an "Outputs" heading over an empty body.
         if artifacts.is_empty() {
-            return None;
+            return (!notes.is_empty()).then(|| self.section(bars, Section::Outputs, None, None, notes, cx));
         }
 
         let images: Vec<&Artifact> = artifacts.iter().filter(|a| output_kind(a) == OutputKind::Images).collect();
@@ -1927,8 +1929,29 @@ impl ActivityCard {
         let body = media_strip.map(IntoElement::into_any_element).into_iter()
             .chain(files.iter().take(RECENT_FILES).map(|artifact| self.file_row(artifact, &folders, cx).into_any_element()))
             .chain(view_all)
+            .chain(notes)
             .collect();
         Some(self.section(bars, Section::Outputs, Some(count), None, body, cx))
+    }
+
+    /// What the box says of its computers (one that didn't answer, or is on an older Kuvo, says
+    /// so), each a quiet note as the card's own.
+    fn output_notes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let c = cx.theme().colors.clone();
+        let Some(page) = &self.outputs else { return Vec::new() };
+        page.notes()
+            .map(|message| {
+                let selector = format!("activity-outputs-note-{message}");
+                div()
+                    .debug_selector(move || selector)
+                    .px(space::S2)
+                    .py(space::S1)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_muted)
+                    .child(message.to_owned())
+                    .into_any_element()
+            })
+            .collect()
     }
 
     /// One of the card's sections: a quiet title with what's in it said once beside it (`meta`,
@@ -2215,6 +2238,7 @@ impl ActivityCard {
             )
             .child(div().px(space::S1).child(tabs))
             .child(body)
+            .children(self.output_notes(cx))
             .into_any_element()
     }
 
@@ -2378,7 +2402,7 @@ impl ActivityCard {
             .leading(avatar);
         if session.state == WorkState::Asking {
             let selector = format!("activity-session-asking-{id}");
-            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.attention)));
+            row = row.trailing(div().debug_selector(move || selector).child(status_dot(c.warning)));
         }
         if let Some((status, color)) = status {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
@@ -2985,7 +3009,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
         .p(px(2.))
         .gap(px(2.))
         .rounded(radius::NAV)
-        .bg(c.sunken)
+        .bg(c.element)
         .border_1()
         .border_color(c.border)
         .children(choices.into_iter().map(|(selector, label, count, value)| {
@@ -3005,7 +3029,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 // (The same border either way, so picking one never changes its size.)
                 .border_1()
                 .border_color(if on { c.border_strong } else { gpui::transparent_black() })
-                .when(on, |d| d.bg(c.elevated))
+                .when(on, |d| d.bg(c.element_raised))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
                 .text_ui(TypeSize::Caption)
                 .text_color(if on { c.text } else { c.text_muted })
@@ -3339,6 +3363,17 @@ fn append_outputs(outputs: &mut Outputs, page: Outputs) {
     let mut ids: HashSet<_> = outputs.artifacts.iter().map(|artifact| artifact.id.clone()).collect();
     outputs.artifacts.extend(page.artifacts.into_iter().filter(|artifact| ids.insert(artifact.id.clone())));
     outputs.next = page.next;
+    // (Each page says how every computer answered it, its words winning; but one an earlier page
+    // had words for keeps them: its newer rows that page left out are still missing.)
+    let mut computers = page.computers;
+    for earlier in std::mem::take(&mut outputs.computers).into_iter().filter(|computer| computer.note().is_some()) {
+        match computers.iter_mut().find(|computer| computer.id == earlier.id) {
+            Some(now) if now.note().is_none() => *now = earlier,
+            Some(_) => {}
+            None => computers.push(earlier),
+        }
+    }
+    outputs.computers = computers;
 }
 
 fn refresh_outputs<E>(mut first: Outputs, pages: usize, mut next: impl FnMut(&str) -> Result<Outputs, E>) -> Result<Outputs, E> {
@@ -3530,6 +3565,33 @@ mod tests {
         }).unwrap();
         assert_eq!(updated.artifacts.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["new", "a", "b", "c", "d", "e"]);
         assert_eq!(updated.next.as_deref(), Some("after-e"));
+    }
+
+    #[test]
+    fn a_computer_missing_from_an_earlier_page_stays_noted_once_until_the_first_page_is_read_again() {
+        fn page(id: &str, next: Option<&str>, lokum: &str) -> Outputs {
+            let mut said = json!({ "id": "key_lokum", "name": "lokum", "state": lokum });
+            if lokum != "there" {
+                said["message"] = json!(format!("lokum is {lokum}."));
+            }
+            serde_json::from_value(json!({
+                "artifacts": [{ "id": id, "path": "/tmp/output", "name": "output", "kind": "file", "type": "text/plain", "latest": {"n": 1} }],
+                "next": next,
+                "computers": [{ "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" }, said],
+            })).unwrap()
+        }
+        let notes = |outputs: &Outputs| outputs.notes().map(str::to_owned).collect::<Vec<_>>();
+        // Away for the first page, older for the second, there for the third (its older rows only):
+        // its newest rows are still left out, so its latest words stay, once.
+        let loaded = refresh_outputs(page("a", Some("after-a"), "away"), 3, |cursor| match cursor {
+            "after-a" => Ok(page("b", Some("after-b"), "older")),
+            "after-b" => Ok(page("c", None, "there")),
+            _ => Err("unexpected cursor"),
+        }).unwrap();
+        assert_eq!(notes(&loaded), ["lokum is older."]);
+        // Read again from the first page, where it answers: nothing's left out.
+        let again = refresh_outputs(page("a", Some("after-a"), "there"), 2, |_| Ok::<_, ()>(page("b", None, "there"))).unwrap();
+        assert!(notes(&again).is_empty());
     }
 
     #[test]

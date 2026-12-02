@@ -8,7 +8,8 @@ use http::StatusCode;
 use kuvo_protocol::routes::{
     delete_kuvo_sessions_id as delete, get_kuvo_sessions_id_actions as actions,
     post_kuvo_sessions_deletes as deletes, post_kuvo_sessions_id_archive as archive,
-    post_kuvo_sessions_id_pin as pin, post_kuvo_sessions_id_rename as rename,
+    post_kuvo_sessions_id_move as move_project, post_kuvo_sessions_id_pin as pin,
+    post_kuvo_sessions_id_rename as rename,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteCall, RouteReply};
 use percent_encoding::percent_decode_str;
@@ -122,19 +123,20 @@ pub(crate) fn typed<T: serde::de::DeserializeOwned>(answer: Value) -> Result<T, 
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
-pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
+pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<actions::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
         async move {
             let id = id(&call)?;
             let fence = crate::session_move::action_state(&engine, &id).await?;
-            let Some((_, header)) = engine.agent_session(&id).await? else {
+            let Some((source, header)) = engine.agent_session(&id).await? else {
                 if let Some((computer, name)) = fence.elsewhere {
                     return Err(crate::session_move::moved_elsewhere(&computer, &name));
                 }
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."));
             };
+            let can_move = source.can_move_project(&header);
             let session: Session = typed(Value::Object(header))?;
             session.check_independent()?;
             let confirm = confirmation::one(&engine, &session).await?;
@@ -150,6 +152,12 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                     json!({"id":"pin","label":"Pin"})
                 });
                 menu.push(json!({"id":"rename","label":"Rename"}));
+                if can_move && !fence.held && fence.elsewhere.is_none()
+                    && !source.running_changes().is_some_and(|running| running.borrow().contains(&id))
+                    && crate::start_session::standalone_chat(&engine, &session).await.unwrap_or(false)
+                {
+                    menu.push(json!({"id":"move","label":"Move to Project…"}));
+                }
                 menu.push(json!({"id":"archive","label":"Archive"}));
             }
             menu.push(json!({"id":"delete","label":"Delete","destructive":true,"confirm":confirm}));
@@ -158,6 +166,59 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
                 answer["held"] = json!(crate::session_move::MOVING);
             }
             Ok(RouteReply::json::<200>(typed(answer)?))
+        }
+    });
+    let local = engine.clone();
+    routes.register::<move_project::Spec, _, _>(Access::Any, move |call| {
+        let engine = local.clone();
+        let list = list.clone();
+        async move {
+            let id = id(&call)?;
+            let given = body(&call)?;
+            let directory = given.get("directory").and_then(Value::as_str).unwrap_or("");
+            if directory.is_empty() {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say where it goes (directory, a full path)."));
+            }
+            if !std::path::Path::new(directory).is_absolute()
+                || !tokio::fs::metadata(directory).await.is_ok_and(|found| found.is_dir())
+            {
+                return Err(Refusal::new(StatusCode::BAD_REQUEST, format!("{directory} isn't a folder here.")));
+            }
+            // Like the other session actions, reject a conversation while its owner is changing.
+            crate::session_move::check_action(&crate::session_move::action_state(&engine, &id).await?)?;
+            let _admitted = crate::session_move::admit(&engine, &id, None).await?;
+            let _turn = call.cancel.run_until_cancelled(engine.note_turn(&id)).await
+                .ok_or_else(|| cancelled("moved"))?;
+            crate::session_move::check_action(&crate::session_move::action_state(&engine, &id).await?)?;
+            let (source, header) = engine.agent_session(&id).await?
+                .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
+            let can_move = source.can_move_project(&header);
+            let session: Session = typed(Value::Object(header.clone()))?;
+            session.check_independent()?;
+            let folders = crate::start_session::project_folders(&engine, directory).await?;
+            let standalone = crate::start_session::standalone_chat(&engine, &session).await?;
+            // A retry after the move was saved must not discard its new thread/snapshots.
+            if !standalone && session.directory() == directory {
+                return Ok(RouteReply::json::<200>(typed(json!({"session":id,"directory":directory,"info":header}))?));
+            }
+            if !can_move {
+                return Err(Refusal::new(StatusCode::CONFLICT,
+                    "Moving a chat into a project isn't available in sessions with this agent."));
+            }
+            if session.archived() || !standalone {
+                return Err(Refusal::new(StatusCode::CONFLICT, "Only an open chat of its own moves into a project."));
+            }
+            let info = source.move_project(&id, directory, folders).await.map_err(|error| {
+                let status = match error.kind() {
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Unsupported => StatusCode::CONFLICT,
+                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Refusal::new(status, format!("It couldn't be moved: {error}"))
+            })?.ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That conversation isn't here."))?;
+            list.refresh();
+            list.until_in_folder(&id, directory, std::time::Duration::from_secs(10)).await;
+            Ok(RouteReply::json::<200>(typed(json!({"session":id,"directory":directory,"info":info}))?))
         }
     });
     let local = engine.clone();
@@ -240,6 +301,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
             if let Err(error) = engine.queues.discard(&id).await {
                 eprintln!("Removing the deleted conversation's saved queue: {error}");
             }
+            engine.deleted_attachments(&id).await;
             Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
         }
     });
@@ -525,6 +587,7 @@ async fn forget(engine: &Engine, id: &str) {
     if let Err(error) = engine.queues.discard(id).await {
         eprintln!("Removing the deleted conversation's saved queue: {error}");
     }
+    engine.deleted_attachments(id).await;
 }
 
 fn wakes(engine: &Engine, id: &str) -> Option<std::path::PathBuf> {

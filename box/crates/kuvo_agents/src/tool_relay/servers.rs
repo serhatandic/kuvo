@@ -1,6 +1,6 @@
 //! The computer's MCP servers, for every agent, each at `/mcp/<name>`: a
-//! command's server started for each of an agent's connections (in the
-//! box's sandbox where the host has one), with its keys in its environment;
+//! command's server started for each of an agent's connections, with
+//! its keys in its environment;
 //! a URL's reached with its headers and sign-in added. The agent is given
 //! only the relay's address and its conversation's key.
 //!
@@ -87,8 +87,8 @@ pub struct Launch {
     pub env: Environment,
 }
 
-/// Where the computer's servers come from: the engine reads them, renews
-/// their sign-ins and connects them again; the sandbox runs their commands.
+/// Where the computer's servers come from: the host reads them with the
+/// box's sign-ins, refreshes those and connects them again.
 pub trait ServerHost: Send + Sync + 'static {
     /// The servers for a conversation's `directory` as the host has them,
     /// read `fresh` (your sign-ins renewed where they ran out) or as it last
@@ -97,16 +97,16 @@ pub trait ServerHost: Send + Sync + 'static {
         async { ComputerServers::default() }.boxed()
     }
 
-    /// Connect it again: the host renews your sign-in if it can, or finds it
-    /// needs one (and says so where you sign in).
+    /// Connect it again: the host refreshes your sign-in if it can, or finds
+    /// it needs one (and says so where you sign in).
     fn reconnect<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
         async {}.boxed()
     }
 
-    /// How a command's server runs: in the box's sandbox while it's on.
-    /// None runs it as it is. An error says why it can't start.
-    fn sandboxed(&self, _launch: &Launch, _directory: &Path) -> Result<Option<Launch>, String> {
-        Ok(None)
+    /// Whether `name`, as last read for `directory`, is one the box signs in to (its sign-in, not
+    /// its settings, gives its token).
+    fn signs_in(&self, _directory: &Path, _name: &str) -> bool {
+        false
     }
 }
 
@@ -332,6 +332,18 @@ impl ToolRelay {
                 }
             })
             .collect())
+    }
+
+    /// The servers the box signs in to, as OpenCode's one server reaches them through the relay
+    /// (with the engine's key), so it uses the box's sign-ins rather than signing in itself. Read
+    /// for `directory`, the computer's own settings.
+    pub async fn engine_servers(&self, directory: &Path) -> io::Result<Vec<RelayedServer>> {
+        let mut found = self.0.host.servers(directory, false).await;
+        found.servers.retain(|server| self.0.host.signs_in(directory, &server.name));
+        let mut names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
+        names.sort_unstable();
+        found.key = names.join(" ");
+        self.relayed_servers(super::ENGINE_SESSION, 0, directory, &found, false).await
     }
 
     /// What tells the servers an agent is given now from those it was
@@ -723,7 +735,6 @@ impl ToolRelay {
             format!("The {} server can't start: {} isn't installed here.", entry.name, named.to_string_lossy())
         })?;
         let launch = Launch { command: program, args: args.to_vec(), env: environment };
-        let launch = self.0.host.sandboxed(&launch, directory)?.unwrap_or(launch);
         let cwd = cwd.clone().unwrap_or_else(|| directory.to_owned());
         Program::start(String::new(), launch, Some(cwd), format!("The {} server", entry.name), Some(self.0.idle_changed.clone()))
             .map_err(|error| format!("The {} server couldn't start: {error}", entry.name))

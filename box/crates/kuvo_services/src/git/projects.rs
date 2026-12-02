@@ -122,26 +122,59 @@ pub enum ChangeFailed {
     Io(#[from] std::io::Error),
 }
 
-/// The list as `change` makes it, read again just before, under its lock (`box/projects.json.lock`,
-/// shared with the TS box); the session list sees the file change.
+/// Every Rust writer shares a non-stale OS lock, including removal that must keep a
+/// project's record unchanged until its source has been moved. The older short directory lock
+/// remains for compatibility with the TS record writer; it is held only across atomic saves.
+pub(super) struct ProjectEdit {
+    home: std::path::PathBuf,
+    _guard: std::fs::File,
+}
+
+impl ProjectEdit {
+    pub(super) fn acquire(box_home: &Path) -> Result<Self, ChangeFailed> {
+        let run = box_home.join("run");
+        kuvo_store::files::create_private_dirs(&run)?;
+        let guard =
+            kuvo_store::locks::try_file_lock(&run.join(".projects-edit.lock")).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::WouldBlock {
+                    ChangeFailed::Busy
+                } else {
+                    err.into()
+                }
+            })?;
+        Ok(Self {
+            home: box_home.to_owned(),
+            _guard: guard,
+        })
+    }
+
+    pub(super) fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Map<String, Value>>) -> T,
+    ) -> Result<T, ChangeFailed> {
+        let file = self.home.join("box/projects.json");
+        let _lock = kuvo_store::locks::StaleLock::acquire(
+            &self.home.join("box/projects.json.lock"),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(3),
+            kuvo_store::locks::OnBusy::Refuse,
+        )?
+        .ok_or(ChangeFailed::Busy)?;
+        let mut projects = read_projects_for_edit(&self.home)?;
+        let made = change(&mut projects);
+        let kept = serde_json::json!({ "version": PROJECT_LIST_VERSION, "projects": projects });
+        let text = serde_json::to_string_pretty(&kept).map_err(std::io::Error::other)?;
+        kuvo_store::files::write_secret(&file, text.as_bytes())?;
+        Ok(made)
+    }
+}
+
+/// The list as `change` makes it, read again just before, under its writer locks.
 pub fn change_projects<T>(
     box_home: &Path,
     change: impl FnOnce(&mut Vec<Map<String, Value>>) -> T,
 ) -> Result<T, ChangeFailed> {
-    let file = box_home.join("box/projects.json");
-    let _lock = kuvo_store::locks::StaleLock::acquire(
-        &box_home.join("box/projects.json.lock"),
-        std::time::Duration::from_secs(10),
-        std::time::Duration::from_secs(3),
-        kuvo_store::locks::OnBusy::Refuse,
-    )?
-    .ok_or(ChangeFailed::Busy)?;
-    let mut projects = read_projects_for_edit(box_home)?;
-    let made = change(&mut projects);
-    let kept = serde_json::json!({ "version": PROJECT_LIST_VERSION, "projects": projects });
-    let text = serde_json::to_string_pretty(&kept).map_err(std::io::Error::other)?;
-    kuvo_store::files::write_secret(&file, text.as_bytes())?;
-    Ok(made)
+    ProjectEdit::acquire(box_home)?.change(change)
 }
 
 /// Add or edit a project by its named folder without resolving links or requiring it to exist.

@@ -119,9 +119,8 @@ impl ToolServer {
         )
     }
     async fn tool_list(&self, cancel: CancellationToken) -> (Vec<Value>, String) {
-        let ((vault, _), (sandbox, _), (queue, queue_note)) = tokio::join!(
+        let ((vault, _), (queue, queue_note)) = tokio::join!(
             self.list("kuvo/vault/tools", cancel.clone()),
-            self.list("kuvo/sandbox/tools", cancel.clone()),
             self.list("kuvo/work-queue/tools", cancel)
         );
         let mut tools = self.definitions.tools.clone();
@@ -138,7 +137,6 @@ impl ToolServer {
         }
         note.push_str(&queue_note);
         tools.extend(vault);
-        tools.extend(sandbox);
         tools.extend(queue);
         (tools, note)
     }
@@ -154,11 +152,6 @@ impl ToolServer {
             (
                 "kuvo/vault/tools",
                 "This machine's vault can't be reached now. Try again in a moment.",
-            )
-        } else if name.starts_with("sandbox_") {
-            (
-                "kuvo/sandbox/tools",
-                "Kuvo on this machine can't be reached now. Try again in a moment.",
             )
         } else if name.starts_with("queue_") {
             (

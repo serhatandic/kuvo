@@ -393,6 +393,14 @@ pub struct Workspace {
     quick_search: Option<quick_search::QuickSearch>,
     /// Create Project's sheet, while it's open, and what follows what it says.
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
+    /// Remove Project's confirm, while it's open.
+    pub(crate) removing_project: Option<crate::remove_project::Removing>,
+    /// How many times Remove Project was asked for: only the last one's confirm opens.
+    pub(crate) removals_asked: u64,
+    /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
+    /// was reached), and whether it's being told now.
+    queue_told: Option<bool>,
+    queue_telling: bool,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -404,6 +412,8 @@ pub struct Workspace {
     /// it's up, and whether it takes the keyboard as it's next drawn.
     help: Option<kuvo_box::help::Help>,
     help_asking: bool,
+    /// The release Help was read again for, once all your computers were on it.
+    help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
     whats_new: bool,
     whats_new_focus: FocusHandle,
@@ -610,7 +620,10 @@ impl Workspace {
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
         let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
         crate::image_viewer::register(window, &image_viewer, cx);
-        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|_, cx| cx.notify()));
+        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|this: &mut Workspace, cx| {
+            this.tell_queue_shown(cx);
+            cx.notify();
+        }));
         let side_panel = cx.new(|cx| SidePanel::new(client.clone(), live, cx));
         area_subscriptions.push(cx.subscribe_in(&side_panel, window, |this: &mut Workspace, _, event: &PanelEvent, window, cx| match event {
             PanelEvent::Close => {
@@ -680,6 +693,10 @@ impl Workspace {
             sidebar_drag: None,
             quick_search: None,
             create_project: None,
+            removing_project: None,
+            removals_asked: 0,
+            queue_told: None,
+            queue_telling: false,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -689,6 +706,7 @@ impl Workspace {
             rings,
             help: None,
             help_asking: false,
+            help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),
@@ -921,6 +939,10 @@ impl Workspace {
                 {
                     view.update(cx, |view, cx| view.shown(cx));
                 }
+                // Reached (perhaps restarted or updated since): told again whether the Work Queue
+                // shows.
+                self.queue_told = None;
+                self.tell_queue_shown(cx);
                 // Reached (perhaps updated since): what it says of its accounts is asked again, and
                 // of your computers where they aren't followed.
                 if self.live {
@@ -951,6 +973,40 @@ impl Workspace {
         }
         self.box_changed(cx);
         cx.notify();
+    }
+
+    /// Tells this computer's box whether the Work Queue shows in the rail, where that changed
+    /// since it was last told: its agents, even with no app connected, use it only when asked
+    /// while it's hidden (`work-queue.preferences`).
+    fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
+        let visible = crate::yours::now(cx).appearance.shows_area(Area::Queue.slug());
+        // (Only this computer's own box keeps it: a window on another computer's tells nothing.
+        // One told at a time, so a quick Hide and Show arrive in order.)
+        if self.queue_told == Some(visible) || self.queue_telling || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
+            return;
+        }
+        self.queue_told = Some(visible);
+        self.queue_telling = true;
+        let client = self.client.clone();
+        // (Not told: told again as it's next reached, or the choice next changes. Told, and the
+        // choice changed meanwhile: told that too.)
+        let done = move |this: &mut Self, told: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+            this.queue_telling = false;
+            if told.is_err() {
+                this.queue_told = None;
+            } else {
+                this.tell_queue_shown(cx);
+            }
+        };
+        if !self.live {
+            let told = client.tell_work_queue_shown(visible);
+            done(self, told, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(visible) }).await;
+            this.update(cx, |this, cx| done(this, told, cx)).ok();
+        }));
     }
 
     // MARK: The first run
@@ -1219,6 +1275,11 @@ impl Workspace {
         }
         self.box_changed(cx);
         cx.notify();
+    }
+
+    /// Whether it talks to a box over the wire (false: a stand-in answers at once, in tests).
+    pub fn live(&self) -> bool {
+        self.live
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -2404,6 +2465,16 @@ impl Workspace {
         composer
     }
 
+    /// A new chat, in no project (the + at Chats): the new session's page, set to start there.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.client.gate().is_held() {
+            return;
+        }
+        self.landing_place = Some(StartIn::Chat);
+        self.landing_picked = true;
+        self.new_session(None, window, cx);
+    }
+
     /// The landing view, for a new conversation in `project` (or the one picked last).
     pub fn new_session(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.client.gate().is_held() {
@@ -2792,7 +2863,7 @@ impl Workspace {
     /// slides in from the right over a dimmed conversation, which closes it when clicked.
     fn panel_sheet(&self, viewport: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let glass = panel::glass(cx);
+        let (scrim, sheet_edge) = (cx.theme().colors.scrim, cx.theme().colors.border);
         let room = viewport - rail::WIDTH - CARD_EDGE;
         let width = self.panel_width.min(room - px(48.)).max(px(0.));
         div()
@@ -2804,7 +2875,7 @@ impl Workspace {
                     .debug_selector(|| "panel-scrim".into())
                     .absolute()
                     .inset_0()
-                    .bg(glass.scrim)
+                    .bg(scrim)
                     .occlude()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.panel_open {
@@ -2825,7 +2896,7 @@ impl Workspace {
                     .flex_col()
                     .overflow_hidden()
                     .border_l_1()
-                    .border_color(glass.sheet_edge)
+                    .border_color(sheet_edge)
                     .shadow(theme.elevated_shadow())
                     .occlude()
                     .child(self.panel.clone())
@@ -3142,6 +3213,7 @@ impl Workspace {
             if self.fleet_header().is_none() && self.fleet_card.retrying.is_none() {
                 self.fleet_card = FleetCard::default();
             }
+            self.help_for_release(cx);
             cx.notify();
         }
         // (The box that lists them may have changed with them, `set_lister`: handed on each time.)
@@ -3367,6 +3439,33 @@ impl Workspace {
         if self.narrow {
             self.shown_narrow = true;
         }
+    }
+
+    /// The areas the rail may show, in its order: the Library and Marketplace only where this
+    /// computer's Kuvo has them.
+    pub fn rail_areas(&self) -> Vec<Area> {
+        let gate = self.client.drawn_gate();
+        Area::HIDEABLE.into_iter().filter(|area| match area {
+            Area::Library => gate.has("library"),
+            Area::Marketplace => gate.has("marketplace"),
+            _ => true,
+        }).collect()
+    }
+
+    /// Shows an area in the rail, or hides it (kept in your settings on this device). Hiding the
+    /// one open moves to the first that shows.
+    pub fn show_in_sidebar(&mut self, area: Area, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        crate::yours::change(crate::yours::Change::ShowInSidebar(area.slug().to_owned(), on), cx);
+        if !on && self.area == area {
+            let appearance = crate::yours::now(cx).appearance;
+            let next = self.rail_areas().into_iter().find(|each| appearance.shows_area(each.slug())).unwrap_or(Area::Settings);
+            if next == Area::Settings {
+                self.open_settings(window, cx);
+            } else {
+                self.show_area(next, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// A press on an area's rail button: the area open folds its sidebar away (or brings it back);
@@ -4206,8 +4305,60 @@ impl Workspace {
         });
     }
 
-    fn is_move_chat(&self, session: &str) -> bool {
-        self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat())
+    /// Move to Project…: this computer's projects, as the list has them, in a menu where the chat's
+    /// menu was; the one picked takes it in (`POST kuvo/sessions/<id>/move`).
+    pub fn move_to_project_menu(&mut self, session: &str, anchor: &PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match anchor {
+            PopoverAnchor::TitleBar => self.session_menu.title_menu.clone(),
+            PopoverAnchor::Row(key) => self.session_menu.row_menu_handle(key),
+        };
+        let projects: Vec<(String, String)> = self.listing().sidebar().projects.into_iter().filter(|group| !group.elsewhere).map(|group| (group.directory, group.name)).collect();
+        let (workspace, session) = (cx.entity().downgrade(), session.to_owned());
+        window.defer(cx, move |window, cx| {
+            let menu = cx.new(|cx| {
+                let mut menu = Menu::new(cx).width(px(240.)).header("Move to Project");
+                if projects.is_empty() {
+                    menu = menu.header("No projects on this computer yet.");
+                }
+                for (directory, name) in projects {
+                    let (workspace, session) = (workspace.clone(), session.clone());
+                    menu = menu.entry(kuvo_ui::menu::MenuEntry::new(name).icon(kuvo_ui::IconName::Folder).on_select(move |_, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.move_to_project(&session, &directory, cx)).ok();
+                    }));
+                }
+                menu
+            });
+            handle.open(menu, window, cx);
+        });
+    }
+
+    /// Moves a chat into the project `directory` names, on this computer; the lists follow the box.
+    pub fn move_to_project(&mut self, session: &str, directory: &str, cx: &mut Context<Self>) {
+        self.session_menu.action_error = None;
+        let (client, session, directory) = (self.client.clone(), session.to_owned(), directory.to_owned());
+        let done = |this: &mut Self, result: kuvo_box::Result<()>, cx: &mut Context<Self>| {
+            match result {
+                Ok(()) => this.refresh_list_after_action(cx),
+                Err(error) => this.session_menu.action_error = Some(error.to_string()),
+            }
+            cx.notify();
+        };
+        if !self.live {
+            let result = client.move_session(&session, &directory);
+            done(self, result, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { client.move_session(&session, &directory) }).await;
+            this.update(cx, |this, cx| done(this, result, cx)).ok();
+        }));
+    }
+
+    /// Where a chat's menu offers to move it to another computer (none for a session in a
+    /// project). Into a project is the box's to offer (its `move` action).
+    fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
+        let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
+        session_menu::ChatMoves { elsewhere: chat }
     }
 
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -4257,7 +4408,7 @@ impl Workspace {
                 session.to_owned(),
                 PopoverAnchor::TitleBar,
                 cx.entity().downgrade(),
-                false,
+                session_menu::ChatMoves::default(),
                 cx,
             );
         }
@@ -4267,7 +4418,7 @@ impl Workspace {
             session.to_owned(),
             PopoverAnchor::TitleBar,
             cx.entity().downgrade(),
-            false,
+            session_menu::ChatMoves::default(),
             window,
             cx,
         )
@@ -4311,7 +4462,7 @@ impl Workspace {
         !self.client.gate().is_held()
     }
 
-    fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_list_after_action(&mut self, cx: &mut Context<Self>) {
         if !self.live {
             self.refresh_list_now(cx);
             return;
@@ -5024,7 +5175,8 @@ impl Render for Workspace {
                     }))
             })
             .on_action(cx.listener(|_, _: &ToggleAppearance, _, cx| {
-                let next = cx.theme().appearance.toggled();
+                // (From what's shown, not a theme being tried.)
+                let next = kuvo_ui::Theme::shown(cx).toggled();
                 crate::yours::set_theme(next, cx);
             }))
             // Escape closes the title bar's card that's open (it never holds the keyboard), before
@@ -5068,6 +5220,7 @@ impl Render for Workspace {
             )
             .children(self.render_quick_search(cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.render_remove_project(cx))
             .child(self.moves.clone())
             .child(self.image_viewer.clone())
             .children(whats_new)
@@ -5101,7 +5254,30 @@ impl Workspace {
     /// box says it's due (once after an update). A box that can't say yet (or has no Help, an
     /// older one) leaves the menu its own items until it's reached again.
     fn ask_help(&mut self, cx: &mut Context<Self>) {
-        if self.help.is_some() || self.help_asking {
+        if self.help.is_some() {
+            return;
+        }
+        self.read_help(cx);
+    }
+
+    /// Once your computers are all on a new release, Help again, as this computer's box now says it
+    /// (what was read is of the release before): its What's New is the update menu's. Asked once a
+    /// release, so a box that still says another keeps what it said.
+    fn help_for_release(&mut self, cx: &mut Context<Self>) {
+        let Some(summary) = self.fleet_header() else { return };
+        if crate::fleet::setup_phase(summary) != crate::fleet::SetupPhase::Done {
+            return;
+        }
+        let target = summary.target.clone();
+        if self.help.as_ref().is_none_or(|help| help.news.version == target) || self.help_asked_for.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        self.help_asked_for = Some(target);
+        self.read_help(cx);
+    }
+
+    fn read_help(&mut self, cx: &mut Context<Self>) {
+        if self.help_asking {
             return;
         }
         let client = self.client.clone();

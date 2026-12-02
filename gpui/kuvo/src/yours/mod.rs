@@ -3,7 +3,8 @@
 //! `~/.kuvo-code/desktop`), one object per page:
 //!
 //! ```json
-//! {"appearance": {"theme": "dark", "textSize": "large"}, "general": {"editor": "dev.zed.Zed"},
+//! {"appearance": {"theme": "dark", "lightTheme": "paper", "darkTheme": "dusk", "textSize": "large"},
+//!  "general": {"editor": "dev.zed.Zed"},
 //!  "notifications": {"sessions": true, "sound": true, "dock": true}, "quitNoteSeen": true}
 //! ```
 //!
@@ -38,13 +39,24 @@ const RETIRED_ACTIVITY: &str = "activity";
 /// The file's key for whether the first Quit's note was seen.
 const QUIT_NOTE_SEEN: &str = "quitNoteSeen";
 
-/// Light, dark, or as the system is (following it as it changes), as picked in Appearance.
+/// Light, dark, or as the system is (following it as it changes), as picked in Appearance. Each
+/// shows the theme picked for it ([`Appearance::light_theme`], [`Appearance::dark_theme`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     Light,
     Dark,
     System,
+}
+
+impl Theme {
+    /// The pick that keeps the app in `appearance`, light or dark.
+    fn of(appearance: kuvo_ui::Appearance) -> Theme {
+        match appearance {
+            kuvo_ui::Appearance::Light => Theme::Light,
+            kuvo_ui::Appearance::Dark => Theme::Dark,
+        }
+    }
 }
 
 /// How big the app's text is, as picked in Appearance (see [`kuvo_ui::TextSize`] for the sizes).
@@ -78,11 +90,22 @@ pub struct Appearance {
     /// None (as nothing was picked yet): as the system is.
     #[serde(deserialize_with = "or_default")]
     pub theme: Option<Theme>,
+    /// The theme shown when the app is light, and when it's dark, by its id (none: Kuvo Light, Kuvo
+    /// Dark). Kept as written, so a newer app's theme stays picked; this app shows its default.
+    #[serde(rename = "lightTheme", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub light_theme: Option<String>,
+    #[serde(rename = "darkTheme", deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<String>,
     #[serde(rename = "textSize", deserialize_with = "or_default")]
     pub text_size: TextSize,
     /// The dotted sky behind a new session turned off (it's on unless you turn it off).
     #[serde(rename = "plainBackground", deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
     pub plain_background: bool,
+    /// The rail's areas hidden from it, by their slug (`queue`, `library`…); the rest show.
+    /// (Written even when none is hidden: a page's fields are only ever added to the file, so one
+    /// left out would keep what was hidden before.)
+    #[serde(rename = "hiddenAreas", deserialize_with = "or_default")]
+    pub hidden_areas: Vec<String>,
 }
 
 /// A field read on its own: one this app can't read (a newer app's choice) is its default, and
@@ -92,9 +115,19 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: DeserializeOwned + Default>(d
 }
 
 impl Appearance {
+    /// Whether the rail shows the area `slug` names.
+    pub fn shows_area(&self, slug: &str) -> bool {
+        !self.hidden_areas.iter().any(|hidden| hidden == slug)
+    }
+
     /// Whether the app's colours follow the system's light or dark.
     pub fn follows_system(&self) -> bool {
         matches!(self.theme, None | Some(Theme::System))
+    }
+
+    /// The themes picked for light and for dark.
+    pub fn picks(&self) -> kuvo_ui::ThemePicks {
+        kuvo_ui::ThemePicks { light: self.light_theme.clone(), dark: self.dark_theme.clone() }
     }
 }
 
@@ -362,6 +395,10 @@ pub struct Yours {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Theme(Theme),
+    /// A theme picked for light or for dark, by its id. Where the app is set to the other one, it
+    /// turns to this one's, so what's picked is what shows; following the system, it shows when
+    /// the system turns to it.
+    ThemeFor(kuvo_ui::Appearance, String),
     TextSize(TextSize),
     Editor(Option<String>),
     PanelStart(PanelStart),
@@ -371,6 +408,8 @@ pub enum Change {
     Dock(bool),
     ShareAnonymousUsage(bool),
     DottedBackground(bool),
+    /// An area of the rail shown or hidden, by its slug.
+    ShowInSidebar(String, bool),
     SendWith(SendWith),
     Notify(kuvo_box::notices::NoticeKind, Show),
     /// Notifications while Kuvo is in front too, or not.
@@ -393,6 +432,15 @@ impl Change {
     fn apply(self, yours: &mut Yours) {
         match self {
             Change::Theme(theme) => yours.appearance.theme = Some(theme),
+            Change::ThemeFor(appearance, id) => {
+                let now = &mut yours.appearance;
+                let mut picks = now.picks();
+                picks.set(appearance, id);
+                (now.light_theme, now.dark_theme) = (picks.light, picks.dark);
+                if !now.follows_system() {
+                    now.theme = Some(Theme::of(appearance));
+                }
+            }
             Change::TextSize(size) => yours.appearance.text_size = size,
             Change::Editor(editor) => yours.general.editor = editor,
             Change::PanelStart(start) => yours.panel.starts_with = start,
@@ -402,6 +450,13 @@ impl Change {
             Change::Dock(on) => yours.notifications.dock = on,
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
             Change::DottedBackground(on) => yours.appearance.plain_background = !on,
+            Change::ShowInSidebar(slug, on) => {
+                let hidden = &mut yours.appearance.hidden_areas;
+                hidden.retain(|each| *each != slug);
+                if !on {
+                    hidden.push(slug);
+                }
+            }
             Change::SendWith(key) => yours.general.send_with = key,
             Change::Notify(kind, show) => {
                 use kuvo_box::notices::NoticeKind;
@@ -536,12 +591,19 @@ impl Store {
 }
 
 /// Reads your settings from `path` (none: kept only while the app runs), for every window, and
-/// sets the text size they pick (the theme is set as each window opens: [`appearance`]).
+/// sets the text size and the themes for light and dark they pick (which of the two shows is set
+/// as each window opens: [`appearance`]).
 pub fn init(path: Option<PathBuf>, cx: &mut App) {
     let store = Store::read(path);
     let size = store.now.appearance.text_size.ui();
+    let picks = store.now.appearance.picks();
     cx.set_global(store);
     kuvo_ui::TextSize::set(size, cx);
+    if cx.has_global::<kuvo_ui::Theme>() {
+        kuvo_ui::Theme::set_picks(picks, cx);
+    } else {
+        cx.set_global(picks);
+    }
 }
 
 /// Your settings now (the defaults where nothing read them yet).
@@ -563,14 +625,11 @@ pub fn change(change: Change, cx: &mut App) {
     let effect = change.clone();
     cx.update_global::<Store, _>(|store, _| store.change(change));
     match effect {
-        Change::Theme(theme) => {
-            let system = kuvo_ui::Appearance::of_system(cx.window_appearance());
-            let appearance = match theme {
-                Theme::Light => kuvo_ui::Appearance::Light,
-                Theme::Dark => kuvo_ui::Appearance::Dark,
-                Theme::System => system,
-            };
-            show_in(appearance, cx);
+        Change::Theme(_) => show_in(appearance(kuvo_ui::Appearance::of_system(cx.window_appearance()), cx), cx),
+        Change::ThemeFor(..) => {
+            let shown = appearance(kuvo_ui::Appearance::of_system(cx.window_appearance()), cx);
+            cx.set_global(now(cx).appearance.picks());
+            kuvo_ui::Theme::set_appearance(shown, cx);
         }
         Change::TextSize(size) => kuvo_ui::TextSize::set(size.ui(), cx),
         _ => {}
@@ -593,7 +652,7 @@ pub fn keep(moved: Moved, cx: &App) {
 
 /// Light or dark, for every window, kept as your pick (⌘⇧L: from System too).
 pub fn set_theme(appearance: kuvo_ui::Appearance, cx: &mut App) {
-    change(Change::Theme(if appearance.is_dark() { Theme::Dark } else { Theme::Light }), cx);
+    change(Change::Theme(Theme::of(appearance)), cx);
 }
 
 /// The appearance a window opens in: your pick, else the system's (`system`, the window's).
@@ -618,11 +677,17 @@ pub fn system_changed(system: kuvo_ui::Appearance, cx: &mut App) {
     }
 }
 
-/// Every window in `appearance`, where it isn't yet.
+/// Every window in `appearance`, in the theme picked for it, where it isn't yet.
 fn show_in(appearance: kuvo_ui::Appearance, cx: &mut App) {
-    if cx.try_global::<kuvo_ui::Theme>().map(|theme| theme.appearance) != Some(appearance) {
+    if !cx.has_global::<kuvo_ui::Theme>() || kuvo_ui::Theme::shown(cx) != appearance {
         kuvo_ui::Theme::set_appearance(appearance, cx);
     }
+}
+
+/// Tries the theme `id` in every window at once, nothing kept (as a theme is pointed at in
+/// Appearance); none puts back the one picked.
+pub fn preview(id: Option<&str>, cx: &mut App) {
+    kuvo_ui::Theme::preview(id, cx);
 }
 
 /// What only this device's system does for your settings: notifications, the Dock's count, and
@@ -745,7 +810,8 @@ mod tests {
         store.change(Change::TextSize(TextSize::Large));
         store.change(Change::Theme(Theme::Light));
         let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large"}));
+        // (The rail's hidden areas are always written, none hidden here: see `hidden_areas`.)
+        assert_eq!(file["appearance"], serde_json::json!({"theme": "light", "textSize": "large", "hiddenAreas": []}));
         store.change(Change::Theme(Theme::System));
         let again = Store::read(Some(path.clone())).now().appearance.clone();
         assert!(again.follows_system() && again.text_size == TextSize::Large);
@@ -753,6 +819,25 @@ mod tests {
         std::fs::write(&path, r#"{"appearance": {"theme": "dark", "textSize": "huge"}}"#).unwrap();
         let odd = Store::read(Some(path)).now().appearance.clone();
         assert_eq!((odd.theme, odd.text_size), (Some(Theme::Dark), TextSize::Default));
+    }
+
+    #[test]
+    fn a_theme_picked_for_light_or_dark_is_kept_and_one_this_app_doesnt_know_stays_picked() {
+        let folder = folder();
+        let path = folder.path().join(FILE);
+        std::fs::write(&path, r#"{"appearance": {"theme": "dark", "darkTheme": "a-newer-apps-theme"}}"#).unwrap();
+        let mut store = Store::read(Some(path.clone()));
+        assert_eq!(store.now().appearance.dark_theme.as_deref(), Some("a-newer-apps-theme"));
+        // A light one picked while the app is dark turns it light.
+        store.change(Change::ThemeFor(kuvo_ui::Appearance::Light, "paper".into()));
+        let again = Store::read(Some(path.clone())).now().appearance.clone();
+        assert_eq!((again.light_theme.as_deref(), again.dark_theme.as_deref(), again.theme), (Some("paper"), Some("a-newer-apps-theme"), Some(Theme::Light)));
+        // Following the system, it stays so.
+        let mut store = Store::read(Some(path.clone()));
+        store.change(Change::Theme(Theme::System));
+        store.change(Change::ThemeFor(kuvo_ui::Appearance::Dark, "dusk".into()));
+        let again = Store::read(Some(path)).now().appearance.clone();
+        assert_eq!((again.dark_theme.as_deref(), again.theme), (Some("dusk"), Some(Theme::System)));
     }
 
     #[test]
