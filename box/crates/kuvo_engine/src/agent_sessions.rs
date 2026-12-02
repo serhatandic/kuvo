@@ -310,6 +310,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Retire the local conversation after a move, preserving its native conversation for
+    /// the move's rollback window. The move's own journal expires those files later.
+    fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        self.delete(id)
+    }
+
     /// Make a conversation. `InvalidInput` names a model no agent here runs.
     fn create(&self, _new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
