@@ -93,6 +93,8 @@ pub(super) fn follow(
             ],
         );
         let mut views = peers.reader();
+        // (Its own writes too: the copy of the main's items and what waits for it, as well.)
+        let mut written = super::store::writes();
         loop {
             let view = views.view();
             let listed_members = members(&view);
@@ -109,6 +111,7 @@ pub(super) fn follow(
             loop {
                 tokio::select! {
                     _ = files.changed() => break,
+                    _ = written.changed() => break,
                     changed = views.changed() => {
                         if changed.is_err() { return; }
                         let current = views.view();

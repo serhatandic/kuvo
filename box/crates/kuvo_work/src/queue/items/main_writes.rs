@@ -208,7 +208,10 @@ impl Writer {
         operation: Option<&str>,
     ) -> Result<Option<Value>, Refusal> {
         let Some((main, computer)) = self.copies.main_for_writes() else {
-            self.copies.settle().await;
+            // (Only a write waits for a main that's catching up: a read is answered at once.)
+            if matches!(name, "queue_add" | "queue_import" | "queue_update" | "queue_remove" | "queue_hand") {
+                self.copies.settle().await;
+            }
             return Ok(None);
         };
         let item = match name {
@@ -342,7 +345,7 @@ impl Writer {
         let Some(shown) = shown else {
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("{name} keeps the Work Queue and isn't answering now, so this wasn't done. Try again once it's back."),
+                format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again once it's back."),
             ));
         };
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
@@ -384,6 +387,10 @@ impl Writer {
         self.copies.settle().await;
         if let Some(refusal) = self.copies.refusal() {
             return Reply { status: 503, value: json!({"message":refusal}) };
+        }
+        // (It may have handed over meanwhile.)
+        if !matches!(self.copies.role(), Role::Main { .. }) {
+            return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
         let body = act.body.unwrap_or_default();
         // (Its conversations are on the computer that sent it: their links say so.)
