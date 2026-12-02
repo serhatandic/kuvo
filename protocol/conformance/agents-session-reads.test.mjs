@@ -257,9 +257,9 @@ test("a conversation's changes reach a client following the agents' feed on the 
       const model = await next((event) => event.type === "session.model.selected", "the model");
       assert.deepEqual(model.data, { sessionID: "ses_told", model: picked, previous: { providerID: provider, id: "gpt-test" } });
       assert.equal(typeof model.location?.directory, "string");
-      assert.equal((await ask("POST", "kuvo/agents/api/session/ses_told/agent", { agent: "plan" })).status, 200);
+      assert.equal((await ask("POST", "kuvo/agents/api/session/ses_told/agent", { agent: "reviewer" })).status, 200);
       const mode = await next((event) => event.type === "session.agent.selected", "the mode");
-      assert.deepEqual([mode.data.sessionID, mode.data.agent], ["ses_told", "plan"]);
+      assert.deepEqual([mode.data.sessionID, mode.data.agent], ["ses_told", "reviewer"]);
 
       await codex.prompt("ses_told", "ask first");
       const asked = await next((event) => event.type === "permission.asked", "the approval");

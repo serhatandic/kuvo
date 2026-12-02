@@ -7,7 +7,8 @@ pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
 pub const SETUP_QUEUE_USE: &str = "queueUse";
 pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
-const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
+pub const SETUP_SUBAGENTS: &str = "subagents";
+const SETUP_VALUES: [&str; 4] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_SUBAGENTS];
 
 #[derive(Clone)]
 pub struct View {

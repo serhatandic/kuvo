@@ -240,7 +240,7 @@ fn list(account: &Path, home: &Path, settings: &Value) -> Value {
     json!({"agents":agents,"commands":[]})
 }
 
-pub fn register(routes: &mut Registry, home: PathBuf, account: PathBuf, is_mac: bool) {
+pub fn register(routes: &mut Registry, home: PathBuf, account: PathBuf, _is_mac: bool) {
     routes.register::<get_kuvo_claude_code::Spec, _, _>(Access::Any, move |call| {
         let home = home.clone();
         let account = account.clone();
@@ -257,11 +257,8 @@ pub fn register(routes: &mut Registry, home: PathBuf, account: PathBuf, is_mac: 
                 return Err(missing("This computer lists its own Claude Code only."));
             }
             let page = tokio::task::spawn_blocking(move || {
-                let config = crate::config::ConfigPaths::for_home(&home, is_mac);
-                let settings = match config.read_settings() {
-                    crate::config::SettingsRead::Ok(v) => Value::Object(v),
-                    _ => json!({}),
-                };
+                let agents = kuvo_store::subagents::read(&home).ok().flatten().unwrap_or_default();
+                let settings = json!({"agents":agents});
                 list(&account, &home, &settings)
             })
             .await

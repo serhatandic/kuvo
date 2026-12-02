@@ -1167,6 +1167,24 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         external: None,
     },
     DataDeclaration {
+        kind: "setupSubagents",
+        owner: Authority::Fixed(Owner::Primary),
+        conflict: Conflict::Fields,
+        backup: Backup::Storage(&[
+            Location::bytes("box/subagents-v1.json"),
+            Location::bytes("run/subagents-import-v1.json"),
+            Location::bytes("box/opencode-subagents-archived-v1"),
+            Location::bytes("box/legacy-opencode-subagents-v1/*/*.md"),
+        ]),
+        restore: Restore::Portable,
+        families: &["Computer settings and local tools"],
+        shared: Some(SharedPolicy {
+            publish: true,
+            ..SharedPolicy::DEFAULT
+        }),
+        external: None,
+    },
+    DataDeclaration {
         kind: "setupQueueUse",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::Fields,

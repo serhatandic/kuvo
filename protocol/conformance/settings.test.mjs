@@ -167,9 +167,11 @@ async function joined(t, options) {
   return { studio, lab, main, member };
 }
 
-test("another computer's Permissions, Agents and Accounts are its own: what's changed there stays there", { timeout: 120000, skip: !rust && "The Rust box's pages." }, async t => {
+test("another computer's Permissions and Accounts remain its own; subagents are shared", { timeout: 120000, skip: !rust && "The Rust box's pages." }, async t => {
   const { studio, lab, main, member } = await joined(t);
-  write(path.join(lab.home, settingsFile), JSON.stringify({ agents: { Reviewer: { description: "Reviews changes on Lab.", mode: "subagent" } } }));
+  const library = row((await member("GET", "kuvo/settings/agents")).json, "agents");
+  const made = await perform(member,"agents",library,"add",{...opening(library,"add"),name:"Reviewer",description:"Reviews changes on Lab."});
+  assert.equal(made.status,200,made.text);
   // Permissions: the mode Lab's new sessions start in, picked on Lab's page.
   const mode = row((await member("GET", "kuvo/settings/permissions")).json, "default-mode");
   const picked = await member("PATCH", "kuvo/settings/permissions", { row: mode.id, was: mode.revision, value: "acceptEdits" });
@@ -177,12 +179,12 @@ test("another computer's Permissions, Agents and Accounts are its own: what's ch
   assert.equal((await member("GET", "kuvo/approval")).json.default, "acceptEdits");
   assert.equal(row((await main("GET", "kuvo/settings/permissions")).json, "default-mode").value, "askFirst", "Studio's own stays");
   assert.equal((await main("GET", "kuvo/approval")).json.default, "askFirst");
-  // Agents: Lab's own agents on Lab's page alone.
+  // Agents: Lab's edits are visible on both computers.
   const agents = await until(async () => { const page = await member("GET", "kuvo/settings/agents"); return page.status === 200 && JSON.stringify(page.json).includes("Reviews changes on Lab.") && page.json; }, "Lab's page never listed its agent.", 30000);
   assert.ok(agents);
   const there = await main("GET", "kuvo/settings/agents");
   assert.equal(there.status, 200, there.text);
-  assert.ok(!JSON.stringify(there.json).includes("Reviews changes on Lab."), "Studio's page lists Studio's agents");
+  assert.ok(JSON.stringify(there.json).includes("Reviews changes on Lab."), "Studio sees Lab's edit");
   // Accounts: each computer answers its own catalog.
   for (const ask of [member, main]) {
     const catalog = await ask("GET", "kuvo/accounts/catalog");
@@ -874,7 +876,7 @@ test("Agents keeps independent custom records and refuses invalid or stale forms
   const page=await ask("GET","kuvo/settings/agents");
   assert.equal(page.status,200,page.text);
   const list=row(page.json,"agents");
-  assert.ok(list.items.some(r=>r.id==="agent-build"));
+  assert.equal(list.items.some(r=>r.id==="agent-build"),!rust);
   const values=opening(list,"add");
   const invalid=await perform(ask,"agents",list,"add",{...values,name:"Reviewer"},undefined,true);
   assert.equal(invalid.status,200,invalid.text);
@@ -882,14 +884,14 @@ test("Agents keeps independent custom records and refuses invalid or stale forms
   const made=await perform(ask,"agents",list,"add",{...values,name:"Bug Hunter",description:"Finds bugs.",system:"Report the findings."});
   assert.equal(made.status,200,made.text);
   assert.ok(item(made.json,"agent-Bug Hunter"));
-  const saved=JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const saved=rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
   assert.equal(saved.agents["Bug Hunter"].description,"Finds bugs.");
   assert.equal(saved.agents.Reviewer.unknown,42);
   const imported=item(made.json,"claude-fixture-reviewer");
   assert.ok(imported);
   const brought=await perform(ask,"agents",imported,"import");
   assert.equal(brought.status,200,brought.text);
-  const kept=JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const kept=rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
   assert.deepEqual(kept.agents["fixture-reviewer"],{mode:"subagent",description:"Checks findings.",system:"Review the findings."});
   const original=item(made.json,"agent-Bug Hunter");
   const edit=await perform(ask,"agents",original,"edit",{...opening(original,"edit"),description:"Finds issues."});
@@ -1648,7 +1650,7 @@ const agentsBox=async(t,name,settings=agentSettings,{app=true}={})=>{
   box.pid=started.child.pid;
   const ask=(method,route,body)=>plain(method,route,body,headers);
   const page=async()=>{const r=await ask("GET","kuvo/settings/agents");assert.equal(r.status,200,r.text);return r.json;};
-  const config=()=>JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
+  const config=()=>rust?{agents:JSON.parse(readFileSync(path.join(box.home,"box/subagents-v1.json"),"utf8"))}:JSON.parse(readFileSync(path.join(box.home,settingsFile),"utf8"));
   const change=(r,value,was=r.revision)=>ask("PATCH","kuvo/settings/agents",{row:r.id,value,was});
   const check=(r,id,values)=>perform(ask,"agents",r,id,values,headers,true);
   const submit=(r,id,values)=>perform(ask,"agents",r,id,values,headers);
@@ -1662,6 +1664,14 @@ test("Agents lists the built-in agents, then yours, each with how it's used, and
   assert.deepEqual([listed.title,listed.group,listed.icon],["Agents","Agents & Tools","bot"]);
   const shown=await page();
   const agents=row(shown,"agents");
+  if (rust) {
+    assert.deepEqual(agents.items.map(i=>i.title),["reviewer"]);
+    assert.equal(item(shown,"agent-reviewer").line,"A subagent · Reviews changes");
+    assert.deepEqual(item(shown,"agent-reviewer").actions.map(a=>a.id),["edit","delete"]);
+    assert.deepEqual(field(item(shown,"agent-reviewer"),"edit","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
+    assert.deepEqual(openCodeUnder(box.pid),[]);
+    return;
+  }
   assert.deepEqual(agents.items.map(i=>i.title),["Build","Plan","General","Explore","reviewer"]);
   assert.deepEqual([agents.add.id,agents.add.title,agents.add.form.title,agents.add.form.submit],["add","New Agent…","New Agent","Create Agent"]);
   const build=item(shown,"agent-build");
@@ -1699,6 +1709,7 @@ test("Agents turns one off and on through the engine's settings, and one turned 
   assert.equal((await change(item(await page(),"agent-reviewer"),false,"old")).status,409);
   shown=(await change(item(shown,"agent-reviewer"),true)).json;
   assert.equal(config().agents.reviewer.disabled,undefined);
+  if (rust) return;
   assert.equal((await change(item(await page(),"agent-explore"),false)).status,200);
   assert.deepEqual(config().agents.explore,{disabled:true});
   assert.equal((await change(item(await page(),"agent-explore"),true)).status,200);
@@ -1710,11 +1721,11 @@ test("Agents New Agent checks as it's typed, refuses with the same words, and ma
   const agents=row(await page(),"agents");
   const opened=opening(agents,"add");
   assert.deepEqual(action(agents,"add").form.fields.map(f=>[f.id,f.kind]),[
-    ["name","text"],["mode","choice"],["description","lines"],["model","choice"],["system","lines"],
+    ["name","text"],...(rust?[]:[["mode","choice"]]),["description","lines"],["model","choice"],["system","lines"],
     ["may-edit","choice"],["may-shell","choice"],["may-read","choice"],["may-external_directory","choice"],
     ["may-webfetch","choice"],["may-websearch","choice"],["may-subagent","choice"],["may-skill","choice"],
     ["allowed","lines"],["asks","lines"],["never","lines"]]);
-  assert.equal(opened.mode,"subagent");
+  assert.equal(opened.mode,rust?undefined:"subagent");
   assert.deepEqual(field(agents,"add","model").choices.map(c=>c.id),["","lab/fast","lab/big"]);
   const external=field(agents,"add","may-external_directory");
   assert.deepEqual([external.value,external.choices],["ask",[{id:"allow",title:"Allow"},{id:"ask",title:"Ask First (Default)"},{id:"deny",title:"Don't Allow"}]]);
@@ -1722,7 +1733,7 @@ test("Agents New Agent checks as it's typed, refuses with the same words, and ma
   let checked=(await check(agents,"add",{...opened,name:"Bug  Hunter!"})).json;
   assert.equal(checked.ready,true,JSON.stringify(checked));
   assert.ok(has(checked,"name","It'll be called Bug Hunter.","quiet"),JSON.stringify(checked));
-  assert.ok(has(checked,"mode",/another agent hands it part of the work/,"quiet"));
+  if (!rust) assert.ok(has(checked,"mode",/another agent hands it part of the work/,"quiet"));
   checked=(await check(agents,"add",{...opened,name:"Reviewer"})).json;
   assert.equal(checked.ready,false);
   assert.ok(has(checked,"name","There's an agent called Reviewer already.","warning"));
@@ -1754,13 +1765,14 @@ test("Agents Edit saves what changed, keeps what it doesn't show, writes nothing
   const {page,config,submit,field}=await agentsBox(t,"Agents Edit");
   const reviewer=item(await page(),"agent-reviewer");
   const values=opening(reviewer,"edit");
-  assert.deepEqual([values.mode,values["may-edit"],values.allowed,values.asks,values.never],["all","deny","Run commands: git diff *","",""]);
+  assert.deepEqual([values.mode,values["may-edit"],values.allowed,values.asks,values.never],[rust?undefined:"all","deny","Run commands: git diff *","",""]);
   const saved=await submit(reviewer,"edit",{...values,mode:"subagent","may-edit":"allow",asks:"Edit files: *.lock"});
   assert.equal(saved.status,200,saved.text);
   assert.deepEqual(config().agents.reviewer,{mode:"subagent",description:"Reviews changes\nand says what's wrong",steps:12,
     permissions:[{action:"shell",resource:"git diff *",effect:"allow"},{action:"edit",resource:"*.lock",effect:"ask"}]});
   assert.equal(config().default_agent,undefined);
   assert.equal((await submit(reviewer,"edit",values)).status,409);
+  if (rust) return;
   const plan=item(saved.json,"agent-plan");
   const opened=opening(plan,"edit");
   assert.deepEqual([opened.mode,opened.system,opened["may-edit"]],["primary","Plan in short steps.","deny"]);
@@ -1790,12 +1802,21 @@ test("Agents leaves permissions in an order its form can't show, a model written
   assert.equal((await submit(object,"edit",opening(object,"edit"))).status,200);
   assert.deepEqual(config().agents.object.model,{providerID:"lab",modelID:"big"});
   const shown=(await change(item(await page(),"agent-bare"),true)).json;
-  assert.deepEqual(config().agents.bare,{disabled:false});
+  assert.deepEqual(config().agents.bare,rust?{mode:"subagent"}:{disabled:false});
   assert.equal(item(shown,"agent-bare").value,true);
 });
 
 test("Agents Reset and Delete take the settings out; agents that aren't an object are left alone and said so", async t => {
   const {box,ask,page,config,submit}=await agentsBox(t,"Agents Reset");
+  if (rust) {
+    const shown=(await submit(item(await page(),"agent-reviewer"),"delete")).json;
+    assert.deepEqual(config().agents,{});
+    assert.equal(item(shown,"agent-reviewer"),undefined);
+    // Later changes to the old configuration cannot restore deleted subagents.
+    write(path.join(box.home,settingsFile),JSON.stringify(agentSettings));
+    assert.deepEqual(row(await page(),"agents").items,[]);
+    return;
+  }
   let shown=(await submit(item(await page(),"agent-plan"),"reset")).json;
   assert.equal(config().agents.plan,undefined);
   assert.deepEqual(item(shown,"agent-plan").actions.map(a=>a.id),["edit"]);
@@ -2789,4 +2810,70 @@ test("unreadable worktree settings never show a raw Rust error", { skip: !rust }
   const page = await ask("GET", "kuvo/settings/worktrees");
   assert.equal(page.status, 200, page.text);
   assert.deepEqual(page.json.notes, [{ words: "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)", tone: "warning" }]);
+});
+
+test("Kuvo imports its subagents once without starting OpenCode, and shares them with every computer", {skip: !rust, timeout: 120000}, async t => {
+  const {computer, leases} = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const legacy = path.join(studio.home, "config/opencode/opencode.json");
+  write(legacy, JSON.stringify({agents: {
+    plan: {mode:"primary", system:"Old instructions"},
+    general: {mode:"subagent"},
+    reviewer: {mode:"subagent", description:"Checks changes"},
+    researcher: {mode:"subagent", system:"Find facts"}
+  }}));
+  installOpenCode(studio.home);
+  let resident = studio.start();
+  let record = await resident.ready();
+  let main = studio.connect(record);
+  const read = async ask => {
+    const page = await ask("GET", "kuvo/settings/agents");
+    assert.equal(page.status, 200, page.text);
+    return page.json;
+  };
+  const ids = page => row(page, "agents").items.map(item => item.id);
+  const first = await read(main);
+  assert.deepEqual(ids(first), ["agent-researcher", "agent-reviewer"]);
+  assert.doesNotMatch(JSON.stringify(first), /\bplan\b|Reset to Built-In/i);
+  assert.deepEqual(openCodeUnder(resident.child.pid), []);
+  write(legacy, JSON.stringify({agents:{late:{mode:"subagent"}}}));
+  await resident.stop();
+  resident = studio.start();
+  record = await resident.ready();
+  main = studio.connect(record);
+  assert.deepEqual(ids(await read(main)), ids(first));
+  assert.deepEqual(openCodeUnder(resident.child.pid), []);
+  assert.doesNotMatch(JSON.stringify((await main("GET","kuvo/settings/permissions")).json), /Plan mode/i);
+  const reviewer = item(first, "agent-reviewer");
+  const deleted = await perform(main,"agents",reviewer,"delete");
+  assert.equal(deleted.status,200,deleted.text);
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, {"x-kuvo-from":"mac"});
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const done = await lab.join(invite.json.code);
+  assert.equal(done.code, 0, done.log);
+  write(path.join(lab.home,"config/opencode/opencode.json"), JSON.stringify({agents:{
+    reviewer:{mode:"subagent",description:"Old member copy of deleted reviewer"},
+    "lab-only":{mode:"subagent",description:"One member's old custom subagent"}
+  }}));
+  const member = lab.connect(await lab.start().ready());
+  const wanted = ["agent-lab-only","agent-researcher"];
+  await until(async () => JSON.stringify(ids(await read(member))) === JSON.stringify(wanted)
+    && JSON.stringify(ids(await read(main))) === JSON.stringify(wanted), "Subagents didn't reach both computers.", 45000);
+  const events = await openLine(record,"","kuvo/settings/agents/events",{},45000);
+  try {
+    const frames = events.frames();
+    assert.deepEqual(ids((await frames.next()).value),wanted);
+    const researcher = item(await read(member), "agent-researcher");
+    const changed = await perform(member, "agents", researcher, "edit", {...opening(researcher,"edit"),description:"Checks work everywhere"});
+    assert.equal(changed.status, 200, changed.text);
+    for (;;) {
+      const {value,done} = await frames.next();
+      assert.equal(done,false,"The settings feed ended.");
+      if (JSON.stringify(value).includes("Checks work everywhere")) break;
+    }
+    assert.ok(JSON.stringify(await read(main)).includes("Checks work everywhere"));
+  } finally { events.close(); }
 });

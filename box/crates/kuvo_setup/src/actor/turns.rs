@@ -68,6 +68,7 @@ impl Owner {
         for field in ["sharedPending", "sharedInterrupted", "sharedReceipts"] {
             link.extra.shift_remove(field);
         }
+        self.subagents_dirty = super::subagents::mirror(&self.files, &link).inspect_err(|error| eprintln!("keeping your subagents: {error}")).is_err();
         self.link = link;
         self.identity = identity;
         self.exports.clear();

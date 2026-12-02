@@ -12,7 +12,7 @@ use kuvo_wire::{
     keys::{decode_exact, encode},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio::{sync::oneshot, task::JoinSet, time::Instant};
 
@@ -60,6 +60,8 @@ pub(crate) enum ComputerRequest {
     Analytics { enabled: Option<bool>, noted: bool },
     /// Your instructions for every session, for all the setup's computers.
     Instructions { text: String },
+    Subagents { before: Value, after: Value },
+    ImportSubagents { agents: Map<String, Value> },
     QueueUse { enabled: bool },
 }
 
@@ -70,7 +72,7 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
             Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => 20,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => 20,
         })
     }
 
@@ -78,6 +80,14 @@ impl ComputerRequest {
         if let Self::QueueUse { enabled } = self {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"enabled": enabled}) }, grant: None };
+        }
+        if let Self::ImportSubagents { agents } = self {
+            let (area, method, item) = ("subagents".into(), "PUT".into(), "import".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"agents":agents}) }, grant: None };
+        }
+        if let Self::Subagents { before, after } = self {
+            let (area, method, item) = ("subagents".into(), "PUT".into(), "library".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"before":before,"after":after}) }, grant: None };
         }
         if let Self::Instructions { text } = self {
             let (area, method, item) = ("instructions".into(), "PUT".into(), "text".into());
@@ -127,7 +137,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -155,7 +165,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::QueueUse { .. } => false,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => false,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -304,6 +314,9 @@ pub(super) struct Forwarding {
 }
 
 impl Forwarding {
+    pub(super) fn importing_subagents(&self) -> bool {
+        self.pending.values().any(|pending| pending.outgoing.act.area == "subagents" && pending.outgoing.act.item == "import")
+    }
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -497,6 +510,8 @@ impl Owner {
                 | ComputerRequest::Rename { .. }
                 | ComputerRequest::Analytics { .. }
                 | ComputerRequest::Instructions { .. }
+                | ComputerRequest::Subagents { .. }
+                | ComputerRequest::ImportSubagents { .. }
                 | ComputerRequest::QueueUse { .. } => {
                     unreachable!("the setup owner commits computer changes")
                 }
@@ -617,7 +632,7 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse") && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents") && act.method == "PUT" && act.valid_id());
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -626,7 +641,13 @@ impl Owner {
                     return Ok(());
                 };
                 let id = act.id.clone();
-                (id, self.forwarded_change(act, Submitter::Computer).await)
+                let answer = if act.area == "subagents" && act.item == "import" {
+                    match act.body["agents"].as_object() {
+                        Some(agents) => self.keep_subagent_import(from, agents.clone()).await.unwrap_or_else(|error| refused(503, &error.to_string())),
+                        None => refused(400, "Send the subagents to import."),
+                    }
+                } else { self.forwarded_change(act, Submitter::Computer).await };
+                (id, answer)
             }
             (None, Some(value)) => {
                 let Some(given) = self.scoped_change(value).filter(|given| change(&given.act)) else {
@@ -731,6 +752,8 @@ impl Owner {
                 return refused(400, "Say whether to use the Work Queue.");
             };
             self.keep_queue_use(enabled).await
+        } else if act.area == "subagents" {
+            self.keep_subagents(act.body["before"].clone(), act.body["after"].clone()).await
         } else if act.area == "instructions" {
             let Some(text) = act.body["text"].as_str() else {
                 return refused(400, "Send the instructions' text.");

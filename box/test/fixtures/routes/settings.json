@@ -49,8 +49,11 @@
         { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "agents", "review" ], "value": { "mode": "subagent", "description": "Reviews code" } } ] },
           "expect": { "status": 200, "json": { "agents": { "review": { "mode": "subagent", "description": "Reviews code" } } } } },
         { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "agents", "review", "model" ], "value": "openai/luna" }, { "path": [ "agents", "plan", "model" ], "value": "anthropic/haiku" } ] },
-          "expect": { "status": 200, "json": { "agents": { "review": { "mode": "subagent", "model": "openai/luna" }, "plan": { "model": "anthropic/haiku" } } } } },
-        { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "default_agent" ], "value": "review" } ] }, "expect": { "status": 200, "json": { "default_agent": "review" } } },
+          "expect": { "status": 200, "json": { "agents": { "review": { "mode": "subagent", "model": "openai/luna" }, "plan": { "model": "anthropic/haiku" } } }, "rust": { "status": 400, "json": { "message": "Invalid subagent" } } } },
+        { "send": "GET kuvo/config", "expect": { "status": 200, "json": { "agents": { "review": { "model": "openai/luna" } } }, "rust": { "status": 200, "json": { "agents": { "review": { "model": "<absent>" }, "plan": "<absent>" } } } } },
+        { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "agents", "review", "model" ], "value": "openai/luna" } ] },
+          "expect": { "status": 200, "json": { "agents": { "review": { "mode": "subagent", "model": "openai/luna" } } } } },
+        { "send": "PATCH kuvo/config", "body": { "changes": [ { "path": [ "default_agent" ], "value": "review" } ] }, "expect": { "status": 200, "json": { "default_agent": "review" }, "rust": { "status": 200, "json": { "default_agent": "<absent>" } } } },
         {
           "send": "PATCH kuvo/config",
           "why": "Settings › Permissions sends its rules and its blocks whole, each at its own path.",
@@ -71,7 +74,20 @@
           "send": "PATCH kuvo/config",
           "why": "Taking out the last of something takes out what it leaves empty.",
           "body": { "changes": [ { "path": [ "mcp", "servers", "tools" ], "value": null }, { "path": [ "commands", "ship" ], "value": null }, { "path": [ "agents", "review" ], "value": null }, { "path": [ "agents", "plan" ], "value": null } ] },
-          "expect": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "review" } }
+          "expect": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "review" },
+            "rust": { "status": 400, "json": { "message": "Change subagents separately from computer settings." } } }
+        },
+        {
+          "send": "PATCH kuvo/config",
+          "why": "Kuvo keeps subagents with the setup, while the other settings belong to this computer.",
+          "body": { "changes": [ { "path": [ "agents", "review" ], "value": null }, { "path": [ "agents", "plan" ], "value": null } ] },
+          "expect": { "status": 200, "json": { "agents": "<absent>" } }
+        },
+        {
+          "send": "PATCH kuvo/config",
+          "body": { "changes": [ { "path": [ "mcp", "servers", "tools" ], "value": null }, { "path": [ "commands", "ship" ], "value": null } ] },
+          "expect": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "review" },
+            "rust": { "status": 200, "json": { "mcp": "<absent>", "commands": "<absent>", "agents": "<absent>", "model": "anthropic/sonnet", "default_agent": "<absent>" } } }
         }
       ]
     },

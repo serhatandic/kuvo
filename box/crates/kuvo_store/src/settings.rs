@@ -145,7 +145,7 @@ fn read(path: &Path, legacy: bool) -> io::Result<Option<Map<String, Value>>> {
     Ok(Some(fields))
 }
 
-fn desktop_file(home: &Path) -> PathBuf {
+pub(crate) fn desktop_file(home: &Path) -> PathBuf {
     home.join("config/opencode/opencode.json")
 }
 
@@ -316,9 +316,18 @@ pub async fn value_async(home: &Path, mac: bool) -> io::Result<Value> {
 /// The per-turn permission layer and Kuvo's own MCP tools are supplied by
 /// the server in addition to this file.
 pub fn project_opencode(home: &Path) -> io::Result<()> {
-    let Some(mut settings) = load(home, is_mac(home))? else {
-        return Ok(());
-    };
+    let settings = load(home, is_mac(home))?;
+    let managed_agents = crate::subagents::read(home)?.is_some();
+    if settings.is_none() && !managed_agents { return Ok(()); }
+    let mut settings = settings.unwrap_or_default();
+    if managed_agents {
+        crate::subagents::archive_opencode_markdown(home)?;
+        // The agent's server receives the adapter's normalized projection in its
+        // launch config, never a second copy of unconverted native model IDs.
+        settings.shift_remove("agents");
+        settings.shift_remove("default_agent");
+        settings.shift_remove("agent");
+    }
     // Newly saved relative references resolve next to Kuvo's record; the
     // projection is in a different directory. Keep the canonical bytes as is.
     absolutize(&mut settings, &home.join("box"));
@@ -378,7 +387,7 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
     let projected = home.join("box/opencode-projected-v1");
     let mut fields = read_opencode(&file)?.unwrap_or_default();
     let mut comments = read_opencode(&jsonc)?;
-    let belongs_to_kuvo = |key: &str| SHARED.contains(&key) || KUVO_ONLY.contains(&key);
+    let belongs_to_kuvo = |key: &str| SHARED.contains(&key) || KUVO_ONLY.contains(&key) || (managed_agents && key == "agent");
     // The JSONC layer used to override the JSON layer. Strip its migrated
     // shared fields as well, so removed MCP servers and rules cannot return.
     if let Some(layer) = comments.as_mut() {
@@ -407,7 +416,7 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
     files::write_atomic(&projected, b"")
 }
 
-fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>>> {
+pub(crate) fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>>> {
     let Some(bytes) = files::read(file)? else {
         if file.symlink_metadata().is_ok() {
             return Err(invalid(file, "the file is a broken link"));
