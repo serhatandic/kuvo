@@ -527,7 +527,11 @@ impl Resident {
             .iter()
             .filter_map(|peer| Some((peer.key, Arc::new(activity::load(&run, &peer.key)?))))
             .collect();
-        let local = Local::load(&run);
+        // (Until this computer's own list is handed over, as it's read now.)
+        let local = Local {
+            from_last_run: true,
+            ..Local::load(&run)
+        };
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),

@@ -132,6 +132,7 @@ pub(crate) async fn serve(
                 Ok(Admission::OwnerChanged) => refused(409, "The conversation's owner changed. Check the conversation before sending again."),
                 Ok(Admission::Revoked) => refused(403, "The submitting device no longer has access. Check the record before sending again."),
                 Ok(Admission::Checking) => refused(503, "Checking the submitting device's access."),
+                Ok(Admission::Listing) => refused(503, "This computer is still reading its conversations."),
                 Err(_) => refused(409, "The accepted setup changed."),
             };
             // (The earlier Kuvo's receipt for a scoped submission names its digest.)
