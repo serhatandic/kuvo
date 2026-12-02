@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use kuvo_os::platform::{Account, Environment, Platform, env_value, join_path, login_environment};
+use kuvo_os::platform::{Account, Environment, Platform, current_login_path, env_value, join_path};
 
 static PATH: RwLock<Option<OsString>> = RwLock::new(None);
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -30,16 +30,15 @@ pub async fn refresh(box_home: &std::path::Path) {
         {
             return None;
         }
-        let found = login_environment(
+        let path = current_login_path(
             &account,
             &env,
             Duration::from_secs(2),
             Duration::from_secs(1),
         )
         .ok()??;
-        let path = env_value(platform, &found, "PATH")?;
         // Kuvo's own scripts (such as kuvo-wake) stay ahead of the shell's commands.
-        Some(join_path(platform, [bin.as_os_str(), path]))
+        Some(join_path(platform, [bin.as_os_str(), path.as_os_str()]))
     })
     .await
     .ok()
