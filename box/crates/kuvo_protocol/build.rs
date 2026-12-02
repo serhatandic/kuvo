@@ -178,6 +178,23 @@ fn extend_session_actions(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// Rust-only edit-and-resend uses the ordinary prompt's attachments and
+// metadata, plus UTF-8 pasted ranges in its newly written words.
+fn extend_edit_resend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    answers.routes.push(serde_json::from_value(serde_json::json!({
+        "route": "POST kuvo/agents/api/session/:id/edit-resend",
+        "feature": "agents.edit-resend",
+        "body": {"object": {
+            "messageID": "string", "id?": "string", "text?": "string",
+            "files?": {"list": {"object": {"uri": "string", "name?": "string", "mime?": "string"}}},
+            "metadata?": "any", "delivery?": "string",
+            "pasted?": {"list": {"object": {"start": "number", "end": "number"}}}
+        }},
+        "answers": {"200": {"object": {"data": {"object": {"id": "string"}}}}}
+    }))?);
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -199,6 +216,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_activity(&mut answers)?;
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
+    extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     features.extend(native);

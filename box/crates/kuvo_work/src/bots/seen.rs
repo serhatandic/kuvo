@@ -55,23 +55,11 @@ impl Bots {
             ));
         }
         self.changed();
-        let list = self.inner.sessions.catalog();
-        if !list.is_listed() {
-            return Err((503, "This computer's conversations aren't listed yet. Try again in a moment.".into()));
-        }
-        // (Nothing new in it, or not this box's own copy: nothing to read.)
-        let Some(unread) = list
-            .row(&bot.session)
-            .filter(|own| !own.flag("away"))
-            .and_then(|own| own.fact("unread"))
-            .filter(|unread| !unread.is_null())
-            .map(Value::as_u64)
-        else {
-            return Ok(());
-        };
+        // The list may still show the previous turn's unread point. Read the conversation
+        // itself, whether or not the newly ended turn has made it into the list yet.
         self.inner
             .engine
-            .mark_read(&bot.session, unread)
+            .mark_read(&bot.session, None)
             .await
             .map_err(|_| {
                 (
@@ -80,6 +68,7 @@ impl Bots {
                         .into(),
                 )
             })?;
+        self.inner.sessions.request_read_refresh();
         Ok(())
     }
 }
