@@ -91,6 +91,9 @@ impl Changes {
 struct Cache {
     kept: BTreeMap<String, Kept>,
     unkept: BTreeSet<String>,
+    /// Those whose header couldn't be read when last looked at: looked at again at the next
+    /// listing (one kept stays as it was meanwhile).
+    retry: BTreeSet<String>,
     /// The listing as last handed out, while nothing in it has changed.
     listing: Option<Arc<Vec<SessionHeader>>>,
     /// Something was read again since the listing was made (`look`).
@@ -173,6 +176,7 @@ impl Listed {
                     .into_iter()
                     .filter(|id| super::valid_id(id))
                     .chain(std::mem::take(&mut cache.unkept))
+                    .chain(std::mem::take(&mut cache.retry))
                     .collect();
                 if whole {
                     let here: BTreeSet<String> = ids()?.into_iter().collect();
@@ -226,18 +230,28 @@ fn look(root: &Path, id: &str, old: Option<Kept>, cache: &mut Cache) -> Option<S
         cache.kept.insert(id.to_owned(), old.expect("looked at"));
         return None;
     }
-    // (Read again, or gone: the listing as it was handed out is no longer.)
-    cache.listing = None;
-    cache.changed = true;
     let header = match read_header(&folder, id) {
         Ok(Some(header)) => header,
-        Ok(None) => return None,
-        // (Not read just now: looked at again next time.)
+        // (Not read just now: as it was, looked at again next time.)
         Err(_) => {
-            cache.unkept.insert(id.to_owned());
+            cache.retry.insert(id.to_owned());
+            if let Some(old) = old {
+                cache.kept.insert(id.to_owned(), old);
+            }
+            return None;
+        }
+        // (Gone: if it was listed, the listing as it was handed out is no longer.)
+        Ok(None) => {
+            if old.is_some() {
+                cache.listing = None;
+                cache.changed = true;
+            }
             return None;
         }
     };
+    // (Read again: the listing as it was handed out is no longer.)
+    cache.listing = None;
+    cache.changed = true;
     let told = activity::lacks(&header).then(|| transcript(&folder));
     let header = activity::fill(&folder, header);
     // (A file that couldn't be stamped is read again each time.)

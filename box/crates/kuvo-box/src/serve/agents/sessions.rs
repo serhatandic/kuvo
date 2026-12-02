@@ -187,10 +187,6 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move {
             let active = self.running.as_ref().map(SessionRuns::running);
             let saved = self.store.listing().await?;
-            let kept = match &self.opencode {
-                Some(_) => saved.iter().map(|saved| saved.id().to_owned()).collect(),
-                None => Default::default(),
-            };
             let mut rows: Vec<_> = saved
                 .iter()
                 .map(|saved| AgentListedRow {
@@ -198,13 +194,20 @@ impl AgentSessionSource for Inventory {
                     running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
                 })
                 .collect();
-            // (OpenCode's older ones are read from its database each time: none of them runs.)
+            // (And OpenCode's older ones the store doesn't have, read again only once its
+            // database is written: none of them runs.)
             if let Some(history) = &self.opencode {
-                match history.listed(kept).await {
-                    Ok(older) => rows.extend(older.into_iter().map(|header| AgentListedRow {
-                        header: Arc::new(header),
-                        running: false,
-                    })),
+                match history.all().await {
+                    Ok(older) => rows.extend(
+                        older
+                            .iter()
+                            .filter(|header| {
+                                header.get("id").and_then(Value::as_str).is_some_and(|id| {
+                                    saved.binary_search_by(|saved| saved.id().cmp(id)).is_err()
+                                })
+                            })
+                            .map(|header| AgentListedRow { header: Arc::clone(header), running: false }),
+                    ),
                     Err(error) => {
                         eprintln!("Kuvo could not read OpenCode's conversations: {error}")
                     }

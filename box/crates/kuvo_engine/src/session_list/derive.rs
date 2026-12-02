@@ -66,9 +66,10 @@ impl Typed {
         let mut typed = Vec::with_capacity(listed.len());
         let mut running = Vec::with_capacity(listed.len());
         let mut by_id: Option<HashMap<&str, &Typing>> = None;
-        for (at, row) in listed.iter().enumerate() {
+        for row in &listed {
             let id = || row.header.get("id").and_then(Value::as_str);
-            let same = self.last.get(at).filter(|last| {
+            // (In the place it had among those typed: one that couldn't be is in neither.)
+            let same = self.last.get(typed.len()).filter(|last| {
                 Arc::ptr_eq(&last.header, &row.header) || id() == Some(last.id())
             });
             let found = match same {
@@ -168,10 +169,18 @@ pub(super) struct Measured {
     pub(super) needs_you: Vec<Value>,
 }
 
+/// What the last measure was made from, beside its rows.
+struct Inputs {
+    rows: Arc<Vec<Row>>,
+    background: HashMap<String, AtWork>,
+    databases: Arc<super::engine_facts::Databases>,
+}
+
 /// The list's own record of how each row was made.
 #[derive(Default)]
 pub(super) struct Derive {
     filed: Option<Filed>,
+    last: Option<Inputs>,
     base: BTreeMap<String, Base>,
     decor: BTreeMap<String, Decor>,
     generation: u64,
@@ -181,9 +190,9 @@ pub(super) struct Derive {
 
 impl Derive {
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn measure<'a>(
+    pub(super) fn measure(
         &mut self,
-        rows: impl Iterator<Item = &'a Row>,
+        rows: &Arc<Vec<Row>>,
         home: &Path,
         projects: &[Project],
         worktrees: &BTreeMap<String, String>,
@@ -209,7 +218,32 @@ impl Derive {
         }
         let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
         let mut dirty = BTreeSet::new();
-        for row in rows {
+        // (The rows in the same places as last time, what they left running and their activity
+        // the same: only those whose header or run changed are looked at.)
+        let changed = self.last.as_ref().filter(|last| {
+            !all
+                && last.rows.len() == rows.len()
+                && last.background == background
+                && Arc::ptr_eq(&last.databases, &engine.databases)
+        });
+        let changed = changed.and_then(|last| {
+            let mut changed = Vec::new();
+            for (row, was) in rows.iter().zip(last.rows.iter()) {
+                if Arc::ptr_eq(&row.session, &was.session) && row.running == was.running {
+                    continue;
+                }
+                if row.session.id != was.session.id {
+                    return None;
+                }
+                changed.push(row);
+            }
+            Some(changed)
+        });
+        let (looked, every) = match changed {
+            Some(changed) => (changed, false),
+            None => (rows.iter().collect(), true),
+        };
+        for row in looked {
             let id = &row.session.id;
             let left_running = background.get(id).copied();
             let activity = engine.activity(id);
@@ -240,12 +274,19 @@ impl Derive {
             dirty.insert(id.clone());
         }
         let mut gone = Vec::new();
-        self.base.retain(|id, base| {
-            let kept = base.seen == generation;
-            if !kept {
-                gone.push(id.clone());
-            }
-            kept
+        if every {
+            self.base.retain(|id, base| {
+                let kept = base.seen == generation;
+                if !kept {
+                    gone.push(id.clone());
+                }
+                kept
+            });
+        }
+        self.last = Some(Inputs {
+            rows: Arc::clone(rows),
+            background,
+            databases: Arc::clone(&engine.databases),
         });
 
         let (decor, needs) = decorate(&self.base, home, asks);
