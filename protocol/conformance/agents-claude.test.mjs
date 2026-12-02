@@ -132,6 +132,37 @@ test("the app's sign-in action reaches a coding agent's account: a pasted code f
   });
 });
 
+test("cancelling a removed Claude account ends its sign-in process", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+  const added = "claude-code@work";
+  const route = `kuvo/agents/api/integration/${encodeURIComponent(added)}/connect/oauth`;
+  await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
+    let pid;
+    const alive = () => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    try {
+      const started = await request(listener, "POST", route, { methodID: "console", remote: true }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      const launched = fs.readFileSync(path.join(env.HOME, "claude-processes.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+      pid = launched.find(line => line.args?.[0] === "auth" && line.args?.[1] === "login")?.pid;
+      assert.ok(pid && alive(), "The sign-in process was not started.");
+      const removed = await request(listener, "DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(added)}`, undefined, headers);
+      assert.equal(removed.status, 200, removed.text);
+      const accounts = await request(listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+      assert.equal(accounts.status, 200, accounts.text);
+      assert.ok(!accounts.json.data.some(row => row.id === added), "The account was not removed.");
+      const cancelled = await request(listener, "DELETE", `${route}/${started.json.data.attemptID}`, undefined, headers);
+      assert.equal(cancelled.status, 200, cancelled.text);
+      await until(() => !alive(), "The cancelled sign-in process was still running.");
+    } finally {
+      if (pid && alive()) await stopPids([pid]); // Only this fixture's own child.
+    }
+  }, home => {
+    write(path.join(home, "agents/accounts.json"), JSON.stringify([{formatVersion: 1}, {kind:"claude",id:"work",label:"Work"}]));
+    fs.mkdirSync(path.join(home, "agents/claude/accounts/work"), {recursive:true});
+  });
+});
+
 // Claude Code's models as an account lists them: its default (Opus), Opus, Haiku, and Opus with a
 // million tokens.
 const listedModels = [
