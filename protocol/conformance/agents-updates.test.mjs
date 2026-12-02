@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { providers as acpProviders, scriptedAcp } from "./acp.mjs";
 import { bench } from "./bench.mjs";
+import { offShape } from "./match.mjs";
 import { provider as claudeProvider, scriptedClaude } from "./claude.mjs";
 import { provider, scriptedCodex } from "./codex.mjs";
 
@@ -298,7 +299,7 @@ test("a bot's reply is system-only, but an agent update is news for the bell", {
     const { computerID, computerName, ...data } = update.notice.data;
     assert.ok(computerID && computerName, "The update did not name its computer.");
     assert.equal(update.notice.subtitle, computerName);
-    assert.deepEqual(data, { notice: "codex-available-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", update: "available", action: "update" });
+    assert.deepEqual(data, { notice: "codex-available-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", from: "1.0.0", update: "available", action: "update" });
     const line = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 30000);
     try {
       assert.equal(line.status, 200);
@@ -363,11 +364,17 @@ test("a cached reply from an older computer is system-only, but its update remai
   } finally { line.close(); }
 });
 
-test("an unseen update survives a closed app and reaches another computer until acknowledged", { skip: boxBinary().typescript, timeout: 90000 }, async t => {
+test("update notices are shared, seen without removal, dismissed individually and cleared across computers", { skip: boxBinary().typescript, timeout: 120000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio");
   const lab = await computer("Lab");
-  const studioListener = await studio.start().ready();
+  write(path.join(studio.home, "agents", "update-notices.json"), JSON.stringify({
+    versions: { codex: "1.2.0" },
+    notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex", kind: "available",
+      version: "2.0.0", from: "1.2.0", at: Date.now() - 86400000, provider, updates: true }],
+  }));
+  let studioResident = studio.start();
+  const studioListener = await studioResident.ready();
   const main = studio.connect(studioListener);
   const setup = await main("GET", "kuvo/setup");
   const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -383,7 +390,9 @@ test("an unseen update survives a closed app and reaches another computer until 
   write(path.join(lab.home, "agents", "update-notices.json"), JSON.stringify({
     versions: { codex: "1.0.0" },
     notices: [{ id, program: "codex", name: "Codex", kind: "available", version: "2.0.0",
-      from: "1.0.0", at, provider, updates: true }],
+      from: "1.0.0", at, provider, updates: true },
+      { id: "grok-available-2.0.0", program: "grok", name: "Grok", kind: "available", version: "2.0.0",
+        from: "1.0.0", at: at + 1, provider: "grok-cli", updates: true }],
   }));
   let resident = lab.start();
   let member = lab.connect(await resident.ready());
@@ -394,7 +403,7 @@ test("an unseen update survives a closed app and reaches another computer until 
   assert.equal(pending.length, 1, local.text);
   assert.deepEqual(pending[0].notice.data, {
     notice: id, pending: "1", provider, service: "codex", version: "2.0.0",
-    update: "available", action: "update", computerID: peer, computerName: "Lab",
+    update: "available", action: "update", from: "1.0.0", computerID: peer, computerName: "Lab",
   });
   assert.equal(pending[0].notice.subtitle, "Lab");
   assert.equal(pending[0].notice.title, "Codex 2.0.0 is available");
@@ -402,7 +411,7 @@ test("an unseen update survives a closed app and reaches another computer until 
 
   // An app connected to Studio sees the same notice, with the computer to reach for both
   // the action and the acknowledgement. Keep the line open to see the acknowledgement.
-  const line = await openLine(studioListener, "", "kuvo/setup/notices/events", headers, 30000);
+  const line = await openLine(studioListener, "", "kuvo/setup/notices/events", headers, 60000);
   try {
     assert.equal(line.status, 200);
     const frames = line.frames();
@@ -410,7 +419,7 @@ test("an unseen update survives a closed app and reaches another computer until 
     for (;;) {
       const { value: frame, done } = await frames.next();
       if (done) break;
-      const matches = frame.notices.filter(entry => entry.notice.data?.notice === id);
+      const matches = frame.notices.filter(entry => entry.notice.data?.notice === id && entry.computer.id === peer);
       if (!matches.length) continue;
       assert.equal(matches.length, 1, JSON.stringify(matches));
       heard = matches[0];
@@ -428,26 +437,89 @@ test("an unseen update survives a closed app and reaches another computer until 
     assert.equal(broken.status, 503, broken.text);
     assert.equal(broken.json.message, "Could not save the update as seen.");
     write(keptFile, kept);
-    // The app sends the existing acknowledgement to the named owner.
+    // Beta.56's acknowledgement is still accepted, but may only mark seen.
     const ack = await member("DELETE", `${updates}/notices/${id}`, undefined, headers);
     assert.equal(ack.status, 200, ack.text);
-    const after = await member("GET", "kuvo/agents/api/kuvo/updates/notices", undefined, headers);
-    assert.equal(after.status, 200, after.text);
-    assert.deepEqual(after.json.data.notices, []);
+    const next = async predicate => {
+      for (;;) {
+        const { value: frame, done } = await frames.next();
+        assert.ok(!done, "Studio stopped receiving the setup's notices.");
+        if (predicate(frame)) return frame;
+      }
+    };
+    const seen = await next(frame => frame.notices.some(entry => entry.id === heard.id && entry.notice.data?.seen === "1"));
+    assert.equal(seen.notices.find(entry => entry.id === heard.id).notice.data.action, "update");
+    const grok = seen.notices.find(entry => entry.notice.data?.service === "grok");
+    assert.ok(grok);
+    const studioCodex = seen.notices.find(entry => entry.id !== heard.id && entry.notice.data?.notice === id);
+    assert.ok(studioCodex, "The other computer's same update must remain a separate actionable row.");
+    assert.equal(studioCodex.notice.data.from, "1.2.0");
+
+    // The new app marks the displayed IDs seen through whichever computer it follows.
+    const seenAll = await main("POST", "kuvo/setup/notices/seen", { ids: [grok.id, studioCodex.id] }, headers);
+    assert.equal(seenAll.status, 200, seenAll.text);
+    assert.equal(offShape("POST", "kuvo/setup/notices/seen", seenAll), null);
+    await until(async () => (await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === grok.id && entry.notice.data?.seen === "1"),
+      "Lab did not learn the seen state from Studio.");
+    assert.deepEqual((await member("GET", `${updates}/notices`, undefined, headers)).json.data.notices, []);
+    assert.equal((await main("GET", "kuvo/notices", undefined, headers)).json.notices.find(entry => entry.id === studioCodex.id).notice.data.seen, "1");
+
+    // Seen state survives a restart on the computer that owns the notices.
+    await resident.stop();
+    resident = lab.start();
+    member = lab.connect(await resident.ready());
+    const seenAgain = (await member("GET", "kuvo/notices", undefined, headers)).json.notices;
+    assert.equal(seenAgain.find(entry => entry.id === grok.id).notice.data.seen, "1");
+    assert.equal(seenAgain.find(entry => entry.id === heard.id).notice.data.seen, "1");
+
+    const dismissed = await main("POST", "kuvo/setup/notices/dismiss", { ids: [heard.id] }, headers);
+    assert.equal(dismissed.status, 200, dismissed.text);
+    assert.equal(offShape("POST", "kuvo/setup/notices/dismiss", dismissed), null);
+    const remaining = await next(frame => !frame.notices.some(entry => entry.id === heard.id));
+    assert.ok(remaining.notices.some(entry => entry.id === grok.id));
+    assert.ok(remaining.notices.some(entry => entry.id === studioCodex.id));
     await until(async () => !(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.id === heard.id),
-      "The seen update stayed in Lab's history.");
-    for (;;) {
-      const { value: frame, done } = await frames.next();
-      assert.ok(!done, "Studio stopped receiving the setup's notices.");
-      if (!frame.notices.some(entry => entry.id === heard.id)) break;
-    }
+      "Lab did not learn the dismissal from Studio.");
+
+    // Clear All on Studio reaches Lab even if it is off when the user clicks.
+    await resident.stop();
+    const cleared = await main("POST", "kuvo/setup/notices/clear", {}, headers);
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(offShape("POST", "kuvo/setup/notices/clear", cleared), null);
+    await next(frame => !frame.notices.some(entry => entry.notice.category === "update"));
   } finally { line.close(); }
-  // Reconnecting either computer after the acknowledgement can't bring the notice back.
+  await studioResident.stop();
+  studioResident = studio.start();
+  const restartedMain = studio.connect(await studioResident.ready());
+  assert.ok(!(await restartedMain("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.notice.category === "update"));
+  resident = lab.start();
+  member = lab.connect(await resident.ready());
+  await until(async () => !(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.notice.category === "update"),
+    "Lab did not learn Clear All after reconnecting.");
   await resident.stop();
   resident = lab.start();
   member = lab.connect(await resident.ready());
-  assert.ok(!(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.notice.data?.notice === id));
+  assert.ok(!(await member("GET", "kuvo/notices", undefined, headers)).json.notices.some(entry => entry.notice.category === "update"),
+    "Dismissed notices came back after restart.");
 });
+
+test("legacy retained update metadata is restored without opening Accounts", { skip: boxBinary().typescript, timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: codex => {
+    // This is the format before the updater kept provider and installer metadata.
+    write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
+      versions: { codex: "1.0.0" },
+      notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
+        kind: "available", version: "2.0.0", from: "1.0.0", at: Date.now() - 86400000 }],
+    }));
+  } }, async box => {
+    const row = await until(async () => {
+      const bell = (await box.ask("kuvo/notices", "GET")).value;
+      return bell.notices.find(entry => entry.notice.data?.action === "update");
+    }, "The kept update never recovered its action without opening Accounts.", 30000);
+    assert.equal(row.notice.data.provider, provider);
+    assert.equal(row.notice.data.notice, "codex-available-2.0.0");
+    assert.match(row.notice.body, /You have 1.0.0/);
+  }));
 
 test("update notices, off: a newer version is available with Update, once, also after a restart, and not once seen; once it's updated, its notice goes", { skip, timeout: 120000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0" }, async (box) => {
@@ -460,6 +532,14 @@ test("update notices, off: a newer version is available with Update, once, also 
       id: "codex-available-2.0.0", program: "codex", provider, kind: "available", version: "2.0.0",
       title: "Codex 2.0.0 is available", body: "You have 1.0.0.", at: 0, action: { id: "update", label: "Update" },
     });
+    if (!boxBinary().typescript) {
+      const row = await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.find(entry => entry.notice.data?.notice === notice.id),
+        "The real update decision was not in the bell feed.");
+      assert.deepEqual({ ...row.notice.data, computerID: "<id>", computerName: "<name>" }, {
+        notice: notice.id, pending: "1", service: "codex", provider, version: "2.0.0",
+        update: "available", action: "update", from: "1.0.0", computerID: "<id>", computerName: "<name>",
+      });
+    }
     // Read again, and after the box starts again: still the one.
     await box.known();
     await box.codex.stop();
@@ -471,18 +551,37 @@ test("update notices, off: a newer version is available with Update, once, also 
     await box.known();
     assert.deepEqual(await box.notices(), []);
     if (!boxBinary().typescript) {
-      await until(async () => !(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.data?.notice === notice.id),
-        "The acknowledged update was still in the bell's pending list.");
+      await until(async () => (await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.data?.notice === notice.id && entry.notice.data?.seen === "1"),
+        "The acknowledged update was not kept seen in the bell.");
     }
     // A newer one is raised; once it's updated in Terminal, it goes.
     box.npm.said.latest = "2.1.0";
     await box.noticesAre(["codex-available-2.1.0"]);
     terminalUpdate(box.codex, "2.1.0");
     await box.noticesAre([]);
+    if (!boxBinary().typescript) {
+      await until(async () => !(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
+        "An update that arrived was still in the bell.");
+    }
   }));
 
 test("update notices, on: nothing is raised for what's out; once it updated itself, it says so, once", { skip, timeout: 90000 }, () =>
-  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => write(path.join(codex.home, "box", "agents-update-themselves.json"), "true") }, async (box) => {
+  withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
+    write(path.join(codex.home, "box", "agents-update-themselves.json"), "true");
+    if (!boxBinary().typescript) {
+      // In older stores seen also meant suppressed by the automatic-update setting.
+      write(path.join(codex.home, "agents", "update-notices.json"), JSON.stringify({
+        versions: { codex: "1.0.0" },
+        notices: [{ id: "codex-available-2.0.0", program: "codex", name: "Codex",
+          kind: "available", version: "2.0.0", from: "1.0.0", at: Date.now() - 86400000,
+          provider, updates: true, seen: true }],
+      }));
+    }
+  } }, async (box) => {
+    if (!boxBinary().typescript) {
+      assert.ok(!(await box.ask("kuvo/notices", "GET")).value.notices.some(entry => entry.notice.category === "update"),
+        "A notice suppressed by the automatic-update setting must not return at startup.");
+    }
     await box.known();
     assert.deepEqual(await box.notices(), []);
     terminalUpdate(box.codex, "2.0.0");
@@ -512,7 +611,7 @@ test("an agent that updated itself is news for the bell, but not a system notifi
     const { computerID, computerName, ...data } = told.notice.data;
     assert.ok(computerID && computerName, "The update did not name its computer.");
     assert.equal(told.notice.subtitle, computerName);
-    assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", service: "codex", provider, version: "2.0.0", update: "updated", system: "0" });
+    assert.deepEqual(data, { notice: "codex-updated-2.0.0", pending: "1", from: "1.0.0", service: "codex", provider, version: "2.0.0", update: "updated", system: "0" });
   }));
 
 test("the agents' events reach a client following them on the line: an update said as it starts and as it ends", { skip, timeout: 90000 }, () =>

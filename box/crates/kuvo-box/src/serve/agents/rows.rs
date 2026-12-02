@@ -84,6 +84,7 @@ pub(crate) fn register(
     rows: AccountRows,
     runs: Option<SessionRuns>,
     store: SessionStore,
+    peers: kuvo_peers::setup_lists::Reader,
     routes: &mut Registry,
 ) {
     follow_background(rows.feed().clone(), store.clone());
@@ -164,8 +165,14 @@ pub(crate) fn register(
     let served = rows.clone();
     routes.register::<notices::Spec, _, _>(Access::Any, move |_call| {
         let rows = served.clone();
+        let peers = peers.clone();
         async move {
-            let notices = rows.notices();
+            let view = peers.view();
+            let notices: Vec<_> = rows
+                .notices()
+                .into_iter()
+                .filter(|notice| !view.update_acknowledged(&notice.id))
+                .collect();
             Ok(RouteReply::json::<200>(answer(
                 json!({ "data": { "notices": notices } }),
             )?))

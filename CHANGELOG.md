@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Coding-agent update notices stay available after you open the bell, and seeing or clearing them is shared across your computers.
+
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.

@@ -9,7 +9,7 @@ use kuvo_agents::program_updates::{
 use kuvo_peers::{directory::Roster, setup_lists::ResidentPeers};
 
 #[tokio::test]
-async fn an_agent_update_waits_for_an_app_and_names_its_computer_until_seen() {
+async fn an_agent_update_stays_after_seen_and_goes_when_its_version_arrives() {
     let home = tempfile::tempdir().unwrap();
     let agents = home.path().join("agents");
     let updates = UpdateNotices::new(&agents);
@@ -69,7 +69,13 @@ async fn an_agent_update_waits_for_an_app_and_names_its_computer_until_seen() {
     let mut reader = peers.reader();
     peers.refresh_notices().await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !reader.view().merged_notices(later).notices.is_empty() {
+        loop {
+            let frame = serde_json::to_value(reader.view().merged_notices(later)).unwrap();
+            let row = &frame["notices"][0];
+            assert_eq!(row["id"], id, "Seen must not remove the notice: {frame}");
+            if row["notice"]["data"]["seen"] == "1" {
+                break;
+            }
             reader.changed().await.unwrap();
         }
     })
@@ -77,13 +83,22 @@ async fn an_agent_update_waits_for_an_app_and_names_its_computer_until_seen() {
     .unwrap();
     drop(peers);
     let peers = start().await.unwrap();
-    let after = peers.reader().view().merged_notices(later);
-    assert!(after.notices.is_empty());
+    let after = serde_json::to_value(peers.reader().view().merged_notices(later)).unwrap();
+    assert_eq!(after["notices"][0]["notice"]["data"]["seen"], "1");
+    assert_eq!(after["notices"][0]["notice"]["data"]["action"], "update");
 
-    // Even after moving past this version and installing an older one again, the
-    // acknowledgement of this version remains saved.
     let mut newer = program.clone();
     newer.maintenance.installed = Some("2.0.0".into());
     assert!(updates.note(newer, false).told.is_none());
+    drop(peers);
+    let peers = start().await.unwrap();
+    assert!(
+        peers
+            .reader()
+            .view()
+            .merged_notices(later)
+            .notices
+            .is_empty()
+    );
     assert!(updates.note(program, false).told.is_none());
 }

@@ -67,6 +67,7 @@ export const pathIn = (value, dotted) => dotted.split(".").reduce((inner, key) =
 const shapes = JSON.parse(fs.readFileSync(new URL("../vectors/routes/shapes/answers.json", import.meta.url)));
 // Rust-only capabilities are declared separately while the reference box is frozen.
 export const rustOnlyFeatures = fs.readFileSync(new URL("../../box/crates/kuvo_protocol/FEATURES", import.meta.url), "utf8").trim().split(/\r?\n/).filter(Boolean);
+shapes.routes.push(...JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/bell-notices-shapes.json", import.meta.url))));
 const infoShape = shapes.routes.find(route => route.route === "GET kuvo/info");
 for (const variant of infoShape.answers[200].oneOf) {
   variant.object.features.list.oneOf.push(...rustOnlyFeatures.map(literal => ({ literal })));

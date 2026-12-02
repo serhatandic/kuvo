@@ -834,14 +834,24 @@ previous one. A compatible engine stays running across the release switch.
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
   `system: "0"`: the bell lists it, and clients never post it as a system notification.
 - `kuvo/notices` lists the last ten minutes, oldest first, plus still-pending agent updates;
-  `kuvo/setup/notices/events` merges them with their owning computers. A client shows ordinary
-  news once by `id`, and none of it on its first read. An agent update with
+  `kuvo/setup/notices/events` merges them with their owning computers. Ordinary system
+  notifications are posted once by `id`, and none on the first read. An agent update with
   `data.pending: "1"` is shown even on the first read: its stable `id` identifies this
-  computer's notice, while `data.notice` is the updater's ID. Once seen, acknowledge it at
-  its named computer with `DELETE kuvo/agents/api/kuvo/updates/notices/<data.notice>`.
-  Until that succeeds (or an update is superseded), the notice remains pending across reconnects
-  and restarts. `data.computerID`, `data.computerName`, and `subtitle` name the owner;
-  `data.version` is the version. `telling: false` means that box sends no news until its bridge runs.
+  computer's notice, while `data.notice` is the updater's ID. `data.computerID`,
+  `data.computerName`, and `subtitle` name the owner; `data.version` is the offered version and
+  `data.from` is the installed (or previous) version, when known.
+- With `notices.retained`, the bell is a projection of the latest full feed, not an append-only
+  list of new events. `data.seen: "1"` means no new dot or system notification, not removal;
+  `pending: "1"` still identifies a retained update. POST `kuvo/setup/notices/seen` or
+  `kuvo/setup/notices/dismiss` with `{"ids":[...]}` (the merged rows' IDs), or POST
+  `kuvo/setup/notices/clear` with no arguments on the computer serving the feed. Dismissal
+  wins over seen, and Clear All dismisses the bell rows known to that computer, including
+  cached rows from computers that are off. The decisions converge across computers and
+  survive restarts. Update notices also leave when superseded or no longer applicable;
+  ordinary news retains its existing time limit and usage warnings expire with their reset.
+  The older DELETE `kuvo/agents/api/kuvo/updates/notices/<data.notice>` on the owner
+  only marks the update seen. On older boxes, that DELETE removed the notice.
+  `telling: false` means that box sends no new system notifications until it runs.
 - (Unverified) `kuvo/attention` lets a client hold the box's phone pushes back. No current client
   sends it.
 

@@ -103,15 +103,15 @@ Google account): where the per-home sign-in file lands, and macOS.
   installed and newest version, with **Update**. As soon as a newer version is out, the box raises
   "Codex 0.x is available", with an Update action.
 - **On:** agents update themselves. Afterwards the box says "Codex updated to 0.x".
-- One notice per version, cleared once it's updated or seen. The box checks and words them; the
-  app's notifications bell and macOS notifications draw them.
+- One notice per version, retained when seen and cleared once it's updated or dismissed. The box
+  checks and words them; the app's notifications bell and macOS notifications draw them.
 - Using an agent in Terminal can still update a shared install. Kuvo then notices the new version.
 
 Built (step 6): the box checks each installed agent's newest version as accounts are read and
-every hour, and keeps its notices in `<agents home>/update-notices.json`, one per program and
-version (`box/src/agents/update-notices.ts`, PROTOCOL.md "Updates"). Each is told once on
-`kuvo/notices` (category `update`) for macOS and phones, and served at
-`kuvo/agents/api/kuvo/updates/notices` for the notifications bell.
+daily, and keeps its notices in `<agents home>/update-notices.json`, one per program and
+version (PROTOCOL.md "Notifications"). The bell follows `kuvo/setup/notices/events`; its
+seen and dismissed state is shared across computers. The legacy updater endpoint
+remains an unread-only view.
 
 Per agent:
 
