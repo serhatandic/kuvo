@@ -47,6 +47,7 @@ mod removal;
 mod replication;
 pub mod analytics;
 pub mod instructions;
+mod queue_use;
 mod work_queue;
 mod startup;
 pub(crate) use startup::*;
@@ -476,6 +477,7 @@ pub(crate) struct View {
     manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
+    queue_use_revision: Option<(String, u64)>,
 }
 
 pub(crate) struct Request {
@@ -499,6 +501,7 @@ pub(crate) enum Command {
     Instructions {
         text: String,
     },
+    QueueUse { enabled: bool },
     InstallerCode(Option<crate::seed::source::Prepared>, edits::Submitter),
     InstallerCancellation(installer::Cancellation),
     SshAdmission(edits::Submitter),
@@ -710,6 +713,7 @@ impl Owner {
                 .get(&SharedKind::SetupTimeZone)
                 .map(|entry| &entry.value);
         let instructions_changed = self.link.value(SharedKind::SetupInstructions) != next.value(SharedKind::SetupInstructions);
+        let queue_use_changed = position_changed || self.link.value(SharedKind::SetupQueueUse) != next.value(SharedKind::SetupQueueUse);
         let kind = self.kind;
         let last_device_gone = membership_changed
             && self
@@ -731,6 +735,11 @@ impl Owner {
             }
             if instructions_changed {
                 instructions::mirror(&files, &next);
+            }
+            if queue_use_changed
+                && let Err(error) = queue_use::mirror(&files, &next)
+            {
+                eprintln!("keeping the setup's Work Queue preference: {error}");
             }
             Ok::<_, Error>(next)
         })
@@ -813,6 +822,10 @@ impl Owner {
         }
         if let Command::Instructions { text } = command {
             self.instructions(text, reply).await;
+            return;
+        }
+        if let Command::QueueUse { enabled } = command {
+            self.queue_use(enabled, reply).await;
             return;
         }
         if let Command::ComputerViaMain(request, by) = command {
@@ -1115,7 +1128,8 @@ impl Owner {
             | Command::ModelStar(_)
             | Command::ComputerViaMain(..)
             | Command::Analytics { .. }
-            | Command::Instructions { .. } => {
+            | Command::Instructions { .. }
+            | Command::QueueUse { .. } => {
                 unreachable!("this request can wait on relay mail")
             }
         }

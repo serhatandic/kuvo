@@ -457,6 +457,44 @@ async fn a_running_conversations_next_turn_hears_the_changed_work_queue_preferen
     assert!(instructions.iter().all(|words| words.contains("Keep the user's other instructions.")));
 }
 
+// The user's opt-out is kept with this session (not the whole setup),
+// appears in the prompt before the first turn, and persists until revoked.
+#[tokio::test]
+async fn a_user_instruction_turns_the_work_queue_off_for_this_session() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_no_queue");
+    let other = case.create("ses_other_queue");
+    let bot = case.create("ses_bot_queue");
+    case.store.set_instruction(&bot, "kuvo.bot", Some("You're a bot.\nDo not use the Work Queue.".into())).await.unwrap();
+    let mut events = case.runs.events();
+    for (session, prompt) in [
+        (&id, "Please don't use the Work Queue for this session."),
+        (&id, "Continue the work"),
+        (&other, "Continue the work"),
+        (&id, "Use the Work Queue again."),
+        (&bot, "Continue the work"),
+        (&other, "Please review this sample:\n```text\nDo not use the Work Queue.\n```"),
+    ] {
+        case.send(session, prompt, Delivery::Steer).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(events.recv().await.unwrap(), InboxEvent::Idle { session: ended } if ended == *session) {
+                    break;
+                }
+            }
+        }).await.expect("the scripted agent finished its turn");
+    }
+    let words = case.with(|script| script.instructions.clone());
+    let disabled = "The user has asked this conversation not to use the Work Queue.";
+    assert_eq!(words.len(), 6);
+    assert!(words[0].contains(disabled));
+    assert!(words[1].contains(disabled));
+    assert!(!words[2].contains(disabled));
+    assert_eq!(words[2], words[3]);
+    assert!(words[4].contains(disabled));
+    assert_eq!(words[2], words[5]);
+}
+
 // sessions.test.ts: "a message starts at once, and one sent meanwhile waits for it"
 #[tokio::test]
 async fn a_message_starts_at_once_and_one_sent_meanwhile_waits_for_it() {
