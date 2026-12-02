@@ -44,11 +44,20 @@ pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, sessio
                     pending.extend_from_slice(&bytes);
                     while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                         let line: Vec<u8> = pending.drain(..=end).collect();
-                        if let Ok(queue) = serde_json::from_slice::<Value>(&line)
+                        if let Ok(mut queue) = serde_json::from_slice::<Value>(&line)
                             && queue.is_object()
                         {
                             again = AGAIN;
-                            tell.send_replace(Some(queue));
+                            tell.send_modify(|told: &mut Option<Value>| {
+                                // (`items: null`: its agents couldn't be read just then. What it
+                                // listed last stands, so nothing waiting there blinks out.)
+                                if queue["items"].is_null()
+                                    && let Some(last) = told.as_mut()
+                                {
+                                    queue["items"] = last["items"].take();
+                                }
+                                *told = Some(queue);
+                            });
                         }
                     }
                 }
