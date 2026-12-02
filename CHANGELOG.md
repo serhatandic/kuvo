@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
+
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
