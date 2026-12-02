@@ -253,6 +253,10 @@ test("a glance uses a saved GitHub closure while keeping the item's own status o
     assert.equal(item.source.name, "project#14");
     assert.equal(item.can.set, false);
     assert.equal(answer.json.counts.open, 0);
+    if (!boxBinary().typescript) {
+      assert.equal(answer.json.counts.open_total, 0);
+      assert.equal(answer.json.counts.open_matching, 0);
+    }
     assert.equal(readFileSync(file, "utf8"), original);
   }));
 
@@ -667,6 +671,16 @@ test("a list places each sub-item under its parent, counts lanes as drawn, and a
     const { statuses, lanes } = view.json.counts;
     assert.deepEqual([statuses["in-progress"], statuses.todo, statuses.done], [1, 5, 2]);
     assert.deepEqual([lanes["in-progress"], lanes.todo, lanes.done], [3, 3, 2]);
+    // A status filter excludes the parent but keeps the matching children in Todo.
+    const filtered = await ask("kuvo/work-queue?owner=all&counts=1&statuses=todo");
+    assert.equal(filtered.status, 200, filtered.text);
+    const filteredRows = Object.fromEntries(filtered.json.items.map(row => [row.id, [row.under, row.depth]]));
+    assert.deepEqual(filteredRows, {
+      [child]: [undefined, undefined], [grandchild]: [child, 1], [open]: [undefined, undefined],
+      [ring]: [undefined, undefined], [round]: [undefined, undefined],
+    });
+    assert.deepEqual([filtered.json.counts.lanes.todo, filtered.json.counts.lanes["in-progress"], filtered.json.counts.lanes.done], [5, 0, 0]);
+    assert.deepEqual([filtered.json.counts.statuses.todo, filtered.json.counts.statuses["in-progress"], filtered.json.counts.statuses.done], [5, 1, 2]);
     // A sub-item its parent's description mentions is listed once, as its sub-item, both ways.
     const links = async itemId => (await ask(`kuvo/work-queue/items/${itemId}`)).json.item.itemRelations.map(link => [link.id, link.kind]);
     assert.deepEqual(await links(parent), [[child, "parent-of"]]);
@@ -1011,6 +1025,111 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
   return { studio, lab, primary, main, member, setup: setup.json, studioKey, labKey, relay, studioAddress };
 }
+
+test("the main's read copy pages all matching items and counts unselected statuses", {
+  timeout: 120000, skip: onMainSkip,
+}, async t => {
+  const { studio, lab, main, member } = await mainAndMember(t);
+  const answer = await main("POST", "kuvo/work-queue/labels", { add: "Paged" }, { "x-kuvo-from": "app" });
+  assert.equal(answer.status, 200, answer.text);
+  const label = answer.json.label.id;
+  const done = pagedRows(250, "done", index => ({ labels: index % 2 ? [label] : [], ...(index === 7 ? { body: "Only its description says zebraledger." } : {}) }));
+  const open = pagedRows(130, "todo");
+  // Seed the main's queue, not an independent per-computer queue.
+  const file = path.join(ownQueues(studio), "usr_you.json");
+  const next = file + ".tmp";
+  write(next, JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [...done, ...open] }));
+  renameSync(next, file);
+  await until(() => queueRows(copyQueues(lab)).length === 380, "Lab did not receive the whole queue.", 45000);
+  await until(async () => (await member("GET", "kuvo/work-queue/labels")).json.labels.some(row => row.id === label),
+    "Lab did not receive the labels.", 45000);
+  const route = "kuvo/work-queue?owner=all&glance=1&counts=1&rows=40";
+  for (const ask of [main, member]) {
+    const view = async suffix => {
+      const response = await ask("GET", route + suffix);
+      assert.equal(response.status, 200, response.text);
+      return response.json;
+    };
+    const whole = await view("");
+    assert.deepEqual([whole.counts.statuses.done, whole.counts.open_total, whole.counts.labels[label]], [250, 130, 125]);
+    assert.deepEqual(whole.more, { done: 210, todo: 90 });
+    const selected = await view("&labels=" + label + "&statuses=todo");
+    assert.deepEqual(selected.items, []);
+    assert.equal(selected.counts.statuses.done, 125);
+    assert.equal(selected.counts.selected_statuses.done, 0);
+    assert.equal(selected.counts.labels_open[label], 0);
+    assert.equal(selected.counts.open_total, 130);
+    assert.equal(selected.more, undefined);
+    const closed = await view("&labels=" + label + "&statuses=done&more=done:100");
+    assert.equal(closed.items.length, 100);
+    assert.deepEqual(closed.more, { done: 25 });
+    const searched = await view("&statuses=done&q=zebraledger");
+    assert.deepEqual(searched.items.map(row => row.id), [done[7].id]);
+  }
+});
+
+test("label open counts and status chips stay whole while the main queue is filtered and paged", {
+  timeout: 150000, skip: onMainSkip,
+}, async t => {
+  const { main, member, lab } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const ok = async (ask, method, route, body) => {
+    const answer = await ask(method, route, body, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json;
+  };
+  const label = async name => (await ok(main, "POST", "kuvo/work-queue/labels", { add: name })).label.id;
+  const design = await label("Design"), docs = await label("Docs"), empty = await label("Empty");
+  const add = async (title, status, labels) => {
+    const item = (await ok(main, "POST", items, { title, operation: title.replaceAll(" ", "-"), labels })).item;
+    if (status !== "todo") await ok(main, "PATCH", items + "/" + item.id, { status });
+    return item.id;
+  };
+  const a = await add("Match first", "todo", [design]);
+  const b = await add("Match second", "todo", [design]);
+  const c = await add("Match waiting", "waiting", [design, docs]);
+  await add("Different title", "backlog", [design]);
+  await add("Match done", "done", [design]);
+  await add("Match canceled", "canceled", [docs]);
+  await add("Only docs", "todo", [docs]);
+  const deleted = await add("Match deleted", "todo", [design]);
+  await ok(main, "DELETE", items + "/" + deleted);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === deleted && row.removed),
+    "Lab did not receive the deletion.", 45000, 100);
+  const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
+  await until(async () => (await ok(member, "GET", "kuvo/work-queue/labels")).labels.some(label => label.id === empty),
+    "Lab did not receive the label library.", 45000, 100);
+  for (const ask of [main, member]) {
+    const view = suffix => ok(ask, "GET", route + suffix);
+    const whole = await view("");
+    assert.equal(whole.counts.open, 5);
+    assert.equal(whole.counts.open_total, 5);
+    assert.deepEqual(whole.counts.labels_open, { [design]: 4, [docs]: 2, [empty]: 0 });
+    assert.deepEqual(whole.counts.labels, { [design]: 5, [docs]: 3, [empty]: 0 });
+    const filtered = await view("&q=Match&labels=" + design + "&statuses=todo,waiting&rows=1");
+    assert.deepEqual(filtered.counts.labels_open, whole.counts.labels_open);
+    assert.equal(filtered.counts.open_total, 5);
+    assert.equal(filtered.counts.open, 3);
+    assert.equal(filtered.counts.open_matching, 3);
+    assert.equal(filtered.counts.statuses.done, 1);
+    assert.equal(filtered.counts.statuses.todo, 2);
+    assert.equal(filtered.counts.statuses.waiting, 1);
+    assert.equal(filtered.counts.statuses.backlog, 0);
+    assert.equal(filtered.counts.selected_statuses.done, 0);
+    assert.deepEqual(filtered.more, { todo: 1 });
+    assert.equal(filtered.removed.length, 0);
+    assert.equal(filtered.items.length, 2);
+    const further = await view("&q=Match&labels=" + design + "&statuses=todo,waiting&rows=1&more=todo:2");
+    assert.deepEqual(further.items.map(row => row.id).sort(), [a, b, c].sort());
+    assert.equal(further.more, undefined);
+    const old = await view("&q=Match&labels=" + design);
+    assert.equal(old.counts.statuses.done, 1);
+    assert.equal(old.counts.labels[design], 4);
+    assert.equal(old.removed.length, 1);
+    assert.equal(old.items.length, 4);
+  }
+});
 
 test("a member's app and agents write the Work Queue on the main and list it from their copy", {
   timeout: 150000, skip: onMainSkip,
@@ -2544,6 +2663,17 @@ test("search and filters use precisely the matching live and deleted work", { ti
   assert.deepEqual((await view("&computers=other-computer")).items, []);
   const narrowed = await view("&labels=lbl_billing,lbl_design&q=invoices");
   assert.deepEqual(narrowed.filters, { labels: ["lbl_billing", "lbl_design"] });
+  if (!boxBinary().typescript) {
+    assert.deepEqual(narrowed.counts.labels_open, { lbl_billing: 2, lbl_design: 1 });
+    assert.equal(narrowed.counts.open_total, 4);
+    const statuses = await view("&q=CRON&statuses=done&rows=1");
+    assert.deepEqual(statuses.items.map(row => row.number), [3]);
+    assert.equal(statuses.counts.open, 0);
+    assert.equal(statuses.counts.open_matching, 1);
+    assert.equal(statuses.counts.statuses.todo, 1);
+    assert.equal(statuses.counts.statuses.done, 1);
+    assert.equal(statuses.more, undefined);
+  }
   assert.deepEqual([narrowed.counts.open, narrowed.counts.statuses.todo, narrowed.counts.labels.lbl_billing, narrowed.counts.labels.lbl_design], [2, 2, 2, 0]);
 });
 
