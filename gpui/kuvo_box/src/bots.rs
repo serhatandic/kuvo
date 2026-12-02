@@ -188,6 +188,9 @@ pub struct Template {
     pub name: String,
     #[serde(default)]
     pub job: String,
+    /// What it's told to do, in full: what New Bot's job field starts with when it's picked.
+    #[serde(default)]
+    pub instructions: String,
     #[serde(default, deserialize_with = "lenient")]
     pub look: Option<Look>,
     #[serde(default)]
@@ -256,10 +259,14 @@ impl Templates {
 pub struct NewBot {
     pub name: String,
     pub look: Option<Look>,
-    pub personality: Option<String>,
+    /// `Some(None)`: the default tone, picked (over a template's).
+    pub personality: Option<Option<String>>,
     pub model: Option<ModelRef>,
     pub project: Option<String>,
     pub template: Option<String>,
+    /// What it should help with, as typed: its line (none: the box takes it from the details) and
+    /// its details. It wins over the template's.
+    pub job: Option<(Option<String>, String)>,
     /// This New Bot's own id, sent again with a retry so the bot is made once.
     pub request: String,
 }
@@ -288,8 +295,54 @@ pub struct BotChange {
     pub job_details: Option<String>,
 }
 
+/// A box that keeps New Bot's typed job (over a template's) and takes a null personality says this.
+pub const MAKE_JOB: &str = "bots.make.job";
+
 /// A box that takes a bot's job line and details apart says this.
 const JOB_FIELDS: &str = "bots.job-fields";
+
+impl NewBot {
+    /// What `POST kuvo/bots` is sent. A box without [`MAKE_JOB`] keeps a template's job over a
+    /// typed one and its personality over a null: there the template is left out once a job is
+    /// typed or the tone cleared, and what it gave (look, personality) is sent as picked.
+    fn body(&self, keeps_job: bool) -> Value {
+        let mut body = Map::new();
+        body.insert("name".into(), json!(self.name));
+        body.insert("request".into(), json!(self.request));
+        if let Some(look) = &self.look {
+            body.insert("look".into(), look_json(look));
+        }
+        let typed = self.job.as_ref().filter(|(_, details)| keeps_job || !details.trim().is_empty());
+        let cleared = self.personality == Some(None);
+        let template = self.template.as_ref().filter(|_| keeps_job || (self.job.is_none() && !cleared));
+        match &self.personality {
+            Some(Some(personality)) => {
+                body.insert("personality".into(), json!(personality));
+            }
+            Some(None) if keeps_job => {
+                body.insert("personality".into(), Value::Null);
+            }
+            _ => {}
+        }
+        if let Some((line, details)) = typed {
+            let mut job = Map::new();
+            if let Some(line) = line.as_ref().filter(|line| !line.trim().is_empty()) {
+                job.insert("line".into(), json!(line));
+            }
+            job.insert("details".into(), json!(details));
+            body.insert("job".into(), Value::Object(job));
+        }
+        for (field, value) in [("project", &self.project), ("template", &template.cloned())] {
+            if let Some(value) = value {
+                body.insert(field.into(), json!(value));
+            }
+        }
+        if let Some(model) = &self.model {
+            body.insert("model".into(), json!(model));
+        }
+        Value::Object(body)
+    }
+}
 
 impl BotChange {
     fn body(&self) -> Value {
@@ -477,21 +530,8 @@ impl BoxClient {
 
     /// Makes a bot on this box.
     pub fn make_bot(&self, new: &NewBot) -> Result<Made> {
-        let mut body = Map::new();
-        body.insert("name".into(), json!(new.name));
-        body.insert("request".into(), json!(new.request));
-        if let Some(look) = &new.look {
-            body.insert("look".into(), look_json(look));
-        }
-        for (field, value) in [("personality", &new.personality), ("project", &new.project), ("template", &new.template)] {
-            if let Some(value) = value {
-                body.insert(field.into(), json!(value));
-            }
-        }
-        if let Some(model) = &new.model {
-            body.insert("model".into(), json!(model));
-        }
-        self.value(&Request::post("kuvo/bots", Value::Object(body)))
+        let body = new.body(self.has_feature(MAKE_JOB).unwrap_or(false));
+        self.value(&Request::post("kuvo/bots", body))
     }
 
     /// Changes a bot. Asked of a box it doesn't live on, the box holds it for that computer.

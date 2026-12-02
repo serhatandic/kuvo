@@ -123,8 +123,7 @@ impl BotsView {
                         .child(label))
                     .into_any_element()
             }
-            Item::Row { row, first, last } if matches!(self.shown, Shown::Bot(_) | Shown::Elsewhere(_)) => self.profile_row(*row, first, last, cx),
-            Item::Row { row, first, last } => self.row(*row, first, last, cx),
+            Item::Row { row, first, last } => self.profile_row(*row, first, last, cx),
             Item::Session { session, project, ago, first, last } => self.session(session, project, ago, first, last, cx),
             Item::More { count } => card_piece(false, true, cx)
                 .child(div().id("work-more")
@@ -152,21 +151,11 @@ impl BotsView {
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("bots-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
-            Item::Marketplace => self.marketplace_row(cx),
-            Item::Foot { error, creating } => div()
-                .pt(space::S5)
-                .flex()
-                .items_center()
-                .gap(space::S3)
-                .child(div().flex_1().min_w_0().children(error.map(|error| kuvo_ui::Notice::said("new-error", kuvo_ui::Tone::Error, error))))
-                .child(Button::new("new-cancel", "Cancel").disabled(creating).on_click(cx.listener(|this, _, _, cx| this.act(Act::CancelNew, cx))))
-                .child(Button::new("new-create", "Create Bot").primary().loading(creating).on_click(cx.listener(|this, _, _, cx| this.act(Act::Create, cx))))
-                .into_any_element(),
             Item::Empty { none } => self.empty(none, cx),
             Item::End => div().h(space::S10).into_any_element(),
         };
         // Each item in a column as wide as a page's cards, in the middle.
-        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(if matches!(self.shown, Shown::New) { 640. } else { PAGE_WIDTH })).child(body)).into_any_element()
+        div().w_full().flex().justify_center().px(space::S8).child(div().w_full().max_w(px(PAGE_WIDTH)).child(body)).into_any_element()
     }
 
     fn head(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
@@ -357,22 +346,7 @@ impl BotsView {
         };
         let provider_mark = (key == "bot-model").then(|| self.bot()?.model.as_ref())
             .flatten()
-            .and_then(|model| {
-                use kuvo_ui::icon::{Mark, provider_mark, provider_mark_color};
-                let provider = &model.provider_id;
-                let mark = match provider.as_str() {
-                    "anthropic" => Mark::of_service("claude")?,
-                    _ => {
-                        let (_, path) = provider_mark(provider)?;
-                        let mark = Mark::new(path);
-                        match provider_mark_color(provider) {
-                            Some(color) => mark.color(color),
-                            None => mark,
-                        }
-                    }
-                };
-                Some((provider.clone(), mark.icon_size(IconSize::Medium)))
-            });
+            .and_then(|model| Some((model.provider_id.clone(), model_mark(&model.provider_id, IconSize::Medium)?)));
         let danger = key == "bot-delete";
         let color = if danger { c.danger } else { c.text };
         let leading = match provider_mark {
@@ -400,47 +374,6 @@ impl BotsView {
                     .text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))))
             .children(value.map(|value| div().min_w_0().max_w(gpui::relative(0.60)).text_ui(TypeSize::Body).text_color(c.text_muted).child(value)))
             .when(opens, |d| d.child(div().flex_none().child(Icon::new(IconName::ChevronRight).color(c.icon))))
-    }
-
-    fn row(&mut self, row: Row, first: bool, last: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        let Row { key, title, detail, control } = row;
-        let control = self.control(&key, control, None, cx);
-        let selector = key.clone();
-        let detail_selector = format!("{key}-detail");
-        div()
-            .id(SharedString::from(key))
-            .debug_selector(move || selector)
-            .w_full()
-            .bg(c.card)
-            .when(first, |d| d.rounded_t(radius::POPOVER))
-            .when(last, |d| d.rounded_b(radius::POPOVER))
-            .border_color(c.border)
-            .border_l_1()
-            .border_r_1()
-            .when(first, |d| d.border_t_1())
-            .when(last, |d| d.border_b_1())
-            .px(space::S5)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .py(space::S3)
-                    .when(!last, |d| d.border_b_1().border_color(c.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(space::S0_5)
-                            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                            .when(!detail.is_empty(), |d| d.child(div().debug_selector(move || detail_selector).text_ui(TypeSize::Small).text_color(c.text_muted).child(detail))),
-                    )
-                    .child(div().flex_none().max_w(px(320.)).child(control)),
-            )
-            .into_any_element()
     }
 
     fn control(&mut self, key: &str, control: Control, navigation: Option<(String, String, bool, bool)>, cx: &mut Context<Self>) -> AnyElement {
@@ -471,51 +404,8 @@ impl BotsView {
                 };
                 div().debug_selector(|| "bot-computer".into()).child(picker).into_any_element()
             }
-            Control::Face(look, label, act) => {
-                let id = self.face_key();
-                div().flex().items_center().gap(space::S3).children(look.map(|look| bot_face(&id, &look, px(28.)))).child(Button::new(SharedString::from(format!("{key}-button")), label).on_click(cx.listener(move |this, _, _, cx| this.act(act.clone(), cx)))).into_any_element()
-            }
-            Control::NameField => div().debug_selector(|| "new-name-field".into()).w(px(260.)).child(self.new_name.clone()).into_any_element(),
             Control::Model { shown, current, new } => {
-                let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
-                let client = self.client().clone();
-                let view = this.clone();
-                let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
-                    view.update(cx, |view, cx| view.act(Act::SetEffort(picked), cx)).ok();
-                });
-                let open = move |window: &mut Window, cx: &mut App| {
-                        // (What the box last said, read as it opens rather than copied as it's drawn.)
-                        let offered = this.upgrade().and_then(|view| view.read(cx).offered_models().cloned()).unwrap_or_default();
-                        let mut catalog = Catalog::new(&offered, |_| true);
-                        let is_new = new.is_some();
-                        if let Some((title, line)) = new.clone() {
-                            catalog = catalog.with_unset(title, line, current.is_none());
-                        }
-                        let (this, kept, client, current, starred) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone());
-                        cx.new(|cx| {
-                            ModelPicker::new(
-                                Arc::new(catalog),
-                                starred,
-                                current,
-                                Some(client),
-                                Rc::new(move |picked, _, cx| {
-                                    let act = match (is_new, picked) {
-                                        (true, picked) => Act::FormModel(picked),
-                                        (false, Some(picked)) => Act::SetModel(picked),
-                                        (false, None) => return,
-                                    };
-                                    this.update(cx, |this, cx| this.act(act, cx)).ok();
-                                }),
-                                window,
-                                cx,
-                            )
-                            .reasoning((!is_new).then(|| on_effort.clone()), true)
-                            .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Offered { folder: None, session: None, side: None }, window, cx)
-                            .on_starred(Rc::new(move |starred, cx| {
-                                kept.update(cx, |this, _| this.keep_starred(starred)).ok();
-                            }))
-                        })
-                };
+                let open = self.model_opener(current, new, cx);
                 if let Some((title, detail, first, last)) = navigation {
                     let value = div().truncate().debug_selector({
                         let shown = shown.clone();
@@ -528,63 +418,91 @@ impl BotsView {
                 }
             }
             Control::Menu { shown, choices, personality } => {
-                let this = cx.entity().downgrade();
+                // (A menu is a row of a bot's card, its whole width.)
+                let Some((title, detail, first, last)) = navigation else { return div().truncate().child(shown).into_any_element() };
                 let id = SharedString::from(format!("{key}-menu"));
-                let fill = navigation.is_some();
-                let trigger = if let Some((title, detail, first, last)) = navigation {
-                    let value = div().truncate().child(shown).into_any_element();
-                    self.navigation_row(key, &id, title, detail, Some(value), true, (first, last), cx).into_any_element()
-                } else { div()
-                    .id(id.clone())
-                    .debug_selector({
-                        let id = id.to_string();
-                        move || id
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .min_w(px(160.))
-                    .max_w(px(280.))
-                    .h(px(32.))
-                    .px(space::S3)
-                    .rounded(radius::NAV)
-                    .border_1()
-                    .border_color(c.border_strong)
-                    .bg(c.card)
-                    .cursor_pointer()
-                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(shown))
-                    .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon))).into_any_element() };
-                // (The menu is made only as it opens.)
-                // (An away computer in Runs on is listed, and can't be picked.)
-                let choices: Vec<_> = choices.into_iter().map(|(label, detail, act, checked)| {
-                    let disabled = self.unpickable(&act);
-                    (label, detail, act, checked, disabled)
-                }).collect();
-                let menu = PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
-                    let (choices, this) = (choices.clone(), this.clone());
-                    cx.new(|cx| {
-                        let mut menu = Menu::new(cx).width(px(if personality { 440. } else { 300. }));
-                        for (label, detail, act, checked, disabled) in choices {
-                            if matches!(act, Act::EditPersonality) {
-                                menu = menu.separator();
-                            }
-                            let this = this.clone();
-                            let mut entry = MenuEntry::new(label).checked(checked).disabled(disabled).on_select(move |_, cx| {
-                                if !personality || !checked {
-                                    this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
-                                }
-                            });
-                            if !detail.is_empty() {
-                                entry = if personality { entry.description(detail) } else { entry.detail(detail) };
-                            }
-                            menu = menu.entry(entry);
-                        }
-                        menu
-                    })
-                }).align_right();
-                if fill { menu.fill().into_any_element() } else { menu.into_any_element() }
+                let value = div().truncate().child(shown).into_any_element();
+                let trigger = self.navigation_row(key, &id, title, detail, Some(value), true, (first, last), cx);
+                self.menu_popover(SharedString::from(format!("{key}-popover")), trigger, choices, personality, cx).align_right().fill().into_any_element()
             }
         }
+    }
+
+    /// What opens the model picker: on a bot, its model and effort; on New Bot (`new`: what its
+    /// first choice, the box's, says), the model it's made with.
+    pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, new: Option<(String, String)>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
+        let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let client = self.client().clone();
+        let view = this.clone();
+        let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
+            view.update(cx, |view, cx| view.act(Act::SetEffort(picked), cx)).ok();
+        });
+        move |window: &mut Window, cx: &mut App| {
+            // (What the box last said, read as it opens rather than copied as it's drawn.)
+            let offered = this.upgrade().and_then(|view| view.read(cx).offered_models().cloned()).unwrap_or_default();
+            let mut catalog = Catalog::new(&offered, |_| true);
+            let is_new = new.is_some();
+            if let Some((title, line)) = new.clone() {
+                catalog = catalog.with_unset(title, line, current.is_none());
+            }
+            let (this, kept, client, current, starred) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone());
+            cx.new(|cx| {
+                ModelPicker::new(
+                    Arc::new(catalog),
+                    starred,
+                    current,
+                    Some(client),
+                    Rc::new(move |picked, _, cx| {
+                        let act = match (is_new, picked) {
+                            (true, picked) => Act::FormModel(picked),
+                            (false, Some(picked)) => Act::SetModel(picked),
+                            (false, None) => return,
+                        };
+                        this.update(cx, |this, cx| this.act(act, cx)).ok();
+                    }),
+                    window,
+                    cx,
+                )
+                .reasoning((!is_new).then(|| on_effort.clone()), true)
+                .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Offered { folder: None, session: None, side: None }, window, cx)
+                .on_starred(Rc::new(move |starred, cx| {
+                    kept.update(cx, |this, _| this.keep_starred(starred)).ok();
+                }))
+            })
+        }
+    }
+
+    /// A menu of `choices` (each one's name, a line under it, what it does, whether it's on) under
+    /// `trigger`, made only as it opens. A personality's line is its whole description. (An away
+    /// computer in Runs on is listed, and can't be picked.)
+    pub(super) fn menu_popover(&self, popover: SharedString, trigger: impl IntoElement, choices: Vec<(String, String, Act, bool)>, personality: bool, cx: &mut Context<Self>) -> PopoverMenu {
+        let this = cx.entity().downgrade();
+        let choices: Vec<_> = choices.into_iter().map(|(label, detail, act, checked)| {
+            let disabled = self.unpickable(&act);
+            (label, detail, act, checked, disabled)
+        }).collect();
+        PopoverMenu::new(popover, trigger, move |_, cx| {
+            let (choices, this) = (choices.clone(), this.clone());
+            cx.new(|cx| {
+                let mut menu = Menu::new(cx).width(px(if personality { 440. } else { 300. }));
+                for (label, detail, act, checked, disabled) in choices {
+                    if matches!(act, Act::EditPersonality) {
+                        menu = menu.separator();
+                    }
+                    let this = this.clone();
+                    let mut entry = MenuEntry::new(label).checked(checked).disabled(disabled).on_select(move |_, cx| {
+                        if !personality || !checked {
+                            this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                        }
+                    });
+                    if !detail.is_empty() {
+                        entry = if personality { entry.description(detail) } else { entry.detail(detail) };
+                    }
+                    menu = menu.entry(entry);
+                }
+                menu
+            })
+        })
     }
 
     /// One of its sessions: how it stands, its title and project, when it started; it opens there.
@@ -644,42 +562,6 @@ impl BotsView {
             .into_any_element()
     }
 
-    /// New Bot's templates as the box offers them, with a blank one first.
-    /// Where ready-made bots are: a card leading to Marketplace › Agents.
-    fn marketplace_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
-        div()
-            .id("new-marketplace")
-            .debug_selector(|| "new-marketplace".into())
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .p(space::S3)
-            .rounded(radius::POPOVER)
-            .bg(c.card)
-            .border_1()
-            .border_color(c.border)
-            .cursor_pointer()
-            .hover(|s| s.border_color(c.border_strong))
-            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Marketplace, cx)))
-            .child(div().flex().flex_none().items_center().justify_center().size(px(32.)).rounded(radius::NAV).bg(c.sunken).child(Icon::new(IconName::Grid).size(IconSize::Nav).color(c.icon_on)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(div().text_role(kuvo_ui::TextRole::RowTitle).text_color(c.text).child("Ready-made agents"))
-                    .child(div().text_role(kuvo_ui::TextRole::RowDetail).text_color(c.text_muted).child("Bots with their instructions, skills and routines set up, in the Marketplace.")),
-            )
-            .child(Button::new("new-marketplace-open", "Browse Agents").size(ButtonSize::Small).icon_after(IconName::ChevronRight).on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.act(Act::Marketplace, cx);
-            })))
-            .into_any_element()
-    }
-
     /// Nothing picked: what the area is for, and the way to a new bot.
     fn empty(&mut self, none: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
@@ -718,7 +600,7 @@ impl BotsView {
                 Some("Save"),
                 false,
             ),
-            Sheet::Look { look, new } => (if *new { "The new bot’s look".to_owned() } else { format!("{name}’s avatar") }, 440., self.look_picker(look, cx), Some(if *new { "Use This Look" } else { "Save" }), false),
+            Sheet::Look { look } => (format!("{name}’s avatar"), 440., self.look_picker(look, cx), Some("Save"), false),
             Sheet::Delete => (
                 format!("Delete {name}?"),
                 440.,
@@ -881,7 +763,24 @@ fn face_or_blank(id: &str, look: Option<&Look>, size: gpui::Pixels, cx: &App) ->
     }
 }
 
-fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
+/// A model's provider's mark, at `size`, where there's one.
+pub(super) fn model_mark(provider: &str, size: IconSize) -> Option<AnyElement> {
+    use kuvo_ui::icon::{Mark, provider_mark, provider_mark_color};
+    let mark = match provider {
+        "anthropic" => Mark::of_service("claude")?,
+        _ => {
+            let (_, path) = provider_mark(provider)?;
+            let mark = Mark::new(path);
+            match provider_mark_color(provider) {
+                Some(color) => mark.color(color),
+                None => mark,
+            }
+        }
+    };
+    Some(mark.icon_size(size).into_any_element())
+}
+
+pub(super) fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
     use kuvo_ui::bot::{Motion, Shape, State, paint::paint_profile_bot, seed_of};
     let pose = Motion::settled_in(seed_of(id), &look.face, State::Idle).pose(f32::from(size));
     let shape = Shape::of(&look.shape);
@@ -916,6 +815,22 @@ impl Render for BotsView {
         }
         let loading = self.items.iter().all(|item| matches!(item, Item::Title(_) | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
+        if matches!(self.shown, Shown::New) && let Some(templates) = self.templates().cloned() {
+            let page = self.new_page(&templates, cx);
+            let sheet = self.sheet().cloned().map(|sheet| {
+                let content = self.sheet_content(sheet, cx);
+                crate::overlay::sheet("bots-sheet", content, cx)
+            });
+            return div()
+                .id("bots-page")
+                .debug_selector(|| "new-bot-page".into())
+                .track_focus(&self.focus)
+                .relative()
+                .size_full()
+                .bg(c.sidebar)
+                .child(page)
+                .children(sheet);
+        }
         let page = match loading {
             Some(words) => div().size_full().flex().items_center().justify_center().child(kuvo_ui::small::LoadingLabel::new("page-loading", words)).into_any_element(),
             None => list(self.list.clone(), cx.processor(|this, ix, _, cx| this.item(ix, cx))).size_full().into_any_element(),
