@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Coding-agent update notices stay available after you open the bell, and seeing or clearing them is shared across your computers.
 - The browser in the side panel stays connected when a page takes a while to load, and reconnects automatically after a brief connection loss.
 - Remove Project can archive a project’s conversations and optionally delete its source folder on any of your computers. If that computer is away, Kuvo asks you to try again when it is back.
+- Conversations stopped at a usage limit carry on with their waiting messages when the plan resets, and no longer say they're limited after the reset time.
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The Work Queue is simpler to read: labels are places in the sidebar, each with its open items counted, and statuses are chips over the list that you can combine with a label (several at once, closed ones too). The page header and the row of tabs are gone, the title names the label you're in once, and a line over the list says how many items match. Deleted items are in the ⋯ menu (Show Deleted).
