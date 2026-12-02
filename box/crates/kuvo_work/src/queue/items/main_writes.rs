@@ -115,6 +115,7 @@ impl Writer {
     ) -> Result<Option<Value>, Refusal> {
         let paired = !local_work_queue_app(&request.caller);
         let Some((main, computer)) = self.copies.main_for_writes() else {
+            self.copies.settle().await;
             return Ok(None);
         };
         if !main_route(&request.method, &request.path) {
@@ -207,10 +208,14 @@ impl Writer {
         operation: Option<&str>,
     ) -> Result<Option<Value>, Refusal> {
         let Some((main, computer)) = self.copies.main_for_writes() else {
+            self.copies.settle().await;
             return Ok(None);
         };
         let item = match name {
-            "queue_add" | "queue_import" => None,
+            "queue_add" => None,
+            // (An import is made here, numbered from this computer's block, like the app's: the
+            // numbers it asks back are this computer's to give until the move.)
+            "queue_import" => return Ok(None),
             "queue_update" | "queue_remove" | "queue_hand" => {
                 let reference = self.tool_item_reference(&args["item"])?;
                 if !self.goes_to_main(&reference).await? {
@@ -376,6 +381,7 @@ impl Writer {
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
+        self.copies.settle().await;
         if let Some(refusal) = self.copies.refusal() {
             return Reply { status: 503, value: json!({"message":refusal}) };
         }
