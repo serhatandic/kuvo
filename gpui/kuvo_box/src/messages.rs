@@ -296,6 +296,10 @@ pub enum Content {
     Other { kind: String, raw: Value },
 }
 
+/// On a tool step's `state`, this client's own: it failed as it was heard, and is read again for
+/// what its box says of it (a send's [`SendResult`]); until then a client says nothing of how.
+pub const AWAITS_RESULT: &str = "kuvoAwaitsResult";
+
 /// How a message an agent sent (`send_message`) went, as its box says it (PROTOCOL.md, "Tool
 /// steps"): what came of it, who it was for (from the call, even where nothing was sent), and the
 /// box's words for it. Never the tool's own reply, which is the agent's.
@@ -840,6 +844,9 @@ impl Conversation {
                 }
                 if failed {
                     state["error"] = data["error"].clone();
+                    // (How a failed step went is its box's to say, on the step as it's read again
+                    // (a send's `sendResult`): until then, this client's own mark that it waits.)
+                    state[AWAITS_RESULT] = Value::Bool(true);
                 }
                 Applied::ChangedAndReadAgain
             }

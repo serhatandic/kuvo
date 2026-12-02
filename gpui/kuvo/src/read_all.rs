@@ -36,7 +36,8 @@ impl Workspace {
             asked.push(Asked { name: self.box_name().to_string(), client: Some(self.client().clone()), project: None });
         }
         for on in elsewhere {
-            let client = on.opens().then(|| self.client().peer(&on.id)).flatten();
+            // (By the computer, not a row: one row can have no actions while it moves.)
+            let client = (!on.away).then(|| self.client().peer(&on.id)).flatten();
             asked.push(Asked { name: on.name, client, project: None });
         }
         self.ask_to_read(asked, cx);

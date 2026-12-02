@@ -743,7 +743,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 1)], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -4522,6 +4522,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_send_u", "time": { "created": NOW - 50_000. }, "text": "Tell the Rust box to ship 4.8." }));
                 stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_send_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
                     { "type": "tool", "id": "s_read", "name": "read", "state": { "status": "completed", "input": { "filePath": "/Users/sam/Projects/website/RELEASE.md" }, "content": [{ "type": "text", "text": "4.8" }] } },
+                    { "type": "tool", "id": "s_git", "name": "shell", "state": { "status": "completed", "input": { "command": "git log --oneline -1" }, "content": [{ "type": "text", "text": "a1b2c3d Ship 4.8" }] } },
                     { "type": "tool", "id": "s_bad", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "refused", "target": "Rust box 4.8", "words": "It had no text." },
                       "state": { "status": "error", "input": { "to": "Rust box 4.8", "message": "Ship 4.8." }, "error": raw } },
                     { "type": "tool", "id": "s_ok", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "sent", "target": "Rust box 4.8", "words": "Sent." },
