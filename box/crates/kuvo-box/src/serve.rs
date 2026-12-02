@@ -38,6 +38,11 @@ pub async fn run(
     helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let renewal = helper_ended
+        .is_some()
+        .then(|| kuvo_keeper::mac_helper::Renewal::observe(home))
+        .flatten();
     let began = std::time::Instant::now();
     let Some(resident) = Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
@@ -1097,13 +1102,16 @@ pub async fn run(
     }
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
-            let helper = async {
-                if let Some(ended) = helper_ended {
-                    let _ = ended.await;
-                } else {
-                    std::future::pending::<()>().await;
+            let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
+                #[cfg(target_os = "macos")]
+                {
+                    renewal.as_ref().is_some_and(|renewal| renewal.replacing())
                 }
-            };
+                #[cfg(not(target_os = "macos"))]
+                {
+                    false
+                }
+            });
             tokio::select! {
                 () = shutdown => {},
                 () = finishing.wait_for_local_wipe() => {},

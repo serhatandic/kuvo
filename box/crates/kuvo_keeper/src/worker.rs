@@ -240,6 +240,32 @@ pub fn spent_next_resident(home: &Path) {
     }
 }
 
+/// Wait for a supervising Helper to close its resident's launch pipe.
+pub async fn wait_for_helper(
+    home: &Path,
+    ended: Option<tokio::sync::oneshot::Receiver<()>>,
+    replacing: impl FnOnce() -> bool,
+) {
+    if let Some(ended) = ended {
+        let _ = ended.await;
+        // Helper closes this pipe both when it replaces itself and when it quits.
+        // Name the resident only for a replacement. The off/paused/stopped
+        // markers still take precedence in next_resident_coming.
+        if replacing() {
+            let result = ProcessIdentity::read(std::process::id()).and_then(|identity| {
+                identity.map_or(Ok(()), |identity| {
+                    announce_next(&home.join("run"), &identity)
+                })
+            });
+            if let Err(error) = result {
+                eprintln!("Recording the Helper's resident handover: {error}");
+            }
+        }
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 pub async fn wait_for_stop(home: &Path) {
     let Ok(Some(identity)) = ProcessIdentity::read(std::process::id()) else {
         return std::future::pending().await;
@@ -292,6 +318,41 @@ fn stop_endpoint(run: &Path) -> io::Result<kuvo_os::ipc::Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_helper_replacing_itself_hands_over_the_resident() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        fs::create_dir_all(&run).unwrap();
+        let (helper, ended) = tokio::sync::oneshot::channel();
+        assert!(!next_resident_coming(home.path()));
+        helper.send(()).unwrap();
+        wait_for_helper(home.path(), Some(ended), || true).await;
+        let named: ProcessIdentity =
+            serde_json::from_slice(&fs::read(run.join(NEXT_RESIDENT)).unwrap()).unwrap();
+        assert_eq!(
+            Some(named),
+            ProcessIdentity::read(std::process::id()).unwrap()
+        );
+        assert!(next_resident_coming(home.path()));
+        spent_next_resident(home.path());
+        assert!(!next_resident_coming(home.path()));
+
+        // An ordinary Quit, without a replacement bundle, does not keep agents.
+        let (helper, ended) = tokio::sync::oneshot::channel();
+        helper.send(()).unwrap();
+        wait_for_helper(home.path(), Some(ended), || false).await;
+        assert!(!next_resident_coming(home.path()));
+        assert!(!run.join(NEXT_RESIDENT).exists());
+
+        // Closing the same pipe when Kuvo is turned off is not a handover.
+        fs::write(run.join("off"), "").unwrap();
+        let (helper, ended) = tokio::sync::oneshot::channel();
+        helper.send(()).unwrap();
+        wait_for_helper(home.path(), Some(ended), || true).await;
+        assert!(!next_resident_coming(home.path()));
+        spent_next_resident(home.path());
+    }
 
     #[tokio::test]
     async fn stop_notification_only_answers_the_named_resident() {

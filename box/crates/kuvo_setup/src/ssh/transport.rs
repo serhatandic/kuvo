@@ -51,6 +51,7 @@ pub(super) struct Ran {
     pub stdout: Vec<u8>,
     pub stderr: String,
     pub refused_input: Option<String>,
+    private_known_hosts_command: bool,
 }
 
 pub(super) struct SeedTransfer {
@@ -168,13 +169,17 @@ impl Connection {
         Ok(text.lines().filter_map(host_key).take(8).collect())
     }
 
-    pub(super) fn changed_key(&self, diagnostic: &str) -> Option<ChangedKey> {
-        let place = diagnostic.lines().find_map(|line| {
+    pub(super) fn changed_key(&self, ran: &Ran) -> Option<ChangedKey> {
+        let place = ran.stderr.lines().find_map(|line| {
             let (_, place) = line.strip_prefix("Offending ")?.split_once("key in ")?;
             Some(place)
         })?;
         let (file, line) = place.rsplit_once(':')?;
-        if Path::new(file) != self.known() {
+        // OpenSSH names output from KnownHostsCommand after the lookup that produced it.
+        // Only our own command may identify a line in our file, never a user's command.
+        if Path::new(file) != self.known()
+            && !(ran.private_known_hosts_command && file == "KnownHostsCommand-HOSTNAME")
+        {
             return None;
         }
         let line = line.trim_end().parse::<usize>().ok()?.checked_sub(1)?;
@@ -247,10 +252,78 @@ impl Connection {
         limit: Duration,
         stop: &AtomicBool,
     ) -> io::Result<Ran> {
-        self.call(self.trusted_options(), command, input, limit, stop)
+        let (mut spawn, private_known_hosts_command) =
+            self.trusted_command(self.program.clone(), stop)?;
+        spawn
+            .args
+            .extend(["--".into(), self.address.as_str().into(), command.into()]);
+        let mut ran = execute(spawn, input, limit, stop)?;
+        ran.private_known_hosts_command = private_known_hosts_command;
+        Ok(ran)
     }
 
-    fn trusted_options(&self) -> [String; 2] {
+    /// Ask OpenSSH itself which host-specific config applies (including Include, Match and aliases).
+    /// Its `-G` output loses quoting around filenames, so do not reconstruct a custom list from it:
+    /// leave both the configured files untouched and add our confirmed keys via its separate input.
+    fn trusted_command(&self, program: Executable, stop: &AtomicBool) -> io::Result<(Spawn, bool)> {
+        let config = self.account.join(".ssh/config");
+        if self.system_account || config.is_file() {
+            let mut probe = self.command(self.program.clone(), []);
+            probe
+                .args
+                .extend(["-G".into(), "--".into(), self.address.as_str().into()]);
+            let effective = execute(
+                probe,
+                Input::Bytes(Vec::new()),
+                Duration::from_secs(10),
+                stop,
+            )?;
+            if !effective.status.success() {
+                return Err(io::Error::other("Could not read the SSH configuration."));
+            }
+            let output = String::from_utf8_lossy(&effective.stdout);
+            let setting = |name: &str| {
+                output.lines().find_map(|line| {
+                    let (key, value) = line.split_once(' ')?;
+                    key.eq_ignore_ascii_case(name).then_some(value)
+                })
+            };
+            if let Some(hosts) = setting("userknownhostsfile") {
+                let default = |home: &Path| {
+                    format!(
+                        "{} {}",
+                        home.join(".ssh/known_hosts").display(),
+                        home.join(".ssh/known_hosts2").display()
+                    )
+                };
+                let is_default = hosts == default(&self.account)
+                    || hosts == default(&Account::current()?.home)
+                    || hosts == "~/.ssh/known_hosts ~/.ssh/known_hosts2";
+                if !is_default {
+                    let mut options = vec!["StrictHostKeyChecking=yes".into()];
+                    let own_command = self.known().is_file()
+                        && setting("knownhostscommand")
+                            .is_none_or(|command| command.eq_ignore_ascii_case("none"));
+                    if own_command {
+                        options.push(format!(
+                            "KnownHostsCommand={} ssh-known-hosts",
+                            quote(&std::env::current_exe()?)
+                        ));
+                    }
+                    let mut spawn = self.command(program, options);
+                    if own_command {
+                        spawn
+                            .env
+                            .insert("KUVO_HOME".into(), self.home.as_os_str().into());
+                    }
+                    return Ok((spawn, own_command));
+                }
+            }
+        }
+        Ok((self.command(program, self.default_trusted_options()), false))
+    }
+
+    fn default_trusted_options(&self) -> [String; 2] {
         let ssh = self.account.join(".ssh");
         let hosts = [
             ssh.join("known_hosts"),
@@ -283,7 +356,7 @@ impl Connection {
             })?
         };
         let name = source.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut spawn = self.command(program, self.trusted_options());
+        let (mut spawn, _) = self.trusted_command(program, stop)?;
         spawn.cwd = source.parent().map(Path::to_owned);
         spawn.args.push("-s".into());
         // The same OpenSSH program the add connects with.
@@ -378,6 +451,7 @@ fn execute(mut spawn: Spawn, input: Input, limit: Duration, stop: &AtomicBool) -
             stdout,
             stderr: String::from_utf8_lossy(&stderr).into(),
             refused_input,
+            private_known_hosts_command: false,
         })
     })
 }
@@ -478,4 +552,107 @@ fn read(pipe: Option<impl Read>) -> io::Result<Vec<u8>> {
         }
     }
     Ok(kept)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn saved_ssh_hosts_use_the_users_config_and_keep_kuvos_confirmed_keys() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let account = root.join("account");
+        let home = root.join("kuvo");
+        let ssh = account.join(".ssh");
+        fs::create_dir_all(&ssh).unwrap();
+        fs::create_dir_all(home.join("ssh")).unwrap();
+        fs::write(ssh.join("my host keys"), "custom ssh-ed25519 fixture\n").unwrap();
+        fs::write(ssh.join("global host keys"), "global ssh-ed25519 fixture\n").unwrap();
+        fs::write(
+            home.join("ssh/known_hosts"),
+            "private ssh-ed25519 fixture\n",
+        )
+        .unwrap();
+        fs::write(
+            ssh.join("config"),
+            format!(
+                "Host *\n  UserKnownHostsFile {}\n  GlobalKnownHostsFile {}\n",
+                quote(&ssh.join("my host keys")),
+                quote(&ssh.join("global host keys")),
+            ),
+        )
+        .unwrap();
+        let program = root.join("ssh-fixture");
+        fs::write(&program, r#"#!/bin/sh
+strict=; config=; given=; command=; override=no
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -G) config=yes; shift ;;
+    -F) given=$2; shift 2 ;;
+    -o)
+      case "$2" in
+        StrictHostKeyChecking=*) strict=${2#*=} ;;
+        UserKnownHostsFile=*|GlobalKnownHostsFile=*) override=yes ;;
+        KnownHostsCommand=*) command=${2#*=} ;;
+      esac
+      shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+[ "$given" = "$HOME/.ssh/config" ] || exit 255
+if [ "$config" = yes ]; then
+  printf 'userknownhostsfile %s/my host keys\nglobalknownhostsfile %s/global host keys\n' "$HOME/.ssh" "$HOME/.ssh"
+  exit 0
+fi
+[ "$strict" = yes ] && [ "$override" = no ] || exit 255
+case "$1" in
+  custom) grep -qxF 'custom ssh-ed25519 fixture' "$HOME/.ssh/my host keys" ;;
+  global) grep -qxF 'global ssh-ed25519 fixture' "$HOME/.ssh/global host keys" ;;
+  private)
+    case "$command" in *' ssh-known-hosts') ;; *) exit 255 ;; esac
+    grep -qxF 'private ssh-ed25519 fixture' "$KUVO_HOME/ssh/known_hosts" ;;
+  *) exit 255 ;;
+esac
+"#).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        for destination in ["custom", "global", "private", "unknown"] {
+            let connection = Connection {
+                program: Executable::Native(program.clone()),
+                env: [
+                    ("HOME".into(), account.as_os_str().into()),
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                ]
+                .into_iter()
+                .collect(),
+                account: account.clone(),
+                system_account: false,
+                home: home.clone(),
+                address: Address::read(destination).unwrap(),
+            };
+            let ran = connection
+                .run(
+                    "true",
+                    Vec::new(),
+                    Duration::from_secs(5),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            assert_eq!(
+                ran.status.success(),
+                destination != "unknown",
+                "{destination}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(ssh.join("my host keys")).unwrap(),
+            "custom ssh-ed25519 fixture\n"
+        );
+        assert_eq!(
+            fs::read_to_string(ssh.join("global host keys")).unwrap(),
+            "global ssh-ed25519 fixture\n"
+        );
+    }
 }

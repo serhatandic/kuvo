@@ -228,6 +228,24 @@ impl Candidate {
         Self::verify(envelope, key).ok()
     }
 
+    /// Keep reporting an already prepared release while the main computer cannot tell us its choice.
+    pub fn prepared_while_waiting(
+        home: &Home,
+        key: &str,
+        installed: &str,
+    ) -> io::Result<Option<Self>> {
+        let Some(candidate) =
+            Self::kept(home, key).filter(|candidate| candidate.newer_than(Some(installed)))
+        else {
+            return Ok(None);
+        };
+        if candidate.is_prepared(home)? {
+            Ok(Some(candidate))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn keep(&self, home: &Home) -> io::Result<()> {
         let path = home.updates().join("release/boxes.json");
         if files::read(&path)?.as_deref() == Some(self.envelope.as_bytes()) {
@@ -1095,6 +1113,55 @@ mod tests {
                 .expect("the bridge runs there");
             assert_eq!(kept.version(), "0.8.0-beta.49");
         }
+    }
+
+    #[test]
+    fn a_member_stays_ready_while_the_main_switches() {
+        let signer = SigningKey::from_bytes(&[7; 32]);
+        let key = STANDARD.encode(signer.verifying_key().as_bytes());
+        let here = crate::manifest::local_target().unwrap();
+        let release = json!({"kuvo": "box/1", "version": "0.8.1", "engine": "2.2.6", "spreads": true,
+            "launch": "rust", "pack": pack("box"), "packs": {here: pack(here)}});
+        let candidate = Candidate::verify(signed(&signer, &release), &key).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let home = kuvo_store::home::Home::new(folder.path().join(".kuvo-code")).unwrap();
+        std::fs::create_dir_all(home.run()).unwrap();
+        std::fs::create_dir_all(home.updates().join("release")).unwrap();
+        candidate.keep(&home).unwrap();
+        // A signed choice alone isn't readiness.
+        assert!(
+            Candidate::prepared_while_waiting(&home, &key, "0.8.0")
+                .unwrap()
+                .is_none()
+        );
+        let local = candidate.local().unwrap();
+        let target = local.target().unwrap();
+        std::fs::create_dir_all(target.executable(home.root()).parent().unwrap()).unwrap();
+        std::fs::write(target.executable(home.root()), b"fixture").unwrap();
+        std::fs::write(
+            target.folder(home.root()).join("box.json"),
+            release.to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            home.run().join("fleet-ready.json"),
+            serde_json::to_vec(&local).unwrap(),
+        )
+        .unwrap();
+        assert!(candidate.is_prepared(&home).unwrap());
+        // When the main restarts without announcing a signed choice yet, a member still
+        // has exactly the pack it already prepared, and advertises it until the main returns.
+        let still_ready = Candidate::prepared_while_waiting(&home, &key, "0.8.0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(still_ready.local().unwrap(), local);
+        assert!(still_ready.is_prepared(&home).unwrap());
+        // After this version is installed, the ready marker is no longer a pending release.
+        assert!(
+            Candidate::prepared_while_waiting(&home, &key, "0.8.1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
