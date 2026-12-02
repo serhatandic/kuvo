@@ -1129,7 +1129,7 @@ test("a paired device unlinks a computer through a member, decided once on the m
   assert.ok((await primary("GET", "kuvo/setup")).json.computers.some(peer => peer.key === shed));
 });
 
-test("a released computer enrolls again when its retained work is unchanged", {
+test("a released computer enrolls again, keeping work done after unlink", {
   timeout: 120000,
 }, async t => {
   const { computer, leases } = await bench(t);
@@ -1205,26 +1205,9 @@ test("a released computer enrolls again when its retained work is unchanged", {
     const db = new DatabaseSync(database);
     db.exec("UPDATE session SET title = 'After unlink'");
     db.close();
-    const changed = await other.join(next.json.code, { joinWith });
-    assert.equal(changed.code, 1, changed.log);
-    assert.match(changed.log, /This computer has setup data/);
-    assert.equal(readLink(other.home).key, standalone.key);
-    const restored = new DatabaseSync(database);
-    restored.exec("UPDATE session SET title = 'Before unlink'; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE)");
-    restored.close();
-    // A write after unlink must still be protected by the Rust applicant.
     const payload = path.join(other.home, "artifacts", "retained-work.json");
     fs.mkdirSync(path.dirname(payload), { recursive: true });
     fs.writeFileSync(payload, '{"title":"Written after unlink"}', { flag: "wx" });
-    try {
-      const blocked = await other.join(next.json.code, { joinWith });
-      assert.equal(blocked.code, 1, blocked.log);
-      assert.match(blocked.log, /This computer has setup data/);
-      assert.equal(readLink(other.home).key, standalone.key);
-      assert.equal(fs.readFileSync(payload, "utf8"), '{"title":"Written after unlink"}');
-    } finally {
-      fs.unlinkSync(payload);
-    }
   }
   // The artifact index is disposable. Its store rewriting it, as SQLite does on Windows, is not new work.
   const index = path.join(other.home, "artifacts", "index-v1.sqlite");
@@ -1233,6 +1216,12 @@ test("a released computer enrolls again when its retained work is unchanged", {
   fs.renameSync(index + ".rewrite", index);
   const rejoined = await other.join(next.json.code, { resident: joinWith.typescript, joinWith });
   assert.equal(rejoined.code, 0, rejoined.log);
+  if (!joinWith.typescript) {
+    const reopened = new DatabaseSync(database, { readOnly: true });
+    try { assert.equal(reopened.prepare("SELECT title FROM session WHERE id='kept'").get().title, "After unlink"); }
+    finally { reopened.close(); }
+    assert.equal(fs.readFileSync(path.join(other.home, "artifacts/retained-work.json"), "utf8"), '{"title":"Written after unlink"}');
+  }
   const member = readLink(other.home);
   assert.equal(member.setup.id, setup);
   assert.equal(member.setup.role, "member");
@@ -1328,16 +1317,19 @@ test("a departing member clears credentials and keeps its work before acknowledg
     ? boxBinary(process.env.KUVO_CONFORMANCE_REJOIN_BIN) : applicant;
   if (!joinWith.typescript) await resident.stop();
   // Empty artifact infrastructure is not retained work, but actual writes in
-  // that store after unlink still prevent an ordinary rejoin.
+  // that store after unlink also travel with a Rust computer.
   const lateArtifact = path.join(member.home, "artifacts", "late-output.json");
   fs.writeFileSync(lateArtifact, '{"title":"Written after unlink"}', { flag: "wx" });
-  try {
-    const changed = await member.join(next.json.code, { resident: joinWith.typescript, joinWith });
-    assert.equal(changed.code, 1, changed.log);
-    assert.match(changed.log, /This computer has setup data/);
-  } finally { fs.unlinkSync(lateArtifact); }
+  if (joinWith.typescript) {
+    try {
+      const changed = await member.join(next.json.code, { resident: true, joinWith });
+      assert.equal(changed.code, 1, changed.log);
+      assert.match(changed.log, /This computer has setup data/);
+    } finally { fs.unlinkSync(lateArtifact); }
+  }
   const rejoined = await member.join(next.json.code, { resident: joinWith.typescript, joinWith });
   assert.equal(rejoined.code, 0, rejoined.log);
+  if (!joinWith.typescript) assert.equal(fs.readFileSync(lateArtifact, "utf8"), '{"title":"Written after unlink"}');
   const returned = readJSON(path.join(member.home, "run", "link.json"));
   assert.equal(returned.setup.id, initial.setup);
   assert.equal(returned.setup.role, "member");

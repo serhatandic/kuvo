@@ -329,6 +329,10 @@ impl Copies {
             }
             Role::Member { setup, main } => {
                 let (was_main, mark) = self.blocking(|store| Ok((files::read_main(store), files::read_mark(store)))).await?;
+                if mark.as_ref().is_some_and(|mark| mark.setup != setup) {
+                    let _guard = self.lock().await?;
+                    self.blocking(files::remove_copy).await?;
+                }
                 // (A copy of a main that's gone to one that doesn't keep the queue is dropped: that
                 // computer's own items are listed from what it tells, as before.)
                 if mark.as_ref().is_some_and(|mark| mark.main != kuvo_wire::keys::encode(&main))
@@ -354,7 +358,7 @@ impl Copies {
                 let view = self.0.peers.view();
                 let sender = kuvo_wire::keys::encode(&main);
                 if view.relay_connected && !view.away(&main) && view.advertises(&main, FEATURE)
-                    && self.blocking(|store| Ok(files::read_mark(store))).await?.is_none_or(|mark| mark.main != sender)
+                    && self.blocking(|store| Ok(files::read_mark(store))).await?.is_none_or(|mark| mark.setup != setup || mark.main != sender)
                 {
                     self.ask(&setup, &main).await?;
                     return Ok(Some(jiff::Timestamp::now().as_millisecond() + ASKING_AGAIN.as_millis() as i64));
@@ -555,7 +559,7 @@ impl Copies {
         let guard = self.lock().await?;
         let mark = MainMark { setup: setup.into(), term, seq: 0, ready: true };
         self.blocking(move |store| {
-            files::take_over(store, caught_up)?;
+            files::take_over(store, &mark.setup, caught_up)?;
             files::write_main(store, &mark)
         })
         .await?;
@@ -587,7 +591,7 @@ impl Copies {
             self.take_copy(&setup, &sender, copy).await?;
         } else if let Some(at) = field("copyAt").filter(|_| from_main) {
             let mark = self.blocking(|store| Ok(files::read_mark(store))).await?;
-            if mark.is_none_or(|mark| mark.main != sender || Some(mark.position()) != position(at)) {
+            if mark.is_none_or(|mark| mark.setup != setup || mark.main != sender || Some(mark.position()) != position(at)) {
                 self.ask(&setup, &from).await?;
             }
         } else if let Some(ask) = field("copyAsk") {
@@ -659,7 +663,7 @@ impl Copies {
         drop(member);
         let sender = kuvo_wire::keys::encode(main);
         let at = self.blocking(|store| Ok(files::read_mark(store))).await?
-            .filter(|mark| mark.main == sender)
+            .filter(|mark| mark.setup == setup && mark.main == sender)
             .map_or((0, 0), |mark| mark.position());
         self.send_to(main, json!({"copyAsk":{"setup":setup,"term":at.0,"seq":at.1}})).await;
         Ok(())
@@ -706,7 +710,7 @@ impl Copies {
         }
         let kept = self.blocking(|store| Ok(files::read_mark(store))).await?;
         let base = copy["base"].as_u64();
-        match kept.filter(|kept| kept.main == sender && kept.term == at.0) {
+        match kept.filter(|kept| kept.setup == setup && kept.main == sender && kept.term == at.0) {
             Some(kept) if Some(kept.seq) == base => {
                 let rows = rows_of(&copy["rows"]);
                 let gone: Vec<String> = serde_json::from_value(copy["gone"].clone()).unwrap_or_default();
