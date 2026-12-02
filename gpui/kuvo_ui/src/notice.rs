@@ -13,7 +13,7 @@
 //! The words are the box's: this draws them, and decides nothing.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    AnyElement, App, ClickEvent, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -253,11 +253,20 @@ impl Said {
 pub struct NoticeSlot {
     id: SharedString,
     notices: Vec<Said>,
+    line: bool,
 }
 
 impl NoticeSlot {
     pub fn new(id: impl Into<SharedString>, notices: Vec<Said>) -> Self {
-        Self { id: id.into(), notices }
+        Self { id: id.into(), notices, line: false }
+    }
+
+    /// As one muted line in a row's free room (the composer's row, after the +: #5449): the most
+    /// serious notice's icon and words, cut short where the row runs out, its action after them,
+    /// and "+N" for the rest, said in its tooltip. Nothing floats over what's around it.
+    pub fn line(mut self) -> Self {
+        self.line = true;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -278,6 +287,9 @@ impl RenderOnce for NoticeSlot {
         let root = self.id.clone();
         let mut notices = self.notices;
         notices.sort_by_key(|said| rank(said.tone));
+        if self.line {
+            return line(root, notices, cx).into_any_element();
+        }
         let open_state = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
         let open = *open_state.read(cx) && notices.len() > 1;
         let more = notices.len().saturating_sub(1);
@@ -315,7 +327,49 @@ impl RenderOnce for NoticeSlot {
             .flex()
             .flex_col()
             .children(rows)
+            .into_any_element()
     }
+}
+
+/// [`NoticeSlot::line`]: `notices`, the most serious first, in one line.
+fn line(root: SharedString, notices: Vec<Said>, cx: &App) -> gpui::Div {
+    let c = cx.theme().colors.clone();
+    let rest: Vec<String> = notices.iter().skip(1).map(|said| said.words.to_string()).collect();
+    let fold_selector = SharedString::from(format!("{root}-more"));
+    let first = notices.into_iter().next();
+    div()
+        .debug_selector(move || root.to_string())
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(space::S1_5)
+        .children(first.map(|said| {
+            let (id, tone) = (said.id.clone(), said.tone);
+            let icon_selector = SharedString::from(format!("{id}-icon"));
+            // (Its action is its own, in it: after its words, which give way first.)
+            div()
+                .debug_selector(move || id.to_string())
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .child(div().debug_selector(move || icon_selector.to_string()).flex_none().child(Icon::new(tone.icon()).size(IconSize::Nav).color(tone.color(cx))))
+                .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(said.words))
+                .children(said.trailing.map(|trailing| div().flex_none().child(trailing)))
+        }))
+        .children((!rest.is_empty()).then(|| {
+            let (selector, words) = (fold_selector.clone(), rest.join("\n"));
+            div()
+                .id(fold_selector)
+                .debug_selector(move || selector.to_string())
+                .flex_none()
+                .px(space::S1)
+                .rounded(radius::SMALL)
+                .text_ui(TypeSize::Caption)
+                .text_color(c.text_faint)
+                .child(format!("+{}", rest.len()))
+                .tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx))
+        }))
 }
 
 /// A computer's state on its name, in its own words ("Off"): muted text after a dot, never a pill.

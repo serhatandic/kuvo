@@ -2473,7 +2473,8 @@ impl ConversationView {
         notices.extend(self.composer.read(cx).notices());
         let mut over: Vec<AnyElement> = Vec::new();
         let composer = if gone {
-            div().into_any_element()
+            // (No composer: the notices alone, on the row's line.)
+            crate::composer::row_saying(Vec::new(), notices, Vec::new(), None).into_any_element()
         } else {
             let card = self.asks.read(cx);
             let (asking, beside) = (card.is_asking(), card.leaves_composer());
@@ -2491,13 +2492,16 @@ impl ConversationView {
                 Some(in_place) => {
                     // (Full Access picked on the row's mode chip is asked over what's in its place.)
                     over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
-                    let row = self.composer.update(cx, |composer, cx| composer.row(window, cx));
+                    let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
                     div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
                 }
-                None => self.composer.clone().into_any_element(),
+                None => {
+                    let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
+                    crate::composer::dock::with_row(self.composer.clone(), row)
+                }
             }
         };
-        crate::composer::dock::dock("conversation-composer-stack", &self.list, notices, over, composer, cx)
+        crate::composer::dock::dock("conversation-composer-stack", &self.list, over, composer, cx)
     }
 }
 

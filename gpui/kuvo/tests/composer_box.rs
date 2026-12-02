@@ -291,9 +291,10 @@ fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
     assert!(!shown(cx, "quote-0") && composer.read_with(cx, |composer, _| composer.quotes().is_empty()));
 }
 
-/// Its computer away and a Stop that couldn't go: both said in the one slot over the composer, the
-/// warning first and "+1" opening the other; typing lets the warning go and "isn't answering"
-/// stays until the computer answers (a warning used to stick and hide it, #5103).
+/// Its computer away and a Stop that couldn't go: both said in the one slot, on the row under the
+/// box after the + (#5449: it floated over the conversation's last lines), the warning first and
+/// "+1" saying the other; typing lets the warning go and "isn't answering" stays until the
+/// computer answers (a warning used to stick and hide it, #5103).
 #[gpui::test]
 fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -309,8 +310,12 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     let away = "devbox isn’t answering · seen 5m";
     assert_eq!(composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string())).as_deref(), Some(away));
     assert!(shown(cx, "composer-quiet") && !shown(cx, "conversation-notices-more"), "alone, it's said");
-    let slot = at(cx, "conversation-notices");
-    assert!(slot.bottom() <= at(cx, "composer-card").top(), "over the composer, never under it");
+    let (slot, card, attach, model) = (at(cx, "conversation-notices"), at(cx, "composer-card"), at(cx, "attach"), at(cx, "model-chip"));
+    assert!(slot.top() >= card.bottom(), "on the row under the box, never over the conversation");
+    assert!(slot.left() >= attach.right() && slot.right() <= model.left(), "between the + and the model");
+    assert!((slot.center().y - attach.center().y).abs() < px(1.), "on the row's line");
+    let row = at(cx, "composer-row");
+    assert!(slot.top() >= row.top() && slot.bottom() <= row.bottom(), "inside the row, on the page's own ground: it covers no line of the conversation");
 
     // Stop, with its computer away: it didn't stop, said as a warning, first.
     composer.update(cx, |composer, cx| composer.set_running(true, cx));
@@ -320,8 +325,13 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     assert!(warning.as_ref().is_some_and(|(text, warning)| text.starts_with("It didn’t stop") && *warning), "{warning:?}");
     assert!(shown(cx, "composer-note") && !shown(cx, "composer-quiet"), "the warning first");
     assert!(shown(cx, "conversation-notices-more"), "+1 for the other");
-    click(cx, "conversation-notices-more");
-    assert!(shown(cx, "composer-note") && shown(cx, "composer-quiet"), "both, opened");
+    let more = at(cx, "conversation-notices-more").center();
+    cx.simulate_mouse_move(more, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, &format!("tooltip-{away}")), "the other, said as you point at +1");
+    assert_eq!(at(cx, "conversation-notices").bottom(), slot.bottom(), "and the row doesn't grow");
 
     // Typing lets the warning go; its computer not answering is still said.
     let field = composer.read_with(cx, |composer, _| composer.field().clone());

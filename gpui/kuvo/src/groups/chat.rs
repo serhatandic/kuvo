@@ -912,7 +912,7 @@ impl GroupChatView {
 }
 
 impl Render for GroupChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.rows.iter().rev().flat_map(Row::reference_text).map(std::borrow::Cow::Borrowed), &self.id, &self.client, self.live, self.list.clone(), cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
@@ -948,7 +948,8 @@ impl Render for GroupChatView {
                 // The chat's notices with its composer's, in the one slot; its pause over the box.
                 let notices: Vec<kuvo_ui::Said> = banner.map(|why| kuvo_ui::Said::new("group-problem", kuvo_ui::Tone::Warning, why)).into_iter().chain(self.composer.read(cx).notices()).collect();
                 let over: Vec<AnyElement> = self.paused_bar(cx).into_iter().map(IntoElement::into_any_element).collect();
-                crate::composer::dock::dock("group-composer-stack", &self.list, notices, over, self.composer.clone().into_any_element(), cx)
+                let row = self.composer.update(cx, |composer, cx| composer.row(notices, window, cx));
+                crate::composer::dock::dock("group-composer-stack", &self.list, over, crate::composer::dock::with_row(self.composer.clone(), row), cx)
             }))
             .children(self.quoting.bar(&self.selection, &self.composer, None, std::rc::Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.quote_selection(window, cx)), cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
