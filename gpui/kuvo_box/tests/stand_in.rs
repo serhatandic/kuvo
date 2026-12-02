@@ -619,7 +619,22 @@ fn the_work_and_ask_counts() {
     let (_home, _serve, client) = this_mac(&stand_in);
     assert_eq!(client.work_counts().unwrap(), kuvo_box::WorkCounts { open: 2, all: 3 });
     assert_eq!(client.asks_count().unwrap(), 1);
-    assert!(stand_in.seen().iter().any(|seen| seen.path == "kuvo/work-queue?owner=all&glance=1&counts=1"));
+    // Asked to list none: the counts are all it needs.
+    assert!(stand_in.seen().iter().any(|seen| seen.path == "kuvo/work-queue?owner=all&glance=1&counts=1&rows=0"));
+}
+
+#[test]
+fn the_work_counts_from_a_box_that_lists_none() {
+    let stand_in = StandInBox::start(|seen| match seen.route() {
+        "kuvo/info" => Answer::json(200, mac_info(current_features())),
+        // As a box that pages answers `rows=0`: nothing listed, every status counted.
+        "kuvo/work-queue" => Answer::json(200, json!({ "owner": "all", "statuses": [], "priorities": [], "labels": [], "assignees": [], "owners": [], "removed": [], "computers": [], "items": [],
+            "counts": { "open": 2, "statuses": { "todo": 1, "backlog": 1, "done": 3 }, "priorities": {}, "labels": {}, "sources": {}, "computers": {}, "removed": 0 },
+            "more": { "todo": 1, "backlog": 1, "done": 3 } })),
+        _ => Answer::json(404, json!({})),
+    });
+    let (_home, _serve, client) = this_mac(&stand_in);
+    assert_eq!(client.work_counts().unwrap(), kuvo_box::WorkCounts { open: 2, all: 5 });
 }
 
 #[test]
