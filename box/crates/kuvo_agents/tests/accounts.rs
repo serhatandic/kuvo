@@ -323,6 +323,7 @@ async fn a_failed_model_refresh_withholds_only_that_accounts_catalog_until_confi
                         name: id.into(),
                         aliases: vec!["preferred".into()],
                         efforts: Vec::new(),
+                        default_effort: None,
                         speeds: Vec::new(),
                         hidden: false,
                         retiring: false,

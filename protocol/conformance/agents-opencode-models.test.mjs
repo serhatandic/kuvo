@@ -119,7 +119,7 @@ describe("OpenCode's models", { skip }, () => {
     return read.json;
   };
   /** A conversation on `on`, and what the composer is told about its model. */
-  async function readiness(on) {
+  async function readiness(on, raw = false) {
     const started = await call("POST", "kuvo/sessions", { folder: other, model: on });
     assert.equal(started.status, 200, started.text);
     const id = started.json.info?.id ?? started.json.session;
@@ -127,6 +127,7 @@ describe("OpenCode's models", { skip }, () => {
       const answer = await call("GET", `kuvo/sessions/models?sessions=${id}`);
       return answer.status === 200 && answer.json.sessions?.[id] && answer;
     }, () => `Its model's readiness never answered for ${JSON.stringify(on)}.`, 20000, 200);
+    if (raw) return read.json.sessions[id];
     const { variant, ...model } = read.json.sessions[id].model ?? {};
     return { ...read.json.sessions[id], model };
   }
@@ -143,6 +144,12 @@ describe("OpenCode's models", { skip }, () => {
     const efforts = (await offered("?for=defaults")).models.find(each => each.providerID === "gateway" && each.id === "effort");
     assert.deepEqual(efforts?.efforts, ["low", "high"]);
     assert.deepEqual((await offered("?provider=gateway&model=effort&variant=high")).starting, { providerID: "gateway", id: "effort", variant: "high" });
+  });
+
+  test("the default thinking level is reported for OpenCode without selecting it", { timeout: 60000, skip: binary.typescript }, async () => {
+    const state = await readiness({ providerID: "gateway", id: "effort" }, true);
+    assert.equal(state.model.variant, undefined);
+    assert.equal(state.effectiveEffort, "default");
   });
 
   test("the picker starts on a model that runs when OpenCode's default is signed out", { timeout: 60000 }, async () => {
@@ -188,7 +195,7 @@ describe("OpenCode's models", { skip }, () => {
       refusal: "gone-now is no longer among gateway’s models: choose another model.", choose: true,
       action: { do: "choose", label: "Choose a Model", help: "Choose another model" },
     });
-    assert.deepEqual(await readiness({ providerID: "freebie", id: "zero" }), { model: { providerID: "freebie", id: "zero" }, name: "Zero", runs: true });
+    assert.deepEqual(await readiness({ providerID: "freebie", id: "zero" }), { model: { providerID: "freebie", id: "zero" }, name: "Zero", runs: true, ...(!binary.typescript && { effectiveEffort: "default" }) });
   });
 
   test("Refresh Models lists what it can refresh and says why it can't refresh the rest", { timeout: 60000 }, async () => {

@@ -88,6 +88,12 @@ impl Account {
         }
     }
 
+    pub(super) fn thinking_changed(&self) {
+        if let Some((feed, _)) = self.told.get() {
+            feed.emit("model.updated", json!({"program":"codex"}));
+        }
+    }
+
     pub fn signing_in(&self) -> bool {
         !lock(&self.logins).is_empty()
     }
@@ -526,6 +532,7 @@ impl Account {
                         .flatten()
                         .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                         .collect(),
+                    default_effort: info["defaultReasoningEffort"].as_str().map(str::to_owned),
                     speeds: speeds(&info["serviceTiers"]),
                     hidden: info["hidden"] == true,
                     retiring: false,
@@ -644,6 +651,7 @@ fn native_models(cache: &Value) -> Option<Models> {
                     .flatten()
                     .filter_map(|level| level["effort"].as_str().map(str::to_owned))
                     .collect(),
+                default_effort: info["default_reasoning_level"].as_str().map(str::to_owned),
                 speeds: speeds(&info["service_tiers"]),
                 hidden: info["visibility"] == "hide",
                 retiring: false,
