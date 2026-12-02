@@ -650,3 +650,45 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     }
     assert_eq!(seen.len(), 300, "every Done item of X's, listed on A");
 }
+
+// MARK: The Work Queue on the main (#5340)
+
+/// A is the main. An item added on B is made and numbered on A, and B lists it from its copy of A's
+/// queue. With A off, B still lists A's items, and one added on B shows at once, waiting for A
+/// without a number; once A is back it's made there and numbered.
+#[test]
+fn an_item_added_on_b_is_kept_on_the_main_and_one_added_while_the_main_is_off_waits_for_it() {
+    use kuvo_box::work_queue::NewItem;
+    let two = TwoComputers::start();
+    let (on_b, app) = (two.on_b(), two.app());
+    let made = on_b.add_work_item(&NewItem { title: "Made on B".into(), ..NewItem::default() }).expect("added on B");
+    let on_a = until("A to keep the item made on B", Duration::from_secs(30), || {
+        app.work_queue_view().ok()?.items.into_iter().find(|item| item.id == made.id)
+    });
+    assert!(on_a.computer.is_none(), "kept on A, the main, not on B: {:?}", on_a.computer);
+    assert!(on_a.number.is_some(), "numbered on A");
+    let copied = until("B to list it from its copy", Duration::from_secs(30), || {
+        on_b.work_queue_view().ok()?.items.into_iter().find(|item| item.id == made.id && item.number.is_some())
+    });
+    assert!(copied.computer.is_none() && copied.waiting_for.is_none(), "B lists A's item as one of the queue's");
+    let own = std::fs::read_to_string(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap_or_default();
+    assert!(!own.contains(&made.id), "B keeps no item of its own for it");
+
+    two.stop_box("A");
+    let waiting = on_b.add_work_item(&NewItem { title: "Made while A is off".into(), ..NewItem::default() }).expect("added on B while A is off");
+    assert!(waiting.waiting_for.is_some(), "it waits for A: {waiting:?}");
+    assert!(waiting.number.is_none(), "its number comes from A");
+    let said = on_b.work_queue_view().expect("B's list while A is off");
+    assert!(said.items.iter().any(|item| item.id == made.id), "B still lists A's items");
+    let listed = said.items.iter().find(|item| item.id == waiting.id).expect("the waiting item, listed on B");
+    assert!(listed.waiting_for.is_some() && listed.number.is_none(), "listed as waiting for A");
+
+    two.start_box("A");
+    let landed = until("the waiting item to be made on A", Duration::from_secs(90), || {
+        on_b.work_queue_view().ok()?.items.into_iter().find(|item| item.id == waiting.id && item.waiting_for.is_none() && item.number.is_some())
+    });
+    assert!(landed.number > on_a.number, "numbered after the first");
+    until("A to keep it", Duration::from_secs(30), || {
+        app.work_queue_view().ok()?.items.into_iter().find(|item| item.id == waiting.id && item.computer.is_none())
+    });
+}
