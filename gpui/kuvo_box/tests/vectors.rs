@@ -147,11 +147,17 @@ fn a_box_of_this_version_passes_the_gate() {
         let said = &expect[kind]["json"]["features"];
         let names: Vec<String> = serde_json::from_value(said.get("<includes>").unwrap_or(said).clone()).unwrap();
         if kind == "machine" {
-            assert_eq!(kuvo_box::FEATURES, names, "all advertised machine features");
+            // The vector is the TypeScript box's list. The Rust box names all of it, and its own
+            // besides (box/crates/kuvo_protocol/FEATURES), so this list is never equal to it.
+            let unnamed: Vec<&String> = names.iter().filter(|name| !kuvo_box::FEATURES.contains(&name.as_str())).collect();
+            assert_eq!(unnamed, Vec::<&String>::new(), "machine features the Rust box doesn't name");
         }
         let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !names.iter().any(|has| has == name)).collect();
         assert_eq!(missing, Vec::<&str>::new(), "{kind}");
     }
+    // And the list the Rust box advertises passes the gate itself.
+    let missing: Vec<&str> = gate::REQUIRED.iter().copied().filter(|name| !kuvo_box::FEATURES.contains(name)).collect();
+    assert_eq!(missing, Vec::<&str>::new(), "the Rust box");
 }
 
 /// The names in a list kept one a line, in order: each once, sorted, as union merges may leave two
