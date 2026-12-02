@@ -117,6 +117,10 @@ pub struct Counts {
     pub computers: HashMap<String, usize>,
     #[serde(default)]
     pub removed: usize,
+    /// When each Needs you item on the box asked last changed (ms), all of them, not only those
+    /// listed: what the queue's badge counts. None from a box that doesn't say.
+    #[serde(default, rename = "needsYouAt")]
+    pub needs_you_at: Option<Vec<i64>>,
 }
 
 /// Who did something (`created.by`, a note's `by`): you, a session by its name, or another shape
@@ -259,6 +263,16 @@ pub const PAGE: usize = 100;
 /// The feature of a box that keeps whether its computer's app shows the Work Queue.
 pub const QUEUE_PREFERENCES: &str = "work-queue.preferences";
 
+/// The Work Queue's choices as a box keeps them (`kuvo/work-queue/preferences`). `use_work_queue`
+/// is for all your computers: whether sessions work from their linked items and keep their status
+/// up to date. None where the box doesn't say it (one from before it kept it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuePreferences {
+    #[serde(default)]
+    pub use_work_queue: Option<bool>,
+}
+
 /// Where an item is on its way to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Handing {
@@ -338,6 +352,10 @@ pub struct Item {
     pub done_at: Option<f64>,
     #[serde(default)]
     pub removed: Option<Stamp>,
+    /// A change made on this computer waits for the main computer (by name), away now: made there
+    /// once it's back.
+    #[serde(default, rename = "waitingFor")]
+    pub waiting_for: Option<String>,
     /// A sub-item's parent, by id (on a list's rows).
     #[serde(default)]
     pub parent: Option<String>,
@@ -620,6 +638,20 @@ impl BoxClient {
         let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "visible": visible })) };
         let _: Value = self.value(&request)?;
         Ok(true)
+    }
+
+    /// The Work Queue's choices as the box keeps them: none said by a box from before it kept them.
+    pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
+        if !self.has_feature(QUEUE_PREFERENCES)? {
+            return Ok(QueuePreferences::default());
+        }
+        self.get("kuvo/work-queue/preferences")
+    }
+
+    /// Whether sessions work from the Work Queue, for all your computers: answered as it stands then.
+    pub fn set_use_work_queue(&self, on: bool) -> Result<QueuePreferences> {
+        let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "useWorkQueue": on })) };
+        self.value(&request)
     }
 
     /// Every queue on the box and on each other of your computers, with the box's counts (of all

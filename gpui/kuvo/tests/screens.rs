@@ -888,42 +888,37 @@ fn a_click_on_a_choice_answers_the_question(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_command_outside_the_sandbox_shows_as_its_card_and_is_answered_through_the_box(cx: &mut TestAppContext) {
+fn what_the_box_asks_itself_holds_the_conversation_up_and_return_answers_nothing_while_escape_says_no(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let mut second = kuvo::stand_in::sandbox_ask();
-    second["id"] = json!("sq_again");
-    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::sandbox_ask(), second]);
+    let mut second = kuvo::stand_in::vault_ask();
+    second["id"] = json!("q_again");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask(), second]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
 
-    // In the composer's place, as the box words it: what was stopped, and its three answers.
+    // In the composer's place, as a permission is.
     assert!(bounds(cx, "ask-card").is_some());
     assert!(bounds(cx, "composer-card").is_none(), "it holds the conversation up, as a permission does");
-    assert!(bounds(cx, "ask-stopped").is_some());
-    for each in ["ask-choice-once", "ask-choice-always", "ask-choice-reject"] {
-        assert!(bounds(cx, each).is_some(), "{each}");
-    }
     assert!(card_has_keys(&card, cx));
 
-    // Return answers nothing here (it would run the command outside the sandbox); its number key
-    // picks Always, sent as the box offers it.
+    // Return answers nothing here: only its number, or a click.
     quiet(cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_redis").is_empty(), "Return answers nothing");
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_redis");
-    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "always" })));
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").is_empty(), "Return answers nothing");
 
-    // The next: Escape says no, as the Mac's card did.
-    assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("sq_again".to_owned()));
+    // Escape says no, and the next takes its place.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
+    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
+    assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("q_again".to_owned()));
     quiet(cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_again");
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_again");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
-    assert!(bounds(cx, "composer-card").is_some());
+    assert!(bounds(cx, "composer-card").is_some(), "the composer is back once none wait");
 }
 
 #[gpui::test]
@@ -1372,23 +1367,24 @@ fn files_sent_to_a_conversation_on_another_computer_go_with_their_bytes_and_pict
     std::fs::write(&notes, "rice").unwrap();
     std::fs::write(&second, png(5)).unwrap();
 
-    // Attached as you pick or drop them: each picture named where you're writing.
+    // Attached as you pick or drop them: each one named where you're writing, by its file name.
     cx.simulate_input("Compare");
     composer.update(cx, |composer, cx| composer.attach_named([first.clone(), notes.clone(), second.clone()], cx));
     cx.run_until_parked();
-    assert_eq!(typed(&composer, cx).0, "Compare [Image 1] [Image 2] ");
-    // Taking a picture off takes its name, and the later one moves down.
+    assert_eq!(typed(&composer, cx).0, "Compare [fridge.png] [list.txt] [shelf.png] ");
+    // Taking one off takes its name; the others keep theirs.
     composer.update(cx, |composer, cx| composer.detach(0, cx));
-    assert_eq!(typed(&composer, cx).0, "Compare [Image 1] ");
+    assert_eq!(typed(&composer, cx).0, "Compare [list.txt] [shelf.png] ");
     composer.update(cx, |composer, cx| composer.attach_named([first.clone()], cx));
+    cx.run_until_parked();
     cx.simulate_input("please");
-    assert_eq!(typed(&composer, cx).0, "Compare [Image 1] [Image 2] please");
+    assert_eq!(typed(&composer, cx).0, "Compare [list.txt] [shelf.png] [fridge.png] please");
 
     // Sent: each file with its bytes, as a phone sends them; the words keep the names.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let body = stand_in.seen_at("POST", "kuvo/sessions/ses_recipes/send").last().and_then(|seen| seen.body.clone()).expect("sent");
-    assert_eq!(body["words"], "Compare [Image 1] [Image 2] please");
+    assert_eq!(body["words"], "Compare [list.txt] [shelf.png] [fridge.png] please");
     let files = body["files"].as_array().unwrap();
     assert_eq!(files.iter().map(|file| file["name"].as_str().unwrap()).collect::<Vec<_>>(), ["list.txt", "shelf.png", "fridge.png"]);
     assert!(files[1]["uri"].as_str().unwrap().starts_with("data:image/png;base64,"));
@@ -1756,7 +1752,8 @@ fn pasting_a_screenshot_or_copied_files_attaches_them_and_text_still_pastes(cx: 
     assert_eq!(attached.len(), 1);
     assert_eq!(std::fs::read(&attached[0]).unwrap(), screenshot);
     assert!(attached[0].file_name().unwrap().to_string_lossy().starts_with("Pasted Image "));
-    assert_eq!(typed(&composer, cx).0, "[Image 1] ", "named where you're writing, as 0.7 did");
+    let picture = attached[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(typed(&composer, cx).0, format!("[{picture}] "), "named where you're writing, by its file name (#5269)");
     assert!(bounds(cx, "attachments").is_some());
 
     // Files copied in the Finder (their names come as text too): attached, the names not typed.
@@ -1770,13 +1767,13 @@ fn pasting_a_screenshot_or_copied_files_attaches_them_and_text_still_pastes(cx: 
     cx.simulate_keystrokes("cmd-v");
     cx.run_until_parked();
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [attached[0].clone(), note.clone(), photo.clone()]);
-    assert_eq!(typed(&composer, cx).0, "[Image 1] [Image 2] ", "the copied picture named; the names of the files not pasted as text");
+    assert_eq!(typed(&composer, cx).0, format!("[{picture}] [list.txt] [fridge.jpg] "), "each file named; their names not pasted as text too");
 
     // Text pastes as text, as ever.
     cx.write_to_clipboard(ClipboardItem::new_string("What's in the fridge?".into()));
     cx.simulate_keystrokes("cmd-v");
     cx.run_until_parked();
-    assert_eq!(typed(&composer, cx).0, "[Image 1] [Image 2] What's in the fridge?");
+    assert_eq!(typed(&composer, cx).0, format!("[{picture}] [list.txt] [fridge.jpg] What's in the fridge?"));
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 3);
 
     // Send takes the pasted picture with the rest, as a file on this Mac's box.

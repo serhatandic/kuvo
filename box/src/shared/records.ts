@@ -161,6 +161,8 @@ export interface ToldComputer {
 export interface AtWorkSession {
   id: string;
   title?: string;
+  project?: string;
+  bot?: string;
 }
 
 /** A session waiting on you on a computer: its id there, its title, and what it asks, in that
@@ -168,6 +170,8 @@ export interface AtWorkSession {
 export interface AskingSession {
   id: string;
   title?: string;
+  project?: string;
+  bot?: string;
   asks?: string;
 }
 

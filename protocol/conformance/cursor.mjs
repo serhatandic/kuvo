@@ -10,7 +10,11 @@ import {
 import { headers, settingsEngine, startClaudeBridge, stopFixtureHolders, transcript } from "./claude.mjs";
 
 export const CURSOR_PROVIDER = "cursor";
-export const CURSOR_SDK_VERSION = "1.0.35";
+// The TypeScript reference stays on its previous pinned version.
+export const CURSOR_SDK_VERSION = "1.5.3";
+export function cursorRuntimeFolder(home, binary = boxBinary()) {
+  return path.join(home, "agents", "runtime", binary.typescript ? "cursor" : `cursor-${CURSOR_SDK_VERSION}`);
+}
 
 /** Resolve a real Bun binary when available, or write a small Node shim for environments without Bun. */
 export function resolveCursorBun(binDir) {
@@ -43,15 +47,15 @@ export function resolveCursorBun(binDir) {
 }
 
 /**
- * Stand-in `@cursor/sdk` written into `<home>/agents/runtime/cursor/node_modules/@cursor/sdk/`.
+ * Stand-in `@cursor/sdk` written into the version of the runtime folder each box uses.
  * Both the TypeScript reference (`deps.ts`) and the Rust box (`RuntimePackages`) load it directly.
  */
-export function writeStandInCursorSdk(home, controlDir) {
-  const sdkDir = path.join(home, "agents", "runtime", "cursor", "node_modules", "@cursor", "sdk");
+export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
+  const sdkDir = path.join(cursorRuntimeFolder(home, binary), "node_modules", "@cursor", "sdk");
   fs.mkdirSync(sdkDir, { recursive: true });
   fs.writeFileSync(
     path.join(sdkDir, "package.json"),
-    JSON.stringify({ name: "@cursor/sdk", version: CURSOR_SDK_VERSION, type: "module", main: "index.js" }),
+    JSON.stringify({ name: "@cursor/sdk", version: binary.typescript ? "1.0.35" : CURSOR_SDK_VERSION, type: "module", main: "index.js" }),
   );
   const rootLit = JSON.stringify(controlDir);
   const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

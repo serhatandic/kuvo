@@ -5,7 +5,9 @@ use super::*;
 /// instructions for every session.
 pub const SETUP_ANALYTICS: &str = "analytics";
 pub const SETUP_INSTRUCTIONS: &str = "instructions";
-const SETUP_VALUES: [&str; 2] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS];
+pub const SETUP_QUEUE_USE: &str = "queueUse";
+pub(super) const SESSIONS_STARTING: &str = "sessions.starting";
+const SETUP_VALUES: [&str; 3] = [SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE];
 
 #[derive(Clone)]
 pub struct View {
@@ -270,6 +272,26 @@ impl View {
             .is_some_and(|features| !features.iter().any(|name| name == feature))
     }
 
+    /// A computer has told us that its conversation directory is still being read.
+    pub fn sessions_starting(&self, now: Millis) -> bool {
+        self.relay_connected && self.roster.members.iter().any(|peer| {
+            let key = encode(&peer.key);
+            self.announced.get(&key).is_some_and(|entry| {
+                entry.supports(SESSIONS_STARTING)
+                    && !self.reach.peer_is_away(&key, entry.heard, now)
+            })
+        })
+    }
+
+    /// Why a conversation with no confirmed owner cannot be located yet.
+    pub fn unconfirmed_session_location(&self, now: Millis) -> &'static str {
+        if self.sessions_starting(now) {
+            "Another computer is still starting and reading its conversations. Try again shortly."
+        } else {
+            "No computer has confirmed where this conversation is. Check its address with list_agents."
+        }
+    }
+
     pub fn announcing(&self, scope: RecordScope, id: &str) -> Vec<ComputerKey> {
         self.roster
             .members
@@ -314,6 +336,27 @@ impl View {
         candidates
             .all(|agent| agent.session == found.session)
             .then_some(found)
+    }
+
+    /// A linked bot that lives on another one of your computers, named in its own announcement.
+    /// The id (not a possibly shared name) identifies it. An ambiguous handover is left unnamed.
+    pub fn peer_work_bot(&self, facts: &lists::Facts) -> Option<String> {
+        let id = facts.bot.as_deref()?;
+        let mut candidates = self
+            .roster
+            .members
+            .iter()
+            .filter_map(|member| self.announced.get(&encode(&member.key)))
+            .flat_map(|copy| &copy.list)
+            .filter_map(AnnouncedAgent::work_bot)
+            .filter(|(bot, _, _)| *bot == id);
+        let (_, session, name) = candidates.next()?;
+        if !candidates
+            .all(|(_, other_session, other_name)| other_session == session && other_name == name)
+        {
+            return None;
+        }
+        crate::directory::work_title(name)
     }
 
     pub fn announced_sessions(&self) -> Vec<String> {
@@ -421,6 +464,10 @@ impl View {
         self.announced.get(key)
     }
 
+    pub(crate) fn agent_moves_starting(&self) -> bool {
+        self.served.contains(&"moves.agents") && !self.agent_moves
+    }
+
     /// What this computer offers, as its other computers and its own Computers row judge it:
     /// everything its `kuvo/info` serves, with the peer capabilities only once they're ready.
     pub(crate) fn features(&self) -> Vec<&'static str> {
@@ -483,27 +530,50 @@ impl View {
                 features.extend(names);
             }
         }
+        // A capability withheld until its worker is attached is not evidence of an old
+        // release. Tell peers which move capabilities are still coming up.
+        if self.served.contains(&"moves") && !self.transfers {
+            features.push(crate::moves::STARTING);
+        }
+        if self.agent_moves_starting() {
+            features.push(crate::moves::AGENTS_STARTING);
+        }
+        if !self.local.knows_its_own() {
+            features.push(SESSIONS_STARTING);
+        }
         features.sort_unstable();
         features.dedup();
         features
     }
 
+    fn work_bot(&self, id: &str, facts: &lists::Facts) -> Option<String> {
+        lists::LocalList::work_bot(
+            id,
+            facts,
+            self.local.bots.iter().flatten().filter_map(|(id, bot)| {
+                if bot.unfinished == Some(true) {
+                    return None;
+                }
+                Some((id.as_str(), bot.session.as_str(), bot.name.as_deref()?))
+            }),
+        )
+        .or_else(|| self.peer_work_bot(facts))
+    }
+
     pub(crate) fn at_work(&self) -> Vec<GetKuvoComputersStatus200ComputersItemAtWorkItem> {
-        self.local
-            .list
-            .as_ref()
+        let Some(list) = &self.local.list else {
+            return vec![];
+        };
+        list.working()
             .into_iter()
-            .flat_map(lists::LocalList::working)
-            .map(
-                |(id, facts)| GetKuvoComputersStatus200ComputersItemAtWorkItem {
-                    id: id.clone(),
-                    title: facts
-                        .title
-                        .as_deref()
-                        .and_then(crate::directory::work_title),
-                },
-            )
+            .map(|(id, facts)| list.work_session(id, facts, self.work_bot(id, facts)))
             .collect()
+    }
+
+    pub(crate) fn asking(&self) -> Vec<kuvo_protocol::routes::types::GetKuvoBoxAtWorkStatus200AskingItem> {
+        self.local.list.as_ref().map_or_else(Vec::new, |list| {
+            list.asking(|id, facts| self.work_bot(id, facts))
+        })
     }
 
     pub(crate) fn announced_agents(&self) -> Vec<AnnouncedAgent> {
@@ -547,8 +617,8 @@ impl View {
                     let is_bot = row.facts.kind == lists::Kind::Bot;
                     Some(AnnouncedAgent {
                         session: row.id.clone(),
-                        name: match &row.facts.title {
-                            Some(title) => title.clone(),
+                        name: match bot.and_then(|bot| bot.name.as_ref()).or(row.facts.title.as_ref()) {
+                            Some(name) => name.clone(),
                             None if is_bot => return None,
                             None => "New session".into(),
                         },

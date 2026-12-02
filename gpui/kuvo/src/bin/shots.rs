@@ -354,6 +354,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-editing", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-after", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // One of yours with only a picture, the pointer on it: its time and Edit (#5342).
+    Screen { slug: "edit-sent-files", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's answer before its last tool calls and its closing line, both replies, with its
     // finished thinking and steps done (#5250, #5166).
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -396,6 +398,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "held-box-sessions", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "held-box", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5269: the composer as approved, in a session and in a bot's conversation.
+    Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_empty) },
+    Screen { slug: "composer5269-session-typed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_typed) },
+    Screen { slug: "composer5269-session-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_attachments) },
+    Screen { slug: "composer5269-session-working", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_working) },
+    Screen { slug: "composer5269-session-notice", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_notice) },
+    Screen { slug: "composer5269-bot-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_empty) },
+    Screen { slug: "composer5269-bot-typed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_typed) },
+    Screen { slug: "composer5269-bot-attachments", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_attachments) },
+    Screen { slug: "composer5269-bot-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_working) },
+    Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     // #949: a failed step, closed (one short line) and opened (all it said).
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
@@ -493,8 +506,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landing-sky-dusk", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dusk) },
     Screen { slug: "landing-sky-night", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_night) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // What the box asks itself: a command outside the sandbox, an item from the vault.
-    Screen { slug: "asking-sandbox", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -594,7 +606,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    Screen { slug: "bot-new", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
+    Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
+    Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -881,7 +897,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "usage-stale", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "settings-a-models", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(models) },
     Screen { slug: "settings-a-permissions", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(permissions) },
-    Screen { slug: "settings-a-permissions-services", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(permissions) },
     Screen { slug: "settings-a-browser", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(browser) },
     // Settings › This Mac (`kuvo/settings/computer`): how Kuvo stands here; what needs you; a
     // confirmation in the box's words; what macOS allows Kuvo Helper.
@@ -1293,6 +1308,61 @@ fn remote_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_release", "ses_releases", None, window, cx);
 }
+/// #5269's composer, in a conversation or a bot's, in one of its states: empty (idle, its context
+/// ring), typed, with attachments of every kind, at work (its spinner), with a notice.
+fn composer_5269(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>, bot: bool, state: &str) {
+    if bot {
+        workspace.show_area(Area::Bots, window, cx);
+        workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+    }
+    let view = if bot { workspace.bot_chat().map(|(_, view)| view.clone()) } else { workspace.conversation().cloned() };
+    let Some(view) = view else { return };
+    let composer = view.read(cx).composer().clone();
+    let field = composer.read(cx).field().clone();
+    composer.update(cx, |composer, cx| {
+        composer.read_at_once(cx);
+        composer.set_running(state == "working", cx);
+    });
+    match state {
+        "typed" => field.update(cx, |field, cx| field.set_text("Move the model and mode out of the box, onto the row under it", cx)),
+        "working" => field.update(cx, |field, cx| field.set_text("", cx)),
+        "attachments" => {
+            // (Files of every kind, in a folder of the shots' own, gone once they're drawn.)
+            let folder = std::env::temp_dir().join("kuvo-shots-5269");
+            let _ = std::fs::create_dir_all(&folder);
+            let mut paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/marks/kuvo-light.png")];
+            for (name, words) in [
+                ("composer.rs", "pub fn card(cx: &App) -> Div {\n    let c = cx.theme();\n    div()\n        .relative()\n        .rounded(radius::CARD)\n}\n"),
+                ("crash-1130.log", "15:02:46.112 INFO  started\n15:02:46.380 WARN  queue slow\n15:02:47.004 ERROR composer\n15:02:47.005 ERROR at row 3\n15:02:47.210 INFO  retry\n"),
+                ("NOTES.md", "# Composer notes\nThe box holds only what you write.\nThe row under it holds the controls.\n"),
+                ("weeks.csv", "Week,Sent,Held\n47,1204,31\n48,1377,12\n49,1512,9\n"),
+                ("shots-1130.zip", "PK\u{3}\u{4}"),
+            ] {
+                let path = folder.join(name);
+                let _ = std::fs::write(&path, words);
+                paths.push(path);
+            }
+            composer.update(cx, |composer, cx| composer.attach_named(paths, cx));
+        }
+        "notice" => composer.update(cx, |composer, cx| composer.say(Some("It didn’t stop: devbox isn’t answering"), Some("devbox isn’t answering · seen 5m"), cx)),
+        _ => {}
+    }
+    if state != "typed" && state != "attachments" {
+        window.focus(&field.focus_handle(cx), cx);
+    }
+}
+
+fn composer_session_empty(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "empty") }
+fn composer_session_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "typed") }
+fn composer_session_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "attachments") }
+fn composer_session_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "working") }
+fn composer_session_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "notice") }
+fn composer_bot_empty(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "empty") }
+fn composer_bot_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "typed") }
+fn composer_bot_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "attachments") }
+fn composer_bot_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "working") }
+fn composer_bot_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "notice") }
+
 fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
@@ -1305,6 +1375,25 @@ fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot, filled in by hand: a name, a job, its face, a personality and a project.
+fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        let (name, job) = (name.clone(), job.clone());
+        name.update(cx, |field, cx| field.set_text("Bug Watch", cx));
+        job.update(cx, |field, cx| field.set_text("Watch new bug reports in the website project, check whether they reproduce on main, and send a short morning summary with the files likely involved.", cx));
+        page.act(BotAct::FormColor("coral".into()), cx);
+        page.act(BotAct::FormShape("gem".into()), cx);
+        page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
+        page.act(BotAct::FormProject(Some("/Users/sam/Projects/website".into())), cx);
+    });
+}
+/// New Bot, started from a suggestion (Compass).
+fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("brief".into())), cx));
 }
 /// New Bot, turned down by the box (no name).
 fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3637,6 +3726,13 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
+                if screen.slug == "edit-sent-files" {
+                    stand_in.put_file("/Users/sam/Projects/website/shots/checkout-dark.png", encode_png(checkout_desktop_image(true)));
+                    let files = serde_json::json!([{ "type": "file", "mime": "image/png", "filename": "checkout-dark.png", "url": "file:///Users/sam/Projects/website/shots/checkout-dark.png" }]);
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_d9", "time": { "created": NOW - 2. * 60_000. }, "text": "", "files": files, "canEdit": true }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_d10", "time": { "created": NOW - 2. * 60_000. + 1000., "completed": NOW - 90_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "The checkout's dark mode keeps the light card behind the total; I'll give it the dark surface." }] }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_d10i", "time": { "created": NOW - 90_000. }, "outcome": "succeeded" }));
+                }
             }
             if screen.slug == "warn-stopped-turn" {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
@@ -3782,9 +3878,6 @@ fn main() -> anyhow::Result<()> {
             let mut second = kuvo::stand_in::redis_permission();
             second["id"] = serde_json::json!("per_push");
             stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
-            if screen.slug == "asking-sandbox" {
-                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::sandbox_ask()]);
-            }
             if screen.slug == "asking-vault" {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
             }
@@ -3957,9 +4050,6 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "settings-a-unreached" {
                 stand_in.forget_peers();
-            }
-            if screen.slug == "settings-a-permissions-services" {
-                stand_in.set_sandbox(serde_json::json!({ "on": true, "needsYou": true, "able": true, "agents": true, "gaps": ["services"], "needs": "user namespaces", "why": "Commands run in the sandbox, but this machine doesn’t let it keep them from your login’s services, like systemd. Until it allows user namespaces, agents don’t use your vault here and goals don’t run on their own.", "action": "help", "actionLabel": "How to Check…", "opens": "https://www.kuvo.run/code/docs/machines/#sandbox" }));
             }
             if screen.slug.starts_with("bot-move-") {
                 stand_in.set_move_scenario(match screen.slug {
@@ -4544,8 +4634,15 @@ fn main() -> anyhow::Result<()> {
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
+            if screen.slug.starts_with("composer5269-") {
+                stand_in.set_approvals(true, None);
+                for session in ["ses_signup", "ses_mira"] {
+                    stand_in.set_running(session, false);
+                    stand_in.set_context(session, serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
+                }
+            }
             if screen.slug == "mode-chip-held" {
-                stand_in.set_approvals(false, Some("The sandbox isn’t running on this computer."));
+                stand_in.set_approvals(false, Some("Auto isn’t available in this version."));
             }
             match screen.slug {
                 "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),
@@ -4927,6 +5024,24 @@ fn main() -> anyhow::Result<()> {
             }
             // Edit under your second message, the pointer on it (its tooltip shown); or the message
             // open in its card, edited.
+            // The pointer on your message with only a file, so its actions show.
+            if screen.slug == "edit-sent-files" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                for _ in 0..2 {
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        // (Its bubble has no words to find: the pointer goes just over the answer
+                        // under it, at the column's right.)
+                        let answer = spot_of(workspace.read(cx), "The checkout's dark", false, cx);
+                        let position = answer + gpui::point(px(600.), px(-50.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+            }
             if matches!(screen.slug, "edit-sent-hover" | "edit-sent-editing") {
                 use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
                 // (Drawn first, so where its rows are is known.)
@@ -5298,6 +5413,8 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         }
         std::fs::remove_dir_all(&made)?;
     }
+    // (The files #5269's composer shots attached.)
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
     Ok(())
 }
 

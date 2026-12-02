@@ -69,7 +69,6 @@ pub(super) fn read(source: &Path) -> Result<Fields, Error> {
 }
 
 fn mac_link(stage: &Disk, prefs: &Fields, home: &Path) -> Result<(), Error> {
-    const DEFAULT_RELAY: &str = "wss://kuvolink.porigam.com.tr";
     let phones = prefs.get("phoneLink").and_then(Value::as_bool);
     let relay = prefs
         .get("phoneLink.relay")
@@ -99,7 +98,7 @@ fn mac_link(stage: &Disk, prefs: &Fields, home: &Path) -> Result<(), Error> {
     let name: String = name.trim().chars().take(100).collect();
     save_json(
         &file,
-        &json!({"phones": phones.unwrap_or(true), "relay": relay.unwrap_or(DEFAULT_RELAY),
+        &json!({"phones": phones.unwrap_or(true), "relay": relay.unwrap_or(kuvo_setup::DEFAULT_RELAY),
         "name": if output.status.success() && !name.is_empty() { &name } else { "Mac" }, "app": "" }),
     )
 }

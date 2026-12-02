@@ -61,7 +61,11 @@ fn brought_up_to_date(e: &CatalogIntegration, srv: &Map<String, Value>, keys_nam
         && let Some(pinned) = e.settings.as_ref().and_then(|s| s.get("command")?.as_array())
         && let Some(old) = srv.get("command").and_then(Value::as_array)
         && let (Some(pp), Some(ol), Some(op)) = (pinned.get(1).and_then(Value::as_str), old.first().and_then(Value::as_str), old.get(1).and_then(Value::as_str))
-        && ol == LAUNCHER && package_name(op) == package_name(pp)
+        && ol == LAUNCHER
+        && (package_name(op) == package_name(pp)
+            // Todoist renamed its own npm package without changing the API token variable.
+            // Remove this exception when upgrades from before the rename are no longer supported.
+            || (e.id == "todoist" && package_name(op) == "@doist/todoist-mcp" && package_name(pp) == "@todoist/mcp"))
     {
         next.insert("command".into(), Value::Array(pinned.clone()));
         let env_opt = match srv.get("environment") { None => Some(Map::new()), Some(Value::Object(m)) => Some(m.clone()), _ => None };

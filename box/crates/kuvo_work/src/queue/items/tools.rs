@@ -20,12 +20,12 @@ use kuvo_protocol::routes::{
 
 impl Writer {
     pub(super) fn register_tools(&self, registry: &mut Registry, engine: Engine, home: &Path) {
-        preferences::register(registry, home);
+        preferences::register(registry, home, self.setup.clone());
         let here = home.to_owned();
         registry.register::<list::Spec, _, _>(Access::Any, move |_| {
             let home = here.clone();
             async move {
-                typed(definitions::offered(kuvo_store::queue_preferences::visible(&home)))
+                typed(definitions::offered(&home))
             }
         });
         let home = home.to_owned();
@@ -40,14 +40,14 @@ impl Writer {
                 let session = given["session"].as_str().unwrap_or_default();
                 let empty = json!({});
                 let args = given.get("arguments").filter(|args| args.is_object()).unwrap_or(&empty);
-                if !matches!(name, "queue_add" | "queue_update" | "queue_list" | "queue_show" | "queue_hand" | "queue_import" | "queue_remove" | "queue_labels") {
+                if !matches!(name, "queue_add" | "queue_update" | "queue_list" | "queue_show" | "queue_hand" | "queue_import" | "queue_remove" | "queue_labels" | "queue_use") {
                     let name = given["name"].as_str().unwrap_or("undefined");
                     return typed(refused(format!("There's no tool {name}.")));
                 }
                 let reading = matches!(name, "queue_list" | "queue_show") ||
                     (name == "queue_labels" && !["add","rename","recolor","remove"].iter()
                     .any(|key| args[*key].as_str().is_some_and(|value| !value.trim().is_empty())));
-                let operation = if reading { None } else { receipt::Operation::for_call(&call.request.headers, &given)? };
+                let operation = if reading || name == "queue_use" { None } else { receipt::Operation::for_call(&call.request.headers, &given)? };
                 let _flight = operation.as_ref()
                     .map(|operation| writer.tool_operations.enter(&operation.id)).transpose()?;
                 let previous = if let Some(operation) = operation.as_ref() {
@@ -86,7 +86,7 @@ impl Writer {
                             .is_some_and(|current| current.root == caller.root && current.call == caller.call) =>
                         refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                     Some(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
-                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::visible(&home)).await {
+                    Some(caller) => match writer.run_tool(name, args.clone(), caller, operation.as_ref().map(|op| op.id.clone()), &engine, kuvo_store::queue_preferences::enabled(&home)).await {
                         Ok(answer) => answer,
                         Err(error) => {
                             let reply = error.reply();
@@ -100,6 +100,9 @@ impl Writer {
                     },
                     None => refused("Only a conversation's own tool call can use Work Queue tools, and this one isn't running in it."),
                 };
+                if !reading && name != "queue_use" {
+                    writer.copies.confirm().await;
+                }
                 if let Some(operation) = operation {
                     let store = writer.store.clone();
                     return typed(tokio::task::spawn_blocking(move || operation.finish(&store, answer)).await.map_err(internal)??);
@@ -109,7 +112,7 @@ impl Writer {
         });
     }
 
-    async fn run_tool(
+    pub(super) async fn run_tool(
         &self,
         name: &str,
         args: Value,
@@ -118,6 +121,19 @@ impl Writer {
         engine: &Engine,
         visible: bool,
     ) -> Result<Value, Refusal> {
+        // A conversation preference belongs to the conversation's own computer,
+        // even when another computer keeps the queue.
+        if name == "queue_use" {
+            let enabled = args["enabled"].as_bool().ok_or_else(|| bad("Give enabled: true or false."))?;
+            if !engine.set_queue_session_enabled(&caller.root, enabled).await.map_err(internal)? {
+                return Ok(refused("The conversation's Work Queue choice could not be saved."));
+            }
+            return Ok(said(if enabled {
+                "This conversation follows the Work Queue settings again."
+            } else {
+                "This conversation won't use the Work Queue unless the user asks again."
+            }));
+        }
         if args.get("category").is_some() && name != "queue_import" {
             return Err(bad(format!(
                 "Items have a status and labels now, not a category. Give status ({}) for where it stands, and labels for what kind of work it is (queue_labels lists them).",
@@ -127,6 +143,10 @@ impl Writer {
                     .collect::<Vec<_>>()
                     .join(", ")
             )));
+        }
+        // Another computer is the main: it makes the change (#5340).
+        if let Some(answer) = self.tool_to_main(name, &args, &caller, operation.as_deref()).await? {
+            return Ok(answer);
         }
         match name {
             "queue_add" => {
@@ -303,6 +323,11 @@ impl Writer {
                 read::item_name(target)
             )));
         }
+        if args.get("_kuvoLifecycle").is_some()
+            && !self.peers.view().advertises(&key, "work-queue.lifecycle")
+        {
+            return Ok(said("Automatic Work Queue updates wait for that computer to update."));
+        }
         let body = args.as_object_mut().expect("tool arguments");
         body.remove("item");
         if let Some(given) = body
@@ -375,7 +400,7 @@ impl Writer {
         }
     }
 
-    fn tool_item_reference(&self, value: &Value) -> Result<String, Refusal> {
+    pub(super) fn tool_item_reference(&self, value: &Value) -> Result<String, Refusal> {
         value.as_str().map(str::to_owned)
             .or_else(|| value.as_u64().map(|number| number.to_string()))
             .filter(|given| self.refs.parse(given).is_some())
@@ -398,7 +423,7 @@ impl Writer {
         }
     }
 
-    fn tool_owner(&self, caller: &ActiveTool, needs_own: bool) -> Result<String, Refusal> {
+    pub(super) fn tool_owner(&self, caller: &ActiveTool, needs_own: bool) -> Result<String, Refusal> {
         if !caller.seat {
             return Ok(caller.root.clone());
         }
@@ -406,7 +431,7 @@ impl Writer {
             "A group chat's seat keeps the group's queue, and this one's group isn't known here.",
         ))?;
         let group = format!("grp_{}", group.strip_prefix("grp_").unwrap_or(group));
-        if !needs_own {
+        if !needs_own || matches!(self.copies.role(), crate::queue::copies::Role::Main { .. }) {
             return Ok(group);
         }
         match self
@@ -724,7 +749,7 @@ impl Writer {
     }
 }
 
-fn actor(caller: &ActiveTool) -> Value {
+pub(super) fn actor(caller: &ActiveTool) -> Value {
     json!({"session":caller.root,"name":caller.name.as_deref().unwrap_or("An agent")})
 }
 
@@ -767,7 +792,7 @@ async fn refusal_value(reply: kuvo_server::Reply) -> Value {
         .unwrap_or_else(|| json!({"message":"The Work Queue couldn't do that."}))
 }
 
-fn refused(text: impl Into<String>) -> Value {
+pub(super) fn refused(text: impl Into<String>) -> Value {
     json!({"text":text.into(),"isError":true})
 }
 

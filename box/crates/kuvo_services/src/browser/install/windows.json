@@ -1,10 +1,10 @@
 {
  "chromium": {
-  "version": "155.0.8059.79",
+  "version": "158.0.8127.91",
   "x86_64": {
-   "url": "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.79/win64/chrome-win64.zip",
-   "sha256": "4966d9df2c8ed9be606ff0fc8877b2e800def164fbad63fed6a1d93222ad9dbf",
-   "size": 207516446
+   "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/win64/chrome-win64.zip",
+   "sha256": "d23018c987aeb63a4c06694b6df4debe9ffbcd0a2235e6ad2af05a9d4414718b",
+   "size": 214937778
   }
  }
 }

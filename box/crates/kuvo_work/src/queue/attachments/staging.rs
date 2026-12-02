@@ -160,6 +160,11 @@ impl ClientFiles {
         let Some(given) = given else {
             return Ok(Staged::default());
         };
+        // (An agent's files carried from another computer, as `for_computer` gives them: the main
+        // keeps them as a client's.)
+        if given.as_array().is_some_and(|given| given.iter().any(Value::is_object)) {
+            return self.stage(store, Some(given), false);
+        }
         let names = given
             .as_array()
             .map_or(std::slice::from_ref(given), Vec::as_slice)

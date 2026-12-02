@@ -647,10 +647,13 @@ async fn a_command_server_no_connection_uses_stops() {
     env.insert("RELAY_PROBE".into(), "server".into());
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
     let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    assert!(relay.running_command_servers().is_empty(), "reading does not start a command");
     let (_, connection, _) = post(&servers[0], initialize(), None).await;
     let connection = connection.unwrap();
+    assert_eq!(relay.running_command_servers(), std::collections::HashSet::from(["files".to_owned()]));
     assert_eq!(post(&servers[0], tool_call(1), Some(&connection)).await.0, 200);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(post(&servers[0], tool_call(2), Some(&connection)).await.0, 404);
+    assert!(relay.running_command_servers().is_empty(), "the command is no longer running");
     relay.shutdown().await;
 }

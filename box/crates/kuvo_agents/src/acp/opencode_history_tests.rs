@@ -110,3 +110,44 @@ async fn a_historical_mac_conversation_opens_without_an_opencode_executable() {
     assert!(history.take(&id).await.unwrap());
     assert!(store.read(&id).await.unwrap().is_some());
 }
+
+#[tokio::test]
+async fn released_opencode_conversations_are_available_before_the_schema_migration() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("data/opencode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let db = Connection::open(folder.join("opencode.db")).unwrap();
+    db.execute_batch(include_str!(
+        "../../../../test/fixtures/rehome/engine-2.0.32.sql"
+    ))
+    .unwrap();
+    let store = SessionStore::new(home.path().join("agents/sessions"));
+    let history = OpenCodeHistory::new(home.path(), None, store);
+    let listed = history.all().await.unwrap();
+    assert_eq!(listed.len(), 5);
+    let first = &listed[0];
+    assert_eq!(first["title"], "git edit");
+    assert_eq!(
+        first["time"],
+        json!({
+            "created": 1794773547759_i64,
+            "updated": 1794773548269_i64,
+            "idle": 1794773548270_i64,
+        })
+    );
+    let id = first["id"].as_str().unwrap();
+    assert_eq!(
+        history.header(id).await.unwrap().as_ref(),
+        Some(first.as_ref())
+    );
+    // Once OpenCode has migrated the same database, the new field appears too.
+    db.execute_batch(
+        "ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER;
+         UPDATE session_v2 SET time_busy = 1794773547760 WHERE title = 'git edit';",
+    )
+    .unwrap();
+    assert_eq!(
+        history.header(id).await.unwrap().unwrap()["time"]["busy"],
+        1794773547760_i64
+    );
+}

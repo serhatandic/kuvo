@@ -1624,6 +1624,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -1697,6 +1698,7 @@ dependencies = [
  "p384",
  "p521",
  "percent-encoding",
+ "quick-xml",
  "regex",
  "reqwest",
  "rsa 0.10.0",

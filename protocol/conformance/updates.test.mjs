@@ -1962,7 +1962,7 @@ test("the main can ask a reachable member to retry its failed fleet download", {
   assert.deepEqual(row, {
     current: "0.8.0-beta.1", target: version, targetSha256: hash, state: "cannot",
     reason: peerFailure.reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${peerFailure.reason}`, tone: "warning", short: "Can’t update" },
+    line: { words: `beta.1 · ${peerFailure.reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
   });
   const stale = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: digest("older offer"), key });
   assert.equal(stale.status, 409, stale.text);
@@ -1992,7 +1992,7 @@ test("the main can ask a member whose new release didn't start there to try it a
     return answer.status === 200 && update?.state === "cannot" && update.reason === reason && update;
   }, "the main must show the member's refused release, with Try Again");
   assert.deepEqual([row.target, row.targetSha256, row.fixable, row.canRetry, row.line],
-    [version, hash, true, true, { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" }]);
+    [version, hash, true, true, { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" }]);
   const before = downloaded();
   const retry = await request(first, "POST", "kuvo/update/retry", { target: version, targetSha256: hash, key });
   assert.equal(retry.status, 202, retry.text);
@@ -2058,7 +2058,7 @@ test("a member keeps its signed switching row during a quiet relay restart", { t
   const active = await switching(first);
   assert.deepEqual([active.current, active.target, active.targetSha256, active.stage, active.canRetry],
     [installed, version, hash, "switching", false]);
-  assert.deepEqual(active.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching" });
+  assert.deepEqual(active.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching", brief: "Switching…" });
   const retry = await request(first, "POST", "kuvo/update/retry", { key, target: version, targetSha256: hash });
   assert.equal(retry.status, 409, retry.text);
   const localRetry = await request(second, "POST", "kuvo/update/retry", { target: version, targetSha256: hash });
@@ -2087,7 +2087,7 @@ test("a member keeps its signed switching row during a quiet relay restart", { t
       return update?.state === "off" && update;
     }, `the quiet computer must say ${words}`);
     assert.equal(update.seen, expired.heard);
-    assert.deepEqual(update.line, { words, tone: "off", phase: "off" });
+    assert.deepEqual(update.line, { words, tone: "off", phase: "off", brief: words });
     if (withoutComputer) assert.equal(update.current, null);
   };
   await offline(11 * 60_000 + 10_000, "beta.1 · seen 11 min ago");
@@ -2097,7 +2097,7 @@ test("a member keeps its signed switching row during a quiet relay restart", { t
   await offline(5_000, "Seen just now", true);
 });
 
-test("a quiet member keeps preparing or shows its staged release switching", { timeout: 60000 }, async t => {
+test("an away member waits or shows its staged release switching", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { main, member } = await pairedUpdateComputers(t);
@@ -2136,7 +2136,9 @@ test("a quiet member keeps preparing or shows its staged release switching", { t
     const row = await rowIn(first, "getting-ready");
     return row.targetSha256 === hash && row;
   }, "the member's preparing row must name the signed target");
-  assert.deepEqual(await rowIn(await quiet(5_000), "getting-ready"), preparing);
+  const off = await rowIn(await quiet(5_000), "off");
+  assert.deepEqual([off.current, off.target, off.targetSha256, off.line.phase],
+    [preparing.current, preparing.target, preparing.targetSha256, "off"]);
 
   // Resume with the normal preparation receipt already written, before any trial.
   const release = path.join(member.home, `versions/${version}-${hash.slice(0, 12)}`);
@@ -2152,10 +2154,29 @@ test("a quiet member keeps preparing or shows its staged release switching", { t
   assert.deepEqual([ready.current, ready.target, ready.targetSha256], [installed, version, hash]);
   assert.deepEqual(facts().staged, { version, sha256: hash });
   assert.equal(facts().switching, undefined);
+
+  // The main is restarting, but the member's already prepared pack has not
+  // disappeared. On a cold member restart, mark the main as away before the
+  // fleet worker reads its kept choice; readiness must not go backwards.
+  const mainKey = (await request(await observer.ready(), "GET", "kuvo/setup")).json.you.key;
+  await sender.stop();
+  await observer.stop();
+  write(path.join(member.home, "run/peer-reach.json"), encode({ [mainKey]: Date.now() }));
+  sender = member.start(binary, updateEnv);
+  const waiting = await sender.ready();
+  const stillReady = await until(async () => {
+    const answer = await request(waiting, "GET", "kuvo/computers");
+    const local = answer.json?.computers?.find(computer => computer.here)?.fleetUpdate;
+    return local?.state === "ready" && local;
+  }, "a prepared member must stay Ready while its main is restarting", 5000);
+  assert.deepEqual(stillReady, ready);
+  observer = main.start(binary, updateEnv);
+  await observer.ready();
+
   const switching = await rowIn(await quiet(3 * 60_000), "updating");
   assert.deepEqual([switching.current, switching.target, switching.targetSha256, switching.stage, switching.canRetry],
     [installed, version, hash, "switching", false]);
-  assert.deepEqual(switching.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching" });
+  assert.deepEqual(switching.line, { words: `Switching to ${version}…`, tone: "working", phase: "switching", brief: "Switching…" });
 });
 
 test("the computers list shows a retryable failure for the signed fleet target", { timeout: 30000 }, async t => {
@@ -2181,7 +2202,7 @@ test("the computers list shows a retryable failure for the signed fleet target",
   assert.deepEqual(progress, {
     current: installed, target: version, targetSha256: hash, state: "cannot",
     reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" },
+    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
   });
 });
 
@@ -2206,7 +2227,7 @@ test("an invalid signed pack offers Try Again, which downloads it again", { time
   const failure = await blocked(before);
   assert.deepEqual([failure.current, failure.target, failure.targetSha256, failure.fixable, failure.canRetry],
     [installed, version, hash, true, true]);
-  assert.deepEqual(failure.line, { words: `beta.1 · ${failure.reason}`, tone: "warning", short: "Can’t update" });
+  assert.deepEqual(failure.line, { words: `beta.1 · ${failure.reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" });
   await starting.stop();
   const after = await here.start(binary, updateEnv).ready();
   assert.deepEqual(await blocked(after), failure);
@@ -2243,7 +2264,7 @@ test("a keeper refusal holds only its signed target, offers Try Again, and is tr
   assert.deepEqual(blocked, {
     current: installed, target: version, targetSha256: hash, state: "cannot",
     reason, fixable: true, canRetry: true,
-    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update" },
+    line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
   });
   assert.deepEqual((await request(resident, "GET", "kuvo/update")).json.last,
     { at: time * 1000, result: "failed", to: version, message: reason });
@@ -2294,8 +2315,8 @@ test("the computers list keeps the update visible from trial to settlement", { t
   }, `the computers list must show ${state}`);
   const { row: failed, summary: warning } = await rowInState("cannot");
   assert.ok(warning, "the computers list must include the fleet warning");
-  assert.deepEqual([warning.shown, warning.stage, warning.warning, warning.title, warning.detail],
-    [true, "failed", true, `Standalone can’t update to ${version}`, `Standalone: ${failed.reason}`]);
+  assert.deepEqual([warning.shown, warning.stage, warning.warning, warning.title, warning.detail, warning.note],
+    [true, "failed", true, `Standalone can’t update to ${version}`, `Standalone: ${failed.reason}`, "0 of 1 up to date."]);
 
   // Hold the keeper's publication at its trial boundary until the resident describes it.
   const release = `versions/${version}-${hash.slice(0, 12)}`;
@@ -2306,16 +2327,16 @@ test("the computers list keeps the update visible from trial to settlement", { t
   const { row: switching, summary: moving } = await rowInState("updating");
   assert.deepEqual(switching, {
     current: installed, target: version, targetSha256: hash, state: "updating", stage: "switching", canRetry: false,
-    line: { words: `Switching to ${version}…`, tone: "working", phase: "switching" },
+    line: { words: `Switching to ${version}…`, tone: "working", phase: "switching", brief: "Switching…" },
   });
 
-  assert.deepEqual([moving.shown, moving.stage, moving.phase, moving.title, moving.detail],
-    [true, "switching", "switching", `Switching to ${version} · 0 of 1 done`, "1 still on beta.1."]);
+  assert.deepEqual([moving.shown, moving.stage, moving.phase, moving.title, moving.detail, moving.note],
+    [true, "switching", "switching", `Switching to ${version} · 0 of 1 done`, "1 still on beta.1.", "1 still on beta.1."]);
   fs.unlinkSync(previous);
   const { row: done, summary: settled } = await rowInState("up-to-date");
   assert.deepEqual(done, {
     current: version, currentSha256: hash, target: version, targetSha256: hash, state: "up-to-date", canRetry: false,
-    line: { words: `${version} · Up to date`, tone: "done", phase: "done" },
+    line: { words: `${version} · Up to date`, tone: "done", phase: "done", brief: "Up to date" },
   });
   assert.deepEqual([settled.shown, settled.phase, settled.title, settled.detail],
     [true, "done", `Up to date on ${version}`, undefined]);
@@ -3289,7 +3310,7 @@ Buffer.from = function (value, encoding, ...args) {
       }, () => `both computers must report ${count} accepted release parts, last rows ${JSON.stringify(last)}`);
       for (const row of rows) {
         assert.deepEqual([row.state, row.target, row.targetSha256], ["getting-ready", version, hash]);
-        assert.deepEqual(row.line, { words: `Getting ready · ${Math.floor(fill * 100)}%`, tone: "working", phase: "getting-ready", fill });
+        assert.deepEqual(row.line, { words: `Getting ready · ${Math.floor(fill * 100)}%`, brief: `Getting ready · ${Math.floor(fill * 100)}%`, tone: "working", phase: "getting-ready", fill });
       }
     };
     try {
@@ -3430,8 +3451,8 @@ Buffer.from = function (value, encoding, ...args) {
         assert.deepEqual([row.current, row.target, row.targetSha256, row.canRetry],
           ["0.8.0-beta.1", version, hash, false]);
       }
-      assert.deepEqual(preparing.line, { words: "Getting ready…", tone: "working", phase: "getting-ready" });
-      assert.deepEqual(ready.line, { words: `Ready for ${version}`, tone: "done", phase: "ready" });
+      assert.deepEqual(preparing.line, { words: "Getting ready…", tone: "working", phase: "getting-ready", brief: "Getting ready…" });
+      assert.deepEqual(ready.line, { words: `Ready for ${version}`, tone: "done", phase: "ready", brief: "Ready" });
       assert.deepEqual([summary.shown, summary.phase, summary.done, summary.updating, summary.behind,
         summary.title, summary.detail],
         [true, "getting-ready", 1, 1, 1, `Getting ${version} ready · 1 of 3`, "Your computers stay on beta.1 meanwhile."]);
@@ -3518,8 +3539,8 @@ Buffer.from = function (value, encoding, ...args) {
       }, "after confirmation the computers list must show the updated and offline computers");
       assert.deepEqual([current.current, current.currentSha256, current.target, current.targetSha256],
         [version, hash, version, hash]);
-      assert.deepEqual(current.line, { words: `${version} · Up to date`, tone: "done", phase: "done" });
-      assert.deepEqual(offline.line, { words: "Can’t be reached: updates when it’s back", tone: "off", phase: "off" });
+      assert.deepEqual(current.line, { words: `${version} · Up to date`, tone: "done", phase: "done", brief: "Up to date" });
+      assert.deepEqual(offline.line, { words: "Can’t be reached: updates when it’s back", tone: "off", phase: "off", brief: "Can’t be reached" });
       if (!failover) {
         const waiting = await until(async () => {
           const { summary } = await computers(leader);
@@ -3527,6 +3548,8 @@ Buffer.from = function (value, encoding, ...args) {
         }, "the summary must count the updated and offline computers");
         assert.deepEqual([waiting.shown, waiting.title, waiting.detail],
           [true, `${version} · 2 of 3 up to date`, "Away updates when it’s back."]);
+        assert.deepEqual(waiting.waiting.computers, ["Away"]);
+        assert.equal(waiting.waiting.still - waiting.waiting.since, 60_000);
       }
     }
     t.diagnostic(`online member confirmed ${Math.round(performance.now() - released)} ms after its download resumed`);

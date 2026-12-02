@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::client::BoxClient;
 use crate::error::{Error, Refusal, Result};
-use crate::follow::{Follow, Followed, follow_lines};
+use crate::follow::{Follow, Followed, follow_lines, follow_lines_filled};
 use crate::paths::segment;
 use crate::transport::Request;
 
@@ -38,6 +38,9 @@ pub struct Section {
 pub struct Page {
     #[serde(default, rename = "pendingComputers")]
     pub pending_computers: Vec<crate::areas::SetupComputer>,
+    /// A flow started by this very action, whose browser return is prepared before it opens.
+    #[serde(default, rename = "startedFlow")]
+    pub started_flow: Option<String>,
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -722,7 +725,9 @@ impl BoxClient {
 
     /// A section's page.
     pub fn settings_page(&self, section: &str) -> Result<Page> {
-        self.settings_reader(section).get(&page_route(section))
+        let page = self.settings_reader(section).get(&page_route(section))?;
+        if section == "mcp" { self.observe_mcp_returns(&page); }
+        Ok(page)
     }
 
     pub fn refresh_setting_model_choices(&self, section: &str, row: &str, action: &str, field: &str) -> Result<Option<Vec<Choice>>> {
@@ -737,7 +742,15 @@ impl BoxClient {
     /// Follows a section's page: as it is now, and again as it changes.
     pub fn follow_settings_page(&self, section: &str) -> Follow<Followed<Page>> {
         let route = page_route(section);
-        follow_lines(&self.settings_reader(section), format!("{route}/events"))
+        if section == "mcp" {
+            let client = self.clone();
+            follow_lines_filled(&self.settings_reader(section), format!("{route}/events"), move |page| {
+                client.observe_mcp_returns(&page);
+                page
+            })
+        } else {
+            follow_lines(&self.settings_reader(section), format!("{route}/events"))
+        }
     }
 
     /// Changes `row` to `value`, from the revision it was read at.
@@ -766,7 +779,13 @@ impl BoxClient {
     /// Does what the row `row` offers (`action`), from the revision (`was`) it was read at.
     pub fn setting_action_at(&self, section: &str, row: &str, was: &str, action: &str) -> Result<Changed> {
         let path = format!("{}/{}/{}", page_route(section), segment(row), segment(action));
-        changed(&self.settings_reader(section), &Request::post(path, json!({ "was": was })))
+        let mut request = Request::post(path, json!({ "was": was }));
+        if section == "mcp" { request = crate::accounts::sign_in_client(request); }
+        let result = changed(&self.settings_reader(section), &request)?;
+        if section == "mcp" {
+            self.after_mcp_action(&result);
+        }
+        Ok(result)
     }
 }
 
@@ -775,7 +794,8 @@ impl BoxClient {
     /// the revision (`was`) it was read at.
     pub fn setting_form_at(&self, section: &str, row: &str, was: &str, action: &str, values: &serde_json::Map<String, Value>) -> Result<Sent> {
         let path = format!("{}/{}/{}", page_route(section), segment(row), segment(action));
-        let request = Request::post(path, json!({ "was": was, "values": values }));
+        let mut request = Request::post(path, json!({ "was": was, "values": values }));
+        if section == "mcp" { request = crate::accounts::sign_in_client(request); }
         let response = self.send(&request)?;
         if response.status == 400 {
             #[derive(Deserialize)]
@@ -789,7 +809,9 @@ impl BoxClient {
                 return Ok(Sent::Refused { message: refused.message, fields: refused.fields });
             }
         }
-        answered(response).map(Sent::Changed)
+        let changed = answered(response)?;
+        if section == "mcp" { self.after_mcp_action(&changed); }
+        Ok(Sent::Changed(changed))
     }
 
     /// The value a `secret` field keeps, read only when you ask to see it (`shows`): `GET route`'s
@@ -817,6 +839,56 @@ impl BoxClient {
             return Err(Error::Refused(Refusal::from_answer(response.status, &response.body)));
         }
         serde_json::from_slice(&response.body).map_err(|error| Error::BadAnswer(format!("The answer couldn't be read: {error}")))
+    }
+}
+
+fn mcp_return_key(flow: &str) -> String { format!("mcp:{flow}") }
+
+impl BoxClient {
+    /// Stop listening once the owning box says a flow is no longer pending.
+    fn observe_mcp_returns(&self, page: &Page) {
+        self.stop_missing_sign_in_returns("mcp:", |key| {
+            page.rows().any(|row| row.flow.as_ref().is_some_and(|flow| {
+                flow.state == FlowState::Waiting && mcp_return_key(&flow.id) == key
+            }))
+        });
+    }
+
+    fn after_mcp_action(&self, result: &Changed) {
+        let page = match result {
+            Changed::Done(page) => page,
+            Changed::Stale { page, .. } => {
+                self.observe_mcp_returns(page);
+                return;
+            }
+        };
+        self.observe_mcp_returns(page);
+        let Some(started) = page.started_flow.as_deref() else { return };
+        // Only a flow this action started, not other awaiting flows in the same page.
+        let Some((row, flow)) = page.rows().filter_map(|row| row.flow.as_ref().map(|flow| (row, flow)))
+            .find(|(_, flow)| flow.id == started && flow.state == FlowState::Waiting
+                && flow.code.as_ref().is_some_and(|code| code.action == "finish")) else { return };
+        let Some(opens) = flow.opens.as_deref() else { return };
+        let client = self.clone();
+        let row_id = row.id.clone();
+        let flow_id = flow.id.clone();
+        let revision = row.revision.clone();
+        self.arm_sign_in_return(mcp_return_key(&flow.id), opens, move |address| {
+            let values = json!({"code": address, "flowId": flow_id});
+            let values = values.as_object().expect("object");
+            let finish = |was: &str| client.setting_form_at("mcp", &row_id, was, "finish", values);
+            match finish(&revision) {
+                Ok(Sent::Changed(Changed::Done(_))) => true,
+                // A stale response says no action was taken. Only retry when the same flow is
+                // still pending, never on a newly started sign-in for this server.
+                Ok(Sent::Changed(Changed::Stale { page, .. })) => page.row(&row_id)
+                    .filter(|row| row.flow.as_ref().is_some_and(|flow| {
+                        flow.id == flow_id && flow.state == FlowState::Waiting
+                    }))
+                    .is_some_and(|row| matches!(finish(&row.revision), Ok(Sent::Changed(Changed::Done(_))))),
+                _ => false,
+            }
+        });
     }
 }
 
@@ -856,9 +928,9 @@ mod tests {
                 { "id": "mode", "title": "New sessions start in", "kind": "status", "value": "Auto", "revision": "r3" },
                 { "id": "later", "title": "Something newer", "line": "From a newer box.", "kind": "hologram", "revision": "r4" },
                 { "id": "broken", "kind": "switch" }
-            ] }, { "id": "allowed", "rows": [
-                { "id": "allowed", "title": "Also Allowed", "kind": "list", "revision": "r5", "empty": "Nothing else is allowed yet.", "items": [
-                    { "id": "allowed-1", "title": "/srv/cache", "kind": "actions", "revision": "r6", "actions": [{ "id": "remove", "title": "Remove" }] }
+            ] }, { "id": "never", "rows": [
+                { "id": "never", "title": "Never Offered", "kind": "list", "revision": "r5", "empty": "None yet.", "items": [
+                    { "id": "never-1", "title": "bank.example", "kind": "actions", "revision": "r6", "actions": [{ "id": "offer-again", "title": "Offer Again" }] }
                 ] }
             ] }],
             "notes": [{ "words": "Rules aren't on this page yet.", "tone": "quiet" }, { "words": "Later", "tone": "glowing" }]
@@ -872,7 +944,7 @@ mod tests {
         assert!(page.row("other").unwrap().is_on());
         assert_eq!(page.row("mode").unwrap().words(), Some("Auto"));
         assert_eq!(page.row("later").unwrap().kind, Kind::Unknown);
-        assert_eq!(page.row("allowed-1").unwrap().actions[0].title, "Remove");
+        assert_eq!(page.row("never-1").unwrap().actions[0].title, "Offer Again");
         assert_eq!(page.notes[1].tone, Tone::Quiet);
     }
 }

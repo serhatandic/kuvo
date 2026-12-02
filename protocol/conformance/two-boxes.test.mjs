@@ -559,8 +559,8 @@ test("a Claude Code turn on another computer reads its words as its reply and it
   for (const part of parts("reasoning")) assert.ok(part.time?.completed, JSON.stringify(part));
 });
 
-for (const edit of [false, true]) test((edit ? "Edit and resend" : "Undo") + " from Studio restores the files and conversation on its owning computer Lab", {
-  timeout: 150000, skip: boxBinary().typescript || !hasWire(),
+for (const edit of [false, true, "away"]) test(edit === "away" ? "A conversation offers Edit only while its owning computer is reachable" : (edit ? "Edit and resend" : "Undo") + " from Studio restores the files and conversation on its owning computer Lab", {
+  timeout: 150000, skip: boxBinary().typescript || (edit !== "away" && !hasWire()),
 }, async t => {
   const binary = boxBinary();
   const { computer, leases, relay } = await bench(t, { agents: true });
@@ -593,9 +593,9 @@ for (const edit of [false, true]) test((edit ? "Edit and resend" : "Undo") + " f
   }));
   const labRun = other.start();
   const member = other.connect(await labRun.ready());
-  const laptop = await relayDesktop(t, relay, other, member, Buffer.alloc(32, 96), 419, "Studio desktop", { pairOn: primary });
+  const laptop = edit === "away" ? null : await relayDesktop(t, relay, other, member, Buffer.alloc(32, 96), 419, "Studio desktop", { pairOn: primary });
   const route = "kuvo/agents/api/session/" + session;
-  const ask = (method, suffix, body) => laptop.ask(method, route + suffix, body);
+  const ask = (method, suffix, body) => laptop ? laptop.ask(method, route + suffix, body) : member(method, route + suffix, body, { "x-kuvo-from": "app" });
   const rows = async () => (await ask("GET", "/message?order=asc")).json?.data ?? [];
   const send = async (id, text) => {
     const response = await ask("POST", "/prompt", { id, text });
@@ -614,6 +614,19 @@ for (const edit of [false, true]) test((edit ? "Edit and resend" : "Undo") + " f
   const status = await ask("GET", "/revert/status/msg_farSecond");
   assert.equal(status.status, 200, JSON.stringify(status));
   assert.deepEqual(status.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });
+  if (edit === "away") {
+    const read = what => primary("GET", `kuvo/peer-session/${memberKey}/${session}/${what}`, undefined, { "x-kuvo-from": "app" });
+    const memberKey = (await member("GET", "kuvo/setup")).json.you.key;
+    const live = await livePage(read);
+    assert.equal(live.json.data.find(row => row.id === "msg_farSecond").canEdit, true);
+    await labRun.stop();
+    const kept = await until(async () => {
+      const page = await read("messages?limit=10");
+      return page.status === 200 && page.json.away && page;
+    }, "The last copy was not answered.", 30000);
+    assert.equal(kept.json.data.find(row => row.id === "msg_farSecond").canEdit, false);
+    return;
+  }
   if (!edit) {
     const undo = await ask("POST", "/revert/stage", { messageID: "msg_farSecond" });
     assert.equal(undo.status, 200, JSON.stringify(undo));

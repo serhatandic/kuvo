@@ -162,3 +162,64 @@ for (const [name, providerID, id, scripted] of agents) {
     }
   });
 }
+
+// New Bot's typed field is authoritative even after a suggestion was picked. This is a Rust
+// box feature; the frozen reference still uses a suggestion's original instructions.
+test("New Bot saves the edited job and clears a suggestion's personality", {
+  timeout: 120000, skip: boxBinary().typescript && "New Bot's edited job is supported by the Rust box."
+}, async () => {
+  const harness = await scriptedClaude({});
+  try {
+    write(path.join(harness.home, "bin", "bot-words.json"), fs.readFileSync(words));
+    const listener = await harness.start();
+    const ask = (method, route, body) => request(listener, method, route, body, headers, 45000);
+    const model = { providerID: claude, id: "opus" };
+    const templates = await ask("GET", "kuvo/bots/templates");
+    assert.equal(templates.status, 200, templates.text);
+    const template = templates.json.templates.find(each => each.id === "news");
+    assert.equal(template.instructions, JSON.parse(fs.readFileSync(words, "utf8")).templates.find(each => each.id === "news").instructions);
+    assert.equal(template.personality, "preset.straight");
+    for (const job of [{ details: "x".repeat(8001) }, { line: "x".repeat(201) }]) {
+      const refused = await ask("POST", "kuvo/bots", { name: "Too long", model, job });
+      assert.equal(refused.status, 400, refused.text);
+    }
+    assert.ok(!(await ask("GET", "kuvo/bots")).json.bots.some(each => each.name === "Too long"));
+    const details = "Watch the build.\nTell me when it fails.";
+    const made = await ask("POST", "kuvo/bots", { name: "Scout", model, template: template.id, personality: null, job: { details } });
+    assert.equal(made.status, 201, made.text);
+    const { bot, firstMessage } = made.json;
+    assert.equal(bot.job, "Watch the build");
+    assert.equal(bot.jobDetails, details);
+    assert.equal(bot.personality, undefined);
+    assert.ok(firstMessage.startsWith(details), firstMessage);
+    assert.ok(!firstMessage.includes(template.instructions));
+    const listed = (await ask("GET", "kuvo/bots")).json.bots.find(each => each.id === bot.id);
+    assert.equal(listed.jobDetails, details);
+    assert.equal(listed.personality, undefined);
+    const folder = path.join(harness.home, "bots", bot.id);
+    assert.equal(readJSON(path.join(folder, "job.json")).details, details);
+    assert.equal(readJSON(path.join(folder, "bot.json")).job, bot.job);
+    const instructions = readJSON(path.join(harness.home, "agents", "sessions", bot.session, "agent.json")).kuvoInstructions["kuvo.bot"];
+    assert.ok(instructions.includes(details));
+    assert.ok(!instructions.includes(template.instructions));
+    assert.ok(!instructions.includes("Your personality: Straight Shooter."));
+
+    const inherited = await ask("POST", "kuvo/bots", { name: "Herald", model, template: template.id });
+    assert.equal(inherited.status, 201, inherited.text);
+    assert.equal(inherited.json.bot.personality, template.personality);
+    assert.ok(inherited.json.firstMessage.includes(template.instructions));
+
+    const plain = await ask("POST", "kuvo/bots", { name: "Reader", model, job: "Read the build logs." });
+    assert.equal(plain.status, 201, plain.text);
+    assert.equal(plain.json.bot.jobDetails, "Read the build logs.");
+    assert.ok(plain.json.firstMessage.startsWith("Read the build logs."));
+
+    const cleared = await ask("POST", "kuvo/bots", { name: "Blank", model, template: template.id, job: { details: "" } });
+    assert.equal(cleared.status, 201, cleared.text);
+    assert.equal(cleared.json.bot.job, "");
+    assert.equal(cleared.json.bot.jobDetails, "");
+    assert.equal(cleared.json.firstMessage, null);
+  } finally {
+    await harness.close();
+  }
+});

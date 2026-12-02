@@ -239,7 +239,7 @@ fn count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Resu
 }
 
 /// What a session waiting on you asks, in a few words: its kind (`permission`, `question`,
-/// `sandbox`, `vault`, `other`; one a newer box names is shown the same way), and the box's words
+/// `vault`, `other`; any other kind is shown the same way), and the box's words
 /// for it, written to follow a name ("asks to run a command").
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct Asks {

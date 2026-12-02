@@ -88,6 +88,9 @@ impl Location {
 pub struct EditResend {
     pub id: String,
     pub text: String,
+    /// Where what's pasted is in `text` now, all of it (UTF-8 byte offsets); none: nothing said, its
+    /// box moving the old marks with their words (a message with none, and none pasted now).
+    pub pasted: Option<Vec<crate::parts::Pasted>>,
 }
 
 /// When something happened, in ms since 1970.

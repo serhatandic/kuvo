@@ -146,6 +146,15 @@ pub trait Agent: Adoption {
         vec![]
     }
 
+    /// Delete a native conversation held in the maker's database through its own API.
+    fn delete_native_conversation<'a>(
+        &'a self,
+        _directory: &'a Path,
+        _native: &'a str,
+    ) -> AdapterCall<'a, ()> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Prepare a durable native cut without changing the native history. The
     /// adapter applies the plan on its next start, before sending any prompt,
     /// and saves the resolved state. None means replay the retained rows.

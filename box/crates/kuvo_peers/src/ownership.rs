@@ -76,6 +76,11 @@ pub enum Admission {
     OwnerChanged,
     Revoked,
     Checking,
+    /// This computer has only just started, and doesn't know yet whether the conversation is one
+    /// of its own: its list of them is still the one it kept, older than what came since. Asked
+    /// again in a moment. (For as long as its coding agents' conversations can't be read: until
+    /// then it can't say, and the message waits rather than being dropped.)
+    Listing,
 }
 
 #[derive(Clone)]
@@ -476,6 +481,16 @@ impl Handle {
             scope.owner.as_ref().is_some_and(|owner| owner.local) && !scope.held
         };
         if !local {
+            // (Just started, its list of its own conversations still the one it kept: one that
+            // came since isn't in it, and no other computer is said to have it. Not moved: asked
+            // again once that list is read.)
+            if issuer.is_none()
+                && scope.owner.is_none()
+                && !scope.held
+                && !view.local.knows_its_own()
+            {
+                return Ok(Admission::Listing);
+            }
             return Ok(Admission::OwnerChanged);
         }
         if matches!(
