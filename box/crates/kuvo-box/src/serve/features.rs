@@ -187,6 +187,7 @@ pub(super) fn advertised(
         "sessions.needsYou",
         "sessions.read",
         "sessions.read.project",
+        kuvo_protocol::session_unread::FEATURE,
         "sessions.start",
         "sessions.start.empty",
         "waiting",

@@ -293,6 +293,18 @@ pub struct Line {
     /// What the box couldn't read yet (`bridge`): its sessions are as last read.
     #[serde(default)]
     pub pending: Option<Vec<String>>,
+    /// Whole projection from the box, even on delta lines (none from an older box).
+    #[serde(default, rename = "unreadSessions")]
+    pub unread_sessions: Option<Vec<UnreadTarget>>,
+}
+
+/// An unread conversation reachable in Sessions, and the root/project where it is listed.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UnreadTarget {
+    pub session: String,
+    pub root: String,
+    pub project: Option<String>,
+    pub unread: f64,
 }
 
 pub const LIST_START: &str = "sessions.list.start";
@@ -332,6 +344,7 @@ pub struct Listing {
     former: HashMap<String, Facts>,
     pending: Vec<String>,
     pending_computers: Vec<crate::areas::SetupComputer>,
+    unread_sessions: Option<Vec<UnreadTarget>>,
 }
 
 /// The computer and native folder from a remote project key in the merged list.
@@ -395,7 +408,38 @@ impl Listing {
             return false;
         }
         facts.unread = None;
+        if let Some(targets) = &mut self.unread_sessions {
+            targets.retain(|target| target.session != session || target.unread != unread);
+        }
         true
+    }
+
+    /// Which unread marks belong in Sessions, ordered by the box. Older boxes omit it.
+    pub fn unread_sessions(&self) -> Option<&[UnreadTarget]> {
+        self.unread_sessions.as_deref()
+    }
+
+    /// The rail follows the box's projection; fall back to the previous contract on older boxes.
+    pub fn has_unread_sessions(&self) -> bool {
+        self.unread_sessions.as_ref().map_or_else(
+            || self.sessions.values().any(|facts| (facts.kind.is_project() || facts.kind.is_chat())
+                && !facts.is_archived() && facts.unread.is_some()),
+            |targets| !targets.is_empty(),
+        )
+    }
+
+    /// The row's mark follows the same projection as the rail.
+    pub fn session_unread(&self, id: &str) -> bool {
+        self.unread_sessions.as_ref().map_or_else(
+            || self.facts(id).is_some_and(|facts| facts.unread.is_some()),
+            |targets| targets.iter().any(|target| target.session == id),
+        )
+    }
+
+    /// The unread target ids under a project (or Chats, with no project key), for folded rows
+    /// and the Show more row to draw against the current visible root ids.
+    pub fn unread_under<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a UnreadTarget> {
+        self.unread_sessions.iter().flatten().filter(move |target| target.project.as_deref() == project)
     }
 
     /// Project `key` as the box lists it.
@@ -420,6 +464,8 @@ impl Listing {
         let start_changed = self.start_project != line.start_project;
         let order_changed = self.project_order != line.project_order;
         let coverage_changed = self.pending_computers != line.pending_computers;
+        let unread_changed = self.unread_sessions != line.unread_sessions;
+        self.unread_sessions = line.unread_sessions;
         self.pending_computers = line.pending_computers;
         self.project_order = line.project_order;
         self.start_project = line.start_project;
@@ -451,7 +497,7 @@ impl Listing {
         self.projects = line.projects;
         self.needs_you = line.needs_you;
         self.pending = line.pending.unwrap_or_default();
-        coverage_changed || archived_changed || start_changed || order_changed || !was_read || before.0 != self.sessions || before.1 != self.projects || before.2 != self.pending || before.3 != self.needs_you
+        unread_changed || coverage_changed || archived_changed || start_changed || order_changed || !was_read || before.0 != self.sessions || before.1 != self.projects || before.2 != self.pending || before.3 != self.needs_you
     }
 
     /// The sidebar a client draws from it ([`sidebar`]).

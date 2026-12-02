@@ -238,6 +238,10 @@ fn an_older_computers_confirmed_single_read_clears_a_stale_dot(cx: &mut TestAppC
 #[gpui::test]
 fn mark_all_as_read_does_not_bring_back_stale_dots_from_an_older_computer(cx: &mut TestAppContext) {
     let (stand_in, devbox) = two_unread();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
     devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
     devbox.stale_after_read("ses_invoices");
     let (workspace, cx) = open(cx, stand_in);
@@ -246,6 +250,8 @@ fn mark_all_as_read_does_not_bring_back_stale_dots_from_an_older_computer(cx: &m
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_none())));
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.listing().has_unread_sessions()));
+    assert!(bounds(cx, "rail-sessions-dot-new").is_none());
 }
 
 
@@ -282,4 +288,60 @@ fn a_computer_without_either_read_capability_is_named_for_an_update(cx: &mut Tes
     from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
     assert!(devbox.is_unread("ses_invoices"));
     assert_eq!(said(&workspace, cx).as_deref(), Some("devbox needs a newer Kuvo Code to mark conversations as read. It catches up by itself."));
+}
+
+
+#[gpui::test]
+fn the_rail_opens_an_unread_conversation_in_a_folded_remote_project(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.unread("ses_invoices", NOW - MINUTE);
+    let (workspace, cx) = open(cx, stand_in);
+    workspace.update(cx, |workspace, cx| workspace.toggle_project(BILLING, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "session-project-ses_invoices").is_none());
+    assert!(bounds(cx, "rail-sessions-dot-new").is_some());
+    click(cx, "rail-sessions");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_invoices".into()));
+    assert!(!devbox.is_unread("ses_invoices"));
+}
+
+#[gpui::test]
+fn mark_all_clears_the_rail_dot_for_a_folded_remote_project(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.unread("ses_invoices", NOW - MINUTE);
+    let (workspace, cx) = open(cx, stand_in);
+    workspace.update(cx, |workspace, cx| workspace.toggle_project(BILLING, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "rail-sessions-dot-new").is_some());
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    assert!(bounds(cx, "rail-sessions-dot-new").is_none());
+    assert!(!devbox.is_unread("ses_invoices"));
+}
+
+#[gpui::test]
+fn the_rail_does_not_count_an_unread_row_on_an_away_computer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.name_unread_targets();
+    for id in ["ses_cms", "ses_limits", "ses_move"] {
+        stand_in.set_facts(id, |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    }
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.unread("ses_invoices", NOW - MINUTE);
+    stand_in.setup_away("key_devbox", NOW - MINUTE, false);
+    let (workspace, cx) = open(cx, stand_in);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_some())));
+    assert!(bounds(cx, "rail-sessions-dot-new").is_none(), "the box's reachable target set, not a kept row's old mark");
 }

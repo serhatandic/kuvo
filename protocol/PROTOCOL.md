@@ -650,6 +650,16 @@ read raw tool output or schema to interpret either result. Older boxes may omit 
   A successful individual read confirms the latest turn as read, even if such an older
   computer's list still shows its previous unread turn. Draw that confirmation only for
   the exact turn and owner asked, until the list changes.
+  With `sessions.unread`, each local or merged list carries the whole `unreadSessions` array,
+  even on delta lines. Each entry names `session`, its list `root` (itself or its top-level
+  parent), `project` (the root's project key, absent for Chats), and `unread` (turn end ms).
+  The box orders the reachable unread conversations newest first and excludes archived,
+  moving, and away rows, hidden runs, group seats, and children without a reachable
+  same-computer Sessions root. Use these for
+  the Sessions rail and row marks; a folded project or Show more bears a mark where its
+  targets are hidden. The first entry can be opened directly when none is shown.
+  Mark All uses the same unread-turn eligibility on each owner, and also reads the
+  separate Bots and group chat marks; it reports an incomplete read rather than success.
 
 ### What waits on you
 

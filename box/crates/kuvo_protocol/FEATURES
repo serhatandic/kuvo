@@ -6,6 +6,7 @@ marketplace.integrations
 outputs.pages
 projects.remove
 sessions.read.project
+sessions.unread
 sign-in.forward
 work-queue.lifecycle
 work-queue.main
