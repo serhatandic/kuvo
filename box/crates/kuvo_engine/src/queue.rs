@@ -829,7 +829,9 @@ async fn transcript_has(
 }
 
 /// How long a command waits for the coding agents to find its conversation. Agents only slow to
-/// answer (a busy computer) are said to be, for the client to try again.
+/// answer (a busy computer) are said to be, for the client to try again. (Shorter than the
+/// TypeScript box's two asks, 10 s then 20 s, on purpose: Send Now's own deadline comes first
+/// past this, and would say it's still checking the send instead of that the agents are busy.)
 const FINDING: Duration = Duration::from_secs(10);
 
 pub(crate) async fn command_target(engine: &Engine, session: &str) -> Result<Place, Refusal> {
