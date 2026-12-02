@@ -1002,12 +1002,18 @@ async fn a_computer_just_started_asks_again_for_a_message_its_kept_list_is_too_o
         }
 
         assert_eq!(owner.admit(&from_a!(session, 1)).unwrap(), Admission::Listing, "asked again, not refused as moved");
+        // Its sessions' list hands the kept one over first, its coding agents' conversations still
+        // to be read: the same.
+        let mut kept = list(json!({}));
+        kept["pending"] = json!(["bridge"]);
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(kept).unwrap()))).await;
+        assert_eq!(owner.admit(&from_a!(session, 2)).unwrap(), Admission::Listing, "asked again while its agents' conversations are read");
 
         // Its conversations read as they are now.
         let now = list(json!({ (session): { "facts": { "kind":"chat","directory":"/scratch","title":"Came since","created":1,"updated":1 }, "place":"bridge" } }));
         resident.local(Local::load_with_list(&run, Some(serde_json::from_value(now).unwrap()))).await;
-        assert_eq!(owner.admit(&from_a!(session, 2)).unwrap(), Admission::Allowed);
-        assert_eq!(owner.admit(&from_a!("ses_notHere", 3)).unwrap(), Admission::OwnerChanged, "one that isn't here is refused for good");
+        assert_eq!(owner.admit(&from_a!(session, 3)).unwrap(), Admission::Allowed);
+        assert_eq!(owner.admit(&from_a!("ses_notHere", 4)).unwrap(), Admission::OwnerChanged, "one that isn't here is refused for good");
     }).await.unwrap();
 }
 

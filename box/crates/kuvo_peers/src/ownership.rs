@@ -78,7 +78,8 @@ pub enum Admission {
     Checking,
     /// This computer has only just started, and doesn't know yet whether the conversation is one
     /// of its own: its list of them is still the one it kept, older than what came since. Asked
-    /// again in a moment.
+    /// again in a moment. (For as long as its coding agents' conversations can't be read: until
+    /// then it can't say, and the message waits rather than being dropped.)
     Listing,
 }
 
