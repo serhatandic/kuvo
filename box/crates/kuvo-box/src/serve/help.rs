@@ -33,14 +33,13 @@ struct Highlight {
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     body: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    icon: Option<String>,
     /// The heading it's listed under (`#### Computers`), where the release groups them.
     #[serde(skip_serializing_if = "Option::is_none")]
     group: Option<String>,
 }
 
-/// A section's highlights: its `### Highlights` list (`- **Title**: one line. <!-- icon: name -->`),
+/// A section's highlights: its `### Highlights` list (`- **Title**: one line.`; a note in `<!-- -->`
+/// after it is left out: What's New draws no icons, #5384),
 /// each under the `#### Group` it's listed in; or, for a release that has none yet, its first lines
 /// as they are.
 fn highlights(section: &str) -> Vec<Highlight> {
@@ -70,20 +69,12 @@ fn highlights(section: &str) -> Vec<Highlight> {
 }
 
 fn highlight(item: &str) -> Option<Highlight> {
-    let (words, notes) = item.split_once("<!--").map_or((item, ""), |(words, notes)| (words, notes));
-    let icon = notes
-        .trim_end()
-        .trim_end_matches("-->")
-        .split(';')
-        .find_map(|note| note.trim().strip_prefix("icon:"))
-        .map(|icon| icon.trim().to_owned())
-        .filter(|icon| !icon.is_empty());
-    let words = words.trim();
+    let words = item.split_once("<!--").map_or(item, |(words, _)| words).trim();
     let (title, body) = match words.strip_prefix("**").and_then(|rest| rest.split_once("**")) {
         Some((title, body)) if body.starts_with(':') => (Some(plain(title)), plain(&body[1..])),
         _ => (None, plain(words)),
     };
-    (!body.is_empty()).then_some(Highlight { title, body, icon, group: None })
+    (!body.is_empty()).then_some(Highlight { title, body, group: None })
 }
 
 /// Words as people read them: without Markdown's marks.
@@ -304,13 +295,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_release_s_highlights_come_with_their_titles_and_icons() {
+    fn a_release_s_highlights_come_with_their_titles_and_no_icons() {
         let section = "## 0.8.0\n\n### Highlights\n\n- **All your computers**: one window for them. <!-- icon: computer -->\n- **Quiet**: `less` work.\n\n### All Changes\n\n- Something else.\n";
         assert_eq!(
             highlights(section),
             vec![
-                Highlight { title: Some("All your computers".into()), body: "one window for them.".into(), icon: Some("computer".into()), group: None },
-                Highlight { title: Some("Quiet".into()), body: "less work.".into(), icon: None, group: None },
+                Highlight { title: Some("All your computers".into()), body: "one window for them.".into(), group: None },
+                Highlight { title: Some("Quiet".into()), body: "less work.".into(), group: None },
             ]
         );
         assert_eq!(section_version(section), Some("0.8.0"));
@@ -321,7 +312,7 @@ mod tests {
         let section = "## Unreleased\n\n- **Bold** words stay words.\n- Two.\n\n- Three.\n- Four.\n- Five.\n";
         let shown = highlights(section);
         assert_eq!(shown.len(), MOST_LINES);
-        assert_eq!(shown[0], Highlight { title: None, body: "Bold words stay words.".into(), icon: None, group: None });
+        assert_eq!(shown[0], Highlight { title: None, body: "Bold words stay words.".into(), group: None });
         assert_eq!(shown[3].body, "Four.");
         assert_eq!(section_version(section), None);
     }
@@ -415,7 +406,7 @@ mod tests {
         let updated = || Ok(Arrival::Updated);
         mark_seen(&home.settings().join(SEEN), "0.8.0-beta.54", NOTES_A).unwrap();
         let ready = |version: &str| {
-            std::fs::write(home.run().join("fleet-ready.json"), json!({ "version": version, "sha256": "ab" }).to_string()).unwrap();
+            std::fs::write(home.run().join("fleet-ready.json"), json!({ "version": version, "sha256": "abcdef0123456789" }).to_string()).unwrap();
         };
 
         ready("0.8.0-beta.56");
@@ -425,6 +416,10 @@ mod tests {
         // An older ready mark doesn't hold it either.
         ready("0.8.0-beta.54");
         assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "nothing newer waits");
+        // Nor one whose trial failed here: this computer went back to beta.55 and stays on it.
+        ready("0.8.0-beta.56");
+        std::fs::write(home.run().join("update-cannot"), "1 0.8.0-beta.56 abcdef012345").unwrap();
+        assert!(due_now(&home, Some("0.8.0-beta.55"), NOTES_B, updated).unwrap(), "a release whose trial failed doesn't wait");
     }
 
     #[test]
