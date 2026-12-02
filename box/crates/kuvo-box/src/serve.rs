@@ -1000,7 +1000,7 @@ pub async fn run(
     );
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
-    help::register(home, peers.reader(), &mut routes)?;
+    help::register(home, peers.reader(), setup_routes.clone(), &mut routes)?;
     let info_home = home.to_path_buf();
     routes.register::<info::Spec, _, _>(Access::Any, move |_| {
         let engine = engine.clone();
