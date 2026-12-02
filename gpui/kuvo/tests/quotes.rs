@@ -80,7 +80,7 @@ fn a_quote_alone_is_answered_by_your_words_and_quotes_go_one_or_all_at_once(cx: 
     assert!(bounds(cx, "quotes-remove-all").is_some());
     click(cx, "unquote-1");
     let composer = view.read_with(cx, |view, _| view.composer().clone());
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx).len()), 1);
+    assert_eq!(composer.read_with(cx, |composer, _| composer.quotes().len()), 1);
     assert!(bounds(cx, "quotes-remove-all").is_none(), "one: no count");
     quote(&view, "Beans overnight", cx);
     click(cx, "quotes-remove-all");

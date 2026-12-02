@@ -228,11 +228,66 @@ pub(super) fn shape(
     shape_runs(text, marked, color, width, kind, window, &[], color)
 }
 
+/// Where a chip's pill is in the text: its words, after the gap it begins with and before one it
+/// ends with (a name of any length keeps its bytes: " crash.log " for "[crash.log]").
+fn pill_of(atom: &super::Atom) -> Range<usize> {
+    let end = if atom.shown.ends_with(' ') && atom.range.end > atom.range.start + 1 { atom.range.end - 1 } else { atom.range.end };
+    atom.range.start + 1..end
+}
+
 /// A run of a field's text set apart: a link (underlined), or a chip's words.
 #[derive(Clone, Copy, PartialEq)]
 enum Apart {
     Link,
     Chip,
+}
+
+/// A field's runs of `len` bytes: the links underlined and the chips' words in the accent
+/// (`apart`), and what an input method is still composing (`marked`) underlined in the text's
+/// colour, beside links and chips too (#5230: it was lost wherever there were any).
+fn runs_of(len: usize, marked: Option<&Range<usize>>, color: Hsla, apart: &[(Range<usize>, Apart)], accent: Hsla, run: TextRun) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for (range, how) in apart {
+        if range.start < at || range.end > len { continue; }
+        if at < range.start { runs.push(TextRun { len: range.start - at, ..run.clone() }); }
+        runs.push(match how {
+            Apart::Link => TextRun {
+                len: range.len(), color: accent,
+                underline: Some(UnderlineStyle { color: Some(accent), thickness: px(1.), wavy: false }),
+                ..run.clone()
+            },
+            Apart::Chip => TextRun { len: range.len(), color: accent, ..run.clone() },
+        });
+        at = range.end;
+    }
+    if at < len { runs.push(TextRun { len: len - at, ..run.clone() }); }
+    let Some(marked) = marked.filter(|marked| !marked.is_empty() && marked.end <= len) else {
+        return runs.into_iter().filter(|r| r.len > 0).collect();
+    };
+    // Each run cut where the composing starts and ends; the part inside it underlined.
+    let underline = UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false };
+    let mut cut = Vec::with_capacity(runs.len() + 2);
+    let mut start = 0;
+    for each in runs {
+        let end = start + each.len;
+        let mut from = start;
+        for edge in [marked.start, marked.end] {
+            if edge > from && edge < end {
+                cut.push((from..edge, each.clone()));
+                from = edge;
+            }
+        }
+        cut.push((from..end, each));
+        start = end;
+    }
+    cut.into_iter()
+        .filter(|(range, _)| !range.is_empty())
+        .map(|(range, each)| {
+            let inside = range.start >= marked.start && range.end <= marked.end;
+            TextRun { len: range.len(), underline: if inside { Some(underline) } else { each.underline }, ..each }
+        })
+        .collect()
 }
 
 fn shape_runs(
@@ -252,39 +307,7 @@ fn shape_runs(
         underline: None,
         strikethrough: None,
     };
-    let runs: Vec<TextRun> = if !apart.is_empty() {
-        let mut runs = Vec::new();
-        let mut at = 0;
-        for (range, how) in apart {
-            if range.start < at || range.end > text.len() { continue; }
-            if at < range.start { runs.push(TextRun { len: range.start - at, ..run.clone() }); }
-            runs.push(match how {
-                Apart::Link => TextRun {
-                    len: range.len(), color: accent,
-                    underline: Some(UnderlineStyle { color: Some(accent), thickness: px(1.), wavy: false }),
-                    ..run.clone()
-                },
-                Apart::Chip => TextRun { len: range.len(), color: accent, ..run.clone() },
-            });
-            at = range.end;
-        }
-        if at < text.len() { runs.push(TextRun { len: text.len() - at, ..run.clone() }); }
-        runs
-    } else { match marked {
-        Some(marked) if !marked.is_empty() => [
-            TextRun { len: marked.start, ..run.clone() },
-            TextRun {
-                len: marked.end - marked.start,
-                underline: Some(UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false }),
-                ..run.clone()
-            },
-            TextRun { len: text.len() - marked.end, ..run },
-        ]
-        .into_iter()
-        .filter(|r| r.len > 0)
-        .collect(),
-        _ => vec![run],
-    }};
+    let runs = runs_of(text.len(), marked, color, apart, accent, run);
     let line_height = kind.size.line_height();
     let lines = window
         .text_system()
@@ -452,7 +475,7 @@ impl Element for TextElement {
             };
             let wrap = multi.then_some(bounds.size.width);
             // (A chip's words after its gap, in the accent, on its pill.)
-            let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (atom.range.start + 1..atom.range.end, Apart::Chip))).collect();
+            let mut links: Vec<_> = field.links().iter().map(|link| (link.range.clone(), Apart::Link)).chain(atoms.iter().map(|atom| (pill_of(atom), Apart::Chip))).collect();
             links.sort_by_key(|(range, _)| range.start);
             let ((lines, starts, tops, content_height), block_rows) =
                 shape_editor(&text, if field.masked { None } else { field.marked.as_ref() }, color, wrap, field.kind, window, field.blocks(), &links, colors.accent_text);
@@ -525,7 +548,7 @@ impl Element for TextElement {
                 (top < bounds.bottom() && top + *height > bounds.top()).then(|| (*row, top, *height, block.draw.clone()))
             }).collect::<Vec<_>>();
             let tops = layout.tops.clone();
-            let chips = atoms.iter().flat_map(|atom| layout.rects_for(&(atom.range.start + 1..atom.range.end))).map(|rect| {
+            let chips = atoms.iter().flat_map(|atom| layout.rects_for(&pill_of(atom))).map(|rect| {
                 Bounds::new(point(origin.x + rect.origin.x - px(4.), origin.y + rect.origin.y + px(1.)), size(rect.size.width + px(8.), rect.size.height - px(2.)))
             }).collect();
             field.layout = Some(layout);
@@ -605,5 +628,43 @@ impl Element for TextElement {
                 window.paint_quad(fill(caret, colors.accent).corner_radii(px(1.)));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Font, transparent_black, transparent_white};
+
+    fn run(len: usize) -> TextRun {
+        TextRun { len, font: Font::default(), color: transparent_black(), background_color: None, underline: None, strikethrough: None }
+    }
+
+    /// (start, end, underlined) of each run.
+    fn spans(runs: &[TextRun]) -> Vec<(usize, usize, bool)> {
+        let mut at = 0;
+        runs.iter().map(|run| {
+            at += run.len;
+            (at - run.len, at, run.underline.is_some())
+        }).collect()
+    }
+
+    /// Composing in Japanese beside a picture's chip: what's still being composed is underlined,
+    /// as it is where there's no chip (#5230).
+    #[test]
+    fn what_an_input_method_composes_is_underlined_beside_a_chip() {
+        // (Two colours told apart: the text's, and the accent the chips' words are in.)
+        let (color, accent) = (transparent_black(), transparent_white());
+        // "[shelf.png] にほんご": the chip's words 1..10, the composing 12..24.
+        let text = "[shelf.png] にほんご";
+        let runs = runs_of(text.len(), Some(&(12..24)), color, &[(1..10, Apart::Chip)], accent, run(text.len()));
+        assert_eq!(spans(&runs), [(0, 1, false), (1, 10, false), (10, 12, false), (12, 24, true)]);
+        assert_eq!(runs[1].color, accent, "the chip's words keep the accent");
+        // Composing across a link's end: only the composing part is newly underlined.
+        let runs = runs_of(20, Some(&(5..15)), color, &[(0..10, Apart::Link)], accent, run(20));
+        assert_eq!(spans(&runs), [(0, 5, true), (5, 10, true), (10, 15, true), (15, 20, false)]);
+        assert_eq!(runs[2].underline.and_then(|u| u.color), Some(color), "the composing underline is the text's colour");
+        // Nothing set apart: as before.
+        assert_eq!(spans(&runs_of(10, Some(&(2..4)), color, &[], accent, run(10))), [(0, 2, false), (2, 4, true), (4, 10, false)]);
     }
 }

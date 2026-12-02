@@ -396,6 +396,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "held-box-sessions", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "held-box", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_none) },
     Screen { slug: "conversation", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5269: the composer as approved, in a session and in a bot's conversation.
+    Screen { slug: "composer5269-session-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_empty) },
+    Screen { slug: "composer5269-session-typed", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_typed) },
+    Screen { slug: "composer5269-session-attachments", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_attachments) },
+    Screen { slug: "composer5269-session-working", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_working) },
+    Screen { slug: "composer5269-session-notice", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_session_notice) },
+    Screen { slug: "composer5269-bot-empty", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_empty) },
+    Screen { slug: "composer5269-bot-typed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_typed) },
+    Screen { slug: "composer5269-bot-attachments", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_attachments) },
+    Screen { slug: "composer5269-bot-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_working) },
+    Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
     // #949: a failed step, closed (one short line) and opened (all it said).
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
@@ -1293,6 +1304,61 @@ fn remote_bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_release", "ses_releases", None, window, cx);
 }
+/// #5269's composer, in a conversation or a bot's, in one of its states: empty (idle, its context
+/// ring), typed, with attachments of every kind, at work (its spinner), with a notice.
+fn composer_5269(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>, bot: bool, state: &str) {
+    if bot {
+        workspace.show_area(Area::Bots, window, cx);
+        workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+    }
+    let view = if bot { workspace.bot_chat().map(|(_, view)| view.clone()) } else { workspace.conversation().cloned() };
+    let Some(view) = view else { return };
+    let composer = view.read(cx).composer().clone();
+    let field = composer.read(cx).field().clone();
+    composer.update(cx, |composer, cx| {
+        composer.read_at_once(cx);
+        composer.set_running(state == "working", cx);
+    });
+    match state {
+        "typed" => field.update(cx, |field, cx| field.set_text("Move the model and mode out of the box, onto the row under it", cx)),
+        "working" => field.update(cx, |field, cx| field.set_text("", cx)),
+        "attachments" => {
+            // (Files of every kind, in a folder of the shots' own, gone once they're drawn.)
+            let folder = std::env::temp_dir().join("kuvo-shots-5269");
+            let _ = std::fs::create_dir_all(&folder);
+            let mut paths = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/marks/kuvo-light.png")];
+            for (name, words) in [
+                ("composer.rs", "pub fn card(cx: &App) -> Div {\n    let c = cx.theme();\n    div()\n        .relative()\n        .rounded(radius::CARD)\n}\n"),
+                ("crash-1130.log", "15:02:46.112 INFO  started\n15:02:46.380 WARN  queue slow\n15:02:47.004 ERROR composer\n15:02:47.005 ERROR at row 3\n15:02:47.210 INFO  retry\n"),
+                ("NOTES.md", "# Composer notes\nThe box holds only what you write.\nThe row under it holds the controls.\n"),
+                ("weeks.csv", "Week,Sent,Held\n47,1204,31\n48,1377,12\n49,1512,9\n"),
+                ("shots-1130.zip", "PK\u{3}\u{4}"),
+            ] {
+                let path = folder.join(name);
+                let _ = std::fs::write(&path, words);
+                paths.push(path);
+            }
+            composer.update(cx, |composer, cx| composer.attach_named(paths, cx));
+        }
+        "notice" => composer.update(cx, |composer, cx| composer.say(Some("It didn’t stop: devbox isn’t answering"), Some("devbox isn’t answering · seen 5m"), cx)),
+        _ => {}
+    }
+    if state != "typed" && state != "attachments" {
+        window.focus(&field.focus_handle(cx), cx);
+    }
+}
+
+fn composer_session_empty(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "empty") }
+fn composer_session_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "typed") }
+fn composer_session_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "attachments") }
+fn composer_session_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "working") }
+fn composer_session_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, false, "notice") }
+fn composer_bot_empty(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "empty") }
+fn composer_bot_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "typed") }
+fn composer_bot_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "attachments") }
+fn composer_bot_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "working") }
+fn composer_bot_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "notice") }
+
 fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
     workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
@@ -4544,6 +4610,13 @@ fn main() -> anyhow::Result<()> {
                 ] }));
                 stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
             }
+            if screen.slug.starts_with("composer5269-") {
+                stand_in.set_approvals(true, None);
+                for session in ["ses_signup", "ses_mira"] {
+                    stand_in.set_running(session, false);
+                    stand_in.set_context(session, serde_json::json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
+                }
+            }
             if screen.slug == "mode-chip-held" {
                 stand_in.set_approvals(false, Some("The sandbox isn’t running on this computer."));
             }
@@ -5298,6 +5371,8 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         }
         std::fs::remove_dir_all(&made)?;
     }
+    // (The files #5269's composer shots attached.)
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("kuvo-shots-5269"));
     Ok(())
 }
 

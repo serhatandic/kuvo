@@ -20,10 +20,10 @@ use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
 use kuvo_box::error::Offered;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, Notice, StyledType, Tone, TypeSize,
+    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, Tone, TypeSize,
     chat_list::{ChatListState, chat_list},
     menu::{ContextMenuArea, Menu, MenuEntry, PopoverMenu},
-    selection::{self, SelectionArea, SelectionState},
+    selection::{self, SelectionState},
     small::spinner,
     theme::{radius, space},
 };
@@ -235,6 +235,8 @@ impl ConversationView {
     /// A conversation of `client`'s box, followed through `nearest`. Otherwise it shows what
     /// it's handed ([`ConversationView::take`]), for tests and shots.
     pub fn new(client: BoxClient, nearest: &BoxClient, computer: Option<&str>, session: String, composer: Entity<Composer>, live: bool, cx: &mut Context<Self>) -> ConversationView {
+        // (Its notices are said with the conversation's, in one slot: #5103.)
+        composer.update(cx, |composer, cx| composer.set_docked(true, cx));
         let outgoing = cx.subscribe(&composer, |this: &mut ConversationView, _, event: &ComposerEvent, cx| {
             if matches!(event, ComposerEvent::Outgoing) {
                 this.show_outgoing(cx);
@@ -2257,7 +2259,6 @@ impl ConversationView {
                         if this.queue_dragging.is_some() { this.cancel_queue_drag(cx); }
                     }))
                     .children(rows))
-                .children(self.queue_failed.clone().map(|why| div().px(space::S2).child(Notice::said("queue-failed", Tone::Warning, why))))
                 .into_any_element(),
         )
     }
@@ -2410,23 +2411,8 @@ impl Render for ConversationView {
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let scroller = self.list.clone();
-            let area = SelectionArea::new(self.selection.clone(), self.transcript.clone(), list).on_scroll(move |by, _, _| scroller.scroll_by(by));
-            let menu_view = view.clone();
-            div()
-                .key_context(selection::CONTEXT)
-                .track_focus(&self.transcript)
-                .on_action(cx.listener(Self::copy))
-                .on_action(cx.listener(Self::select_all))
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" && this.selection.is_finished() {
-                        this.selection.clear();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }))
-                .size_full()
-                .child(ContextMenuArea::new("transcript-menu", area, move |window, cx| Self::transcript_menu(&menu_view, window, cx)).fill())
-                .into_any_element()
+            let transcript = self.transcript.clone();
+            crate::composer::dock::transcript("transcript-menu", &self.selection, &transcript, list, move |by| scroller.scroll_by(by), cx)
         };
         // A problem while it's shown: said above the composer; it's tried again meanwhile.
         let banner = match (&self.problem, self.read) {
@@ -2453,54 +2439,81 @@ impl Render for ConversationView {
             .flex_col()
             // The transcript fills the height and scrolls under the composer, which floats over
             // its bottom; the list's end is padded by the composer's height, as it's measured.
-            .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .px(space::S6)
-                    .pb(space::S5)
-                    .child(self.list.floating())
-                    .child(kuvo_ui::chat_list::composer_floor(space::S5, cx))
-                    // A wheel over the composer is its own (its text, its queue), never the
-                    // conversation's behind it.
-                    .child(div().id("conversation-composer-stack").occlude().w_full().max_w(px(COLUMN)).flex().flex_col().items_center()
-                    // What's wrong with it, said once over the composer as the one notice; it goes as
-                    // soon as it's read again.
-                    .children(banner.map(|(why, tone)| {
-                        let notice = Notice::inline("conversation-problem", tone, why);
-                        let notice = match self.action_button(cx) {
-                            Some(button) => notice.trailing(button),
-                            None => notice,
-                        };
-                        div().w_full().max_w(px(COLUMN)).pb(space::S2).child(notice)
-                    }))
-                    // BOX-NEEDED: plain words for asks that couldn't be read (the box's raw error is shown).
-                    .children(self.asks_failed.clone().filter(|_| !gone).map(|why| {
-                        div().w_full().max_w(px(COLUMN)).pb(space::S2).child(Notice::said("asks-failed", Tone::Warning, why))
-                    }))
-                    // What it waits on you for takes the composer's place, as on the Mac and the phone.
-                    // One this app can't answer sits over the composer, which stays usable.
-                    .when(!gone, |d| {
-                        let card = self.asks.read(cx);
-                        let (asking, beside) = (card.is_asking(), card.leaves_composer());
-                        d.when(asking && beside, |d| d.child(div().w_full().max_w(px(COLUMN)).pb(space::S2).child(self.asks.clone())))
-                            .children(self.queue_view(cx))
-                            .child(div().w_full().max_w(px(COLUMN)).child(if asking && !beside {
-                                self.asks.clone().into_any_element()
-                            } else if let Some(refuses) = self.refuses.clone() {
-                                self.refused_bar(&refuses, cx)
-                            } else {
-                                self.composer.clone().into_any_element()
-                            }))
-                    })),
-            ))
+            .child(div().relative().flex_1().min_h_0().child(div().size_full().when(!listed, |d| d.pb(inset)).child(body)).child(self.dock(banner, gone, window, cx)))
             .children(self.selection_card(cx))
             .children(self.quoting.reply_box(&self.selection, &self.composer, cx))
+    }
+}
+
+impl ConversationView {
+    /// The composer over the transcript's foot, and what's over it (`dock`): the conversation's
+    /// notices with its composer's in the one slot (what's wrong with it, asks that couldn't be
+    /// read, the queue's, what couldn't go), then what it waits on you for, then the queue. What
+    /// it waits on you for (an ask this app answers), or a subagent that takes no messages, takes
+    /// the box's place; the row stays under it.
+    fn dock(&mut self, banner: Option<(String, Tone)>, gone: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut notices: Vec<kuvo_ui::Said> = Vec::new();
+        // What's wrong with it, said once; it goes as soon as it's read again.
+        if let Some((why, tone)) = banner {
+            let said = kuvo_ui::Said::new("conversation-problem", tone, why);
+            notices.push(match self.action_button(cx) {
+                Some(button) => said.trailing(button),
+                None => said,
+            });
+        }
+        // BOX-NEEDED: plain words for asks that couldn't be read (the box's raw error is shown).
+        if let Some(why) = self.asks_failed.clone().filter(|_| !gone) {
+            notices.push(kuvo_ui::Said::new("asks-failed", Tone::Warning, why));
+        }
+        if let Some(why) = self.queue_failed.clone().filter(|_| !gone) {
+            notices.push(kuvo_ui::Said::new("queue-failed", Tone::Warning, why));
+        }
+        notices.extend(self.composer.read(cx).notices());
+        let mut over: Vec<AnyElement> = Vec::new();
+        let composer = if gone {
+            div().into_any_element()
+        } else {
+            let card = self.asks.read(cx);
+            let (asking, beside) = (card.is_asking(), card.leaves_composer());
+            // One this app can't answer sits over the composer, which stays usable.
+            if asking && beside {
+                over.push(div().pb(space::S2).child(self.asks.clone()).into_any_element());
+            }
+            over.extend(self.queue_view(cx));
+            let in_place = if asking && !beside {
+                Some(self.asks.clone().into_any_element())
+            } else {
+                self.refuses.clone().map(|refuses| self.refused_bar(&refuses, cx))
+            };
+            match in_place {
+                Some(in_place) => {
+                    // (Full Access picked on the row's mode chip is asked over what's in its place.)
+                    over.extend(self.composer.update(cx, |composer, cx| composer.full_access_question(cx)).map(|question| div().pb(space::S2).child(question).into_any_element()));
+                    let row = self.composer.update(cx, |composer, cx| composer.row(window, cx));
+                    div().debug_selector(|| "composer-in-place".into()).w_full().flex().flex_col().child(in_place).child(row).into_any_element()
+                }
+                None => self.composer.clone().into_any_element(),
+            }
+        };
+        crate::composer::dock::dock("conversation-composer-stack", &self.list, notices, over, composer, cx)
+    }
+}
+
+impl crate::composer::dock::Transcript for ConversationView {
+    fn selection(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    fn copy(&mut self, action: &selection::Copy, window: &mut Window, cx: &mut Context<Self>) {
+        ConversationView::copy(self, action, window, cx)
+    }
+
+    fn select_all(&mut self, action: &selection::SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        ConversationView::select_all(self, action, window, cx)
+    }
+
+    fn menu(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Entity<Menu> {
+        ConversationView::transcript_menu(view, window, cx)
     }
 }
 
