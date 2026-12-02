@@ -694,6 +694,8 @@ impl MarketplaceService {
         if removal_for(&state, id).is_some() { return no(404, MISSING); }
         let (_, _, folders) = self.discover_skills().await;
         let Some(f) = folders.into_iter().find(|x| x.id == id && x.folder == self.skills.skills_dir.join(id)) else { return no(404, MISSING); };
+        // As Settings has it: one from GitHub is as it came, not edited.
+        if self.skills.skill_sources().contains_key(id) { return no(409, &format!("{id} came from GitHub, so it isn’t edited here.")); }
         if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
         let (Some(desc), Some(instr)) = (opt(body, "description").filter(|d| !d.trim().is_empty()), opt(body, "instructions")) else {
             return no(400, "Give the skill a description and instructions.");
