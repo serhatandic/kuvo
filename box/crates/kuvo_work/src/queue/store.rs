@@ -545,11 +545,25 @@ pub(super) fn read(path: &Path, schema: ObjectFormat) -> Result<Option<Fields>, 
 }
 
 pub(super) fn write(path: &Path, schema: ObjectFormat, fields: Fields) -> io::Result<()> {
+    // (Counted before, so a read meanwhile is read again; told after, once it's there to read.)
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?)?;
     wrote();
-    files::write_atomic(path, &serde_json::to_vec(&schema.encode(fields))?)
+    Ok(())
 }
+
+/// Each Work Queue write this program made, as it's made: for what follows the queue, the copy of
+/// the main's and what waits for it included (#5340).
+static WRITTEN: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
 
 /// A queue file is written here: items are read again.
 pub(super) fn wrote() {
-    WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let count = WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+    WRITTEN.send_replace(count);
+}
+
+/// Told of each Work Queue write this program makes from now.
+pub(super) fn writes() -> tokio::sync::watch::Receiver<u64> {
+    WRITTEN.subscribe()
 }
