@@ -172,6 +172,10 @@ impl kuvo_engine::OpenCodeServer for OpenCodePort {
         Box::pin(async { self.0.use_running().await.map(Self::port) })
     }
 
+    fn observe(&self) -> Call<'_, Option<kuvo_engine::ServerUse>> {
+        Box::pin(async { self.0.observe().await.map(Self::port) })
+    }
+
     fn start(&self) -> Call<'_, io::Result<kuvo_engine::ServerUse>> {
         Box::pin(async { self.0.use_it().await.map(Self::port) })
     }
