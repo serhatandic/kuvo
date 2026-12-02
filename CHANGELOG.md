@@ -6,7 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Changing the main computer distinguishes a slow reply from this computer being disconnected. Settings files that cannot be read never show an internal error.
+- Changing the main computer distinguishes a slow reply from this computer being disconnected. Unreadable legacy settings files give plain words instead of raw errors.
 
 - Refreshing coding-agent accounts and restarting Kuvo finds coding agents you added to your login shell’s PATH.
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
