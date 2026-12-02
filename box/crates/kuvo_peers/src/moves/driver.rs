@@ -365,8 +365,12 @@ impl Driver {
         if !movable_id(request.kind, &request.id) {
             return Err(gone());
         }
+        // A move needs both computers: none is recorded to start once this one is back.
         if !self.is_relay_connected(&view) {
-            return Err(unavailable());
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "This computer is offline, and a move needs both computers online. Try again once it’s back online.",
+            ));
         }
         if journals(self.run_dir())
             .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?
