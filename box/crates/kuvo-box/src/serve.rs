@@ -71,7 +71,7 @@ pub async fn run(
     let relay = std::env::var("KUVO_TEST_RELAY").ok().or_else(|| {
         let account = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
         (home == Path::new(&account).join(".kuvo-code"))
-            .then(|| "wss://kuvolink.porigam.com.tr".into())
+            .then(|| kuvo_setup::DEFAULT_RELAY.into())
     });
     let prepared =
         kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)

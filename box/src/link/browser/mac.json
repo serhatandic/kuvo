@@ -1,15 +1,15 @@
 {
  "chromium": {
-  "version": "155.0.8059.79",
+  "version": "158.0.8127.91",
   "x86_64": {
-   "url": "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.79/mac-x64/chrome-mac-x64.zip",
-   "sha256": "11c407e24d7d98cacaec055a4d9ab2f33023db2478d30544c24e829d81022096",
-   "size": 203545619
+   "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/mac-x64/chrome-mac-x64.zip",
+   "sha256": "7dfff8539d15bd9b77f477c353e71e4e6a1ceba9d7095f6c7a9f91413d759ca3",
+   "size": 213547186
   },
   "aarch64": {
-   "url": "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.79/mac-arm64/chrome-mac-arm64.zip",
-   "sha256": "e141a7cbf948780bb7d381860bd5a7944c6736f79b9918b9826fccb199d28ea4",
-   "size": 192617424
+   "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.91/mac-arm64/chrome-mac-arm64.zip",
+   "sha256": "696ffd751ec30de5fabaaf2d4a262a3fbc3ab2eda7df3b013cbde420e4cb47a1",
+   "size": 200338329
   }
  }
 }

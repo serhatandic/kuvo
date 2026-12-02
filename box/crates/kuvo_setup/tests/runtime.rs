@@ -235,3 +235,30 @@ async fn the_main_reads_and_saves_marketplace_installations_across_restarts() {
     assert_eq!(after.sequence, 1);
     assert_eq!(after.value, Some(payload));
 }
+
+// Preparation saves the configuration but does not start the network connection.
+#[tokio::test]
+async fn new_setups_use_the_new_relay_and_existing_setups_keep_their_saved_relay() {
+    let root = tempfile::tempdir().unwrap();
+    let fresh = root.path().join("new");
+    let existing = root.path().join("existing");
+    let old = "wss://kuvolink.porigam.com.tr";
+    let new = "wss://link.kuvo.run";
+    let prepare = |home: std::path::PathBuf, relay: &'static str| async move {
+        SetupRuntime::prepare(&home, "Studio".into(), false, Some(relay.into()))
+            .await
+            .unwrap()
+            .relay_config()
+            .unwrap()
+            .unwrap()
+            .url
+    };
+    assert_eq!(prepare(existing.clone(), old).await, old);
+    assert_eq!(prepare(fresh.clone(), kuvo_setup::DEFAULT_RELAY).await, new);
+    assert_eq!(json_file(&fresh, "run/link.json")["relay"], new);
+    assert_eq!(
+        prepare(existing.clone(), kuvo_setup::DEFAULT_RELAY).await,
+        old
+    );
+    assert_eq!(json_file(&existing, "run/link.json")["relay"], old);
+}
