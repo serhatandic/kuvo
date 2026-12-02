@@ -689,62 +689,98 @@ pub fn login_environment(
     }
     #[cfg(unix)]
     {
-        let shell = account
-            .login_shell(platform, env)
-            .expect("Unix login shell");
-        if shell
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(|name| matches!(name, "nu" | "csh" | "tcsh"))
-        {
-            return Ok(None);
-        }
-        let cwd = account.home_folder(platform, env)?;
-        let mut kept: Environment = env
-            .iter()
-            .filter(|(key, _)| {
-                key.to_str().is_some_and(|key| {
-                    matches!(
-                        key,
-                        "HOME"
-                            | "USER"
-                            | "LOGNAME"
-                            | "LANG"
-                            | "TERM"
-                            | "TMPDIR"
-                            | "PATH"
-                            | "SSH_AUTH_SOCK"
-                    ) || key.strip_prefix("LC_").is_some_and(|suffix| {
-                        !suffix.is_empty()
-                            && suffix
-                                .bytes()
-                                .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-                    })
+        Ok(capture_login_shell(account, env, interactive_timeout, login_timeout, false)?
+            .map(|mut result| {
+                let path = join_path(platform, [
+                    result.get(OsStr::new("PATH")).map_or(OsStr::new(""), OsString::as_os_str),
+                    inherited,
+                ]);
+                result.insert("PATH".into(), path);
+                result
+            }))
+    }
+}
+
+/// The current PATH specifically, not the login environment with its inherited fallback.
+/// A shell may deliberately remove directories; Windows reads its user's current environment
+/// without inheriting the stale environment of the running process.
+pub fn current_login_path(
+    account: &Account,
+    env: &Environment,
+    interactive_timeout: std::time::Duration,
+    login_timeout: std::time::Duration,
+) -> io::Result<Option<OsString>> {
+    #[cfg(windows)]
+    {
+        let _ = (account, env, interactive_timeout, login_timeout);
+        crate::windows::current_user_path()
+    }
+    #[cfg(unix)]
+    {
+        Ok(capture_login_shell(account, env, interactive_timeout, login_timeout, true)?
+            .and_then(|mut found| found.remove(OsStr::new("PATH"))))
+    }
+}
+
+#[cfg(unix)]
+fn capture_login_shell(
+    account: &Account,
+    env: &Environment,
+    interactive_timeout: std::time::Duration,
+    login_timeout: std::time::Duration,
+    allow_empty_path: bool,
+) -> io::Result<Option<Environment>> {
+    let platform = Platform::current();
+    let shell = account
+        .login_shell(platform, env)
+        .expect("Unix login shell");
+    if shell
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| matches!(name, "nu" | "csh" | "tcsh"))
+    {
+        return Ok(None);
+    }
+    let cwd = account.home_folder(platform, env)?;
+    let mut kept: Environment = env
+        .iter()
+        .filter(|(key, _)| {
+            key.to_str().is_some_and(|key| {
+                matches!(
+                    key,
+                    "HOME"
+                        | "USER"
+                        | "LOGNAME"
+                        | "LANG"
+                        | "TERM"
+                        | "TMPDIR"
+                        | "PATH"
+                        | "SSH_AUTH_SOCK"
+                ) || key.strip_prefix("LC_").is_some_and(|suffix| {
+                    !suffix.is_empty()
+                        && suffix
+                            .bytes()
+                            .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
                 })
             })
-            .map(|(key, val)| (key.clone(), val.clone()))
-            .collect();
-        kept.insert("SHELL".into(), shell.as_os_str().to_owned());
-        kept.insert("DISABLE_AUTO_UPDATE".into(), "true".into());
-        kept.entry("HOME".into())
-            .or_insert_with(|| cwd.as_os_str().to_owned());
-        for (flags, duration) in [("-ilc", interactive_timeout), ("-lc", login_timeout)] {
-            if let Some(mut result) = capture_login(&shell, &cwd, kept.clone(), flags, duration)? {
-                let path = join_path(
-                    platform,
-                    [
-                        result
-                            .get(OsStr::new("PATH"))
-                            .map_or(OsStr::new(""), OsString::as_os_str),
-                        inherited,
-                    ],
-                );
-                result.insert("PATH".into(), path);
-                return Ok(Some(result));
-            }
+        })
+        .map(|(key, val)| (key.clone(), val.clone()))
+        .collect();
+    kept.insert("SHELL".into(), shell.as_os_str().to_owned());
+    kept.insert("DISABLE_AUTO_UPDATE".into(), "true".into());
+    kept.entry("HOME".into())
+        .or_insert_with(|| cwd.as_os_str().to_owned());
+    for (flags, duration) in [("-ilc", interactive_timeout), ("-lc", login_timeout)] {
+        if let Some(result) = capture_login(&shell, &cwd, kept.clone(), flags, duration)?
+            .filter(|vars| {
+                vars.get(OsStr::new("PATH"))
+                    .is_some_and(|path| allow_empty_path || !path.is_empty())
+            })
+        {
+            return Ok(Some(result));
         }
-        Ok(None)
     }
+    Ok(None)
 }
 
 #[cfg(unix)]
@@ -804,11 +840,7 @@ fn capture_login(
             })
             .collect();
         Some(vars)
-    })?
-    .filter(|vars| {
-        vars.get(OsStr::new("PATH"))
-            .is_some_and(|path| !path.is_empty())
-    }))
+    })?)
 }
 
 #[cfg(target_os = "linux")]

@@ -441,3 +441,56 @@ pub fn system_directory() -> io::Result<std::path::PathBuf> {
     }
     Ok(OsString::from_wide(&buffer[..size]).into())
 }
+
+/// The current user's PATH, as a new logon would have it. Never inherit the caller's old
+/// block: it may have been running since before a program was installed or removed.
+pub(crate) fn current_user_path() -> io::Result<Option<std::ffi::OsString>> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        Security::TOKEN_DUPLICATE,
+        System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
+    };
+
+    struct Block(*mut c_void);
+    impl Drop for Block {
+        fn drop(&mut self) {
+            // SAFETY: this is the owned block returned by CreateEnvironmentBlock.
+            unsafe { DestroyEnvironmentBlock(self.0) };
+        }
+    }
+
+    let mut token = null_mut();
+    // SAFETY: the current process pseudohandle is valid, token is a writable output.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            &mut token,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a successful OpenProcessToken hands ownership of a new token to the caller.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut block = null_mut();
+    // SAFETY: the token is owned and has the required permissions; block is a writable output.
+    if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let block = Block(block);
+    // SAFETY: the live block contains consecutive NUL-terminated UTF-16 strings, ending in
+    // a second NUL. Read each string before advancing to the next, stopping at that terminator.
+    unsafe {
+        let mut start = block.0.cast::<u16>();
+        while start.read() != 0 {
+            let len = (0..).find(|i| start.add(*i).read() == 0).unwrap();
+            let row = std::slice::from_raw_parts(start, len);
+            if row.len() >= 5 && String::from_utf16_lossy(&row[..5]).eq_ignore_ascii_case("PATH=") {
+                return Ok(Some(OsString::from_wide(&row[5..])));
+            }
+            start = start.add(len + 1);
+        }
+    }
+    Ok(None)
+}
