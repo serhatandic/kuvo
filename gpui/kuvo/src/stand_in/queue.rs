@@ -42,6 +42,9 @@ pub struct Queue {
     /// What it says a status counts, where a test says otherwise than its items do (a box counts
     /// across what a view may not list whole).
     pub counted: Vec<(String, usize)>,
+    /// It's a box from before it placed each sub-item under its parent (`under`) and counted each
+    /// lane as it's drawn: it names a sub-item's parent alone.
+    pub older: bool,
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -504,7 +507,9 @@ impl Queue {
             sources.insert(kind.to_owned(), json!(counted + 1));
         }
         let today = self.today();
-        let counts = json!({
+        let whole: Vec<Value> = items.iter().map(|item| self.listed(item, &today)).collect();
+        let lanes = (!self.older).then(|| lanes(&whole, &by_status));
+        let mut counts = json!({
             "open": items.iter().filter(|item| !closed(item["status"].as_str().unwrap_or_default())).count(),
             "statuses": by_status,
             "priorities": count(&priorities(), &|item, id| &item["priority"] == id),
@@ -513,6 +518,9 @@ impl Queue {
             "computers": { "": on(""), DEVBOX.0: on(DEVBOX.0), STUDIO.0: on(STUDIO.0), OLD.0: on(OLD.0), SHARED.0: on(SHARED.0) },
             "removed": removed.len(),
         });
+        if let Some(lanes) = lanes {
+            counts["lanes"] = lanes;
+        }
         let computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
             json!([
                 { "key": DEVBOX.0, "name": DEVBOX.1, "kind": DEVBOX.2, "id": "devbox", "at": now - 2.0 * MINUTE },
@@ -538,6 +546,9 @@ impl Queue {
                 more.insert(status.clone(), json!(all - window(status)));
             }
         }
+        // (Each where it's drawn, as a box from before that doesn't say.)
+        let rows: Vec<Value> = items.into_iter().map(|item| self.listed(item, &today)).collect();
+        let rows = if self.older { rows } else { placed(rows) };
         let mut view = json!({
             "owner": "all",
             "statuses": statuses,
@@ -549,7 +560,7 @@ impl Queue {
             "new": { "status": self.starts().0, "priority": self.starts().1 },
             // The day it is on this box: what a client counts every day from.
             "today": today,
-            "items": items.into_iter().map(|item| self.listed(item, &today)).collect::<Vec<_>>(),
+            "items": rows,
             // (Each owner in the view: those with an item in it.)
             "owners": owners().as_array().map(|owners| owners.iter().filter(|owner| self.items.iter().chain(&self.removed).any(|item| item["owner"] == owner["owner"])).cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "removed": removed.into_iter().map(|item| summary(item, &today)).collect::<Vec<_>>(),
@@ -1048,6 +1059,60 @@ fn can(item: &Value) -> Value {
         return can;
     }
     json!({ "edit": true, "set": true, "assign": here, "close": true, "delete": true, "restore": false, "attach": true })
+}
+
+/// Each row's parent row, where it's drawn under one, as a box places them: a listed parent holds
+/// a sub-item when it's open or in the same status, and none in a ring is under another.
+fn parents(rows: &[Value]) -> Vec<Option<usize>> {
+    let at = |id: &Value| rows.iter().position(|row| &row["id"] == id);
+    let status = |at: usize| rows[at]["status"].as_str().unwrap_or_default();
+    let parent_of = |child: usize| at(&rows[child]["parent"]).filter(|parent| *parent != child && (status(*parent) == status(child) || !closed(status(*parent))));
+    (0..rows.len()).map(|child| {
+        let parent = parent_of(child)?;
+        let (mut seen, mut above) = (vec![child], Some(parent));
+        while let Some(at) = above {
+            if seen.contains(&at) { return None; }
+            seen.push(at);
+            above = parent_of(at);
+        }
+        Some(parent)
+    }).collect()
+}
+
+/// The row `child` is drawn under at the top, and how far under it is.
+fn top(parents: &[Option<usize>], child: usize) -> (usize, usize) {
+    let (mut at, mut depth) = (child, 0);
+    while let Some(parent) = parents[at] {
+        (at, depth) = (parent, depth + 1);
+    }
+    (at, depth)
+}
+
+/// The listed rows, each saying where it's drawn (`under`, `depth`).
+fn placed(mut rows: Vec<Value>) -> Vec<Value> {
+    let parents = parents(&rows);
+    for child in 0..rows.len() {
+        if let Some(parent) = parents[child] {
+            rows[child]["under"] = rows[parent]["id"].clone();
+            rows[child]["depth"] = json!(top(&parents, child).1);
+        }
+    }
+    rows
+}
+
+/// Each lane's count as it's drawn: a sub-item in its top parent's.
+fn lanes(rows: &[Value], statuses: &serde_json::Map<String, Value>) -> Value {
+    let mut lanes = statuses.clone();
+    let parents = parents(rows);
+    for child in 0..rows.len() {
+        let (from, to) = (rows[child]["status"].as_str().unwrap_or_default(), rows[top(&parents, child).0]["status"].as_str().unwrap_or_default());
+        if from != to {
+            let count = |lanes: &serde_json::Map<String, Value>, lane: &str| lanes.get(lane).and_then(Value::as_i64).unwrap_or(0);
+            lanes.insert(from.to_owned(), json!((count(&lanes, from) - 1).max(0)));
+            lanes.insert(to.to_owned(), json!(count(&lanes, to) + 1));
+        }
+    }
+    Value::Object(lanes)
 }
 
 /// An item as a list shows it: without what it says, with how many notes, files and links it has

@@ -691,6 +691,11 @@ impl StandIn {
         self.state().queue.counted.push((status.to_owned(), count));
     }
 
+    /// Its Work Queue is an older box's: it places no sub-item under its parent, nor counts lanes.
+    pub fn older_queue(&self) {
+        self.state().queue.older = true;
+    }
+
     /// What it says an item added with nothing said starts as.
     pub fn new_items_start(&self, status: &str, priority: &str) {
         self.state().queue.starts = Some((status.to_owned(), priority.to_owned()));

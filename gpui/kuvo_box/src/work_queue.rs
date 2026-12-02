@@ -121,6 +121,10 @@ pub struct Counts {
     /// listed: what the queue's badge counts. None from a box that doesn't say.
     #[serde(default, rename = "needsYouAt")]
     pub needs_you_at: Option<Vec<i64>>,
+    /// Each status's lane as the list draws it, its sub-items under a parent in another lane
+    /// counted there. None from a box that doesn't say (it lists every row in its own lane).
+    #[serde(default)]
+    pub lanes: Option<HashMap<String, usize>>,
 }
 
 /// Who did something (`created.by`, a note's `by`): you, a session by its name, or another shape
@@ -346,12 +350,13 @@ pub struct Item {
     /// once it's back.
     #[serde(default, rename = "waitingFor")]
     pub waiting_for: Option<String>,
-    /// A sub-item's parent, by id (on a list's rows).
-    #[serde(default)]
-    pub parent: Option<String>,
     /// A parent's sub-items: how many are done, of all (on a list's rows).
     #[serde(default, rename = "subItems")]
     pub sub_items: Option<SubItems>,
+    /// The listed row it's drawn under, by id, in that row's lane (on a list's rows, as the box
+    /// placed it). None: at the top of its own status's lane, as from a box that doesn't say.
+    #[serde(default)]
+    pub under: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
