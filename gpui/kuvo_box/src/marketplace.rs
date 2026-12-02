@@ -77,6 +77,12 @@ pub struct MarketArea {
     pub filters: Vec<MarketAction>,
     #[serde(default)]
     pub empty: String,
+    /// With a category or Added on: what's shown, in the box's words ("3 integrations in Code"),
+    /// and how many. Older boxes don't say.
+    #[serde(default, rename = "filteredLine")]
+    pub filtered_line: Option<String>,
+    #[serde(default, rename = "filteredCount")]
+    pub filtered_count: Option<usize>,
     /// Skills: this computer's own (each skill's switch, Recently Deleted, Other Places).
     #[serde(default)]
     pub here: Option<SkillsHere>,
@@ -85,6 +91,12 @@ pub struct MarketArea {
 impl MarketArea {
     pub fn action(&self, id: &str) -> Option<&MarketAction> {
         self.actions.iter().find(|action| action.id == id)
+    }
+
+    /// Integrations' Add Integration as the box advertises it: `custom`, one field (`input`) for a
+    /// link or a command. A box from before it advertises Add Custom's title, address and sign-in.
+    pub fn add_integration(&self) -> Option<&MarketAction> {
+        self.action("custom").filter(|action| action.form.as_ref().is_some_and(|form| matches!(form.fields.as_slice(), [field] if field.id == "input")))
     }
 }
 
@@ -168,6 +180,9 @@ pub struct MarketItem {
     pub computer: Option<String>,
     #[serde(default, rename = "computerName")]
     pub computer_name: Option<String>,
+    /// A link of your own: where it is (its web address's origin only).
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 impl MarketItem {
@@ -327,6 +342,10 @@ pub struct IntegrationAdded {
     pub sign_in: Option<SignIn>,
     #[serde(default, rename = "signInError")]
     pub sign_in_error: Option<String>,
+    /// Checked: the name is taken there already (a newer box says so beside its kind; an older
+    /// one refused the check instead).
+    #[serde(default, rename = "nameTaken")]
+    pub name_taken: bool,
 }
 
 /// An app's details: its card, and what connecting asks.
