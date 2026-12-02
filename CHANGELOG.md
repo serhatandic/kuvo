@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The browser in the side panel stays connected when a page takes a while to load, and reconnects automatically after a brief connection loss.
+
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
