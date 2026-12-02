@@ -3,16 +3,16 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, until } from "./adapter.mjs";
+import { boxBinary, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
 
 test("the handover sheet reads plain words, never a raw error, when the main computer can't change", {
-  timeout: 120000,
+  timeout: 120000, skip: boxBinary().typescript && "The reference words these through its forwarding; these are the Rust box's own.",
 }, async t => {
-  const { computer, leases } = await bench(t);
+  const { computer, leases, relay } = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   const workshop = await computer("Workshop");
@@ -41,8 +41,13 @@ test("the handover sheet reads plain words, never a raw error, when the main com
 
   // Lab is stopped, so the main waits for it; a second handover asked through Workshop meanwhile
   // is refused by the main in words, not as its raw error.
+  // (Under way once the main has written to Lab.)
+  const labAddress = Buffer.from(boxes.find(peer => peer.name === "Lab").address, "base64url");
+  let written = false;
+  const stopWatching = relay.intercept(null, labAddress, () => { written = true; return false; });
   const waiting = primary("POST", "kuvo/setup/handover", { primary: key("Lab"), epoch }, fromMac, 40000);
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  await until(() => written, "The main never wrote to Lab to hand over.");
+  stopWatching();
   const second = await other("POST", "kuvo/setup/handover", { primary: key("Lab"), epoch }, fromMac, 40000);
   assert.equal(second.status, 409, second.text);
   assert.equal(second.json.message, "Your main computer is already changing. Try again in a moment.");

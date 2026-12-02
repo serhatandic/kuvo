@@ -55,6 +55,7 @@ const areas = new Map([
   ["clock", "./clock.test.mjs"],
   ["browser", "./browser.test.mjs"],
   ["settings", "./settings.test.mjs"],
+  ["handover", "./handover.test.mjs"],
   ["engine-steering", "./engine-steering.test.mjs"],
   ["engine-sessions", "./engine-sessions.test.mjs"],
   ["terminals", "./terminals.test.mjs"],
