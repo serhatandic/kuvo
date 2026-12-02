@@ -357,7 +357,8 @@ fn what_you_select_in_a_reply_is_quoted_in_the_composer_and_sent_ahead_of_your_a
 }
 
 /// Where each of a message's quotes and answers shows in row `ix`, top to bottom, by what it is
-/// (`quoted-<ix>-<n>`, `said-<ix>-<n>`, `n` its place in the message).
+/// (`quoted-<ix>-<n>`, `said-<ix>-<n>`, `n` its place among all drawn blocks,
+/// including non-selectable quotes).
 fn drawn_order(ix: usize, cx: &mut VisualTestContext) -> Vec<String> {
     let mut found: Vec<(Pixels, String)> = (0..8)
         .flat_map(|n| [format!("quoted-{ix}-{n}"), format!("said-{ix}-{n}")])
@@ -391,7 +392,7 @@ fn a_reply_to_two_quotes_shows_each_answer_under_its_quote_in_the_order_written(
         })
     }).expect("on its way");
     assert_eq!(sent, written, "sent in the order written");
-    let in_order = |ix: usize| vec![format!("quoted-{ix}-0"), format!("said-{ix}-0"), format!("quoted-{ix}-1"), format!("said-{ix}-1"), format!("said-{ix}-2")];
+    let in_order = |ix: usize| vec![format!("quoted-{ix}-0"), format!("said-{ix}-1"), format!("quoted-{ix}-2"), format!("said-{ix}-3"), format!("said-{ix}-4")];
     assert_eq!(drawn_order(ix, cx), in_order(ix), "on its way: each answer under its quote");
 
     // The box's copy, as the engine keeps it: the same, and copied in that order.
