@@ -288,7 +288,14 @@ impl Agent for Codex {
                 Ok(None) => return Ok(None),
                 Err(error) => {
                     eprintln!("Could not refresh Codex limits: {error}");
-                    return Ok(Some(crate::session::DirectPlanReading::failed(mark)));
+                    let status = if error.kind() == io::ErrorKind::TimedOut {
+                        crate::session::DirectPlanStatus::TimedOut
+                    } else {
+                        crate::session::DirectPlanStatus::Failed
+                    };
+                    return Ok(Some(crate::session::DirectPlanReading::failed(
+                        mark, status,
+                    )));
                 }
             };
             let mut windows = vec![];
@@ -306,6 +313,15 @@ impl Agent for Codex {
                 }
             } else {
                 windows.extend(account::windows(&value["rateLimits"]));
+            }
+            if windows.is_empty()
+                && !value["rateLimits"].is_object()
+                && !value["rateLimitsByLimitId"].is_object()
+            {
+                return Ok(Some(crate::session::DirectPlanReading::failed(
+                    mark,
+                    crate::session::DirectPlanStatus::Changed,
+                )));
             }
             let mut direct =
                 crate::session::DirectPlanReading::windows(crate::session::PlanLimitReading {
@@ -607,9 +623,11 @@ impl Agent for Codex {
     }
 
     fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
-        let busy = self.shared.routes().get(session).is_some_and(|route| {
-            route.busy.load(std::sync::atomic::Ordering::Relaxed)
-        });
+        let busy = self
+            .shared
+            .routes()
+            .get(session)
+            .is_some_and(|route| route.busy.load(std::sync::atomic::Ordering::Relaxed));
         Box::pin(async move { Ok(busy) })
     }
 
@@ -741,4 +759,36 @@ impl Adoption for Codex {
             }
         })
     }
+}
+
+/// The two canonical Codex windows. A familiar explicit duration wins over
+/// the slot it happened to arrive in; an unknown duration keeps its slot.
+pub fn usage_window_slots(durations: [Option<u32>; 2]) -> Vec<(&'static str, usize, u32)> {
+    [("primary", 300), ("secondary", 10080)]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (id, span))| {
+            let exact = durations.iter().position(|d| *d == Some(span));
+            let source = exact
+                .or_else(|| (!matches!(durations[index], Some(300 | 10080))).then_some(index))?;
+            Some((id, source, durations[source].unwrap_or(span)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn codex_usage_window_length_takes_precedence_over_its_slot() {
+    assert_eq!(
+        usage_window_slots([Some(10080), None]),
+        vec![("secondary", 0, 10080)]
+    );
+    assert_eq!(
+        usage_window_slots([None, Some(300)]),
+        vec![("primary", 1, 300)]
+    );
+    assert_eq!(
+        usage_window_slots([Some(10080), Some(300)]),
+        vec![("primary", 1, 300), ("secondary", 0, 10080)]
+    );
 }

@@ -16,15 +16,22 @@ impl Readers {
                 .bearer_auth(access)
                 .header("Connect-Protocol-Version", "1")
                 .json(&json!({})),
-            "Cursor",
+            if method == "GetCurrentPeriodUsage" {
+                "Cursor's usage reader"
+            } else {
+                "Cursor's plan details"
+            },
             at,
         )
         .await
     }
     pub(super) fn cursor_hold(state: &mut CursorSignIn, retry: Option<u64>, at: u64) -> Problem {
-        state.held = state.held.max(retry.unwrap_or(at + 15 * MINUTE));
+        state.held = state
+            .held
+            .max(retry.unwrap_or(at + super::super::readings::REFRESH_INTERVAL_MS));
         Problem {
             kind: ProblemKind::RateLimited,
+            reason: None,
             message: "Cursor is turning reads away for now.".into(),
             until: retry.map(|_| state.held),
             unknown: false,
@@ -61,11 +68,11 @@ impl Readers {
                     ))
                     .bearer_auth(key)
                     .json(&json!({})),
-                "Cursor",
+                "Cursor's sign-in exchange",
                 at,
             )
             .await?;
-        if matches!(status, 400 | 401) {
+        if matches!(status, 400 | 401 | 403) {
             state.refused = true;
             return Err(problem(
                 ProblemKind::Expired,
@@ -76,13 +83,10 @@ impl Readers {
             return Err(Self::cursor_hold(state, retry, at));
         }
         if !(200..300).contains(&status) {
-            return Err(problem(
-                ProblemKind::Failed,
-                format!("Cursor answered {status}."),
-            ));
+            return Err(Problem::refused("Cursor's sign-in exchange", status));
         }
         let access = str_at(&body["accessToken"])
-            .ok_or_else(|| problem(ProblemKind::Failed, "Cursor's answer wasn't one it gives."))?
+            .ok_or_else(|| Problem::changed("Cursor's sign-in exchange"))?
             .to_owned();
         state.until = claims(Some(&access))
             .and_then(|v| number(&v["exp"]))
@@ -98,11 +102,17 @@ impl Readers {
         method: &str,
         access: &str,
         at: u64,
-    ) -> Result<Value, Problem> {
+    ) -> Value {
+        if state.held > at {
+            return Value::Null;
+        }
         match self.cursor_call(method, access, at).await {
-            Ok((429, _, retry)) => Err(Self::cursor_hold(state, retry, at)),
-            Ok((status, body, _)) if (200..300).contains(&status) => Ok(body),
-            _ => Ok(Value::Null),
+            Ok((429, _, retry)) => {
+                Self::cursor_hold(state, retry, at);
+                Value::Null
+            }
+            Ok((status, body, _)) if (200..300).contains(&status) => body,
+            _ => Value::Null,
         }
     }
     pub(super) async fn cursor_website(
@@ -113,7 +123,7 @@ impl Readers {
         access: &str,
         at: u64,
         query: bool,
-    ) -> Result<Value, Problem> {
+    ) -> Value {
         let official = format!("https://cursor.com{path}");
         let fixture = format!("cursor{}", path.strip_prefix("/api").unwrap_or(path));
         let mut request = self.client.get(self.endpoint(&fixture, &official)).header(
@@ -123,10 +133,16 @@ impl Readers {
         if query {
             request = request.query(&[("user", user)]);
         }
-        match self.send(request, "Cursor", at).await {
-            Ok((429, _, retry)) => Err(Self::cursor_hold(state, retry, at)),
-            Ok((status, body, _)) if (200..300).contains(&status) => Ok(body),
-            _ => Ok(Value::Null),
+        if state.held > at {
+            return Value::Null;
+        }
+        match self.send(request, "Cursor's web usage reader", at).await {
+            Ok((429, _, retry)) => {
+                Self::cursor_hold(state, retry, at);
+                Value::Null
+            }
+            Ok((status, body, _)) if (200..300).contains(&status) => body,
+            _ => Value::Null,
         }
     }
     pub(super) async fn cursor_read(
@@ -157,29 +173,53 @@ impl Readers {
             return Err(Self::cursor_hold(&mut state, retry, at));
         }
         if !(200..300).contains(&status) {
-            return Err(problem(
-                ProblemKind::Failed,
-                format!("Cursor answered {status}."),
-            ));
+            return Err(Problem::refused("Cursor's usage reader", status));
         }
-        if !usage.is_object() {
-            return Err(problem(
-                ProblemKind::Failed,
-                "Cursor's answer wasn't one it gives.",
-            ));
+        if !usage.is_object()
+            || (!usage.as_object().is_some_and(|obj| obj.is_empty())
+                && !usage["enabled"].is_boolean()
+                && !usage["planUsage"].is_object())
+        {
+            return Err(Problem::changed("Cursor's usage reader"));
         }
         let user = jwt_subject(&access).map(|s| s.split('|').nth(1).unwrap_or(&s).to_owned());
         let who = user.as_deref().map(|s| identity("cursor", s));
-        let info = self
-            .cursor_optional(&mut state, "GetPlanInfo", &access, at)
-            .await?;
+        let cached_plan = state
+            .plan_info
+            .as_ref()
+            .and_then(|info| str_at(&info["planInfo"]["planName"]));
+        let usage_has_paid_allowance = [
+            "limit",
+            "totalPercentUsed",
+            "autoPercentUsed",
+            "apiPercentUsed",
+        ]
+        .into_iter()
+        .any(|key| positive(&usage["planUsage"][key]).is_some());
+        let explicit_zero =
+            number(&usage["planUsage"]["limit"]) == Some(0.0) && !usage_has_paid_allowance;
+        let plan_conflicts = usage_has_paid_allowance
+            && (cached_plan.is_none() || free_plan(cached_plan))
+            || explicit_zero && cached_plan.is_some_and(|name| !free_plan(Some(name)));
+        if state.plan_at == 0 || at.saturating_sub(state.plan_at) >= 60 * MINUTE || plan_conflicts {
+            let info = self
+                .cursor_optional(&mut state, "GetPlanInfo", &access, at)
+                .await;
+            if info.is_object() && (info["planInfo"].is_object() || info["isMerged"].is_boolean()) {
+                state.plan_info = Some(info);
+            } else if plan_conflicts {
+                state.plan_info = None;
+            }
+            state.plan_at = at;
+        }
+        let info = state.plan_info.clone().unwrap_or(Value::Null);
         let name = str_at(&info["planInfo"]["planName"]);
         // The dashboard can omit GetPlanInfo while still reporting percentage placeholders.
         // In that case use its membership answer before treating percentages as allowance.
         let summary = if name.is_none() && usage["enabled"] != false {
             if let Some(user) = user.as_deref() {
                 self.cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
-                    .await?
+                    .await
             } else {
                 Value::Null
             }
@@ -255,14 +295,22 @@ impl Readers {
                     summary
                 } else {
                     self.cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
-                        .await?
+                        .await
                 };
                 let requests = self
                     .cursor_website(&mut state, "/api/usage", user, &access, at, true)
-                    .await?;
-                windows = cursor_summary(&summary, &requests, at, &mut facts, unavailable)?;
+                    .await;
+                windows = match cursor_summary(&summary, &requests, at, &mut facts, unavailable) {
+                    Err(_) if state.held > at => {
+                        return Err({
+                            let until = state.held;
+                            Self::cursor_hold(&mut state, Some(until), at)
+                        });
+                    }
+                    result => result?,
+                };
             } else {
-                return Err(problem(ProblemKind::Failed, unavailable));
+                return Err(Problem::failed(ProblemReason::InvalidResponse, unavailable));
             }
         } else {
             if team && pools {
@@ -286,6 +334,74 @@ impl Readers {
                 // (Only what Cursor said: with no total and no allowance, none is made up.)
                 windows.push(percent("total", "Total usage", used, minutes, reset, at));
             }
+            if info["isMerged"] == true {
+                // Unified Cursor/X/Grok billing has one included allowance and
+                // separate prepaid credits. Do not display its legacy model pools.
+                let credits = self
+                    .cursor_optional(&mut state, "GetComplatCreditBalance", &access, at)
+                    .await;
+                if credits.is_object() {
+                    facts.balance = Some(Balance {
+                        left: usd(number(&credits["usdRemainingCents"])
+                            .unwrap_or(0.0)
+                            .max(0.0)),
+                        limit: None,
+                        unit: Unit::Usd,
+                    });
+                }
+                if let Some(user) = user.as_deref() {
+                    let status = self
+                        .cursor_website(
+                            &mut state,
+                            "/api/dashboard/v2/usage-status?scope=user",
+                            user,
+                            &access,
+                            at,
+                            false,
+                        )
+                        .await;
+                    let monthly = &status["monthlyUsage"];
+                    if status["availability"]
+                        .as_str()
+                        .is_none_or(|s| s == "available")
+                        && monthly.is_object()
+                        && monthly["additionalUsageOff"] != true
+                        && number(&monthly["limitCents"]) != Some(0.0)
+                    {
+                        let used = usd(number(&monthly["usedCents"]).unwrap_or(0.0).max(0.0));
+                        let (period, reset) = cycle(
+                            iso(&monthly["periodStart"]),
+                            iso(&monthly["resetsAt"]),
+                            30 * 1440,
+                        );
+                        if let Some(limit) = positive(&monthly["limitCents"]) {
+                            windows.push(meter(
+                                "on_demand",
+                                "On-demand",
+                                used,
+                                usd(limit),
+                                Unit::Usd,
+                                period,
+                                reset,
+                                at,
+                            ));
+                        } else {
+                            facts.extras.push(Extra::Spent {
+                                id: "on_demand".into(),
+                                name: "On-demand".into(),
+                                amount: used,
+                                unit: Unit::Usd,
+                                resets_at: reset,
+                            });
+                        }
+                    }
+                }
+                if state.held > at {
+                    facts.hold_until = Some(state.held);
+                    facts.partial = true;
+                }
+                return Ok((windows, facts, who));
+            }
             for (id, label, value) in [
                 ("auto", "Cursor Models", auto),
                 ("api", "Other Models", api),
@@ -294,33 +410,44 @@ impl Readers {
                     windows.push(percent(id, label, value, minutes, reset, at));
                 }
             }
-            let cap = number(&extra["individualLimit"])
-                .or_else(|| number(&extra["pooledLimit"]))
-                .unwrap_or(0.0);
-            let left = number(&extra["individualRemaining"])
-                .or_else(|| number(&extra["pooledRemaining"]))
-                .unwrap_or(0.0);
-            let spent = [
-                number(&extra["individualUsed"]),
-                number(&extra["pooledUsed"]),
-                number(&extra["totalSpend"]),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|n| *n > 0.0)
-            .unwrap_or((cap - left).max(0.0));
-            if extra.is_object() && cap > 0.0 {
+            let (cap, fields, remaining): (f64, &[&str], Option<f64>) =
+                if let Some(cap) = number(&extra["individualLimit"]) {
+                    let team_spend = team_by_shape || positive(&extra["pooledUsed"]).is_some();
+                    (
+                        cap,
+                        if team_spend {
+                            &["individualUsed"]
+                        } else {
+                            &["individualUsed", "totalSpend"]
+                        },
+                        number(&extra["individualRemaining"]),
+                    )
+                } else if let Some(cap) = positive(&extra["pooledLimit"]) {
+                    (cap, &["pooledUsed"], number(&extra["pooledRemaining"]))
+                } else {
+                    (0.0, &["individualUsed", "pooledUsed", "totalSpend"], None)
+                };
+            let spent = fields
+                .iter()
+                .filter_map(|field| number(&extra[*field]))
+                .find(|n| *n > 0.0)
+                .or_else(|| remaining.map(|left| (cap - left).max(0.0)))
+                .or_else(|| fields.iter().find_map(|field| number(&extra[*field])));
+            if let Some(spent) = spent
+                && extra.is_object()
+                && cap > 0.0
+            {
                 windows.push(meter(
                     "on_demand",
                     "On-demand",
                     usd(spent),
                     usd(cap),
                     Unit::Usd,
-                    None,
-                    None,
+                    minutes,
+                    reset,
                     at,
                 ));
-            } else if spent > 0.0 {
+            } else if let Some(spent) = spent.filter(|n| *n > 0.0) {
                 facts.extras.push(Extra::Spent {
                     id: "on_demand".into(),
                     name: "On-demand".into(),
@@ -331,7 +458,7 @@ impl Readers {
             }
             let grants = self
                 .cursor_optional(&mut state, "GetCreditGrantsBalance", &access, at)
-                .await?;
+                .await;
             let mut credit = if grants["hasCreditGrants"] == true {
                 positive(&grants["totalCents"])
                     .zip(number(&grants["usedCents"]).filter(|n| *n >= 0.0))
@@ -342,14 +469,14 @@ impl Readers {
             if let Some(user) = user.as_deref() {
                 let stripe = self
                     .cursor_website(&mut state, "/api/auth/stripe", user, &access, at, false)
-                    .await?;
+                    .await;
                 credit += number(&stripe["customerBalance"])
                     .filter(|n| *n < 0.0)
                     .map_or(0.0, f64::abs);
                 if team_by_shape {
                     let summary = self
                         .cursor_website(&mut state, "/api/usage-summary", user, &access, at, false)
-                        .await?;
+                        .await;
                     if !windows.iter().any(|w| w.id == "on_demand") && facts.extras.is_empty() {
                         let start = iso(&summary["billingCycleStart"]);
                         let end = iso(&summary["billingCycleEnd"]);
@@ -386,7 +513,7 @@ impl Readers {
         // reading. The latter belongs to the separate Grok account.
         let bot = self
             .cursor_optional(&mut state, "GetSandUsageStatus", &access, at)
-            .await?;
+            .await;
         if bot["usesPooledEnterpriseAllowance"] != true
             && bot["hasNonZeroIncludedLimit"] != false
             && bot["includedLimitZero"] != true
@@ -405,6 +532,19 @@ impl Readers {
                 reset,
                 at,
             ));
+        }
+        if windows.is_empty() && facts.extras.is_empty() && facts.balance.is_none() {
+            if state.held > at {
+                return Err({
+                    let until = state.held;
+                    Self::cursor_hold(&mut state, Some(until), at)
+                });
+            }
+            return Err(Problem::changed("Cursor's usage reader"));
+        }
+        if state.held > at {
+            facts.hold_until = Some(state.held);
+            facts.partial = true;
         }
         Ok((windows, facts, who))
     }
@@ -509,7 +649,7 @@ pub(super) fn cursor_summary(
         return Ok(vec![]);
     }
     if windows.is_empty() && facts.extras.is_empty() {
-        return Err(problem(ProblemKind::Failed, unavailable));
+        return Err(Problem::failed(ProblemReason::InvalidResponse, unavailable));
     }
     Ok(windows)
 }
