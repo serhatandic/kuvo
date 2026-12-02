@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Deleting a conversation or bot also removes its coding agent’s own conversation files when Kuvo can identify them safely.
+
 - Cursor uses its newer SDK, keeps streaming shell output, and finishes a running conversation before moving it to the new SDK.
 
 - Updated the Outlook and Microsoft 365, Todoist, Other Calendars and Chrome DevTools integrations. Todoist keeps your existing API token.

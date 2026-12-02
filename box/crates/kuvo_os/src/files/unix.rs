@@ -398,3 +398,58 @@ pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
         total: stats.f_blocks.saturating_mul(unit),
     })
 }
+
+/// Remove an exact entry beneath a trusted directory, opening each intermediate
+/// directory without following links. A replacement symlink cannot redirect the
+/// removal between discovery and deletion.
+pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> io::Result<()> {
+    use rustix::{
+        fd::AsFd,
+        fs::{self as rfs, AtFlags, FileType, Mode, OFlags},
+    };
+    use std::path::Component;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = rfs::open(anchor, flags, Mode::empty())?;
+    let mut parts = relative.components().peekable();
+    loop {
+        let Some(Component::Normal(name)) = parts.next() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if parts.peek().is_some() {
+            parent = rfs::openat(&parent, name, flags, Mode::empty())?;
+            continue;
+        }
+        let stat = rfs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let kind = FileType::from_raw_mode(stat.st_mode);
+        if directory && kind == FileType::Directory {
+            fn clear(fd: impl AsFd) -> io::Result<()> {
+                let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                for entry in rfs::Dir::read_from(&fd)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if matches!(name.to_bytes(), b"." | b"..") {
+                        continue;
+                    }
+                    let stat = rfs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+                        let child = rfs::openat(&fd, name, flags, Mode::empty())?;
+                        clear(&child)?;
+                        rfs::unlinkat(&fd, name, AtFlags::REMOVEDIR)?;
+                    } else {
+                        // unlinkat removes a link itself, never its target.
+                        rfs::unlinkat(&fd, name, AtFlags::empty())?;
+                    }
+                }
+                Ok(())
+            }
+            let child = rfs::openat(&parent, name, flags, Mode::empty())?;
+            clear(&child)?;
+            rfs::unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+        } else if !directory && kind == FileType::RegularFile {
+            rfs::unlinkat(&parent, name, AtFlags::empty())?;
+        } else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        return Ok(());
+    }
+}

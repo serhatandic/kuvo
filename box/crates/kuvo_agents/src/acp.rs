@@ -5,6 +5,7 @@
 mod antigravity;
 mod flavour;
 mod grok;
+pub(crate) use grok::grok_home;
 pub(crate) mod local;
 pub mod opencode_history;
 mod projection;
