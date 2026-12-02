@@ -1008,10 +1008,10 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     let provider = heard.told.notice.offers_update().expect("Update action");
     let owner = app.peer(&heard.computer.id).expect("B reached from A");
     owner.acknowledge_update(heard.told.notice.update_notice().unwrap()).expect("seen on B");
-    until("B's acknowledged notice removed from A", Duration::from_secs(30), || {
+    until("B's acknowledged notice still listed as seen on A", Duration::from_secs(30), || {
         while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
             if frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away)
-                && !frame.notices.iter().any(|row| row.told.id == heard.told.id)
+                && frame.notices.iter().any(|row| row.told.id == heard.told.id && row.told.notice.data.get("seen").is_some_and(|seen| seen == "1") && row.told.notice.offers_update().is_some())
             {
                 return Some(());
             }
@@ -1031,6 +1031,16 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
             Some(ProgramUpdate::Failed { message, .. }) => panic!("B's update failed: {message}"),
             _ => None,
         }
+    });
+    until("B's update notice removed from A when the version arrived", Duration::from_secs(30), || {
+        while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
+            if frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away)
+                && !frame.notices.iter().any(|row| row.told.id == heard.told.id)
+            {
+                return Some(());
+            }
+        }
+        None
     });
     until("A stayed on 1.0.0", Duration::from_secs(30), || {
         let accounts = app.sign_in_accounts().expect("A's Accounts");

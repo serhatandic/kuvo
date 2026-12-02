@@ -427,7 +427,9 @@ impl Shared {
             .unwrap_or("400000")
             .to_owned();
         let identity = self.program.identity().await.filter(|identity| {
-            meta["signInIdentity"].as_str() == Some(fingerprint(identity).as_str())
+            // Holders from before this proof was recorded have no known identity.
+            meta.get("signInIdentity").and_then(Value::as_str)
+                == Some(fingerprint(identity).as_str())
         });
         let turns = meta
             .get("turns")

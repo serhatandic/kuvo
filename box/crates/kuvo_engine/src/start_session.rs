@@ -428,9 +428,9 @@ async fn create_as(
     // else, a lead on another computer's own where it runs here, else this computer's default.
     let model = if (remote.is_some() || local.is_some()) && (model_named.is_some() || effort.is_some()) {
         // (Its kept models stand in for OpenCode's; it starts for it only where it never ran.)
-        let _running = start_unknown(engine).await;
-        let offered = engine.offered_models().await;
         let own = model_named.or(own_model.as_ref());
+        let _running = start_unknown(engine, own).await;
+        let offered = engine.offered_models().await;
         let (chosen, variant, shown) =
             pick_model(own, effort, &offered.models, here).map_err(bad)?;
         picked.push(shown);
@@ -441,7 +441,7 @@ async fn create_as(
         }
         Some(chosen)
     } else if let Some(lead) = remote {
-        let _running = start_unknown(engine).await;
+        let _running = start_unknown(engine, lead.model.as_ref()).await;
         let offered = engine.offered_models().await;
         let (kept, note) = lead_model(lead.model.as_ref(), &offered.models, here)?;
         model_note = note;
@@ -965,8 +965,16 @@ pub(crate) async fn starting_model(engine: &Engine) -> Option<Value> {
 }
 
 /// OpenCode started to read its models only where none are kept (it never ran here).
-async fn start_unknown(engine: &Engine) -> Option<crate::lifetime::Lease> {
-    if crate::models::kept::known(&engine.home) {
+async fn start_unknown(engine: &Engine, model: Option<&Value>) -> Option<crate::lifetime::Lease> {
+    // A named coding agent, or a bare model name, doesn't ask for OpenCode's catalogue.
+    let model = model?;
+    let provider = model.as_str()
+        .and_then(|name| name.split_once('/').map(|(provider, _)| provider))
+        .or_else(|| model["providerID"].as_str())?;
+    if provider.is_empty()
+        || crate::models::agent_provider(provider)
+        || crate::models::kept::known(&engine.home)
+    {
         return None;
     }
     engine.opencode(crate::lifetime::Demand::Start).await

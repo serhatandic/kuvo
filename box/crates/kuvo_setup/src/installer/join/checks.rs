@@ -129,21 +129,24 @@ pub(super) fn check_join(
     claim: Option<&LocalClaim>,
     ssh_account: Option<&crate::ssh::LocalReservation>,
 ) -> Result<(), Error> {
-    if link
-        .setup
-        .as_ref()
-        .is_some_and(|setup| setup.role == Role::Member || setup.aside)
-        || ["phones", "macs", "macPeers", "preJoinPairings"]
-            .iter()
-            .any(|field| {
+    let standalone = match link.setup.as_ref() {
+        Some(setup) => {
+            setup.role == Role::Primary && !setup.aside && link.member_list()?.boxes.len() == 1
+        }
+        None => {
+            !["macs", "macPeers"].iter().any(|field| {
                 link.extra
                     .get(*field)
                     .and_then(Value::as_array)
                     .is_some_and(|rows| !rows.is_empty())
-            })
-        || link.extra.get("mac").and_then(Value::as_str).is_some()
-    {
-        return Err(refused(IN_USE));
+            }) && link.extra.get("mac").and_then(Value::as_str).is_none()
+        }
+    };
+    if !standalone {
+        return Err(refused(&format!(
+            "{} is part of another setup. Unlink it there first (its conversations, projects and bots stay on it), then add it here.",
+            link.name.as_deref().unwrap_or("This computer")
+        )));
     }
     if link
         .setup
@@ -153,9 +156,8 @@ pub(super) fn check_join(
     {
         return Err(refused("This computer is already your main computer."));
     }
-    let staged = if let Some(ssh_account) = ssh_account {
+    if let Some(ssh_account) = ssh_account {
         ssh_account.check()?;
-        ssh_account.copying_for(files.root(), &code.setup, &code.primary)
     } else {
         let adding = files.path("../.kuvo-code-adding");
         match adding.symlink_metadata() {
@@ -173,13 +175,25 @@ pub(super) fn check_join(
                 });
             }
         }
-        false
-    };
-    if has_work(files, link, staged).unwrap_or(true) {
-        return Err(refused(HAS_WORK));
     }
     let now = lease::wall();
     if let Some(claim) = claim {
+        if !claim.adopted
+            && claim.invite == id
+            && !link.extra.contains_key("joinWork")
+            && has_work(
+                files,
+                link,
+                ssh_account.is_some_and(|account| {
+                    account.copying_for(files.root(), &code.setup, &code.primary)
+                }),
+            )
+            .unwrap_or(true)
+        {
+            return Err(refused(
+                "This computer gained work during its unfinished enrollment. Get a new installer code.",
+            ));
+        }
         if !claim.adopted && claim.until > now && claim.invite != id {
             return Err(refused(
                 "An installer enrollment is already in progress. Retry with its original code.",
@@ -202,8 +216,8 @@ pub(super) fn check_join(
     Ok(())
 }
 
-// Until the move reader is available, conservatively keep homes with existing
-// work in place. The installer only replaces an empty setup's identity.
+// A previously empty, interrupted installer claim can be cancelled if new work appeared.
+// Ordinary standalone enrollment no longer refuses these records.
 pub(super) fn has_work(files: &Files, link: &Link, staged: bool) -> Result<bool, Error> {
     let now = lease::wall();
     if link.installer_invites.values().any(|entry| entry.live(now))

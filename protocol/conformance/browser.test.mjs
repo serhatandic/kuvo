@@ -845,6 +845,7 @@ const answer=async({id,method,params})=>{
     case "Target.attachToTarget":result={sessionId:"fixture-session"};break;
     case "Page.getFrameTree":case "Page.getResourceTree":result={frameTree:{frame:{id:"frame",url}}};break;
     case "Page.createIsolatedWorld":result={executionContextId:1};break;
+    case "Page.captureScreenshot":result={data:Buffer.from(url).toString("base64")};break;
     case "Browser.setPermission":
       fs.appendFileSync("permission-fixture.jsonl",JSON.stringify(params)+"\\n");break;
     case "Browser.setDownloadBehavior":
@@ -1328,3 +1329,140 @@ test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts 
       assert.deepEqual(launches(),[stableVersion]);
     }finally{await mcp.close();await asleep();}
   });
+
+// The two residents and their authenticated relay socket are real. Only the
+// Chrome DevTools pipe is scripted, to keep navigation pending deterministically.
+const remoteBrowserCases = {timeout: 60000, skip: !rust || process.platform === "win32"};
+async function remoteBrowser(t) {
+  const fs = await import("node:fs");
+  const http = await import("node:http");
+  const {once} = await import("node:events");
+  const {write, until, readJSON} = await import("./adapter.mjs");
+  const {relayDesktop} = await import("./paired.mjs");
+  const {computer, relay, leases} = await bench(t);
+  const a = await computer("Viewer");
+  const b = await computer("Browser", undefined, () => ({KUVO_BROWSER_IDLE:"1"}));
+  const build = path.join(b.home, "browser", "current");
+  write(path.join(build, "chromium-version"), "158.0.8127.91\n");
+  write(path.join(build, "chrome"), chromeScript("158.0.8127.91"));
+  fs.chmodSync(path.join(build, "chrome"), 0o755);
+  let release, arrived;
+  const search = new Promise(resolve => { arrived = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const site = http.createServer(async (req, res) => {
+    if (req.url === "/search") { arrived(); await gate; }
+    res.end("<title>" + req.url + "</title><h1>Fixture</h1>");
+  });
+  site.listen(0, "127.0.0.1");
+  await once(site, "listening");
+  t.after(() => { release(); site.closeAllConnections(); site.close(); });
+  const url = "http://127.0.0.1:" + site.address().port;
+  const primary = a.connect(await a.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, {"x-kuvo-from":"mac"});
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The viewer computer did not claim its lease");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const running = b.start(), member = b.connect(await running.ready());
+  const desktop = await relayDesktop(t, relay, b, member, Buffer.alloc(32, 97), 423, "Viewer desktop", {pairOn:primary});
+  const socket = await desktop.socket("kuvo/browser/view");
+  const send = (message) => socket.send(JSON.stringify(message) + "\n");
+  async function next(predicate) {
+    for (;;) {
+      const message = await socket.next();
+      assert.ok(!message.end, "The live browser socket closed during navigation: " + running.log());
+      if (message.binary) {
+        const length = message.binary.readUInt32BE(0);
+        const frame = JSON.parse(message.binary.subarray(4, 4 + length));
+        frame.fixtureUrl = message.binary.subarray(4 + length).toString();
+        send({method:"Kuvo.frameAck",params:{frameId:frame.params.frameId}});
+        if (predicate(frame)) return frame;
+      } else {
+        const event = JSON.parse(message.text);
+        if (predicate(event)) return event;
+      }
+    }
+  }
+  async function viewed() {
+    assert.equal(socket.status, 101);
+    const pages = await next(event => event.method === "Kuvo.pages");
+    const targetId = pages.params.pages[0].targetId;
+    const pid = readJSON(path.join(b.home, "run", "browser.pid"));
+    const go = (id, suffix) => send({id,method:"Kuvo.go",params:{targetId,input:url+suffix}});
+    send({id:1,method:"Kuvo.view",params:{targetId,width:480,height:320}});
+    assert.ok((await next(e => e.id === 1)).result);
+    return {targetId, pid, go};
+  }
+  const frame = suffix => next(e => e.method === "Kuvo.frame" && e.fixtureUrl === url + suffix);
+  return {socket, b, search, release, fs, until, readJSON, send, next, viewed, frame};
+}
+
+test("a remote browser streams a page, search and result on the same socket", remoteBrowserCases, async t => {
+  const {socket, b, release, readJSON, next, viewed, frame} = await remoteBrowser(t);
+  try {
+    const {pid, go} = await viewed();
+    release();
+    for (const [id, suffix] of [[2,"/"], [3,"/search"], [4,"/result"]]) {
+      go(id, suffix);
+      assert.ok((await next(e => e.id === id)).result);
+      await frame(suffix);
+    }
+    assert.equal(readJSON(path.join(b.home, "run", "browser.pid")), pid);
+  } finally {
+    release();
+    socket.close();
+  }
+});
+
+test("a remote browser stays connected when input backs up during navigation", remoteBrowserCases, async t => {
+  const {socket, b, search, release, fs, until, readJSON, send, next, viewed, frame} = await remoteBrowser(t);
+  try {
+    const {targetId, pid, go} = await viewed();
+    go(2, "/");
+    assert.ok((await next(e => e.id === 2)).result);
+    await frame("/");
+    go(3, "/search");
+    await search;
+    // A slow navigation takes longer than typing a few words (key down/up).
+    for (let id = 4; id < 44; id++) send({
+      // The panel normally sends key input without a reply ID. Request one
+      // on the last accepted release, to know when the queue has drained.
+      ...(id === 35 ? {id} : {}),method:"Kuvo.input",params:{
+      targetId,kind:"key",type:id%2===0?"rawKeyDown":"keyUp",key:"a",code:"KeyA",
+    }});
+    send({id:44,method:"Kuvo.input",params:{targetId,kind:"text",text:"excess"}});
+    const busy = await next(e => e.id === 44);
+    assert.match(busy.error.message, /pending view commands/i);
+    release();
+    assert.ok((await next(e => e.id === 35)).result);
+    await frame("/search");
+    go(45, "/result");
+    assert.ok((await next(e => e.id === 45)).result);
+    await frame("/result");
+    assert.equal(readJSON(path.join(b.home, "run", "browser.pid")), pid);
+  } finally {
+    release();
+    socket.close();
+    await until(() => !fs.existsSync(path.join(b.home, "run", "browser.pid")), "Browser did not idle", 15000);
+  }
+});
+
+test("a remote browser socket ends when its Chrome process exits", remoteBrowserCases, async t => {
+  const {socket, b, readJSON} = await remoteBrowser(t);
+  try {
+    assert.equal(socket.status, 101);
+    for (;;) {
+      const message = await socket.next();
+      assert.ok(!message.end, "Browser failed to start");
+      if (!message.binary && JSON.parse(message.text).method === "Kuvo.pages") break;
+    }
+    // This process belongs to the fixture's scratch home, never a live browser.
+    process.kill(readJSON(path.join(b.home, "run", "browser.pid")), "SIGTERM");
+    for (;;) {
+      if ((await socket.next()).end) break;
+    }
+  } finally {
+    socket.close();
+  }
+});

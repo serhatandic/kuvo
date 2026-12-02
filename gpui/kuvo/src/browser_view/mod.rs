@@ -16,6 +16,7 @@ mod keys;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
@@ -32,11 +33,16 @@ use kuvo_ui::text_field::Paste;
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
 
 use crate::panel::changes::empty;
-use crate::panel::run;
 use element::PageElement;
 
 /// The bar's height, as the panel's tab strip.
 pub const BAR_HEIGHT: Pixels = px(40.);
+
+/// A stream that fails again before settling doesn't start an endless series of new sockets.
+const REOPEN_SETTLES: Duration = Duration::from_secs(5);
+/// A relay may still be in its own backoff when the view tries to reopen. Give brief
+/// transport failures two more chances, without retrying a browser that refuses to open.
+const REOPEN_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 
 /// Where a computer's browser stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +101,8 @@ pub struct BrowserView {
     shown: bool,
     /// Each opening's own number: what an older one opened is closed again.
     opening: u64,
+    /// An automatic reopening, or the time its new stream first reported its pages.
+    reopened: Option<Instant>,
     connection: Option<BrowserViewConnection>,
     pages: Pages,
     viewports: HashMap<String, Viewport>,
@@ -159,6 +167,7 @@ impl BrowserView {
             focus: cx.focus_handle(),
             shown: true,
             opening: 0,
+            reopened: None,
             connection: None,
             pages: Pages::default(),
             viewports: HashMap::new(),
@@ -238,15 +247,49 @@ impl BrowserView {
     // MARK: Its socket
 
     fn connect(&mut self, cx: &mut Context<Self>) {
+        self.reopened = None;
+        self.open_socket(None, cx);
+    }
+
+    fn open_socket(&mut self, fallback: Option<BrowserState>, cx: &mut Context<Self>) {
         self.close();
         self.state = BrowserState::Connecting;
         self.opening += 1;
         let opening = self.opening;
         let client = self.client.clone();
-        run(self, self.live, cx, move || client.open_browser_view(), move |this, opened, cx| this.opened(opening, opened, cx));
+        if self.live {
+            cx.spawn(async move |this, cx| {
+                let executor = cx.background_executor().clone();
+                let started = executor.now();
+                let mut delays = REOPEN_DELAYS.into_iter();
+                let opened = loop {
+                    let client = client.clone();
+                    let attempt = executor.spawn(async move { client.open_browser_view() }).await;
+                    if fallback.is_none() || !matches!(&attempt, Err(BrowserViewError::Failed(_))) {
+                        break attempt;
+                    }
+                    let Some(delay) = delays.next().filter(|delay| executor.now().duration_since(started).saturating_add(*delay) <= REOPEN_SETTLES) else {
+                        break attempt;
+                    };
+                    executor.timer(delay).await;
+                    if !this.update(cx, |this, _| this.opening == opening).unwrap_or(false) {
+                        return;
+                    }
+                };
+                let socket = opened.as_ref().ok().cloned();
+                if this.update(cx, |this, cx| this.opened(opening, opened, fallback, cx)).is_err()
+                    && let Some(socket) = socket
+                {
+                    // The tab (or the conversation's computer) changed while it opened.
+                    socket.close();
+                }
+            }).detach();
+        } else {
+            self.opened(opening, client.open_browser_view(), fallback, cx);
+        }
     }
 
-    fn opened(&mut self, opening: u64, opened: Result<BrowserViewConnection, BrowserViewError>, cx: &mut Context<Self>) {
+    fn opened(&mut self, opening: u64, opened: Result<BrowserViewConnection, BrowserViewError>, fallback: Option<BrowserState>, cx: &mut Context<Self>) {
         if opening != self.opening {
             if let Ok(connection) = opened {
                 connection.close();
@@ -258,10 +301,12 @@ impl BrowserView {
                 self.connection = Some(connection.clone());
                 self.read(connection, cx);
             }
-            Err(BrowserViewError::NoBrowser(_) | BrowserViewError::NotThisWay(_)) => self.state = BrowserState::Unavailable,
-            Err(BrowserViewError::NotRunning(_)) => self.state = BrowserState::NotRunning,
-            Err(BrowserViewError::Refused(_)) => self.state = BrowserState::Failed(self.cant_be_shown()),
-            Err(BrowserViewError::Failed(why)) => self.state = BrowserState::Failed(why),
+            Err(error) => self.state = fallback.unwrap_or_else(|| match error {
+                BrowserViewError::NoBrowser(_) | BrowserViewError::NotThisWay(_) => BrowserState::Unavailable,
+                BrowserViewError::NotRunning(_) => BrowserState::NotRunning,
+                BrowserViewError::Refused(_) => BrowserState::Failed(self.cant_be_shown()),
+                BrowserViewError::Failed(why) => BrowserState::Failed(why),
+            }),
         }
         cx.emit(BrowserEvent::Changed);
         cx.notify();
@@ -281,6 +326,7 @@ impl BrowserView {
     /// Reads what the box says as it comes, all that's come by then at a time: of its pictures only
     /// the newest is decoded (off the window's thread) and drawn; those it replaced are said dropped.
     fn read(&mut self, connection: BrowserViewConnection, cx: &mut Context<Self>) {
+        let opening = self.opening;
         self._reader = Some(cx.spawn(async move |this, cx| {
             while let Some(mut batch) = connection.next().await {
                 while let Some(more) = connection.try_next() {
@@ -291,6 +337,14 @@ impl BrowserView {
                 for message in batch {
                     match message {
                         ViewMessage::Frame(frame) => frames.push(frame),
+                        ViewMessage::Ended(why) => {
+                            let _ = this.update(cx, |this, cx| {
+                                if this.opening == opening {
+                                    this.ended(why, cx);
+                                }
+                            });
+                            return;
+                        }
                         other => said.push(other),
                     }
                 }
@@ -302,10 +356,20 @@ impl BrowserView {
                     Some(frame) => Some(cx.background_executor().spawn(async move { decode(frame) }).await),
                     None => None,
                 };
-                if this.update(cx, |this, cx| this.take(said, decoded, cx)).is_err() {
+                if this.update(cx, |this, cx| {
+                    if this.opening == opening {
+                        this.take(said, decoded, cx);
+                    }
+                }).is_err() {
                     return;
                 }
             }
+            // A transport may end its message channel without a final Ended message.
+            let _ = this.update(cx, |this, cx| {
+                if this.opening == opening {
+                    this.ended(None, cx);
+                }
+            });
         }));
     }
 
@@ -313,13 +377,12 @@ impl BrowserView {
         let before = (self.title(), self.loading(), self.state.clone());
         for message in said {
             match message {
-                ViewMessage::Pages(pages) => self.took_pages(pages),
+                ViewMessage::Pages(pages) => self.took_pages(pages, cx),
                 ViewMessage::Viewport(viewport) => {
                     self.viewports.insert(viewport.target_id.clone(), viewport);
                 }
                 ViewMessage::Answer { id, refused } => self.answered(id, refused),
-                ViewMessage::Ended(why) => self.ended(why),
-                ViewMessage::Frame(_) | ViewMessage::External { .. } | ViewMessage::Other { .. } => {}
+                ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } | ViewMessage::Other { .. } => {}
             }
         }
         if let Some(decoded) = decoded {
@@ -335,13 +398,16 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn took_pages(&mut self, pages: Pages) {
+    fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
         self.pages = pages;
         if self.picked.as_deref().is_some_and(|picked| self.pages.active.as_deref() == Some(picked) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
         if self.state == BrowserState::Connecting && self.connection.is_some() {
             self.state = BrowserState::Open;
+            if self.reopened.is_some() {
+                self.reopened = Some(cx.background_executor().now());
+            }
         }
         self.viewports.retain(|target, _| self.pages.page(target).is_some());
         self.forget_other_pages_picture();
@@ -400,10 +466,19 @@ impl BrowserView {
     }
 
     /// Its socket ended: the browser stopped, or the connection went.
-    fn ended(&mut self, why: Option<String>) {
-        self.connection = None;
-        self.reset();
-        self.state = BrowserState::Disconnected(why.filter(|why| !why.trim().is_empty()));
+    fn ended(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        let lost = BrowserState::Disconnected(why.filter(|why| !why.trim().is_empty()));
+        let now = cx.background_executor().now();
+        if self.state == BrowserState::Open && self.reopened.is_none_or(|at| now.duration_since(at) >= REOPEN_SETTLES) {
+            self.reopened = Some(now);
+            // Request a fresh view; never replay input or navigation whose outcome is unknown.
+            self.open_socket(Some(lost), cx);
+        } else {
+            self.close();
+            self.state = lost;
+        }
+        cx.emit(BrowserEvent::Changed);
+        cx.notify();
     }
 
     /// Closes its socket, and forgets what was on its way.
@@ -424,6 +499,8 @@ impl BrowserView {
         self.next_wheel = None;
         self.going = None;
         self.pressed = None;
+        self.drawn = None;
+        self.viewports.clear();
         if let Some(picture) = self.picture.take() {
             self.retired.push(picture.image);
         }

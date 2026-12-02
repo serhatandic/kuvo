@@ -542,8 +542,25 @@ impl Owner {
         }
         if given.activation_ack {
             if claimed && enrolled {
-                self.activate_installer(&to, &given.nonce, &id, &peer)
-                    .await?;
+                let already_carried = roster.boxes.iter().any(|member| {
+                    member.key == peer.key && member.extra.contains_key("joinedWork")
+                });
+                let work = if already_carried {
+                    None
+                } else {
+                    match self.installer_work(&given, &id, key)? {
+                        Some(work) => Some(work),
+                        None if given.carrying => return Ok(()),
+                        None => None,
+                    }
+                };
+                if let Err(error) = self
+                    .activate_installer(&to, &given.nonce, &id, &peer, work.as_ref())
+                    .await
+                {
+                    self.installer_reply(&to, &given.nonce, json!({"message":error.to_string()}))
+                        .await;
+                }
             }
             return Ok(());
         }
@@ -558,10 +575,23 @@ impl Owner {
             self.installer_reply(
                 &to,
                 &given.nonce,
-                json!({ "ready": true, "recoveryCapable": true }),
+                json!({ "ready": true, "recoveryCapable": true, "workCapable": true }),
             )
             .await;
             return Ok(());
+        }
+        if given.carrying {
+            let Some(work) = self.installer_work(&given, &id, key)? else {
+                return Ok(());
+            };
+            let mut prepared = self.link.clone();
+            if let Err(error) =
+                installer::carried::include(&self.files, &mut prepared, self.own()?, &work)
+            {
+                self.installer_reply(&to, &given.nonce, json!({"message":error.to_string()}))
+                    .await;
+                return Ok(());
+            }
         }
         if !enrolled {
             let setup_id = self.link.setup()?.position.id.clone();
@@ -601,6 +631,38 @@ impl Owner {
             return Ok(());
         }
         self.installer_membership(&to, &id, &given).await
+    }
+
+    fn installer_work(
+        &mut self,
+        given: &Applicant,
+        invite: &str,
+        key: [u8; 32],
+    ) -> Result<Option<installer::carried::Work>, Error> {
+        if let Some(work) = &given.work {
+            return Ok(Some(work.clone()));
+        }
+        let Some(part) = given.work_part.clone() else {
+            return Ok(None);
+        };
+        // Only a validated invite reaches here. Bound the in-flight assemblies and keep the
+        // pieces separated even if two computers try the same invitation.
+        let id = format!("{invite}:{}", encode(&key));
+        if self.installer_work_parts.len() >= 65 && !self.installer_work_parts.contains_key(&id) {
+            self.installer_work_parts.clear();
+        }
+        let Some(value) = self
+            .installer_work_parts
+            .entry(id.clone())
+            .or_default()
+            .receive(part)
+        else {
+            return Ok(None);
+        };
+        self.installer_work_parts.remove(&id);
+        serde_json::from_value(value)
+            .map(Some)
+            .map_err(|_| Error::Invalid("joining work"))
     }
 
     async fn cancel_applicant(
@@ -723,7 +785,7 @@ impl Owner {
         &mut self,
         id: &str,
         given: &Applicant,
-        peer: Peer,
+        mut peer: Peer,
     ) -> Result<Option<String>, Error> {
         let mut roster = self.roster()?;
         let sign = &given.sign;
@@ -816,6 +878,9 @@ impl Owner {
                 slots.push(json!({"key": key}));
             }
         }
+        if given.carrying {
+            peer.extra.insert("joiningWork".into(), true.into());
+        }
         roster.boxes.push(peer);
         next.put(
             own,
@@ -834,6 +899,7 @@ impl Owner {
         nonce: &str,
         id: &str,
         peer: &Peer,
+        work: Option<&installer::carried::Work>,
     ) -> Result<(), Error> {
         let mut roster = self.roster()?;
         let mut next = self.link.clone();
@@ -843,12 +909,27 @@ impl Owner {
             .as_ref()
             .is_some_and(|claim| claim.extra.get("recoveryBound") == Some(&Value::Bool(true)));
         let mut recoveries = installer::recoveries(&next, &roster);
-        if recoveries
+        let member = roster
+            .boxes
+            .iter_mut()
+            .find(|member| member.key == peer.key)
+            .ok_or(Error::Conflict)?;
+        let mut joined = member.extra.get("joinedWork").cloned();
+        let new_work = joined.is_none() && work.is_some();
+        if let Some(work) = work.filter(|_| new_work) {
+            let carried = installer::carried::include(&self.files, &mut next, self.own()?, work)?;
+            joined = Some(json!(carried));
+            member.extra.shift_remove("joiningWork");
+            member.extra.insert("joinedWork".into(), json!(carried));
+        }
+        let retired_recovery = recoveries
             .get(&peer.key)
-            .is_some_and(|recovery| recovery["invite"] == id)
-        {
+            .is_some_and(|recovery| recovery["invite"] == id);
+        if retired_recovery {
             recoveries.shift_remove(&peer.key);
             installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
+        }
+        if retired_recovery || new_work {
             next.put(
                 self.own()?,
                 SharedKind::MembershipAndAccess,
@@ -860,6 +941,9 @@ impl Owner {
         invite_activated(&mut next, id)?;
         self.commit(next).await?;
         let mut answer = json!({"activated": true});
+        if let Some(joined) = joined {
+            answer["joinedWork"] = joined;
+        }
         if portable {
             answer["portableActivation"] = json!(true);
         }
@@ -944,7 +1028,10 @@ impl Owner {
             let sign = &computer.sign;
             if computer.key == own_key
                 || roster.left.contains(&computer.key)
-                || roster.boxes.iter().any(|each| each.sign.as_ref() == Some(sign))
+                || roster
+                    .boxes
+                    .iter()
+                    .any(|each| each.sign.as_ref() == Some(sign))
                 || roster
                     .extra
                     .get("computerHistory")
@@ -981,11 +1068,14 @@ impl Owner {
                 extra,
             };
             let setup = self.link.setup()?.position.id.clone();
-            let history = roster.extra.entry("computerHistory").or_insert_with(|| {
-                json!({"setup": setup, "slots": [], "retiredSigns": []})
-            });
+            let history = roster
+                .extra
+                .entry("computerHistory")
+                .or_insert_with(|| json!({"setup": setup, "slots": [], "retiredSigns": []}));
             if let Some(slots) = history["slots"].as_array_mut() {
-                for each in roster_keys(&roster.boxes, &own_key).chain(std::iter::once(peer.key.clone())) {
+                for each in
+                    roster_keys(&roster.boxes, &own_key).chain(std::iter::once(peer.key.clone()))
+                {
                     if !slots.iter().any(|slot| slot["key"] == each) {
                         slots.push(json!({"key": each}));
                     }
@@ -1132,5 +1222,8 @@ fn refused(status: u16, message: &str) -> Response {
 }
 
 fn roster_keys<'a>(boxes: &'a [Peer], own: &'a str) -> impl Iterator<Item = String> + 'a {
-    boxes.iter().map(|peer| peer.key.clone()).filter(move |key| key != own)
+    boxes
+        .iter()
+        .map(|peer| peer.key.clone())
+        .filter(move |key| key != own)
 }

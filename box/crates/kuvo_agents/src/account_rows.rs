@@ -286,16 +286,27 @@ impl AccountRows {
     }
 
     /// Each program’s newest looked up daily, or when the agents settings are opened.
-    /// No version checks at resident startup.
+    /// At startup, only repair notices written before their installer metadata was kept.
     fn check_programs(&self) {
         let rows = Arc::downgrade(&self.0);
         tokio::spawn(async move {
+            let mut first = true;
             loop {
-                timer_fires::sleep(Timer::AgentProgramCheck, Duration::from_secs(24 * 60 * 60)).await;
+                if !first {
+                    timer_fires::sleep(Timer::AgentProgramCheck, Duration::from_secs(24 * 60 * 60)).await;
+                }
                 let Some(inner) = rows.upgrade() else { return };
                 let rows = AccountRows(inner);
+                let missing = first.then(|| rows.0.notices.needs_metadata());
+                first = false;
+                if missing.as_ref().is_some_and(|programs| programs.is_empty()) {
+                    continue;
+                }
                 let mut programs: Vec<Entry> = Vec::new();
                 for entry in rows.0.agents.roster().all() {
+                    if missing.as_ref().is_some_and(|programs| !programs.contains(entry.account.kind.name())) {
+                        continue;
+                    }
                     if !programs
                         .iter()
                         .any(|each| each.account.kind == entry.account.kind)

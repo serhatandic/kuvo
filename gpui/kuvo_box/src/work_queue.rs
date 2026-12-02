@@ -98,13 +98,17 @@ pub struct Starts {
     pub priority: String,
 }
 
-/// A view's counts, as the box counted them from the items it lists (those a search left): how many
-/// are open, of each status, priority and label (by its id), from each outside source (by its
-/// kind), on each computer (by its key), and how many are deleted.
+/// A view's counts, as the box counted them from the items it lists (those a search, the filters
+/// and a label left): how many are open, of each status, priority and label (by its id), from each
+/// outside source (by its kind), on each computer (by its key), and how many are deleted; and
+/// what a newer box counts besides (the whole queue's open items, those of each label, and the
+/// statuses before the statuses picked narrow it).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct Counts {
     #[serde(default)]
     pub open: usize,
+    /// Each status's items, by its id, before the statuses picked narrow the view (a status
+    /// chip's count; an older box narrows by none).
     #[serde(default)]
     pub statuses: HashMap<String, usize>,
     #[serde(default)]
@@ -121,10 +125,21 @@ pub struct Counts {
     /// listed: what the queue's badge counts. None from a box that doesn't say.
     #[serde(default, rename = "needsYouAt")]
     pub needs_you_at: Option<Vec<i64>>,
-    /// Each status's lane as the list draws it, its sub-items under a parent in another lane
-    /// counted there. None from a box that doesn't say (it lists every row in its own lane).
+    /// Each label's open items, by its id, over the whole queue whatever narrows the view. None
+    /// from an older box, or where another computer's part is known to be incomplete.
     #[serde(default)]
-    pub lanes: Option<HashMap<String, usize>>,
+    pub labels_open: Option<HashMap<String, usize>>,
+    /// The whole queue's open items, whatever narrows the view (None as for `labels_open`).
+    #[serde(default)]
+    pub open_total: Option<usize>,
+    /// The open items left by every narrowing but the statuses picked (the Open chip's count).
+    /// None from an older box.
+    #[serde(default)]
+    pub open_matching: Option<usize>,
+    /// Each status's items after every narrowing, the statuses picked too (`statuses` leaves
+    /// those out). None from an older box, which never narrows by status.
+    #[serde(default)]
+    pub selected_statuses: Option<HashMap<String, usize>>,
 }
 
 /// Who did something (`created.by`, a note's `by`): you, a session by its name, or another shape
@@ -510,8 +525,9 @@ pub struct QueueSaid {
 
 /// What a view is narrowed by, all of it the box's to apply: words to search for (`q`), and its
 /// filters, each a list of which any one may match: computers (by key; empty for the box asked),
-/// outside sources (by kind), owners, and labels (by id). And how far down some statuses it's
-/// been scrolled (`more`: by status id, or `removed`), past the first [`PAGE`] each lists.
+/// outside sources (by kind), owners, labels (by id), and statuses (by id; `removed` for Deleted,
+/// ignored by an older box). And how far down some statuses it's been scrolled (`more`: by status
+/// id, or `removed`), past the first [`PAGE`] each lists.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Narrow {
     pub q: String,
@@ -519,6 +535,7 @@ pub struct Narrow {
     pub sources: Vec<String>,
     pub owners: Vec<String>,
     pub labels: Vec<String>,
+    pub statuses: Vec<String>,
     pub more: std::collections::BTreeMap<String, usize>,
 }
 
@@ -537,14 +554,15 @@ impl Narrow {
         Narrow { more: Default::default(), ..self.clone() }.route()
     }
 
-    /// The view's route with what narrows it: `…&q=…&computers=a,b&sources=…&owners=…&labels=…`,
-    /// and how far down each status it lists (`rows`, `more`).
+    /// The view's route with what narrows it:
+    /// `…&q=…&computers=a,b&sources=…&owners=…&labels=…&statuses=…`, and how far down each status
+    /// it lists (`rows`, `more`).
     pub fn route(&self) -> String {
         let mut route = format!("kuvo/work-queue?owner=all&counts=1&rows={PAGE}");
         if !self.q.is_empty() {
             route.push_str(&format!("&q={}", paths::query_value(&self.q)));
         }
-        for (name, list) in [("computers", &self.computers), ("sources", &self.sources), ("owners", &self.owners), ("labels", &self.labels)] {
+        for (name, list) in [("computers", &self.computers), ("sources", &self.sources), ("owners", &self.owners), ("labels", &self.labels), ("statuses", &self.statuses)] {
             if !list.is_empty() {
                 route.push_str(&format!("&{name}={}", list.iter().map(|each| paths::query_value(each)).collect::<Vec<_>>().join(",")));
             }

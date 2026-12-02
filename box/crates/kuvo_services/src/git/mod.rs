@@ -8,6 +8,7 @@ mod list;
 pub(crate) mod projects;
 mod pulls;
 mod removal;
+pub use removal::Removal;
 mod routes;
 pub mod safe;
 mod trees;
@@ -43,6 +44,7 @@ pub const FEATURES: &[&str] = &[
     "git.push",
     "git.status",
     "projects.remove",
+    removal::FEATURE,
     "worktrees",
     "worktrees.events",
     "worktrees.where",
@@ -54,8 +56,9 @@ pub fn register(
     is_mac: bool,
     engine: kuvo_engine::Engine,
     account: PathBuf,
-    computer: impl Fn() -> String + Send + Sync + 'static,
-) {
+    peers: kuvo_peers::setup_lists::Reader,
+    calls: kuvo_peers::memory_read::Handle,
+) -> Removal {
     worktrees::register(registry, box_home.clone(), engine.clone());
     let preview_home = box_home.clone();
     let preview_engine = engine.clone();
@@ -121,9 +124,8 @@ pub fn register(
     });
     routes::register(registry, box_home.clone(), is_mac);
     let linked = LinkedTrees::default();
-    removal::register(
-        registry, box_home.clone(), account, engine, linked.clone(), computer,
-    );
+    let removal = Removal::new(box_home.clone(), account, engine, linked.clone(), peers, calls);
+    removal.register(registry);
     registry.register::<get_kuvo_projects::Spec, _, _>(Access::Any, move |_| {
         let (box_home, linked) = (box_home.clone(), linked.clone());
         async move {
@@ -134,6 +136,7 @@ pub fn register(
             ))
         }
     });
+    removal
 }
 
 /// A record we cannot read: preserve the newer-format refusal, and report a damaged file as a read error.

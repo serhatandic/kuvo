@@ -181,7 +181,7 @@ impl BotEngine {
     /// else the first that runs. `None` while that can't be said; `Some(None)` for none.
     /// (OpenCode's kept models stand in while it isn't running: nothing is started for this.)
     pub async fn starting_model(&self, directory: &str) -> Option<Option<Value>> {
-        let lease = self.engine.opencode(Demand::Existing).await;
+        let lease = self.engine.opencode(Demand::Passive).await;
         crate::models::starting_here(&self.engine, lease.as_ref(), directory).await
     }
 

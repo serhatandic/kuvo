@@ -157,6 +157,21 @@ fn what_is_gone_since_leaves_the_list_quietly(cx: &mut TestAppContext) {
     assert!(!shown(cx, "bot-gone"));
 }
 
+/// A status picked in the Work Queue's sidebar before statuses became chips over its list
+/// (#5360): dropped as the window opens again, back to All Items, never a key for a title.
+#[gpui::test]
+fn a_work_queue_status_picked_before_its_chips_opens_all_items(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let place = json!({ "computers": { "nearest": { "area": "queue", "picked": { "queue": "status:todo" } } } });
+    std::fs::write(&path, json!({ "place": place }).to_string()).unwrap();
+    let (home, cx) = open(cx, &path);
+    let here = workspace(&home, cx);
+    let picked = here.read_with(cx, |workspace, cx| workspace.area_view(Area::Queue).unwrap().read(cx).selected().map(str::to_owned));
+    assert_eq!(picked, None);
+    assert_eq!(here.read_with(cx, |workspace, cx| workspace.title(cx).0.map(|title| title.to_string())).as_deref(), Some("Work Queue"));
+}
+
 #[gpui::test]
 fn another_computers_conversation_opens_again_in_the_one_window(cx: &mut TestAppContext) {
     let (_folder, path) = kept();

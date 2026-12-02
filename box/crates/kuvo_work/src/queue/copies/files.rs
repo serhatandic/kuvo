@@ -261,11 +261,12 @@ pub fn replace(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
 /// none further, its own copy), merged into its own queue, each item as it changed last. Its copy
 /// is then gone. (A copy given takes the place of its own older one: an item the main dropped since
 /// isn't brought back from it.)
-pub fn take_over(store: &Store, given: Option<Vec<Row>>) -> Result<(), Error> {
+pub fn take_over(store: &Store, setup: &str, given: Option<Vec<Row>>) -> Result<(), Error> {
     set_aside_moved(store)?;
     let base = match given {
         Some(rows) => rows,
-        None => copy_rows(store)?,
+        None if read_mark(store).is_some_and(|mark| mark.setup == setup) => copy_rows(store)?,
+        None => Vec::new(),
     };
     put(&own_queues(store), base, &[], true)?;
     remove_copy(store)
@@ -279,7 +280,7 @@ fn set_aside_moved(store: &Store) -> Result<(), Error> {
         return Ok(());
     }
     let folder = own_queues(store);
-    if folder.exists() {
+    if folder.exists() && crate::queue::items::moved_contents_unchanged(store) {
         let at = jiff::Timestamp::now().as_millisecond();
         let aside = store.root.join("aside").join(format!("moved-{at}"));
         fs::create_dir_all(&aside)?;
@@ -393,7 +394,8 @@ mod tests {
         let store = Store::new(home.path());
         put(&own_queues(&store), vec![row("usr_you", "a", 9, "Own newer"), row("usr_you", "c", 1, "Own only")], &[], false).unwrap();
         apply(&store, vec![row("usr_you", "a", 3, "Copy older"), row("usr_you", "b", 4, "Copy only")], &[]).unwrap();
-        take_over(&store, None).unwrap();
+        write_mark(&store, &Mark { setup: "lab".into(), ..Default::default() }).unwrap();
+        take_over(&store, "lab", None).unwrap();
         merge_own(&store, vec![row("usr_you", "b", 8, "Caught up")]).unwrap();
         assert_eq!(
             titles(&own_rows(&store).unwrap()),
@@ -410,11 +412,23 @@ mod tests {
     }
 
     #[test]
+    fn a_released_computer_does_not_take_its_old_setups_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        replace_own(&store, vec![row("usr_you", "a", 1, "Own")]).unwrap();
+        replace(&store, vec![row("usr_you", "b", 1, "Old main")]).unwrap();
+        write_mark(&store, &Mark { setup: "old".into(), ..Default::default() }).unwrap();
+        take_over(&store, "new", None).unwrap();
+        assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Own".into())]);
+        assert!(!copy_folder(&store).exists());
+    }
+
+    #[test]
     fn a_copy_given_takes_the_place_of_an_older_one_and_only_later_changes_are_given_back() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         apply(&store, vec![row("usr_you", "a", 1, "Dropped by the main since")], &[]).unwrap();
-        take_over(&store, Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
+        take_over(&store, "lab", Some(vec![row("usr_you", "b", 2, "Given")])).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Given".into())]);
         let mine = vec![row("usr_you", "a", 5, "Changed later here"), row("usr_you", "b", 1, "Older here"), row("usr_you", "c", 1, "Only here")];
         let theirs = vec![row("usr_you", "a", 4, "Main's"), row("usr_you", "b", 3, "Main's newer")];
