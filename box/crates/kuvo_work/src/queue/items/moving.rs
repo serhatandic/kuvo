@@ -319,8 +319,9 @@ impl Writer {
         let files = arrival.files;
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            copy_files::merge_own(&writer.store, rows)?;
+            // (The files first: an item is listed only once what it keeps is here.)
             place_files(&writer.store, &folder, &files)?;
+            copy_files::merge_own(&writer.store, rows)?;
             let _ = fs::remove_dir_all(&folder);
             Ok::<_, Error>(())
         })

@@ -817,7 +817,9 @@ fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
         let said = on_b.work_queue_view().ok()?;
         ["a", "b", "s"].iter().all(|letter| said.items.iter().filter(|listed| listed.id == item(letter) && listed.number.is_some()).count() == 1).then_some(())
     });
-    assert!(two.b.home.join("run/work-queue/moved.json").exists(), "B notes its items went to the main");
+    until("B to note its items went to the main", Duration::from_secs(30), || {
+        two.b.home.join("run/work-queue/moved.json").exists().then_some(())
+    });
     assert_eq!(std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap(), b_own, "B's old queue file is set aside as it was");
 }
 
