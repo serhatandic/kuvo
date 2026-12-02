@@ -885,6 +885,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-new-skill", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Integrations (#5311): only those added, a link and a command being added; and as an older box draws it.
+    Screen { slug: "market-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-add-link", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-older-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-usage", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-many", width: 1140., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-one", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
@@ -3762,6 +3767,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+                // (Your Servers and Add Custom are an older box's: one without one Integrations list.)
+                if screen.slug.starts_with("market-servers") || screen.slug == "market-custom" || screen.slug == "market-older-apps" {
+                    stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
+                }
             }
             match screen.slug {
                 "usage-many" => stand_in.set_usage_sample(UsageSample::Many),
