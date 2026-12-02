@@ -186,7 +186,7 @@ impl Writer {
     }
 
     /// The item a reference names, among those shown here.
-    async fn item_id(&self, reference: Option<&str>) -> Result<Option<String>, Refusal> {
+    pub(super) async fn item_id(&self, reference: Option<&str>) -> Result<Option<String>, Refusal> {
         let Some(reference) = reference.map(str::to_owned) else {
             return Ok(None);
         };
@@ -228,6 +228,12 @@ impl Writer {
             }
             _ => return Ok(None),
         };
+        // An older main would ignore the condition and overwrite newer statuses.
+        if args.get("_kuvoLifecycle").is_some()
+            && !self.peers.view().advertises(&main, "work-queue.lifecycle")
+        {
+            return Ok(Some(tools::said("The main computer does not support automatic Work Queue updates.")));
+        }
         let mut args = args.clone();
         if let Some(given) = args.get("files").cloned().filter(|given| !given.is_null()) {
             // (The agent's files go along: its folder is on this computer.)
@@ -262,13 +268,20 @@ impl Writer {
                 })
             }
             "queue_update" => match self.item_id(item.as_deref()).await? {
-                Some(id) => Some(Shown {
-                    item: id,
-                    fields: self.shown_fields(&args).await?,
-                    note: args["note"].as_str().filter(|note| !note.trim().is_empty()).map(str::to_owned),
-                    by: who,
-                    ..Shown::default()
-                }),
+                Some(id) => {
+                    // A delayed automatic change is conditional on what the
+                    // authority keeps then; don't hide a newer protected status
+                    // behind an optimistic local overlay while the main is away.
+                    let permitted = args.get("_kuvoLifecycle").is_none();
+                    Some(Shown {
+                        item: id,
+                        // Keep the conditional write, without guessing its result.
+                        fields: if permitted { self.shown_fields(&args).await? } else { Fields::new() },
+                        note: if permitted { args["note"].as_str().filter(|note| !note.trim().is_empty()).map(str::to_owned) } else { None },
+                        by: who,
+                        ..Shown::default()
+                    })
+                },
                 None => None,
             },
             "queue_remove" => self.item_id(item.as_deref()).await?.map(|id| Shown {
@@ -405,7 +418,7 @@ impl Writer {
                     return Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) };
                 };
                 let item = Some(&body["item"]).filter(|item| !item.is_null());
-                StartLink(self.clone()).link(item, body["task"].as_str().unwrap_or_default(), body["starter"].clone(), session).await;
+                StartLink::new(self.clone()).link(item, body["task"].as_str().unwrap_or_default(), body["starter"].clone(), session).await;
                 self.copies.confirm().await;
                 Reply { status: 200, value: json!({}) }
             }
@@ -520,6 +533,14 @@ impl Writer {
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {
                 Some((main, computer)) => {
+                    if entry.act["args"].get("_kuvoLifecycle").is_some()
+                        && !self.peers.view().advertises(main, "work-queue.lifecycle")
+                    {
+                        let (store, id) = (self.store.clone(), entry.id.clone());
+                        tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
+                        self.retell.again();
+                        continue;
+                    }
                     match self.forward.main_call(*main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
                         Ok(reply) => reply,
                         // (Not the main's answer: it's tried again.)

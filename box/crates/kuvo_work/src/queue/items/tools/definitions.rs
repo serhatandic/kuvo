@@ -1,10 +1,12 @@
 //! The queue tool descriptions and input schemas published to agent clients.
 
 use serde_json::{Value, json};
+use std::path::Path;
+use kuvo_store::queue_preferences;
 
-const INSTRUCTIONS: &str = " Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done, In review, or Needs you if only the user can proceed.";
+const INSTRUCTIONS: &str = " Unless the user instructs otherwise, Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done, In review, or Needs you if only the user can proceed.";
 
-pub(super) fn offered(visible: bool) -> Value {
+pub(super) fn offered(home: &Path) -> Value {
     let item = field(
         json!(["string", "integer"]),
         "Like #243 or gh:owner/repo#12.",
@@ -127,17 +129,25 @@ pub(super) fn offered(visible: bool) -> Value {
         },"required":["number","title"]}}}),
         &["items"],
     );
-    let mut tools = [list, show, add, update, hand, remove, labeling, import];
-    let instructions = if visible {
+    let preference = tool(
+        "queue_use",
+        "Set this conversation's Work Queue preference",
+        "Use only when the user asks to change this conversation's Work Queue preference. Turn Work Queue use and automatic status changes off for this conversation (including a bot's conversation), or resume following the setup's setting.",
+        json!({"enabled":field(json!("boolean"),"False to stop using the Work Queue, true to resume.")}),
+        &["enabled"],
+    );
+    let mut tools = [list, show, add, update, hand, remove, labeling, import, preference];
+    let instructions = if queue_preferences::enabled(home) {
         INSTRUCTIONS.to_owned()
     } else {
         for tool in &mut tools {
+            if tool["name"] == "queue_use" { continue; }
             tool["description"] = format!(
                 "Use only when the user asks you to use the Work Queue. {}",
                 tool["description"].as_str().unwrap_or_default()
             ).into();
         }
-        format!(" {}", kuvo_store::queue_preferences::HIDDEN_INSTRUCTIONS)
+        format!(" {}", queue_preferences::instructions(home))
     };
     json!({"tools":tools,"instructions":instructions})
 }
