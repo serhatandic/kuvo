@@ -492,11 +492,13 @@ impl Copies {
             drop(main);
             return self.finish(setup, term, None).await;
         }
-        // (With no one asked yet, it waits the while anyway, if there are others in the setup: they
-        // may not be heard yet. Alone in it, there's no one to ask.)
+        // (With no one asked yet, it waits the while anyway where it held the queue under another
+        // main, and there are others in the setup: they may not be heard yet. One that never held
+        // it under another main (the main before the update, or alone) has no one to wait for.)
         let view = self.0.peers.view();
         let others = view.roster.members.iter().any(|member| Some(member.key) != view.roster.here);
-        let answered = (!others || !catching.asked.is_empty())
+        let held_before = self.blocking(|store| Ok(files::read_main(store).is_some() || files::read_mark(store).is_some())).await?;
+        let answered = (!others || !held_before || !catching.asked.is_empty())
             && catching.asked.iter().all(|key| catching.answers.contains_key(key));
         if !answered && catching.started.elapsed() < ASKING {
             return Ok(Some(now + 500));

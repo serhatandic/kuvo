@@ -1138,16 +1138,15 @@ impl Writer {
     }
 
     fn admit(&self, owner: &str) -> Result<(), Refusal> {
-        // The main keeps every queue, whichever computer its conversation is on (#5340).
-        if matches!(self.copies.role(), Role::Main { .. }) {
-            return match self.copies.refusal() {
-                Some(refusal) => Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, refusal)),
-                None => Ok(()),
-            };
+        // The main keeps every queue, whichever computer its conversation is on (#5340): only a
+        // queue held while its owner changes waits.
+        let main = matches!(self.copies.role(), Role::Main { .. });
+        if main && let Some(refusal) = self.copies.refusal() {
+            return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, refusal));
         }
         if owner.starts_with("ses_") {
             let scope = self.session_scope(owner)?;
-            if let Some(other) = scope.owner.filter(|owner| !owner.local) {
+            if let Some(other) = scope.owner.filter(|owner| !owner.local && !main) {
                 return Err(bad(format!(
                     "Open this queue on {} to change it.",
                     other.name
@@ -1161,7 +1160,7 @@ impl Writer {
             let view = self.peers.view();
             if let Some(other) = view
                 .owner_of(RecordScope::Group, owner, self.peers.now())
-                .filter(|owner| !owner.local)
+                .filter(|owner| !owner.local && !main)
             {
                 return Err(bad(format!(
                     "Open this queue on {} to change it.",
