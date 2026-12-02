@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Resting on a usage ring shows a simpler card: one line per limit, with its bar, what's left and when it resets. With several accounts, each is one row named by its own name with its computers beside it, closed until you click it. A limit that's used up or on pace to run out shows in its colour, and the card's foot names up to two of them, with when it's back or when it runs out. Old readings are drawn muted.
+- The update in the title bar is now an icon like its neighbours, with its words on resting there: while your computers update, only a spinner (a warning if one can't update, a check when all are done); for one computer's update, an arrow, with a dot when Update Now is offered. Its menu lists each computer with its state, the reason only under one that needs you, with Try Again beside it, and what's new once all are done.
 - A computer whose other computers talk a lot stays quieter: what's open in the app, and Kuvo's own work behind it, no longer looks again at your other computers for each message between them, only when something there changed.
 - Mark All as Read: the ••• on the sidebar's Projects header (or a right-click on it) marks every conversation read on each of your computers, and a project's ••• has Mark as Read for just that project. A computer that didn't answer is named.
 - An agent's update waiting on one of your computers shows in the bell even if it came before Kuvo Code opened, once, named with its computer, and that computer stops keeping it once you've seen it.
