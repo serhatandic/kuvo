@@ -170,8 +170,8 @@ pub fn initialize(home: &Path, mac: bool, listed: Option<Value>) -> io::Result<M
                 && row["hidden"] != true
             {
                 let mut entry = row.as_object().cloned().unwrap_or_default();
-                entry.shift_remove("id");
-                entry.shift_remove("name");
+                entry.remove("id");
+                entry.remove("name");
                 if entry.get("system").is_none()
                     && let Some(prompt) = entry.get("prompt").cloned()
                 {
@@ -194,7 +194,7 @@ pub fn initialize(home: &Path, mac: bool, listed: Option<Value>) -> io::Result<M
                 for (name, entry) in configured {
                     if !reserved(name) && entry.is_object() {
                         if entry["hidden"] == true {
-                            agents.shift_remove(name);
+                            agents.remove(name);
                         } else {
                             let mut entry = entry.clone();
                             if entry.get("system").is_none()
@@ -302,7 +302,7 @@ mod tests {
         assert_eq!(imported["reviewer"]["system"], "Review.");
         files::write_atomic(&legacy, br#"{"agents":{"late":{"mode":"subagent"}}}"#).unwrap();
         let mut kept = imported.clone();
-        kept.shift_remove("reviewer");
+        kept.remove("reviewer");
         write(home, &kept).unwrap();
         assert_eq!(initialize(home, false, None).unwrap(), kept);
     }
