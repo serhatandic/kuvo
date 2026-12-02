@@ -396,6 +396,7 @@ fn get(url: &str) -> (String, String) {
     let rest = url.strip_prefix("http://").expect("an http address");
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let mut stream = std::net::TcpStream::connect(host).expect("reached");
+    stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     write!(stream, "GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n").expect("asked");
     let mut answer = String::new();
     stream.read_to_string(&mut answer).expect("its answer");
@@ -423,6 +424,30 @@ fn post(url: &str, headers: &[(String, String)], body: &serde_json::Value) -> (u
     (status, body.to_owned())
 }
 
+/// B's stand-in native agent listens on IPv6, and A's connection layer on IPv4, at the
+/// same port (these two boxes run on the same test host). The browser explicitly reaches A;
+/// when A forwards the return, it closes its listener first, leaving only B to answer localhost.
+#[test]
+fn signing_in_to_grok_on_b_from_a_finishes_without_a_paste() {
+    use kuvo_box::accounts::Side;
+    let two = TwoComputers::start();
+    two.agents("B", "agents.browserSignIn", json!([]));
+    let b = two.b_from_a();
+    let attempt = b.start_sign_in(Side::Agents, "grok-cli", "grok", None).expect("native sign-in on B");
+    let callback = attempt.return_to_box.as_deref().expect("B names its pending return");
+    let local = callback.replace("http://localhost:", "http://127.0.0.1:");
+    assert_ne!(local, callback, "the stand-in uses localhost");
+    assert!(attempt.paste_address, "the paste fallback remains available");
+    let (wrong, _) = get(&format!("{local}?state=wrong&code=fixture-code"));
+    assert!(wrong.starts_with("HTTP/1.1 400"));
+    let (head, _) = get(&format!("{local}?state=fixture-state&code=fixture-code"));
+    assert!(head.starts_with("HTTP/1.1 200"), "A's return page did not load: {head}");
+    until("B to finish the sign-in", Duration::from_secs(20), || {
+        let status = b.sign_in_status(Side::Agents, "grok-cli", &attempt.id).ok()?;
+        status.is_complete().then_some(())
+    });
+}
+
 /// #991: B has no OpenCode (the fixture installs none). The server's sign-in is B's box's own: its page opens on A, the address
 /// it ends on is pasted back, and B keeps the sign-in; B's agent then reaches the server through
 /// B's tools relay, which adds it.
@@ -445,6 +470,7 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
     // (on B) is pasted back.
     let row = page.row("server-Cloudflare-MCP").expect("the server, on B");
     let flow = row.flow.clone().unwrap_or_else(|| panic!("its sign-in didn't start as it was added: {:?}", row.badge));
+    assert_eq!(page.started_flow.as_deref(), Some(flow.id.as_str()));
     assert_eq!(flow.state, kuvo_box::settings_pages::FlowState::Waiting);
     assert_eq!(flow.line, "Finish signing in in your browser. If the last page can’t load, copy its address and paste it here.");
     let opens = flow.opens.clone().expect("the page A opens");
@@ -454,6 +480,15 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
 
     let back = server.sign_in(&opens);
     assert!(back.starts_with("http://127.0.0.1:") && back.contains("code="), "{back}");
+    // Both boxes share one loopback port space in this fixture: B has it, so A's forwarding
+    // listener cannot bind it. Paste remains available, but an automatic finish must name the
+    // actual flow and the return must have that flow's state.
+    let wrong = json!({"code": back, "flowId": "earlier-flow"});
+    let refused = b.setting_form_at("mcp", &row.id, &row.revision, "finish", wrong.as_object().unwrap()).expect("wrong flow refused");
+    assert!(matches!(refused, kuvo_box::settings_pages::Sent::Refused { .. }));
+    let wrong = json!({"code": format!("{back}&state=wrong-state"), "flowId": flow.id});
+    let refused = b.setting_form_at("mcp", &row.id, &row.revision, "finish", wrong.as_object().unwrap()).expect("wrong state refused");
+    assert!(matches!(refused, kuvo_box::settings_pages::Sent::Refused { .. }));
     let mut pasted = serde_json::Map::new();
     pasted.insert("code".into(), json!(back));
     let sent = b.setting_form_at("mcp", &row.id, &row.revision, "finish", &pasted).expect("pasted on A");

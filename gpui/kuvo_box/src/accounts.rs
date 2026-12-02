@@ -23,7 +23,7 @@ use crate::paths::{query_value, segment};
 pub const ACCOUNT_CATALOG: &str = "accounts.catalog";
 pub const SIGN_IN_ACTION: &str = "sign-in.action";
 
-fn sign_in_client(request: Request) -> Request {
+pub(crate) fn sign_in_client(request: Request) -> Request {
     static CLIENT: OnceLock<Option<String>> = OnceLock::new();
     match CLIENT.get_or_init(|| {
         let mut bytes = [0; 16];
@@ -320,6 +320,8 @@ pub struct Attempt {
     pub accepts_code: bool,
     #[serde(default, rename = "pasteAddress")]
     pub paste_address: bool,
+    #[serde(default, rename = "returnToBox")]
+    pub return_to_box: Option<String>,
     /// The code its page asks for, as the box says it apart.
     #[serde(default, rename = "userCode")]
     pub user_code: Option<String>,
@@ -341,6 +343,8 @@ pub struct Status {
     pub mode: Option<String>,
     #[serde(default, rename = "pasteAddress")]
     pub paste_address: bool,
+    #[serde(default, rename = "returnToBox")]
+    pub return_to_box: Option<String>,
     #[serde(default, rename = "userCode")]
     pub user_code: Option<String>,
     /// What to show once it `failed` or `expired`, in the box's words.
@@ -444,6 +448,10 @@ impl From<Catalog> for Accounts {
     }
 }
 
+fn account_return_key(side: Side, account: &str, attempt: &str) -> String {
+    json!(["account", side.api(), account, attempt]).to_string()
+}
+
 impl BoxClient {
     /// One side's accounts on a box from before the catalog.
     fn side_accounts(&self, side: Side) -> Result<Vec<AccountEntry>> {
@@ -512,28 +520,75 @@ impl BoxClient {
         if let Some(answer) = answer.filter(|answer| !answer.is_empty()) {
             body["answer"] = Value::Object(answer.clone());
         }
-        self.value(&sign_in_client(Request::post(format!("kuvo/sign-in/start?integration={}{}", query_value(account), side.agents_query()), body)))
+        if !self.here() && self.has_feature("sign-in.forward")? {
+            body["browserReturn"] = true.into();
+        }
+        let attempt: Attempt = self.value(&sign_in_client(Request::post(format!("kuvo/sign-in/start?integration={}{}", query_value(account), side.agents_query()), body)))?;
+        if let Some(callback) = &attempt.return_to_box {
+            self.arm_account_return(side, account, &attempt.id, &attempt.url, callback);
+        }
+        Ok(attempt)
     }
 
     /// How a sign-in goes, as the box says (the engine's status, with its failure in words).
     pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str) -> Result<Status> {
         let wait = if self.streams() { "" } else { "&wait=20" };
-        self.value(&sign_in_client(Request::get(format!("kuvo/sign-in/status?integration={}&attempt={}{}{wait}", query_value(account), query_value(attempt), side.agents_query()))))
+        let status = self.value(&sign_in_client(Request::get(format!("kuvo/sign-in/status?integration={}&attempt={}{}{wait}", query_value(account), query_value(attempt), side.agents_query()))));
+        if matches!(&status, Err(Error::Refused(refusal)) if refusal.status == 404) {
+            self.stop_sign_in_return(&account_return_key(side, account, attempt));
+        }
+        let status: Status = status?;
+        if !status.is_pending() {
+            self.stop_sign_in_return(&account_return_key(side, account, attempt));
+        } else if let (Some(callback), Some(url)) = (&status.return_to_box, &status.url) {
+            self.arm_account_return(side, account, attempt, url, callback);
+        } else {
+            self.stop_sign_in_return(&account_return_key(side, account, attempt));
+        }
+        Ok(status)
+    }
+
+    fn arm_account_return(&self, side: Side, account: &str, attempt: &str, page: &str, named: &str) {
+        let Some((mut callback, _)) = kuvo_protocol::sign_in_return::callback_of(page) else { return };
+        callback.set_query(None);
+        callback.set_fragment(None);
+        if callback.as_str() != named { return; }
+
+        let client = self.clone();
+        let (account, attempt) = (account.to_owned(), attempt.to_owned());
+        self.arm_sign_in_return(account_return_key(side, &account, &attempt), page, move |address| {
+            client.return_sign_in_address(side, &account, &attempt, address).is_ok()
+        });
     }
 
     /// Hands the engine the code a sign-in's page gave.
     pub fn complete_sign_in(&self, side: Side, account: &str, attempt: &str, code: &str) -> Result<()> {
-        self.sign_in_action(side, account, "complete", json!({ "attempt": attempt, "code": code }), |_| {
+        // Some native agents can prompt for a code even when their page returns an address.
+        // The checked address route still validates the attempt and does not accept other URLs.
+        if !self.here() && kuvo_protocol::sign_in_return::loopback(code).is_some() {
+            return self.return_sign_in_address(side, account, attempt, code);
+        }
+        let result = self.sign_in_action(side, account, "complete", json!({ "attempt": attempt, "code": code }), |_| {
             Request::post(format!("{}/integration/{}/connect/oauth/{}/complete", side.api(), segment(account), segment(attempt)), json!({ "code": code }))
-        })
+        });
+        if result.is_ok() { self.close_sign_in_return(&account_return_key(side, account, attempt)); }
+        result
     }
 
     pub fn return_sign_in_address(&self, side: Side, account: &str, attempt: &str, address: &str) -> Result<()> {
-        self.done(&sign_in_client(Request::post("kuvo/sign-in/return?check=1", json!({ "url": address, "integration": account, "attempt": attempt, "agents": !side.agents_query().is_empty() }))))
+        // An agent may change from its browser return to a native code prompt after the dialog
+        // already offered paste-back. Only switch to native submission if its status says so.
+        if !address.contains("://") && self.sign_in_status(side, account, attempt).is_ok_and(|status| status.is_pending() && status.mode.as_deref() == Some("code")) {
+            return self.complete_sign_in(side, account, attempt, address);
+        }
+        let result = self.done(&sign_in_client(Request::post("kuvo/sign-in/return?check=1", json!({ "url": address, "integration": account, "attempt": attempt, "agents": !side.agents_query().is_empty() }))));
+        if result.is_ok() { self.close_sign_in_return(&account_return_key(side, account, attempt)); }
+        result
     }
 
     /// Gives a sign-in up.
     pub fn cancel_sign_in(&self, side: Side, account: &str, attempt: &str) -> Result<()> {
+        self.stop_sign_in_return(&account_return_key(side, account, attempt));
         self.sign_in_action(side, account, "cancel", json!({ "attempt": attempt }), |_| {
             if account == "github-work-queue" {
                 sign_in_client(Request::delete(format!("api/integration/{}/connect/oauth/{}", segment(account), segment(attempt))))

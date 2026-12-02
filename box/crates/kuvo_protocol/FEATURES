@@ -4,6 +4,7 @@ file.preview
 outputs.pages
 projects.remove
 sessions.read.project
+sign-in.forward
 work-queue.lifecycle
 work-queue.main
 work-queue.pages
