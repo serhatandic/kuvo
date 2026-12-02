@@ -209,9 +209,13 @@ impl LibraryService {
             { continue; }
             let exists = Path::new(&handover.path).exists()
                 || self.artifacts.as_ref().and_then(|a| a.at(&handover.path)).is_some_and(|a| a.versions.iter().any(|v| v.kept));
-            if exists { self.store.hand(handover); }
+            if exists && super::store::handed_over(&handover.path, Some(&self.bots))
+                && Path::new(&handover.path).is_absolute() && self.store.hand(handover).is_none()
+            {
+                return; // Try this idempotent backfill again on the next start.
+            }
         }
-        let _ = fs::write(self.root.join("backfill.json"), json!({ "done": BACKFILL_VERSION }).to_string());
+        let _ = kuvo_store::files::write_atomic(&self.root.join("backfill.json"), json!({ "done": BACKFILL_VERSION }).to_string().as_bytes());
     }
 }
 
