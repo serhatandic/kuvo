@@ -431,7 +431,7 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
     let names: Vec<String> = back.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["Pasted Image 2026-11-23 at 10.00.00.png".to_owned(), "notes.md".to_owned()]);
     assert_eq!(std::fs::read(&back[0]).unwrap(), b"a picture");
-    assert!(bounds(cx, "attached-picture-0").is_some(), "the picture drawn in the strip");
+    assert!(bounds(cx, "attached-0").is_some(), "the picture drawn in the strip");
 
     // One taken off, another added: the edited send carries the one kept and the new one.
     composer.update(cx, |composer, cx| {
@@ -445,7 +445,8 @@ fn editing_a_queued_message_brings_back_its_picture_and_files_to_keep_remove_or_
     let sends = stand_in.seen_at("POST", "kuvo/sessions/ses_signup/send");
     assert_eq!(sends.len(), 2, "sent again");
     let body = sends.last().and_then(|seen| seen.body.clone()).expect("its body");
-    assert_eq!(body["words"], "[Image 1] What's wrong here?");
+    // (A message from before named its picture "[Image 1]": back to edit, it's named by its file.)
+    assert_eq!(body["words"], "[Pasted Image 2026-11-23 at 10.00.00.png] What's wrong here?");
     let files = body["files"].as_array().expect("its files");
     let names: Vec<&str> = files.iter().map(|file| file["name"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["Pasted Image 2026-11-23 at 10.00.00.png", "more.txt"]);

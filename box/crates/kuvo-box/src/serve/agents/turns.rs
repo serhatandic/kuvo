@@ -10,6 +10,7 @@ use kuvo_agents::{
 use kuvo_protocol::routes::{
     post_kuvo_agents_api_session_id_agent as select_agent,
     post_kuvo_agents_api_session_id_compact as compact,
+    post_kuvo_agents_api_session_id_edit_resend as edit_resend,
     post_kuvo_agents_api_session_id_interrupt as interrupt,
     post_kuvo_agents_api_session_id_prompt as prompt,
 };
@@ -19,7 +20,7 @@ use kuvo_protocol::{
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::Value;
-use std::io;
+use std::{io, sync::Arc};
 
 struct Inbox;
 impl RouteSpec for Inbox {
@@ -69,13 +70,9 @@ impl JsonStatus<200> for RevertStatus {
 struct EditResend;
 impl RouteSpec for EditResend {
     type Body = Value;
-    const ROUTE: &'static Route = &Route {
-        method: "POST",
-        path: "kuvo/agents/api/session/:id/edit-resend",
-        feature: "agents.edit-resend",
-        answers: &[(200, &Shape::Primitive(Primitive::Any))],
-        body: Some(&Shape::Primitive(Primitive::Any)),
-    };
+    // Continue accepting older raw prompt bodies while documenting the
+    // current client's shape in the Rust route table.
+    const ROUTE: &'static Route = edit_resend::Spec::ROUTE;
 }
 impl JsonStatus<200> for EditResend {
     type Body = Value;
@@ -128,6 +125,7 @@ pub(crate) fn register(
     runs: SessionRuns,
     feed: Feed,
     engine: kuvo_engine::Engine,
+    list: kuvo_engine::LocalSessions,
     routes: &mut Registry,
 ) {
     let inbox = runs.clone();
@@ -202,6 +200,7 @@ pub(crate) fn register(
     routes.register::<EditResend, _, _>(Access::DesktopOrPaired, move |call| {
         let runs = edit_runs.clone();
         let engine = edit_engine.clone();
+        let list = list.clone();
         async move {
             let session = session_id(call.param("id"))?;
             let message = call.body["messageID"]
@@ -209,16 +208,14 @@ pub(crate) fn register(
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Say which message to edit."))?
                 .to_owned();
-            let input = read_input(&call.body)?;
-            if input.text.trim().is_empty() && input.files.is_empty() {
-                return Err(Refusal::new(
-                    StatusCode::BAD_REQUEST,
-                    "Give the edited message.",
-                ));
+            let mut input = read_input(&call.body)?;
+            if let Some(pasted) = call.body.get("pasted") {
+                input.other.insert("pasted".into(), pasted.clone());
             }
             let _admitted = engine.admit_agent_prompt(&session).await?;
+            let names = engine.edit_name_lookup(&list, &session, &input.text).await;
             let answer = runs
-                .edit_resend(session, message, input)
+                .edit_resend(session, message, input, Arc::new(names))
                 .await
                 .map_err(turn_error)?;
             Ok(RouteReply::json::<200>(serde_json::json!({"data":answer})))

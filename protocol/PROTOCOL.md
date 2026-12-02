@@ -546,14 +546,19 @@ ordinary authenticated connection (including through the relay).
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from
-the retained snapshots (also present in delivered user message events). The client sends
+the retained snapshots (also present in delivered user message events). A saved
+conversation page returned with `away` always has `canEdit: false`. The client sends
 `POST kuvo/agents/api/session/<id>/edit-resend` to the owning computer with
-`{messageID, id, text, files?}` (the original message ID and a new prompt ID,
+`{messageID, id, text, files?, pasted?}` (the original message ID and a new prompt ID,
 using the ordinary prompt's text and attachment format). With no `files` (or an
 empty list) and no `metadata`, `text` is only the new words: the owner keeps the
 rest of the original (its files, its blocks after the words and its parts; a
-pasted part stays marked where its words still are, an `&` agent no longer
-named goes; who a letter was from and a wake-up's card don't stay).
+pasted part stays marked where its words still are unless the client gives
+the complete new `pasted` list, by UTF-8 byte offsets in `text`; newly named
+`&` agents are resolved as in a send and agents no longer named go; who a
+letter was from and a wake-up's card don't stay). Kept files retain their
+stored MIME type. Empty words are allowed with remaining files or blocks;
+a wholly empty replacement is refused.
 The receipt is the request as sent. The owner validates
 the snapshot, stops any running turn, restores the affected files, and cuts
 the original message and everything following it, including waiting messages.
@@ -961,7 +966,13 @@ What a client must know that the routes don't say.
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
   leaves them out with its own message. The coding agents' accounts remain independent. A
-  current provider key whose maker refused its subscription entitlement has state `ended` and
+  client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
+  advertising `sign-in.forward`. For a pending attempt with `returnToBox`, it listens only on that
+  port, accepts only the authorization page's callback and state, and sends the whole return to
+  that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
+  minutes; keep paste available. Settings' MCP action response names `startedFlow` only for a flow
+  that action started, and accepts its checked return with that `flowId` and the initiating identity.
+  A current provider key whose maker refused its subscription entitlement has state `ended` and
   line "Subscription ended"; the account stays listed and its actions stay available. An ended
   subscription has no rail circle. A missing or different key never inherits that refusal.
   For OpenCode Go, the newest explicit entitlement answer for the same key wins over older
@@ -970,9 +981,15 @@ What a client must know that the routes don't say.
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another
   takes over once its next read is two minutes overdue. The box supplies `level` (`calm`, `near`,
-  `over`) and the words; a client sets no threshold. `rail` has one item per account up to two of
-  an agent, then one shared item. `card.name` names the account, independently of the computer
-  suffixes in row titles. `rows[].card.stale: true` accompanies `asOf`
+  `over`) and the words; a client sets no threshold. `rail` has one item for an agent's one account,
+  and one shared item from two (its `strip`, a row each). `card.name` names the account, independently of the computer
+  suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
+  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows; `card.insights`
+  (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
+  the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
+  expired (a client opens its own Accounts; the tooltip names the computers holding the account);
+  `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
+  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `rows[].card.stale: true` accompanies `asOf`
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
@@ -985,7 +1002,11 @@ What a client must know that the routes don't say.
   comes. An answer with `asOf` is the last one kept for that query: ask again shortly. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
-  `usr_you`) on its owner's box; every box shows every other's. The statuses are fixed (open:
+  `usr_you`). New items and changes to them are kept by the setup's main (#5340): every other box
+  keeps a read copy and makes each write there, so lists and reads work with the main away; a write
+  made while it's away is shown at once with `waitingFor` (the main's name) and made there once it's
+  back. Items kept by a box from before then stay on it until they're moved; every box shows every
+  other's. The statuses are fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
   `canceled`), set by you or an agent, never worked out from activity. The box decides what may be
   done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, from blocks

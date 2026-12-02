@@ -172,7 +172,7 @@ impl Settings {
             json!({ "id": "instructions", "title": "Instructions for Every Session", "group": "General", "icon": "message", "line": "Given to every coding agent as a session starts.", "keywords": ["instructions", "system prompt", "rules", "every session", "agents.md", "claude.md"] }),
             json!({ "id": "activity", "title": "Activity Card", "group": "General", "icon": "sparkle", "line": "What the card over a conversation shows.", "keywords": ["activity", "card", "context", "wake-ups", "outputs", "subagents", "side chats", "processes"] }),
             json!({ "id": "new-sessions", "title": "New Sessions", "group": "Agents & Tools", "icon": "sparkle", "line": "The agent and thinking a new session starts with on this computer.", "keywords": ["new sessions", "default", "agent", "thinking", "effort", "reasoning"] }),
-            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in and what agents may do without asking.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "also allowed", "other computers", "rules"] }),
+            json!({ "id": "permissions", "title": "Permissions", "group": "Agents & Tools", "icon": "shield", "line": "The mode new sessions start in and what agents may do without asking.", "keywords": ["mode", "new sessions", "accept edits", "approval", "full access", "ask first", "allow", "don't allow", "other computers", "rules"] }),
             json!({ "id": "browser", "title": "Browser", "group": "System", "icon": "globe", "line": "The browser’s search engine, and offering to save sign-ins.", "keywords": ["search engine", "google", "duckduckgo", "sign-ins", "passwords", "tabs", "never offered"] }),
         ];
         if self.agent_settings.on {
@@ -265,7 +265,7 @@ impl Settings {
             "instructions" => Some(self.instructions_page()),
             "new-sessions" => Some(self.new_sessions_page()),
             "advanced" => Some(Self::advanced_page(name, here)),
-            "permissions" => Some(self.permissions(name, here)),
+            "permissions" => Some(self.permissions(name)),
             "browser" => Some(self.browser_page()),
             "computer" => Some(self.computer_page(name, here)),
             // (An older box keeps the card's switches on its Conversations page, and has no Activity Card page.)
@@ -330,7 +330,7 @@ impl Settings {
         json!({ "id": "clock", "title": "Clock", "groups": [{ "id": "clock", "title": "Clock", "rows": [row(json!({ "id": "time-zone", "title": "Time zone", "line": line, "kind": "choice", "value": value, "choices": choices, "can": true }))] }] })
     }
 
-    fn permissions(&self, name: &str, here: bool) -> Value {
+    fn permissions(&self, name: &str) -> Value {
         let approval = &self.approval;
         // The mode new sessions start in, picked here or in a conversation's mode menu (Full
         // Access offered once it's confirmed in one).
@@ -371,45 +371,10 @@ impl Settings {
                 row(made)
             })
             .collect();
-        let sandbox = &self.sandbox;
-        let needs_you = sandbox["needsYou"] == json!(true);
-        let mut sandbox_row = json!({ "id": "sandbox", "title": "Sandbox", "kind": "status", "value": if sandbox["on"] == json!(true) { "On" } else { "Off" },
-            "line": if needs_you { sandbox["why"].as_str().unwrap_or_default().to_owned() } else { "Agents’ commands here run in it.".to_owned() } });
-        if needs_you {
-            sandbox_row["tone"] = json!("warning");
-            if let (Some(action), Some(title)) = (sandbox["action"].as_str(), sandbox["actionLabel"].as_str()) {
-                let offered = if sandbox["route"].is_string() {
-                    let mut offered = json!({ "id": action, "title": title });
-                    if action == "restartEngine" && title.ends_with('…') {
-                        offered["confirm"] = json!({ "title": format!("Restart {name}’s engine?"), "body": "What agents are doing there now stops. Commands run in the sandbox once it’s back.", "button": "Restart Engine" });
-                    }
-                    Some(offered)
-                } else if sandbox["opensHere"] == json!(true) && !here {
-                    Some(json!({ "id": action, "title": title, "can": { "why": format!("Open Software Update on {name} itself.") } }))
-                } else {
-                    sandbox["opens"].as_str().map(|opens| json!({ "id": action, "title": title, "opens": opens }))
-                };
-                if let Some(offered) = offered {
-                    sandbox_row["kind"] = json!("actions");
-                    sandbox_row["actions"] = json!([offered]);
-                }
-            }
-        }
-        let items: Vec<Value> = self
-            .allowed
-            .iter()
-            .map(|rule| {
-                let whose = rule["owner"]["name"].as_str().map(|owner| format!(" · for {owner}")).unwrap_or_default();
-                let line = if rule["gone"] == json!(true) { format!("Gone from this computer{whose}") } else { format!("Can write{whose}") };
-                row(json!({ "id": format!("allowed-{}", rule["id"].as_str().unwrap_or_default()), "title": rule["path"], "line": line, "kind": "actions", "actions": [{ "id": "remove", "title": "Remove" }] }))
-            })
-            .collect();
         json!({ "id": "permissions", "title": "Permissions",
             "groups": [
                 { "id": "approval", "title": "Approval", "rows": rows },
                 { "id": "when", "title": "When the Agent Wants To", "note": "For every session and mode. Don’t Allow holds even in Full Access. Codex, Cursor, Grok and Antigravity may read files without asking.", "rows": when },
-                { "id": "sandbox", "title": "Sandbox", "rows": [row(sandbox_row)] },
-                { "id": "allowed", "rows": [row(json!({ "id": "allowed", "title": "Also Allowed", "line": "Folders agents’ commands may write in besides their own. Choosing Always on a stopped command’s card adds one.", "kind": "list", "items": items, "empty": "Nothing else is allowed yet." }))] },
             ],
             "notes": [{ "words": "Rules for particular commands or files, approvals saved with Always, and blocks aren’t on this page yet.", "tone": "quiet" }] })
     }
@@ -525,9 +490,6 @@ impl Settings {
     }
 
     fn act(&mut self, id: &str, action: &str) {
-        if let (Some(rule), "remove") = (id.strip_prefix("allowed-"), action) {
-            self.allowed.retain(|each| each["id"] != json!(rule));
-        }
         if let (Some(host), "offer-again") = (id.strip_prefix("never-"), action)
             && let Some(never) = self.browser["never"].as_array_mut()
         {
@@ -544,7 +506,6 @@ impl Settings {
             }
             _ => {}
         }
-        // (The sandbox's own buttons check it again, which changes nothing here.)
     }
 }
 

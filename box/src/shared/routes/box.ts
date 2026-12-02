@@ -187,11 +187,13 @@ export const BOX_APP = object({
 });
 
 /** One of an account's rings as `kuvo/box/at-work` says it: how much of its window is gone (0 to 1),
- * and how close that is (`calm`, `near`, `over`; a word a client doesn't know is drawn quietly). */
-const AT_WORK_RING = object({ used: number, level: string });
+ * and how close that is (`calm`, `near`, `over`); the card tone (`calm`, `warning`, `danger`,
+ * `unknown`) and formatted reset time, when known. */
+const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string });
 
-/** An account's rings, by its service's id and its name as the box names it. */
-const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WORK_RING, "long?": AT_WORK_RING });
+/** An account's rings, by its service's id and its name as the box names it; its card tone
+ * and the reset of the ring needing attention (short first on equal tone), when known. */
+const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WORK_RING, "long?": AT_WORK_RING, "tone?": string, "reset?": string });
 
 /** One of your computers as the menu bar shows it (`kuvo/box/at-work`'s `computers`, #781): its key
  * (`""` for this box while it has none) and name, what it is, whether it's this box (`here`), and
@@ -201,16 +203,16 @@ const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WO
  * signed in there. */
 const AT_WORK_COMPUTER = object({
   key: string, name: string, kind: words("mac", "machine"), "here?": literal(true), reach: words("connected", "connecting", "away"),
-  "working?": number, sessions: list(object({ id: string, "title?": string, "bot?": string })),
-  "waiting?": number, asking: list(object({ id: string, "title?": string, "asks?": string })),
+  "working?": number, sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  "waiting?": number, asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   rings: list(AT_WORK_ACCOUNT),
 });
 
 /** What's at work in Kuvo on this computer now, as facts for what's always on screen there (Kuvo
  * Helper's menu bar item, `kuvo/box/at-work`, PROTOCOL.md "This computer's box"): whether this box has
  * such an item (`applies`: a Mac's own box in a home of its own, which Kuvo Helper runs); its
- * sessions at work (how many, and the latest few, by id and title, with the bot each works for, by
- * name); those waiting on you (the latest few, with what each asks in the box's words); what waits
+ * sessions at work (how many, and the latest few, by id and title, with the project and bot each works for, by
+ * name); those waiting on you (the latest few, with the same names and what each asks in the box's words); what waits
  * on you in each area (`kuvo/waiting`'s counts); how many sessions have work running besides their
  * turn (`background`); whether anything would stop with Kuvo here (`busy`); each account's
  * rings, in the box's order (its plan limits' `rows`), named as the box names them; and each of
@@ -218,8 +220,8 @@ const AT_WORK_COMPUTER = object({
 export const AT_WORK = object({
   applies: bool,
   working: number,
-  sessions: list(object({ id: string, "title?": string, "bot?": string })),
-  asking: list(object({ id: string, "title?": string, "asks?": string })),
+  sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   waiting: object({ sessions: number, bots: number, queue: number }),
   background: number,
   busy: bool,
@@ -415,11 +417,12 @@ export type ComputerUpdate = Infer<typeof COMPUTER_UPDATE>;
 /** What a computer's row in the setup's update shows, all the box's: its words, its tone (`done`:
  * up to date or ready; `working`: getting ready; `warning`: it can't update for a reason you can
  * fix; `blocked`: it can't until the next release; `off`) and, where it's `warning`, the few words a
- * narrow place shows (`short`). `phase`: where it is on the way, only ever forward (`getting-ready`,
+ * narrow place shows (`short`). `brief`: the few words of every row, for the right of a list of the
+ * computers ("Up to date", "Switching…", "Getting ready · 62%"), `words` whole on resting there. `phase`: where it is on the way, only ever forward (`getting-ready`,
  * `ready`, `switching`, `done`: up to date, and only then), or `off`; none where it can't update
  * (its tone says). `fill`: how far it is in getting the release ready, 0..1, where known. */
 export const FLEET_LINE = object({
-  words: string, tone: words("done", "working", "warning", "blocked", "off"), "short?": string,
+  words: string, tone: words("done", "working", "warning", "blocked", "off"), "short?": string, "brief?": string,
   "phase?": words("getting-ready", "ready", "switching", "done", "off"), "fill?": number,
 });
 export type FleetLine = Infer<typeof FLEET_LINE>;
@@ -444,11 +447,16 @@ export type FleetUpdate = Infer<typeof FLEET_UPDATE>;
 
 /** The setup's update, in the box's words (`title`, `detail`), and where it is (`phase`: computers
  * getting it ready, all ready, switching, done but for ones that are off, or done), PROTOCOL.md
- * "Updates". */
+ * "Updates". `note`: the quiet line a list of the computers draws under `title` (where it's a
+ * `warning`, how the rest stand, "2 of 3 up to date.": the reason is `detail`, and under its row).
+ * `waiting`: the rest are up to date and it waits on computers that are off (`computers`, their
+ * names), since when (`since`), and from when a client shows it as waiting, still, rather than at
+ * work (`still`). Timestamps are in ms. */
 export const FLEET_SUMMARY = object({
   target: string, "targetSha256?": string, done: number, updating: number, behind: number, failed: number,
   stage: words("behind", "downloading", "waiting", "switching", "failed", "finished"), dismissed: bool, failures: list(string),
-  "shown?": bool, "title?": string, "detail?": string, "warning?": bool,
+  "shown?": bool, "title?": string, "detail?": string, "note?": string, "warning?": bool,
+  "waiting?": object({ computers: list(string), since: number, still: number }),
   "phase?": words("getting-ready", "ready", "switching", "waiting", "done"),
 });
 export type FleetSummary = Infer<typeof FLEET_SUMMARY>;
@@ -472,7 +480,7 @@ export const LISTED_COMPUTER = object({
   // words to show.
   "agents?": object({ state: words("running", "restarting", "down"), "why?": string }),
   via: words("here", "relay"), "address?": string, "relay?": string, "ssh?": list(string), "sshDistro?": string, "wsl?": WSL_FACTS,
-  "working?": number, "atWork?": list(object({ id: string, "title?": string })), limits: list(string), limitServices: list(object({ id: string, title: string })),
+  "working?": number, "atWork?": list(object({ id: string, "title?": string, "project?": string, "bot?": string })), limits: list(string), limitServices: list(object({ id: string, title: string })),
   actions: list(COMPUTER_ACTION),
   "update?": COMPUTER_UPDATE,
   "fleetUpdate?": FLEET_UPDATE,

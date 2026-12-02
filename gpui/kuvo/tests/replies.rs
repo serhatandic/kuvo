@@ -226,7 +226,7 @@ fn a_reply_has_one_time_copy_and_quote_at_its_end_for_all_of_it(cx: &mut TestApp
     // Quote, the whole reply's words.
     click(cx, &format!("message-quote-{last}"));
     let composer = view.read_with(cx, |view, _| view.composer().clone());
-    let quoted = composer.read_with(cx, |composer, cx| composer.quotes(cx).iter().map(|quote| quote.text.clone()).collect::<Vec<_>>());
+    let quoted = composer.read_with(cx, |composer, _| composer.quotes().iter().map(|quote| quote.text.clone()).collect::<Vec<_>>());
     assert_eq!(quoted, ["First I looked.\n\nThen I fixed it."]);
 }
 

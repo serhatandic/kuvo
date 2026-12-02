@@ -40,6 +40,10 @@ mod update;
 
 pub use update::{HandedTurn, Handover, Update};
 
+/// The owner supplies the same name directory as a normal send. Keep the
+/// derived data outside the edit receipt, which records the caller's input.
+pub type EditNameLookup = Arc<dyn Fn(&str, &[(Value, String)]) -> (Vec<Value>, String) + Send + Sync>;
+
 type Reply<T> = oneshot::Sender<io::Result<T>>;
 
 /// A summary asked for: under way now, or once the turn under way ends.
@@ -114,6 +118,7 @@ enum Command {
         session: String,
         message: String,
         input: Box<Input>,
+        names: EditNameLookup,
         reply: Reply<Value>,
     },
     /// A message handed to a turn: what its agent said.
@@ -826,11 +831,13 @@ impl SessionRuns {
         session: String,
         message: String,
         input: Input,
+        names: EditNameLookup,
     ) -> io::Result<Value> {
         self.call(|reply| Command::EditResend {
             session,
             message,
             input: Box::new(input),
+            names,
             reply,
         })
         .await
@@ -850,10 +857,15 @@ impl SessionRuns {
     /// running one stops first, and its subagents' conversations go with it
     /// unless a fork's steps still show them. False when it wasn't here.
     pub async fn delete(&self, session: String) -> io::Result<bool> {
-        Box::pin(self.delete_retired(session)).await
+        Box::pin(self.delete_retired(session, true)).await
     }
 
-    async fn delete_retired(&self, session: String) -> io::Result<bool> {
+    /// Retire a moved conversation without touching native files the move journal retains.
+    pub async fn retire_moved(&self, session: String) -> io::Result<bool> {
+        Box::pin(self.delete_retired(session, false)).await
+    }
+
+    async fn delete_retired(&self, session: String, native: bool) -> io::Result<bool> {
         let mut changed = self.store.background().changes();
         if self.store.background().has_child(&session) {
             self.interrupt(session.clone()).await?;
@@ -903,10 +915,15 @@ impl SessionRuns {
                     }
                 }
                 if !shown {
-                    self.delete(child).await?;
+                    Box::pin(self.delete_retired(child, native)).await?;
                 }
             }
-            self.store.delete(&session).await
+            if native {
+                self.store.delete_with_native(&session,
+                    crate::opencode::delete_native(&self.store, &self.agents, &session)).await
+            } else {
+                self.store.retire_moved(&session).await
+            }
         }
         .await;
         let _ = self.commands.send(Command::Release { session }).await;
@@ -1226,6 +1243,7 @@ impl Service {
                 session,
                 message,
                 input,
+                names,
                 reply,
             } => {
                 let closing = state.closing;
@@ -1269,6 +1287,9 @@ impl Service {
                             "The files from before that message are no longer available.",
                         ));
                     }
+                    self.store
+                        .check_edit_content(&session, &message, &input)
+                        .await?;
                     let header = self
                         .store
                         .read(&session)
@@ -1344,6 +1365,7 @@ impl Service {
                             session: session.clone(),
                             message,
                             input,
+                            names,
                             reply,
                         });
                     if let line::Stopping::Turn(turn) = self.interrupt(state, &session, false).await
@@ -1384,6 +1406,7 @@ impl Service {
                                 &message,
                                 (*input).clone(),
                                 Some(service.agents.roster()),
+                                Some(&names),
                             )
                             .await
                     }

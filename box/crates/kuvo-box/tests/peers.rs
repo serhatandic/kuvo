@@ -345,7 +345,7 @@ fn run_leased(listener: TcpListener, destinations: Destinations) -> JoinSet<io::
 }
 
 #[tokio::test]
-async fn a_member_forwards_device_pairing_and_revocation_to_the_main() {
+async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_to_the_main() {
     time::timeout(Duration::from_secs(25), async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("a");
@@ -356,12 +356,20 @@ async fn a_member_forwards_device_pairing_and_revocation_to_the_main() {
         let _relay_task = run_leased(listener, destinations.clone());
         let mut residents = Vec::new();
         for (home, own, other) in [(&a, 1, 2), (&b, 2, 1)] {
-            fixture(home, &url, own, Some(other));
+            // Two names for the same local relay, as with the old and new public names.
+            let alias = if own == 1 {
+                url.clone()
+            } else {
+                url.replace("127.0.0.1", "localhost")
+            };
+            fixture(home, &alias, own, Some(other));
             let prepared = SetupRuntime::prepare(home, format!("Computer {own}"), false, None)
                 .await
                 .unwrap();
             let roster = prepared.peer_roster().unwrap();
-            let relay = Relay::start(prepared.relay_config().unwrap().unwrap());
+            let config = prepared.relay_config().unwrap().unwrap();
+            assert_eq!(config.url, alias);
+            let relay = Relay::start(config);
             let setup = prepared.start(Some(relay.handle())).unwrap();
             let peers = ResidentPeers::start(
                 home,
@@ -487,14 +495,18 @@ async fn connecting_client(url: &str, key: u8, peers: Vec<Host>) -> Relay {
 /// and asking facts belong to this boundary, not to an agent's transcript:
 /// a full resident would rightly replace them with its actual agent state.
 async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
+    start_peer_projection_with(home, url, &[1]).await
+}
+
+async fn start_peer_projection_with(home: &Path, url: &str, others: &[u8]) -> ResidentPeers {
     use kuvo_peers::directory::{Member, Roster};
-    let peer = host(1);
+    let peers = others.iter().copied().map(host).collect::<Vec<_>>();
     let relay = Relay::start(Config {
         url: url.into(),
         grants: HashMap::new(),
         key: [2; 32],
         secret: [52; 32],
-        peers: vec![peer.clone()],
+        peers: peers.clone(),
         legacy_enrollers: vec![],
         hello: BoxHello {
             v: 1,
@@ -510,13 +522,13 @@ async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
             here: Some(public(2)),
             main: Some(public(1)),
             name: "Computer 2".into(),
-            members: vec![Member {
+            members: others.iter().zip(&peers).map(|(number, peer)| Member {
                 id: None,
                 key: peer.key,
                 address: Some(peer.address),
-                name: "Computer 1".into(),
+                name: format!("Computer {number}"),
                 kind: ComputerKind::Machine,
-            }],
+            }).collect(),
         },
         Some(relay),
         None,
@@ -914,6 +926,115 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(peers[1]["working"], 1);
         assert_eq!(peers[1]["atWork"], json!([{"id":ACTIVE,"title":"Active session"}]));
     }).await.expect("two boxes share the session and reopen its kept snapshot");
+}
+
+#[tokio::test]
+async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements() {
+    time::timeout(Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture_roster(&a, &url, 1, &[1, 2, 3]);
+        fixture_roster(&b, &url, 2, &[1, 2, 3]);
+        write(&b, "run/lists/sessions.json", json!({
+            "epoch":"b","seq":1,"floor":0,"gone":{},"sessions":{
+                "ses_active":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/worktree",
+                    "title":"Earlier title","bot":"bot_scout","created":10,"updated":21,"running":true,
+                },"place":"bridge"},
+                "ses_remote":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Work for another computer's bot","bot":"bot_remote","created":10,"updated":17,"running":true,
+                },"place":"bridge"},
+                "ses_remoteask":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Question for another computer's bot","bot":"bot_remote","created":10,"updated":17,"asked":25,
+                },"place":"bridge"},
+                "ses_ask":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Waiting session","bot":"bot_scout","created":10,"updated":20,"asked":30,
+                },"place":"bridge"}
+            },"projects":{"/scratch/project":{"name":"Named project","asking":2,"working":2}},
+            "needsYou":[
+                {"session":"ses_ask","asks":{"kind":"question","summary":"asks for a choice"}},
+                {"session":"ses_remoteask","asks":{"kind":"question","summary":"asks for another choice"}}
+            ]
+        }));
+        let (_resident, record) = start(&a).await;
+        let _relay = run_relay(listener);
+        let b_process = start_peer_projection_with(&b, &url, &[1, 3]).await;
+        let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
+        local.bots = Some(serde_json::from_value(json!({
+            "bot_scout":{"session":"ses_bot","name":"Scout","now":{"asking":0,"working":0,"state":"idle","since":1}}
+        })).unwrap());
+        // The updated title identifies this exact publication even when the bot field regresses.
+        let active = local.list.as_mut().unwrap().sessions.get_mut("ses_active").unwrap();
+        Arc::make_mut(active).facts.title = Some("Active session".into());
+        b_process.local(local.clone()).await;
+        let older = connecting_client(&url, 3, vec![host(1), host(2)]).await;
+        let at = system_clock();
+        let mail = json!({"at":at,"agents":{"at":at,"list":[
+            {"session":"ses_remotebot","kind":"bot","id":"bot_remote","name":"Remote Scout"}
+        ],"computer":{
+            "working":1,"atWork":[{"id":"ses_old","title":"Old active"}],
+            "waiting":1,"asking":[{"id":"ses_oldask","title":"Old waiting","asks":"asks a question"}]
+        }}});
+        older.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        older.sender.mail(host(2), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        let (status, mut states) = request_start(&record, "GET", "kuvo/box/at-work/events", None, false).await;
+        assert_eq!(status, 200);
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            let old = &state["computers"][2];
+            // Wait for the latest publication, not the first announcement while the bot list
+            // is still being read. The older computer never reports a project or a bot.
+            if b["sessions"][0]["title"] == "Active session" && old["working"] == 1 {
+                assert_eq!(b["sessions"][0], json!({
+                    "id":"ses_active","title":"Active session","project":"Named project","bot":"Scout"
+                }));
+                assert_eq!(b["asking"][0], json!({
+                    "id":"ses_ask","title":"Waiting session","project":"Named project","bot":"Scout","asks":"asks for a choice"
+                }));
+                assert_eq!(old["sessions"], json!([{"id":"ses_old","title":"Old active"}]));
+                assert_eq!(old["asking"], json!([{"id":"ses_oldask","title":"Old waiting","asks":"asks a question"}]));
+                break;
+            }
+        }
+        // A bot name changes without changing the state or title of any linked conversation.
+        local.bots.as_mut().unwrap().get_mut("bot_scout").unwrap().name = Some("Renamed Scout".into());
+        b_process.local(local).await;
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            if b["sessions"][0]["bot"] == "Renamed Scout" && b["sessions"][1]["bot"] == "Remote Scout" {
+                assert_eq!(b["sessions"][1], json!({
+                    "id":"ses_remote","title":"Work for another computer's bot","project":"Named project","bot":"Remote Scout"
+                }));
+                assert_eq!(b["asking"][1], json!({
+                    "id":"ses_remoteask","title":"Question for another computer's bot","project":"Named project","bot":"Remote Scout","asks":"asks for another choice"
+                }));
+                assert_eq!(b["asking"][0]["bot"], "Renamed Scout");
+                assert_eq!(b["sessions"][0]["project"], "Named project");
+                break;
+            }
+        }
+        let mut renamed = mail;
+        renamed["at"] = (at + 1).into();
+        renamed["agents"]["at"] = (at + 1).into();
+        renamed["agents"]["list"][0]["name"] = "Renamed Remote Scout".into();
+        older.sender.mail(host(2), Envelope(renamed.as_object().unwrap().clone())).await.unwrap();
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            if b["sessions"][1]["bot"] == "Renamed Remote Scout" {
+                assert_eq!(b["asking"][1]["bot"], "Renamed Remote Scout");
+                break;
+            }
+        }
+    }).await.expect("menu bar shows the current and older peer announcements");
 }
 
 #[tokio::test]
@@ -3678,7 +3799,7 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     let tools = "kuvo/work-queue/tools";
     assert_eq!(
         request(&record, "GET", preference, None, true).await,
-        (200, json!({"visible":true}))
+        (200, json!({"visible":true,"useWorkQueue":true}))
     );
     let (status, shown) = request(&record, "GET", tools, None, false).await;
     assert_eq!(status, 200);
@@ -3687,9 +3808,9 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     assert_eq!(status, 200);
     assert!(info["features"].as_array().unwrap().contains(&json!("work-queue.preferences")));
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":"false"})), true).await.0, 400);
-    let hidden = json!({"visible":false});
+    let hidden = json!({"visible":false,"useWorkQueue":true});
     assert_eq!(
-        request(&record, "PATCH", preference, Some(hidden.clone()), true).await,
+        request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
         (200, hidden.clone())
     );
     let (status, offered) = request(&record, "GET", tools, None, false).await;
@@ -3698,7 +3819,11 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     let offered_tools = offered["tools"].as_array().unwrap();
     assert_eq!(offered_tools.len(), shown["tools"].as_array().unwrap().len());
     for tool in offered_tools {
-        assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
+        if tool["name"] == "queue_use" {
+            assert!(tool["description"].as_str().unwrap().contains("Use only when the user asks to change this conversation's Work Queue preference"), "{tool}");
+        } else {
+            assert!(tool["description"].as_str().unwrap().contains("only when the user asks"), "{tool}");
+        }
     }
     // An agent may read the tool catalog, but cannot change the app's preference.
     assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), false).await.0, 403);
@@ -3709,11 +3834,384 @@ async fn hidden_work_queue_stops_encouraging_agents_to_use_it() {
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, offered));
     let second = scratch.path().join("second");
     let (_other_box, other) = start(&second).await;
-    assert_eq!(request(&other, "GET", preference, None, true).await, (200, json!({"visible":true})));
+    assert_eq!(request(&other, "GET", preference, None, true).await, (200, json!({"visible":true,"useWorkQueue":true})));
 
     assert_eq!(
         request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
-        (200, json!({"visible":true}))
+        (200, json!({"visible":true,"useWorkQueue":true}))
     );
     assert_eq!(request(&record, "GET", tools, None, false).await, (200, shown));
+}
+
+// Turning off the setup-wide preference does not hide the queue, and survives restart.
+#[tokio::test]
+async fn disabled_work_queue_stops_encouraging_agents_without_hiding_the_queue() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let (mut process, record) = start(&home).await;
+    let preference = "kuvo/work-queue/preferences";
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
+               (200, json!({"visible":true,"useWorkQueue":false})));
+    let (status, offered) = request(&record, "GET", "kuvo/work-queue/tools", None, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(offered["instructions"], " The user has turned off the Work Queue. Use it only when the user asks you to.");
+    process.kill().await.unwrap();
+    let (_process, record) = start(&home).await;
+    assert_eq!(request(&record, "GET", preference, None, true).await,
+               (200, json!({"visible":true,"useWorkQueue":false})));
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await,
+               (200, json!({"visible":false,"useWorkQueue":false})));
+    assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true})), true).await,
+               (200, json!({"visible":true,"useWorkQueue":false})));
+}
+
+// A second computer changes the setup-wide switch on the main, without changing
+// either computer's own visibility. Both read the same choice when it reaches them.
+#[tokio::test]
+async fn work_queue_use_is_shared_but_visibility_is_local() {
+    time::timeout(Duration::from_secs(45), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let a = scratch.path().join("main");
+        let b = scratch.path().join("member");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let destinations = Destinations::default();
+        let _relay = run_leased(listener, destinations.clone());
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let (_main_process, main) = start(&a).await;
+        let (_member_process, member) = start(&b).await;
+        while !a.join("run/setup-relay-lease.json").is_file()
+            || destinations.lock().await.len() != 2
+        {
+            tokio::task::yield_now().await;
+        }
+        let preference = "kuvo/work-queue/preferences";
+        assert_eq!(request(&main, "PATCH", preference, Some(json!({"visible":false})), true).await,
+            (200, json!({"visible":false,"useWorkQueue":true})));
+        assert_eq!(request(&member, "PATCH", preference, Some(json!({"useWorkQueue":false})), true).await,
+            (200, json!({"visible":true,"useWorkQueue":false})));
+        assert_eq!(request(&main, "GET", preference, None, true).await,
+            (200, json!({"visible":false,"useWorkQueue":false})));
+        assert_eq!(request(&main, "PATCH", preference, Some(json!({"useWorkQueue":true})), true).await,
+            (200, json!({"visible":false,"useWorkQueue":true})));
+        loop {
+            let (status, preferences) = request(&member, "GET", preference, None, true).await;
+            assert_eq!(status, 200);
+            assert_eq!(preferences["visible"], true);
+            if preferences["useWorkQueue"] == true { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("the Work Queue switch reaches the other computer");
+}
+
+// Real resident, queue writer and turn lifecycle; only the coding agent's CLI is
+// replaced by the shared adapter stand-in. The item is linked before its prompt.
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test]
+async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    fs::create_dir_all(home.join("run")).unwrap();
+    fs::write(home.join("run/agent-fixture-program"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+    let owner = "usr_you";
+    let mut items = Vec::new();
+    let cases = [
+        ("todo", "todo"), ("backlog", "backlog"), ("waiting", "waiting"),
+        ("hidden", "todo"), ("disabled", "todo"), ("done", "done"),
+        ("review", "in-review"), ("needs_you", "needs-you"), ("canceled", "canceled"),
+        ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("manual_review", "todo"), ("legacy_review", "in-review"), ("trimmed_review", "in-review"), ("success", "todo"),
+    ];
+    let helper = "ses_queuehelper";
+    write(&home, &format!("agents/sessions/{helper}/session.json"), json!({
+        "id":helper, "title":"Queue helper", "projectID":"fixture", "agent":"build",
+        "location":{"directory":home}, "model":{"providerID":"codex-cli","id":"stand-in"},
+        "time":{"created":1,"updated":1},
+    }));
+    for (i, (name, status)) in cases.iter().enumerate() {
+        let session = format!("ses_queue{}", name.replace('_', ""));
+        write(&home, &format!("agents/sessions/{session}/session.json"), json!({
+            "id":session, "title":format!("Queue {name}"), "projectID":"fixture", "agent":"build",
+            "location":{"directory":home}, "model":{"providerID":"codex-cli","id":"stand-in"},
+            "time":{"created":1,"updated":1},
+        }));
+        let stamp = json!({"at":1,"by":{"user":true}});
+        let mut links = vec![json!({"session":session,"since":1})];
+        if *name == "shared" { links.push(json!({"session":helper,"since":1})); }
+        let mut row = json!({"id":format!("wqi_{i:020}"),"number":i+1,"owner":owner,"title":name,
+            "status":status,"order":i,"sessions":links,
+            "created":stamp,"updated":stamp,"events":[],"notes":[]});
+        if matches!(*name, "legacy_review" | "trimmed_review") {
+            let actor = json!({"session":session,"name":format!("Queue {name}")});
+            row["notes"] = json!([{"at":2,"by":actor,"text":format!("Session \"Queue {name}\" ended its turn.")}]);
+            if *name == "legacy_review" {
+                row["events"] = json!([{"at":2,"by":actor,"kind":"moved","from":"in-progress","to":"in-review"}]);
+            } else {
+                row["reviewedAutomatically"] = json!({"at":2,"session":session});
+                row["sessions"][0]["endNoted"] = true.into();
+            }
+        }
+        items.push(row);
+    }
+    write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
+    write(&home, "run/work-queue/queues/usr_you.json", json!({"owner":owner,"items":items,"formatVersion":1}));
+    let (_process, record) = start(&home).await;
+    for (i, (name, original)) in cases.into_iter().enumerate() {
+        let session = format!("ses_queue{}", name.replace('_', ""));
+        let route = format!("kuvo/agents/api/session/{session}");
+        let item = format!("kuvo/work-queue/items/wqi_{i:020}");
+        let preference = "kuvo/work-queue/preferences";
+        if name == "hidden" {
+            assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":false})), true).await.0, 200);
+        } else if name == "disabled" {
+            assert_eq!(request(&record, "PATCH", preference, Some(json!({"visible":true,"useWorkQueue":false})), true).await.0, 200);
+        } else if name == "done" {
+            assert_eq!(request(&record, "PATCH", preference, Some(json!({"useWorkQueue":true})), true).await.0, 200);
+        }
+        let read_item = || async {
+            let (code, reply) = request(&record, "GET", &item, None, true).await;
+            assert_eq!(code, 200, "{reply}");
+            reply["item"].clone()
+        };
+        let before = read_item().await;
+        let prompt = if name == "opt_out" { "Do not use the Work Queue." } else if name == "success" { "finish" } else { "wait for interrupt" };
+        let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_queue_{name}"),"text":prompt})), true).await;
+        assert_eq!(code, 200, "{reply}");
+        let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared" | "manual_review" | "legacy_review" | "trimmed_review");
+        if !matches!(name, "success" | "opt_out") {
+            time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                    if response["data"].as_array().unwrap().iter().any(|row| row["content"][0]["text"] == "Fixture received wait for interrupt") { break; }
+                    tokio::task::yield_now().await;
+                }
+                if moves {
+                    loop {
+                        if read_item().await["status"] == "in-progress" { break; }
+                        tokio::task::yield_now().await;
+                    }
+                } else {
+                    assert_eq!(read_item().await["status"], original, "{name}");
+                }
+            }).await.unwrap_or_else(|_| panic!("The linked item {name} did not reflect its running turn"));
+            if name == "agent_moved" {
+                let (code, reply) = request(&record, "PATCH", &item, Some(json!({"status":"waiting"})), true).await;
+                assert_eq!(code, 200, "{reply}");
+            }
+            if name == "shared" {
+                let route = format!("kuvo/agents/api/session/{helper}/prompt");
+                let (code, reply) = request(&record, "POST", &route, Some(json!({"id":"msg_helper","text":"wait for interrupt"})), true).await;
+                assert_eq!(code, 200, "{reply}");
+                time::timeout(Duration::from_secs(8), async {
+                    loop {
+                        if read_item().await["updated"]["by"]["session"] == helper { break; }
+                        tokio::task::yield_now().await;
+                    }
+                }).await.expect("The second linked session began working");
+            }
+            let (code, reply) = request(&record, "POST", &format!("{route}/interrupt"), None, true).await;
+            assert_eq!(code, 200, "{reply}");
+        }
+        time::timeout(Duration::from_secs(8), async {
+            loop {
+                let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
+                tokio::task::yield_now().await;
+            }
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review" | "legacy_review" | "trimmed_review") {
+                loop {
+                    let item = read_item().await;
+                    if item["status"] == "in-review" {
+                        assert_eq!(item["notes"][0]["text"], format!("Session \"Queue {name}\" ended its turn."));
+                        assert_eq!(item["notes"].as_array().unwrap().len(), 1);
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            } else if name == "agent_moved" {
+                assert_eq!(read_item().await["status"], "waiting");
+            } else if name == "shared" {
+                assert_eq!(read_item().await["status"], "in-progress");
+            } else {
+                let after = read_item().await;
+                assert_eq!(after["status"], original);
+                assert_eq!(after["updated"], before["updated"]);
+                assert_eq!(after["notes"], before["notes"]);
+            }
+        }).await.unwrap_or_else(|_| panic!("The linked item {name} did not reflect its ended turn"));
+        if name == "manual_review" {
+            for status in ["todo", "in-review"] {
+                assert_eq!(request(&record, "PATCH", &item, Some(json!({"status":status})), true).await.0, 200);
+            }
+        }
+        if matches!(name, "todo" | "agent_moved" | "manual_review" | "done" | "canceled" | "needs_you") {
+            for turn in 2..=3 {
+                let before = read_item().await;
+                let moves = matches!(name, "todo" | "agent_moved");
+                time::timeout(Duration::from_secs(8), async {
+                    loop {
+                        let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_{name}_{turn}"),"text":"wait for interrupt"})), true).await;
+                        assert!(matches!(code, 200 | 409), "{reply}");
+                        if code == 200 { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    loop {
+                        let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                        let rows = response["data"].as_array().unwrap();
+                        if rows.iter().filter(|row| row["content"][0]["text"] == "Fixture received wait for interrupt").count() == turn { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    if moves {
+                        loop {
+                            if read_item().await["status"] == "in-progress" { break; }
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    if !moves {
+                        assert_eq!(read_item().await["status"], before["status"]);
+                    }
+                    assert_eq!(request(&record, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+                    loop {
+                        let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                        if response["data"].as_array().unwrap().iter().filter(|row| row["type"] == "idle").count() == turn { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    if moves {
+                        loop {
+                            let after = read_item().await;
+                            if after["status"] == "in-review" {
+                                assert_eq!(after["notes"].as_array().unwrap().len(), 1);
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    } else {
+                        let after = read_item().await;
+                        for field in ["status", "updated", "notes", "events"] {
+                            assert_eq!(after[field], before[field], "{name}: {field}");
+                        }
+                    }
+                }).await.unwrap_or_else(|_| panic!("Turn {turn} of {name} didn't finish with the expected status"));
+            }
+        }
+    }
+    // The last success above drains the earlier idle events. The shared item
+    // must remain in progress until its other linked session finishes too.
+    let shared = cases.iter().position(|(name, _)| *name == "shared").unwrap();
+    let item = format!("kuvo/work-queue/items/wqi_{shared:020}");
+    let (_, reply) = request(&record, "GET", &item, None, true).await;
+    assert_eq!(reply["item"]["status"], "in-progress");
+    let route = format!("kuvo/agents/api/session/{helper}/interrupt");
+    assert_eq!(request(&record, "POST", &route, None, true).await.0, 200);
+    time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-review" {
+                assert_eq!(reply["item"]["notes"][0]["text"], "Session \"Queue helper\" ended its turn.");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("The last linked session stopped working");
+    let route = "kuvo/agents/api/session/ses_queueshared";
+    assert_eq!(request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_shared_again","text":"wait for interrupt"})), true).await.0, 200);
+    time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-progress" { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(request(&record, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-review" {
+                assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 2);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("Either linked session can resume an automatically reviewed item");
+    let manual = cases.iter().position(|(name, _)| *name == "manual_review").unwrap();
+    let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{manual:020}"), None, true).await;
+    assert_eq!(reply["item"]["status"], "in-review");
+    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["item"]["updated"]["by"], json!({"user":true}));
+    let moved = cases.iter().position(|(name, _)| *name == "agent_moved").unwrap();
+    let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{moved:020}"), None, true).await;
+    assert_eq!(reply["item"]["status"], "in-review");
+    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
+    for (i, (name, original)) in cases.iter().enumerate() {
+        if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out") {
+            let path = format!("kuvo/work-queue/items/wqi_{i:020}");
+            let (_, reply) = request(&record, "GET", &path, None, true).await;
+            assert_eq!(reply["item"]["status"], *original, "{name}");
+            assert_eq!(reply["item"]["updated"]["at"].as_f64(), Some(1.0), "{name}");
+            assert_eq!(reply["item"]["notes"], json!([]), "{name}");
+        }
+    }
+}
+
+// The turn runs on a different computer than the one keeping the Work Queue.
+#[cfg(feature = "agent-runtime-fixture")]
+#[tokio::test]
+async fn linked_work_on_a_member_changes_the_main_queue() {
+    time::timeout(Duration::from_secs(60), async {
+        let scratch = tempfile::tempdir().unwrap();
+        let main = scratch.path().join("main");
+        let member = scratch.path().join("member");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_leased(listener, Destinations::default());
+        fixture(&main, &url, 1, Some(2));
+        fixture(&member, &url, 2, Some(1));
+        fs::write(member.join("run/agent-fixture-program"), std::env::current_exe().unwrap().to_str().unwrap()).unwrap();
+        let session = "ses_memberqueue";
+        write(&member, &format!("agents/sessions/{session}/session.json"), json!({
+            "id":session,"title":"Member work","projectID":"fixture","agent":"build",
+            "location":{"directory":member},"model":{"providerID":"codex-cli","id":"stand-in"},
+            "time":{"created":1,"updated":1},
+        }));
+        let id = "wqi_00000000000000000001";
+        let stamp = json!({"at":1,"by":{"user":true}});
+        write(&main, "run/work-queue/model.json", json!({"model":2,"at":1}));
+        write(&main, "run/work-queue/queues/usr_you.json", json!({"owner":"usr_you","formatVersion":1,"items":[{
+            "id":id,"title":"Member's linked item","number":1,"status":"todo","order":0,
+            "sessions":[{"session":session,"since":1,"computer":encode(&public(2))}],
+            "created":stamp,"updated":stamp,"events":[],"notes":[]
+        }]}));
+        let (_a, a) = start(&main).await;
+        let (_b, b) = start(&member).await;
+        let item = format!("kuvo/work-queue/items/{id}");
+        let route = format!("kuvo/agents/api/session/{session}");
+        let copy = member.join("run/work-queue/copy/queues/usr_you.json");
+        assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
+        loop {
+            if copy.is_file() {
+                let (_, computers) = request(&b, "GET", "kuvo/computers", None, true).await;
+                if computers["computers"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                    row["key"] == encode(&public(1)) && row["features"].as_array().is_some_and(|features| features.contains(&json!("work-queue.lifecycle"))))) {
+                    break;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+        let (code, reply) = request(&b, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_memberqueue","text":"wait for interrupt"})), true).await;
+        assert_eq!(code, 200, "{reply}");
+        loop {
+            let (_, reply) = request(&a, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-progress" { break; }
+            tokio::task::yield_now().await;
+        }
+        // Stop as soon as the main took the start, even if the member has not yet copied it.
+        assert_eq!(request(&b, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+        loop {
+            let (_, reply) = request(&a, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-review" {
+                assert_eq!(reply["item"]["notes"][0]["text"], "Session \"Member work\" ended its turn.");
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
+    }).await.expect("linked work on a member reached its main computer");
 }

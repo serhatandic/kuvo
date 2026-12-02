@@ -2,7 +2,7 @@
 //! and local skill projection (`project_skills`, `removed-skills.json`).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -33,7 +33,20 @@ const FULL: &str = "Your setup’s Marketplace storage is full. Remove a skill b
 const SAVE_ERR: &str = "The main computer couldn’t save the Marketplace change.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledApp { pub id: String, pub title: String, pub category: String, pub summary: String, pub url: String, pub auth: String, pub origin: String }
+pub struct InstalledApp {
+    pub id: String, pub title: String, pub category: String, pub summary: String, pub url: String, pub auth: String, pub origin: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+}
+
+pub fn valid_headers(headers: &BTreeMap<String, String>) -> bool {
+    headers.len() <= 32 && headers.iter().all(|(key, value)| {
+        http::HeaderName::from_bytes(key.as_bytes()).is_ok()
+            && value.len() <= 8192 && http::HeaderValue::from_str(value).is_ok()
+    }) && headers.keys().map(|k| k.to_ascii_lowercase()).collect::<HashSet<_>>().len() == headers.len()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledSkill {
@@ -89,7 +102,7 @@ fn non_empty(s: &str, max: usize) -> bool { !s.trim().is_empty() && s.len() <= m
 pub fn valid_installed_app(a: &InstalledApp) -> bool {
     is_item_id(&a.id) && a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
         && non_empty(&a.summary, 200) && is_endpoint(&a.url)
-        && matches!(a.auth.as_str(), "open" | "token" | "oauth") && matches!(a.origin.as_str(), "catalog" | "custom")
+        && valid_headers(&a.headers) && matches!(a.auth.as_str(), "open" | "token" | "oauth") && matches!(a.origin.as_str(), "catalog" | "custom")
 }
 
 pub fn valid_installed_skill(s: &InstalledSkill) -> bool {

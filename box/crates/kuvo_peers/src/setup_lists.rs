@@ -43,7 +43,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
-pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS};
+pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE};
 pub use view::*;
 mod publish;
 mod delta;
@@ -527,7 +527,11 @@ impl Resident {
             .iter()
             .filter_map(|peer| Some((peer.key, Arc::new(activity::load(&run, &peer.key)?))))
             .collect();
-        let local = Local::load(&run);
+        // (Until this computer's own list is handed over, as it's read now.)
+        let local = Local {
+            from_last_run: true,
+            ..Local::load(&run)
+        };
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
@@ -814,8 +818,12 @@ impl Resident {
                                         if let (Some((host, reply)), Some(relay)) = (received.list_reply, &relay) {
                                             let _ = relay.sender.mail(host, reply).await;
                                         }
-                                        if let (Some(key), Some(publisher)) = (received.refresh, &mut publisher) {
-                                            publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
+                                        if let Some(publisher) = &mut publisher {
+                                            if let Some(key) = received.refresh {
+                                                publisher.request(self.view.clone(), now, Refresh::Peer { key, ask: received.ask });
+                                            } else if received.bot_names_changed {
+                                                publisher.request(self.view.clone(), now, Refresh::None);
+                                            }
                                         }
                                         if let (Some((host, reply)), Some(relay)) = (received.reply, &relay) {
                                             let _ = relay.sender.mail(host, reply).await;
@@ -965,8 +973,30 @@ impl Resident {
                     .is_some_and(|heard| self.view.reach.peer_is_away(&id, Some(heard), now));
                 let announced = payload
                     .remove("agents")
-                    .and_then(|value| Announcement::received(value, peer, now))
+                    .and_then(|mut value| {
+                        // A metadata-only startup announcement must not replace the last good
+                        // directory. Older releases ignore this form, which also keeps theirs.
+                        let starting = value.get("list").is_none() && value["features"]
+                            .as_array().is_some_and(|names| names.iter().any(|name| name == view::SESSIONS_STARTING));
+                        if starting {
+                            value["list"] = before.map_or_else(|| json!([]), |entry| json!(entry.list));
+                            if let Some(entry) = before {
+                                value["owns"] = json!(entry.owns);
+                                value["groups"] = json!(entry.groups);
+                                value["moved"] = json!(entry.moved);
+                            }
+                        }
+                        Announcement::received(value, peer, now)
+                    })
                     .filter(|entry| entry.at > before.map_or(0, |entry| entry.at));
+                // A fresh bot name may change our at-work rows for its linked conversations.
+                // Ignore agent order and ordinary session title changes to keep peer mail quiet.
+                fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {
+                    entry.list.iter().filter_map(AnnouncedAgent::work_bot).collect()
+                }
+                let bot_names_changed = announced.as_ref().is_some_and(|entry| {
+                    bot_names(entry) != before.map(bot_names).unwrap_or_default()
+                });
                 if let Some(entry) = announced.or_else(|| {
                     let before = before?;
                     if !back && !needs_heard_stamp {
@@ -1057,6 +1087,7 @@ impl Resident {
                 };
                 return Ok(Received {
                     refresh: (back || was_quiet || ask || list_ack == Some((key, 0))).then_some(key),
+                    bot_names_changed,
                     ask,
                     reply,
                     list_reply,
@@ -1279,6 +1310,32 @@ mod announced_tests {
         let mut view = published.clone();
         Arc::make_mut(&mut view.move_waiting).insert("ses_moving".into());
         assert!(!view.unchanged_since(&published), "a conversation waiting to move");
+    }
+
+    #[test]
+    fn move_features_distinguish_starting_workers_from_missing_ones() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        view.served = ["moves", "moves.check", "moves.two-computers", "moves.agents"].into();
+        let starting = view.features();
+        assert!(starting.contains(&crate::moves::STARTING));
+        assert!(starting.contains(&crate::moves::AGENTS_STARTING));
+        assert!(!starting.contains(&"moves"));
+        assert!(!starting.contains(&"moves.agents"));
+        view.transfers = true;
+        let transfers = view.features();
+        assert!(transfers.contains(&"moves"));
+        assert!(!transfers.contains(&crate::moves::STARTING));
+        assert!(transfers.contains(&crate::moves::AGENTS_STARTING));
+        view.agent_moves = true;
+        let ready = view.features();
+        assert!(ready.contains(&"moves.agents"));
+        assert!(!ready.contains(&crate::moves::AGENTS_STARTING));
+        view.served = ["moves"].into();
+        view.agent_moves = false;
+        let no_agents = view.features();
+        assert!(!no_agents.contains(&crate::moves::AGENTS_STARTING));
+        assert!(!no_agents.contains(&"moves.agents"));
     }
 
     fn other_computer() -> Roster {

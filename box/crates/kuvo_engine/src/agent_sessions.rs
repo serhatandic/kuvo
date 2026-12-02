@@ -310,6 +310,12 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Retire the local conversation after a move, preserving its native conversation for
+    /// the move's rollback window. The move's own journal expires those files later.
+    fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        self.delete(id)
+    }
+
     /// Make a conversation. `InvalidInput` names a model no agent here runs.
     fn create(&self, _new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
@@ -533,6 +539,42 @@ impl crate::Engine {
     /// The coding agents' conversations' events, in the engine's words, where they keep any.
     pub fn agent_events(&self) -> Option<AgentEvents> {
         self.agent_sessions.get()?.events()
+    }
+
+    /// Whether a real coding-agent turn is running, without waiting for a
+    /// published session list to catch up.
+    pub fn session_running(&self, session: &str) -> bool {
+        self.running_sessions().contains(session)
+    }
+
+    /// The live coding-agent turns on this computer, as the runtime has them.
+    pub fn running_sessions(&self) -> Arc<BTreeSet<String>> {
+        self.agent_sessions.get()
+            .and_then(|source| source.running_changes())
+            .map(|running| running.borrow().clone())
+            .unwrap_or_default()
+    }
+
+    /// The conversation's own Work Queue choice, including your instructions
+    /// for it or its bot. Unreadable conversations don't make automatic writes.
+    pub async fn queue_session_enabled(&self, session: &str) -> bool {
+        use kuvo_store::queue_session::{self, KEY};
+        let Some(source) = self.agent_source() else { return false; };
+        let Ok(Some(entries)) = source.instructions(session).await else { return false; };
+        !entries.contains_key(KEY)
+            && entries.values().filter_map(Value::as_str)
+                .all(|text| queue_session::choice(text) != Some(false))
+            && queue_session::choice(&kuvo_store::your_instructions::read(&self.home)) != Some(false)
+    }
+
+    /// Remember what the user asked this conversation to do with the Work Queue.
+    pub async fn set_queue_session_enabled(&self, session: &str, enabled: bool) -> io::Result<bool> {
+        let Some(source) = self.agent_source() else { return Ok(false); };
+        source.set_instruction(
+            session,
+            kuvo_store::queue_session::KEY,
+            (!enabled).then(|| kuvo_store::queue_session::DISABLED.to_owned()),
+        ).await
     }
 
     /// Whether the coding agents' conversation is out of its turn, waiting `wait` at most for it

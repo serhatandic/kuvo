@@ -1180,6 +1180,10 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   assert.equal(flow.code,undefined,"The app beside the box has nothing to paste back.");
   // Signed in on its page: the browser comes back to the box here.
   const back=await server.browse(flow.opens);
+  const wrong=new URL(back);
+  wrong.searchParams.append("state", wrong.searchParams.get("state"));
+  assert.equal((await fetch(wrong)).status,400,"Duplicating the state must not consume the return.");
+  assert.deepEqual(server.tokens,[]);
   assert.equal((await fetch(back)).ok,true);
   const done=await shown("The sign-in never finished",s=>s?.flow?.state==="done"&&s.badge?.words==="Connected");
   assert.equal(done.flow.line,"Signed in. The agent can use its tools now.");

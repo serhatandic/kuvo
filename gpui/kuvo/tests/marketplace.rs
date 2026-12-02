@@ -179,8 +179,7 @@ fn new_bot_points_to_the_marketplaces_agents(cx: &mut TestAppContext) {
     let (_, workspace, cx) = open(cx, Sample::Fresh);
     click(cx, "rail-bots");
     click(cx, "new-bot");
-    assert!(shown(cx, "new-marketplace"));
-    click(cx, "new-marketplace-open");
+    click(cx, "new-marketplace");
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
     assert_eq!(title(&workspace, cx), (Some("Agents".into()), Some("Marketplace".into())));
     assert!(shown(cx, "market-item-coding-reviewer"));

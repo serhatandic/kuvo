@@ -45,6 +45,8 @@ pub(super) mod turns;
 
 #[cfg(test)]
 mod move_tests;
+#[cfg(test)]
+mod bot_seen_tests;
 
 /// What a resident making way leaves for the next about the coding agents'
 /// turns that go on.

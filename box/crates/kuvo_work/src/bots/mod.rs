@@ -37,7 +37,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.elsewhere", "bots.held", "bots.make", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -371,7 +371,7 @@ impl Bots {
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
                 let mut activity = Map::new();
-                for field in ["session", "now", "paused", "wakes", "look", "job", "unfinished"] {
+                for field in ["session", "name", "now", "paused", "wakes", "look", "job", "unfinished"] {
                     if let Some(value) = bot.get(field) {
                         activity.insert(field.into(), value.clone());
                     }

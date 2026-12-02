@@ -34,6 +34,8 @@ struct Kept {
     text: String,
     attached: Vec<PathBuf>,
     quotes: Vec<Quote>,
+    /// The names its files were written as, kept with them.
+    names: Vec<(PathBuf, String)>,
 }
 
 /// Edit on another message while one is open: saved or let go first, as you say.
@@ -71,7 +73,8 @@ impl Composer {
             // (One open and unchanged: let go, what was written before still kept.)
             Some(editing) => editing.kept,
             None => {
-                Kept { text: self.text(cx), attached: std::mem::take(&mut self.attached), quotes: std::mem::take(&mut self.quotes) }
+                let names = self.sent_names(&self.attached);
+                Kept { text: self.text(cx), attached: std::mem::take(&mut self.attached), quotes: std::mem::take(&mut self.quotes), names }
             }
         };
         self.clear_attachments(cx);
@@ -79,7 +82,7 @@ impl Composer {
             field.set_text("", cx);
             field.set_error(None, cx);
         });
-        self.note = self.quiet_line();
+        self.note = None;
         let words = opened.draft.clone();
         self.editing = Some(Editing { id, revision: opened.revision, queued, opened: words.clone(), kept, saving: false });
         self.restore(&words, opened.every_file(), cx);
@@ -99,9 +102,9 @@ impl Composer {
     /// What was written before Edit, back in the composer in place of the edit.
     fn end_edit(&mut self, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.take() else { return };
-        let Kept { text, attached, quotes } = editing.kept;
+        let Kept { text, attached, quotes, names } = editing.kept;
         self.clear_attachments(cx);
-        self.attach(attached, cx);
+        self.attach_as(attached, names, cx);
         self.set_quotes(quotes, cx);
         self.field.update(cx, |field, cx| {
             field.set_text(text, cx);
@@ -130,9 +133,11 @@ impl Composer {
         let super::Target::Session { id: session, .. } = self.target.clone() else { return };
         let (client, delivery) = (self.client.clone(), self.delivery_box.clone());
         let (paths, here, pasted) = (self.attached.clone(), client.here(), crate::pasted::folder(cx));
+        let names = self.sent_names(&paths);
         cx.notify();
         let work = move || {
             let files = kuvo_box::parts::carried(&paths, here, &|path| path.starts_with(&pasted)).map_err(|why| NotEdited::Failed(kuvo_box::Error::BadAnswer(why)))?;
+            let files = super::names::named_files(files, &paths, &names);
             // (A draft still waiting at this computer is edited there; one its conversation has, in
             // its queue.)
             if let Some(delivery) = delivery.filter(|delivery| delivery.client.advertises(kuvo_box::queue::EDIT_FEATURE)) {
@@ -156,7 +161,7 @@ impl Composer {
                         outgoing.draft.pasted.clear();
                     }
                     this.end_edit(cx);
-                    this.note = this.quiet_line();
+                    this.note = None;
                     this.open_next_edit(cx);
                 }
                 Err(NotEdited::Busy(_)) if tries > 0 && this.live => {
@@ -187,9 +192,9 @@ impl Composer {
     fn went_meanwhile(&mut self, delivered: bool, cx: &mut Context<Self>) {
         let Some(editing) = self.editing.take() else { return };
         self.next_edit = None;
-        let Kept { text, attached, quotes } = editing.kept;
+        let Kept { text, attached, quotes, names } = editing.kept;
         let edited = self.text(cx);
-        self.attach(attached, cx);
+        self.attach_as(attached, names, cx);
         self.set_quotes(quotes, cx);
         self.field.update(cx, |field, cx| field.set_text(ahead_of(&edited, &text), cx));
         let said = if delivered { "It already went to the agent" } else { "It isn’t waiting any more" };

@@ -144,7 +144,7 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     assert_eq!(title(&workspace, cx).as_deref(), Some("This Mac · Overview"));
     // Only the tab on screen asks the box anything.
     assert!(stand_in.seen_at("GET", "kuvo/settings/browser").is_empty());
-    for (tab, row) in [("accounts", "account-claude-code"), ("agents", "model-0"), ("permissions", "row-sandbox"), ("browser", "row-search-engine")] {
+    for (tab, row) in [("accounts", "account-claude-code"), ("agents", "model-0"), ("permissions", "row-default-mode"), ("browser", "row-search-engine")] {
         click(cx, &format!("settings-tab-{tab}"));
         assert!(shown(cx, row), "{tab} shows {row}");
     }
@@ -156,10 +156,10 @@ fn settings_lists_topics_then_computers_and_a_computers_page_has_tabs(cx: &mut T
     // Back goes to the tab before; the Settings button keeps where it was.
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
-    assert!(shown(cx, "row-sandbox"));
+    assert!(shown(cx, "row-default-mode"));
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert!(shown(cx, "row-sandbox"), "Permissions, as it was left");
+    assert!(shown(cx, "row-default-mode"), "Permissions, as it was left");
 }
 
 /// The user's (#997): "the settings view is reset when I switch to another tab and get back."
@@ -197,10 +197,10 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "Browser");
     pick(&workspace, cx, "devbox");
-    click(cx, "settings-tab-permissions");
-    assert!(shown(cx, "row-allowed-alw_srv"));
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "row-never-staging.example"));
     let view = settings(&workspace, cx);
     let sections_read = devbox.seen_at("GET", "kuvo/settings").len();
     let listed = workspace.read_with(cx, |workspace, _| match workspace.computers() {
@@ -213,13 +213,13 @@ fn a_computers_settings_stay_through_a_flaky_connection_and_another_computers(cx
         view.update(cx, |view, cx| view.set_computers(kuvo::areas::Reading::Ready(computers), cx));
         cx.run_until_parked();
     }
-    assert!(shown(cx, "row-allowed-alw_srv"), "devbox's page, as it was");
+    assert!(shown(cx, "row-never-staging.example"), "devbox's page, as it was");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "its sections kept, not read all over again");
     // This Mac's settings, then devbox's again: devbox's sections as they were left.
     pick(&workspace, cx, "This Mac");
-    assert!(shown(cx, "row-allowed-alw_1"));
+    assert!(shown(cx, "row-never-bank.example"));
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-allowed-alw_srv"));
+    assert!(shown(cx, "row-never-staging.example"));
     assert_eq!(devbox.seen_at("GET", "kuvo/settings").len(), sections_read, "kept while This Mac's were shown");
 }
 
@@ -244,16 +244,17 @@ fn each_settings_page_opens_where_it_was_scrolled(cx: &mut TestAppContext) {
 fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
-    assert!(shown(cx, "row-allowed-alw_1"));
+    let view = section(&workspace, cx, "Permissions");
+    let devbox_line = Some("Their bots and agents can start sessions on devbox.".to_owned());
+    let own_line = Some(format!("Their bots and agents can start sessions on {}.", kuvo::stand_in::NAME));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), own_line);
     pick(&workspace, cx, "devbox");
-    // The same section, read from the machine's own box: its folders, its name in its words.
+    // The same section, read from the machine's own box: its name in its words.
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     assert_eq!(devbox.seen_at("GET", "kuvo/settings/permissions").len(), 1);
-    assert!(shown(cx, "row-allowed-alw_srv") && !shown(cx, "row-allowed-alw_1"));
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")).as_deref(), Some("Their bots and agents can start sessions on devbox."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), devbox_line);
     // Only Settings changed: the window still shows this Mac.
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.box_name().to_string()), "This Mac");
     // A change there goes to the machine's box, never this Mac's.
@@ -267,7 +268,8 @@ fn the_picker_shows_another_computers_settings_and_leaves_the_window(cx: &mut Te
     // Back goes to this Mac's settings again.
     section(&workspace, cx, "Permissions");
     pick(&workspace, cx, "This Mac");
-    assert!(shown(cx, "row-allowed-alw_1"));
+    assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-other-computers")), own_line);
 }
 
 #[gpui::test]
@@ -319,20 +321,20 @@ fn the_rails_accounts_and_usage_are_the_windows_computers_whichever_settings_sho
 fn a_computer_removed_while_its_settings_show_gives_way_to_the_windows(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
+    section(&workspace, cx, "Browser");
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-allowed-alw_srv"));
+    assert!(shown(cx, "row-never-staging.example"));
     // Removed (from another of your computers, say): the list comes back without it.
     stand_in.computers_alone();
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "This Mac");
-    assert!(shown(cx, "row-allowed-alw_1") && !shown(cx, "row-allowed-alw_srv"), "this Mac's own page, read afresh");
+    assert!(shown(cx, "row-never-bank.example") && !shown(cx, "row-never-staging.example"), "this Mac's own page, read afresh");
     // A change now is this Mac's, never the one that left's.
-    click(cx, "row-other-computers-switch");
-    assert_eq!(stand_in.seen_at("PATCH", "kuvo/settings/permissions").len(), 1);
-    assert!(stand_in.peer_box("key_devbox").expect("devbox").seen_at("PATCH", "kuvo/settings/permissions").is_empty());
+    click(cx, "row-tidies-switch");
+    assert_eq!(stand_in.seen_at("PATCH", "kuvo/settings/browser").len(), 1);
+    assert!(stand_in.peer_box("key_devbox").expect("devbox").seen_at("PATCH", "kuvo/settings/browser").is_empty());
     // Back, to the place kept from when it was there, is the window's too: nothing waits forever.
     cx.simulate_keystrokes("cmd-[");
     cx.run_until_parked();
@@ -549,7 +551,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Browser".to_owned(), "devbox › Browser".to_owned()]);
     assert!(shown(cx, "found-here-browser-search-engine") && shown(cx, "found-key_devbox-browser-search-engine"));
     assert!(shown(cx, "found-here-browser-browser"), "the section, by the words its box gave it");
-    assert!(!shown(cx, "row-allowed-alw_1") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
+    assert!(!shown(cx, "row-default-mode") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
     // Away, and on an older Kuvo: asked nothing, and each says so.
     for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
         assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
@@ -584,7 +586,7 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     // Escape clears it: the page open again.
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert!(shown(cx, "row-allowed-alw_1") && !shown(cx, "settings-nothing-found"));
+    assert!(shown(cx, "row-default-mode") && !shown(cx, "settings-nothing-found"));
 }
 
 /// Your computers changing while a search shows: one reached since is asked, and what the others
@@ -637,17 +639,17 @@ fn a_result_opens_its_page_at_its_row_on_its_computer(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1280.), px(560.)));
     side(&workspace, cx, Side::Yours);
     click(cx, "settings-search");
-    // (A folder devbox's agents may also write in: last on its Permissions, below the fold.)
-    cx.simulate_input("billing");
+    // (A row last on devbox's Permissions, below the fold.)
+    cx.simulate_input("use skills");
     cx.run_until_parked();
-    click(cx, "found-key_devbox-permissions-allowed-alw_srv");
+    click(cx, "found-key_devbox-permissions-when-skill");
     let view = settings(&workspace, cx);
     assert_eq!(view.read_with(cx, |view, _| view.place()), "box/key_devbox/permissions");
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), "devbox");
     assert!(!view.read_with(cx, |view, _| view.is_searching()), "the search is left");
     // Scrolled to its row (not the page's top), drawn.
     assert!(view.read_with(cx, |view, _| view.page_scrolled_to()) > 0);
-    assert!(shown(cx, "row-allowed-alw_srv"), "landed on the row");
+    assert!(shown(cx, "row-when-skill"), "landed on the row");
     // One of your own: its topic, at its row.
     click(cx, "settings-search");
     cx.simulate_input("dark");
@@ -1220,57 +1222,42 @@ fn permissions_are_the_boxs_page_and_change_through_it(cx: &mut TestAppContext) 
     click(cx, "menu-item-Ask First");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/permissions");
     assert_eq!((sent[1]["row"].clone(), sent[1]["value"].clone()), (json!("when-shell"), json!("ask")));
-    // A list's item does what it offers.
-    click(cx, "row-allowed-alw_1-remove");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/permissions/allowed-alw_1/remove").len(), 1);
-    assert!(!shown(cx, "row-allowed-alw_1") && shown(cx, "row-allowed-alw_2"));
 }
 
-/// The sandbox's row is the box's alone: its words, and its button, which asks the box, or opens
-/// what the box names (a page anywhere; its own computer's Software Update only beside it).
+/// An action row's button is the box's alone: it asks the box, or opens what the box names (a web
+/// page at any box's word; anything else only at the word of the box on this computer).
 #[gpui::test]
-fn the_sandbox_is_drawn_in_the_boxs_words(cx: &mut TestAppContext) {
+fn an_actions_button_asks_the_box_or_opens_what_it_names(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
+    let page = |opens: &str| json!({ "id": "checks", "title": "Checks", "groups": [{ "id": "checks", "rows": [
+        { "id": "engine", "title": "Engine", "line": "Its check failed.", "tone": "warning", "kind": "actions", "actions": [{ "id": "retry", "title": "Try Again" }] },
+        { "id": "help", "title": "Help", "kind": "actions", "actions": [{ "id": "help", "title": "How to Check…", "opens": opens }] },
+    ] }] });
+    stand_in.add_settings_section(json!({ "id": "checks", "title": "Checks", "group": "System", "icon": "shield" }), page("https://docs.stand-in.invalid/check"));
     let (workspace, cx) = open(cx, stand_in.clone());
-    section(&workspace, cx, "Permissions");
-    let line = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| settings(workspace, cx).read_with(cx, |view, _| view.row_detail("row-sandbox"));
-    assert_eq!(line(&workspace, cx).as_deref(), Some("Agents’ commands here run in it."));
-    assert!(!shown(cx, "row-sandbox-try-again"));
-
-    stand_in.set_sandbox(json!({ "on": false, "needsYou": true, "able": true, "agents": false, "why": "Its check failed: a command could write outside its folder.", "reason": "checkFailed", "action": "retry", "route": "POST kuvo/sandbox/check", "actionLabel": "Try Again" }));
-    section(&workspace, cx, "Browser");
-    section(&workspace, cx, "Permissions");
-    assert_eq!(line(&workspace, cx).as_deref(), Some("Its check failed: a command could write outside its folder."));
-    click(cx, "row-sandbox-try-again");
-    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/permissions/sandbox/retry").len(), 1, "asked of the box");
+    section(&workspace, cx, "checks");
+    click(cx, "row-engine-try-again");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/settings/checks/engine/retry").len(), 1, "asked of the box");
 
     // A page the box names: opened here, nothing sent.
-    stand_in.set_sandbox(json!({ "on": false, "needsYou": true, "able": false, "agents": false, "why": "Linux 5.4 can't sandbox commands.", "reason": "kernel", "action": "help", "actionLabel": "How to Check…", "opens": "https://docs.stand-in.invalid/sandbox", "needs": "Linux 5.13" }));
-    section(&workspace, cx, "Browser");
-    section(&workspace, cx, "Permissions");
-    click(cx, "row-sandbox-how-to-check");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://docs.stand-in.invalid/sandbox?utm_source=kuvo&utm_medium=app&utm_content=settings"), "the address the box named, none of this app's own, marked as opened from Settings");
-    assert!(stand_in.seen_at("POST", "kuvo/settings/permissions/sandbox/help").is_empty());
+    click(cx, "row-help-how-to-check");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://docs.stand-in.invalid/check?utm_source=kuvo&utm_medium=app&utm_content=settings"), "the address the box named, none of this app's own, marked as opened from Settings");
+    assert!(stand_in.seen_at("POST", "kuvo/settings/checks/help/help").is_empty());
 
-    // The computer's own Software Update: opened where this app runs beside its box; from
-    // another computer the box says why not, and nothing opens.
-    let update = json!({ "on": false, "needsYou": true, "able": false, "agents": false, "why": "macOS's sandbox isn't on this Mac.", "reason": "macos", "action": "softwareUpdate", "actionLabel": "Software Update…", "opens": "x-apple.systempreferences:stand-in", "opensHere": true });
-    stand_in.set_sandbox(update);
+    // The computer's own Software Update: opened where this app runs beside its box.
+    stand_in.add_settings_section(json!({ "id": "checks", "title": "Checks", "group": "System", "icon": "shield" }), page("x-apple.systempreferences:stand-in"));
     section(&workspace, cx, "Browser");
-    section(&workspace, cx, "Permissions");
-    click(cx, "row-sandbox-software-update");
+    section(&workspace, cx, "checks");
+    click(cx, "row-help-how-to-check");
     assert_eq!(cx.opened_url().as_deref(), Some("x-apple.systempreferences:stand-in"));
-    stand_in.set_elsewhere(true);
-    section(&workspace, cx, "Browser");
-    section(&workspace, cx, "Permissions");
-    assert!(shown(cx, "row-sandbox-why"), "why it can't be done from here");
     // Nothing but a web page is opened at the word of a box on another computer.
-    for address in ["file:///Users/sam/run.command", "x-apple.systempreferences:stand-in"] {
-        stand_in.set_sandbox(json!({ "on": false, "needsYou": true, "able": false, "agents": false, "why": "It can't run here.", "reason": "kernel", "action": "help", "actionLabel": "How to Check…", "opens": address }));
+    stand_in.set_elsewhere(true);
+    for address in ["file:///Users/sam/run.command", "x-apple.systempreferences:elsewhere"] {
+        stand_in.add_settings_section(json!({ "id": "checks", "title": "Checks", "group": "System", "icon": "shield" }), page(address));
         section(&workspace, cx, "Browser");
-        section(&workspace, cx, "Permissions");
+        section(&workspace, cx, "checks");
         let opened = cx.opened_url();
-        click(cx, "row-sandbox-how-to-check");
+        click(cx, "row-help-how-to-check");
         assert_eq!(cx.opened_url(), opened, "{address}");
     }
 }

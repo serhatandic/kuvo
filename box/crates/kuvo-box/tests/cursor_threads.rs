@@ -9,7 +9,8 @@ use std::{
 
 use kuvo_agents::{
     accounts::AgentKind,
-    cursor::CursorFactory,
+    cursor::{CursorFactory, SDK_VERSION},
+    hold::{Output, Replay},
     roster::Factory,
     runtime::{AdapterCall, Runtime},
     session::{
@@ -152,11 +153,13 @@ fn find_node() -> Option<PathBuf> {
 }
 
 fn write_standin_sdk(home: &Path, gate_dir: &Path) {
-    let sdk = home.join("agents/runtime/cursor/node_modules/@cursor/sdk");
+    let sdk = home.join(format!(
+        "agents/runtime/cursor-{SDK_VERSION}/node_modules/@cursor/sdk"
+    ));
     fs::create_dir_all(&sdk).unwrap();
     fs::write(
         sdk.join("package.json"),
-        r#"{"name":"@cursor/sdk","version":"1.0.35","type":"module","main":"index.js"}"#,
+        serde_json::to_string(&serde_json::json!({"name":"@cursor/sdk","version":SDK_VERSION,"type":"module","main":"index.js"})).unwrap(),
     )
     .unwrap();
     let gate = serde_json::to_string(&gate_dir.to_string_lossy().into_owned()).unwrap();
@@ -190,7 +193,10 @@ const agent = (agentId) => ({{
 let next = 1
 export const Agent = {{
   create: async () => agent("agent-" + next++),
-  resume: async (id) => agent(id),
+  resume: async (id) => {{
+    appendFileSync(join(gate, "resumes"), id + "\n")
+    return agent(id)
+  }},
 }}
 export const createAgentPlatform = async () => ({{ prewarmLocalWorkspace: async () => undefined }})
 "#
@@ -200,6 +206,15 @@ export const createAgentPlatform = async () => ({{ prewarmLocalWorkspace: async 
 
 #[test]
 fn cursor_holder_survives_handover_and_let_go_stops_stale_recovery() {
+    cursor_holder_scenario(false);
+}
+
+#[test]
+fn cursor_update_finishes_the_old_held_turn_before_resuming_with_the_new_sdk() {
+    cursor_holder_scenario(true);
+}
+
+fn cursor_holder_scenario(previous_sdk: bool) {
     #[cfg(unix)]
     let root = tempfile::Builder::new()
         .prefix("kcur-")
@@ -246,6 +261,10 @@ fn cursor_holder_survives_handover_and_let_go_stops_stale_recovery() {
         .env("KUVO_CURSOR_TEST_BOX", binary)
         .env("KUVO_CURSOR_TEST_HOME", &home)
         .env("KUVO_CURSOR_TEST_GATE", &gate)
+        .env(
+            "KUVO_CURSOR_TEST_PREVIOUS_SDK",
+            if previous_sdk { "1" } else { "0" },
+        )
         .env("KUVO_CURSOR_BUN", &fake_bun)
         .env("KUVO_TEST_PATH_ONLY", "1")
         .args([
@@ -256,6 +275,15 @@ fn cursor_holder_survives_handover_and_let_go_stops_stale_recovery() {
         ])
         .output()
         .unwrap();
+    if !output.status.success() {
+        let home = Home::new(home).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(kuvo_agents::hold::Directory::for_home(&home).stop_all())
+            .unwrap();
+    }
     assert!(
         output.status.success(),
         "stdout:\n{}\nstderr:\n{}",
@@ -270,6 +298,7 @@ fn run_cursor_holder_scenario() {
     let binary = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_BOX").unwrap());
     let home_path = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_HOME").unwrap());
     let gate = PathBuf::from(env::var_os("KUVO_CURSOR_TEST_GATE").unwrap());
+    let previous_sdk = env::var("KUVO_CURSOR_TEST_PREVIOUS_SDK").unwrap() == "1";
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -339,6 +368,23 @@ fn run_cursor_holder_scenario() {
 
             // Prepare replacement: resident A keeps sink_a open (no false Finished/Failed!).
             agent_a.prepare_replacement().await.unwrap();
+
+            if previous_sdk {
+                // Simulate an older release having started the same wire-compatible worker.
+                // Use the real holder note and prepare protocol, rather than editing its record.
+                let record = runtime_a.holders().records().await.unwrap().pop().unwrap();
+                let note = record.turns().unwrap().into_values().next().unwrap();
+                let mut old = runtime_a.holders().adopt(&record, Replay::Complete(note.from)).await.unwrap();
+                old.input.note(serde_json::Map::from_iter([("sdk".into(), serde_json::json!("1.0.35"))])).await.unwrap();
+                old.input.prepare(note.from).await.unwrap();
+                loop {
+                    if let Output::Prepared { prepared } = old.output.next().await.unwrap() {
+                        assert!(prepared);
+                        break;
+                    }
+                }
+                old.input.bye().await.unwrap();
+            }
 
             // 2. Resident B adopts the running holder, replays, and finishes turn 1 on the SAME PID.
             let runtime_b = Runtime::for_home(&home);
@@ -417,7 +463,7 @@ fn run_cursor_holder_scenario() {
                 })
                 .await;
 
-            // 3. Turn 2 runs on the SAME worker PID and same agent ID!
+            // 3. Turn 2 resumes the same agent: on a new worker only when the SDK changed.
             let sink_b2 = FakeSink::new();
             let _active_b2 = thread_b
                 .start(
@@ -444,7 +490,9 @@ fn run_cursor_holder_scenario() {
                 )
                 .await
                 .unwrap();
-            fs::write(gate.join("go-2"), "").unwrap();
+            if !previous_sdk {
+                fs::write(gate.join("go-2"), "").unwrap();
+            }
             sink_b2
                 .wait_for(|events| {
                     events.iter().any(|e| {
@@ -461,7 +509,16 @@ fn run_cursor_holder_scenario() {
                 .lines()
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(pids.len(), 1, "expected one worker PID across handover + turn 2, got {pids:?}");
+            assert_eq!(pids.len(), if previous_sdk { 2 } else { 1 }, "unexpected worker count across handover and turn 2: {pids:?}");
+            let sends: Vec<serde_json::Value> = fs::read_to_string(gate.join("sent.jsonl")).unwrap().lines()
+                .map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(sends[0]["agentId"], sends[1]["agentId"]);
+            assert_eq!(sends[0]["pid"] == sends[1]["pid"], !previous_sdk);
+            if previous_sdk {
+                assert_eq!(fs::read_to_string(gate.join("resumes")).unwrap().trim(), sends[0]["agentId"].as_str().unwrap());
+            } else {
+                assert!(!gate.join("resumes").exists());
+            }
 
             // 4. Test `let_go`: start turn 3, prepare replacement, then resident C calls `let_go`
             //    instead of recovering, and sends turn 4 which starts a fresh worker cleanly.
@@ -494,7 +551,7 @@ fn run_cursor_holder_scenario() {
             sink_b3
                 .wait_for(|events| {
                     events.iter().any(|e| {
-                        matches!(e, TurnEvent::TextDelta { delta, .. } if delta.contains("started 3"))
+                        matches!(e, TurnEvent::TextDelta { delta, .. } if delta.contains(if previous_sdk { "started 2" } else { "started 3" }))
                     })
                 })
                 .await;
@@ -571,7 +628,7 @@ fn run_cursor_holder_scenario() {
                 .lines()
                 .map(str::to_owned)
                 .collect();
-            assert_eq!(pids_after.len(), 2, "let_go should have stopped old worker and started a new one");
+            assert_eq!(pids_after.len(), if previous_sdk { 3 } else { 2 }, "let_go should have stopped old worker and started a new one");
 
             // No resident follows this one, so the holder of the replacement worker is stopped here
             // and must be gone before the home is deleted.

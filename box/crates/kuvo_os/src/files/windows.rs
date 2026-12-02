@@ -471,3 +471,46 @@ pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
     }
     Ok(super::DiskSpace { available, total })
 }
+
+/// Keep each directory open without delete sharing so it cannot be replaced by
+/// a junction while the exact entry beneath it is being removed.
+pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> io::Result<()> {
+    use std::{os::windows::fs::MetadataExt, path::Component};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    let mut path = anchor.to_owned();
+    let mut held = Vec::new();
+    let mut parts = relative.components().peekable();
+    loop {
+        let handle = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)?;
+        let meta = handle.metadata()?;
+        if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        held.push(handle);
+        let Some(Component::Normal(name)) = parts.next() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        path.push(name);
+        if parts.peek().is_some() {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        return if directory && meta.is_dir() {
+            // std's directory retirement does not follow symbolic links.
+            fs::remove_dir_all(&path)
+        } else if !directory && meta.is_file() {
+            fs::remove_file(&path)
+        } else {
+            Err(io::ErrorKind::InvalidInput.into())
+        };
+    }
+}

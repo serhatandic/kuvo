@@ -1068,6 +1068,48 @@ fn privacy_shares_anonymous_usage_through_the_windows_computer(cx: &mut TestAppC
     assert_eq!(stand_in.seen_at("PUT", "kuvo/analytics").last().and_then(|seen| seen.body.clone()), Some(json!({ "enabled": true })));
 }
 
+/// Use the Work Queue (Agents) is the window's computer's switch for all your computers
+/// (`useWorkQueue` in `kuvo/work-queue/preferences`): read as the page opens, turned off and on
+/// again through it.
+#[gpui::test]
+fn use_the_work_queue_is_read_and_set_through_the_windows_computer(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-agents");
+    assert!(!stand_in.seen_at("GET", "kuvo/work-queue/preferences").is_empty(), "read as the page opens");
+    assert!(shown(cx, "row-use-work-queue"), "its row");
+    let told = |stand_in: &StandIn| stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).filter(|body| body.get("useWorkQueue").is_some()).collect::<Vec<_>>();
+    click(cx, "row-use-work-queue-switch");
+    assert_eq!(told(&stand_in), vec![json!({ "useWorkQueue": false })]);
+    assert_eq!(stand_in.uses_work_queue(), Some(false));
+    // Off as the box answers: the next click turns it on again.
+    click(cx, "row-use-work-queue-switch");
+    assert_eq!(told(&stand_in).last(), Some(&json!({ "useWorkQueue": true })));
+    assert_eq!(stand_in.uses_work_queue(), Some(true));
+}
+
+/// A computer whose Kuvo doesn't say `useWorkQueue` (from before it kept it), or that keeps no
+/// Work Queue choices at all, has no Use the Work Queue switch.
+#[gpui::test]
+fn use_the_work_queue_is_hidden_where_the_computer_doesnt_say_it(cx: &mut TestAppContext) {
+    for lacks in [false, true] {
+        let (_folder, path) = kept();
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        // (Lacking the feature, the switch hides even with the field there.)
+        if lacks {
+            stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
+        } else {
+            stand_in.work_queue_use_unsaid();
+        }
+        let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+        click(cx, "rail-settings");
+        click(cx, "setting-agents");
+        assert!(!shown(cx, "row-use-work-queue"), "no switch (lacking the feature: {lacks})");
+    }
+}
+
 /// Its note not shown yet, nothing is sent; the row is its switch, title and line alone, with no
 /// hint under it.
 #[gpui::test]
@@ -1159,7 +1201,7 @@ fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
         {"id":"c", "status":"todo", "updated":{"at":30}}
     ])).unwrap();
     let mut store = Store::read(Some(path.clone()));
-    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items), yours::queue_badge(&items, None)));
+    store.change(yours::Change::QueueOpened("nearest".into(), yours::queue_watermark(&items, None), yours::queue_badge(&items, None, None)));
     let restarted = Store::read(Some(path));
     let opened = restarted.now().queue_opened_count.get("nearest").copied();
     assert_eq!(restarted.now().queue_last_opened.get("nearest"), Some(&30.));

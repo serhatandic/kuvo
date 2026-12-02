@@ -25,8 +25,6 @@ use serde_json::Number;
 
 use super::retry;
 
-const QUIET_GRACE: i64 = 120_000;
-
 pub(super) fn row(
     release: &Candidate,
     facts: Option<&UpdateFacts>,
@@ -34,7 +32,6 @@ pub(super) fn row(
     can_retry: bool,
     now: i64,
 ) -> FleetRow {
-    let known = facts.is_some();
     let empty = UpdateFacts::default();
     let facts = facts.unwrap_or(&empty);
     let version = release.version();
@@ -55,9 +52,10 @@ pub(super) fn row(
     let ready = facts.staged.as_ref().is_some_and(matches);
     let switching = facts.switching.as_ref().is_some_and(matches);
     let phase = match presence.away_for {
-        Some(_) if !known => Phase::Off,
         Some(age) if !up_to_date && (ready || switching) && age < SWITCH_GRACE => Phase::Switching,
-        Some(age) if age >= QUIET_GRACE => Phase::Off,
+        // Once reach says a computer is away, it is not preparing. Only a
+        // matching readiness/switch receipt warrants the switch grace.
+        Some(_) => Phase::Off,
         _ if up_to_date => Phase::Done,
         _ if switching => Phase::Switching,
         _ => {
@@ -133,21 +131,32 @@ fn line(
     now: i64,
     fill: Option<f64>,
 ) -> Line {
-    let (words, tone) = match phase {
+    // (Its words, and the few at the right of a list of the computers.)
+    let (words, brief, tone) = match phase {
         Phase::Done => (
             format!("{} · Up to date", short(current.unwrap_or(target))),
+            "Up to date".into(),
             Tone::Done,
         ),
-        Phase::Ready => (format!("Ready for {}", short(target)), Tone::Done),
-        Phase::Switching => (format!("Switching to {}…", short(target)), Tone::Working),
+        Phase::Ready => (format!("Ready for {}", short(target)), "Ready".into(), Tone::Done),
+        Phase::Switching => (
+            format!("Switching to {}…", short(target)),
+            "Switching…".into(),
+            Tone::Working,
+        ),
         Phase::GettingReady => {
-            let words = fill.filter(|fill| *fill < 1.0).map_or_else(
+            let words: String = fill.filter(|fill| *fill < 1.0).map_or_else(
                 || "Getting ready…".into(),
                 |fill| format!("Getting ready · {:.0}%", (fill * 100.0).floor()),
             );
-            (words, Tone::Working)
+            (words.clone(), words, Tone::Working)
         }
-        Phase::Off => (off_words(current, seen, now), Tone::Off),
+        Phase::Off => {
+            let words = off_words(current, seen, now);
+            // (Unheard from: that alone; else its version and when it was seen, as its words.)
+            let brief = if seen.is_some() { words.clone() } else { "Can’t be reached".into() };
+            (words, brief, Tone::Off)
+        }
     };
     Line {
         words,
@@ -155,6 +164,7 @@ fn line(
         phase: Some(phase),
         fill: fill.and_then(Number::from_f64),
         short: None,
+        brief: Some(brief),
     }
 }
 
@@ -176,5 +186,33 @@ fn off_words(current: Option<&str>, seen: Option<i64>, now: i64) -> String {
         (Some(version), Some(_)) => format!("{} · s{}", short(version), &words[1..]),
         (Some(version), None) => format!("{} · {words}", short(version)),
         (None, _) => words,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_794_916_800_000;
+
+    #[test]
+    fn every_row_has_its_few_words_for_a_list_of_the_computers() {
+        let brief = |phase, seen: Option<i64>, fill| {
+            line(phase, Some("0.8.0-beta.41"), "0.8.0-beta.42", seen, NOW, fill).brief
+        };
+        assert_eq!(brief(Phase::Done, None, None).as_deref(), Some("Up to date"));
+        assert_eq!(brief(Phase::Ready, None, None).as_deref(), Some("Ready"));
+        assert_eq!(brief(Phase::Switching, None, None).as_deref(), Some("Switching…"));
+        assert_eq!(brief(Phase::GettingReady, None, Some(0.62)).as_deref(), Some("Getting ready · 62%"));
+        assert_eq!(brief(Phase::GettingReady, None, None).as_deref(), Some("Getting ready…"));
+        assert_eq!(
+            brief(Phase::Off, Some(NOW - 2 * 3_600_000), None).as_deref(),
+            Some("beta.41 · seen 2h ago")
+        );
+        assert_eq!(brief(Phase::Off, None, None).as_deref(), Some("Can’t be reached"));
+        // (The whole line stays, for resting on it.)
+        let done = line(Phase::Done, Some("0.8.0-beta.42"), "0.8.0-beta.42", None, NOW, None);
+        assert_eq!(done.words, "beta.42 · Up to date");
+        assert_eq!(done.short, None, "`short` stays a warning's");
     }
 }

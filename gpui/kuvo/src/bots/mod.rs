@@ -9,6 +9,7 @@
 //! Drawn as Settings' pages are: the page's items worked out once each time what they're drawn from
 //! changes, then a virtual list that lays out only what's on screen.
 
+mod new;
 mod page;
 
 use std::collections::HashMap;
@@ -78,8 +79,13 @@ pub enum Act {
     SetEffort(Option<String>),
     Delete,
     New,
+    /// A suggestion picked (none: cleared, back to a blank bot).
     PickTemplate(Option<String>),
-    FormLook,
+    /// New Bot's look: a colour, or a shape, of those the box offers.
+    FormColor(String),
+    FormShape(String),
+    /// Every suggestion, or the first few again.
+    AllSuggestions(bool),
     FormPersonality(Option<String>),
     FormModel(Option<ModelRef>),
     FormProject(Option<String>),
@@ -93,8 +99,8 @@ pub enum Act {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
     Personality(Personality),
-    /// The look being picked, and whether it's the new bot's.
-    Look { look: Look, new: bool },
+    /// The look being picked.
+    Look { look: Look },
     Delete,
 }
 
@@ -105,15 +111,11 @@ pub enum Control {
     Delete,
     Busy(String),
     MoveTo { bot: String, computer: String, source: Option<crate::moves::RemoteSource> },
-    /// A bot's face beside a button.
-    Face(Option<Look>, String, Act),
     /// What's chosen, and the choices: each one's name, a line under it, what it does, whether it's on.
     Menu { shown: String, choices: Vec<(String, String, Act, bool)>, personality: bool },
     /// A model, from the model picker: what's shown, the model now, and whether it's New Bot's
     /// (whose first choice leaves it to the box: what `unset` says).
     Model { shown: String, current: Option<ModelRef>, new: Option<(String, String)> },
-    /// The new bot's name, typed in the row.
-    NameField,
 }
 
 /// A settings row: its name, a line under it, and its control.
@@ -159,21 +161,19 @@ enum Item {
     Session { session: WorkSession, project: String, ago: String, first: bool, last: bool },
     More { count: usize },
     Note { key: String, words: String, busy: bool },
-    /// New Bot's templates, and which is picked.
-    /// Where ready-made bots are: Marketplace › Agents.
-    Marketplace,
-    /// New Bot's foot: why it wasn't made, Cancel and Create.
-    Foot { error: Option<String>, creating: bool },
     Empty { none: bool },
     End,
 }
 
-/// What New Bot is being filled in with. What's left unpicked is the box's to choose.
+/// What New Bot is being filled in with (its name and job are in their fields). What's left
+/// unpicked is the box's to choose.
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Form {
+    /// The suggestion it started from.
     template: Option<String>,
+    /// The look picked (none: the one New Bot shows, [`BotsView::form_look`]).
     look: Option<Look>,
-    /// `Some(None)`: the model's own way, picked.
+    /// `Some(None)`: the default tone, picked (over a suggestion's).
     personality: Option<Option<String>>,
     model: Option<ModelRef>,
     project: Option<String>,
@@ -183,6 +183,8 @@ struct Form {
     request: String,
     creating: bool,
     error: Option<String>,
+    /// Every suggestion shows, not only the first few.
+    all_suggestions: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,6 +254,10 @@ pub struct BotsView {
     personality_name: Entity<TextField>,
     personality_description: Entity<TextField>,
     new_name: Entity<TextField>,
+    new_job: Entity<TextField>,
+    /// How wide New Bot's suggestions are, as last drawn (how many go in a row).
+    suggestions_width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
+    new_scroll: gpui::ScrollHandle,
     form: Form,
     /// What takes the keyboard as it's next drawn.
     wants_focus: Option<FocusHandle>,
@@ -298,7 +304,15 @@ impl BotsView {
         });
         let personality_name = cx.new(|cx| TextField::new(cx).tab_stop().placeholder("Name"));
         let personality_description = cx.new(|cx| TextField::new(cx).tab_stop().multi_line(4, 10).placeholder("Description"));
-        let new_name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
+        let new_name = cx.new(|cx| TextField::new(cx).bare().tab_stop().placeholder("Give your bot a name"));
+        let new_job = cx.new(|cx| {
+            TextField::new(cx)
+                .bare()
+                .tab_stop()
+                .multi_line(3, 6)
+                .submits_on_enter(false)
+                .placeholder("Watch a repo, send a morning brief, or help with everyday work.")
+        });
         let subscriptions = vec![
             cx.subscribe(&name, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Name, event, cx)),
             cx.subscribe(&line, |this: &mut BotsView, _, event: &TextFieldEvent, cx| this.profile_key(ProfileField::Job, event, cx)),
@@ -309,6 +323,10 @@ impl BotsView {
                 TextFieldEvent::Submit(_) => this.act(Act::Create, cx),
                 TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
                 TextFieldEvent::Changed => {}
+            }),
+            cx.subscribe(&new_job, |this: &mut BotsView, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Cancel => this.act(Act::CancelNew, cx),
+                TextFieldEvent::Submit(_) | TextFieldEvent::Changed => {}
             }),
         ];
         let mut view = BotsView {
@@ -337,6 +355,9 @@ impl BotsView {
             personality_name,
             personality_description,
             new_name,
+            new_job,
+            suggestions_width: std::rc::Rc::new(std::cell::Cell::new(px(820.))),
+            new_scroll: gpui::ScrollHandle::new(),
             form: Form::default(),
             wants_focus: None,
             sheet_focus: cx.focus_handle(),
@@ -367,6 +388,11 @@ impl BotsView {
     /// The field a name is typed in (Rename's), a job's line and its details, and New Bot's name.
     pub fn name_field(&self) -> &Entity<TextField> {
         &self.name
+    }
+
+    /// New Bot's name and what it should help with.
+    pub fn new_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
+        (&self.new_name, &self.new_job)
     }
 
     pub fn job_fields(&self) -> (&Entity<TextField>, &Entity<TextField>) {
@@ -510,7 +536,10 @@ impl BotsView {
         // (Read on the computer picked in Runs on: an answer from the one picked before is left.)
         let (client, on) = (self.form_client(), self.form.on.clone());
         let mine = on.clone();
-        self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine { this.templates = reading(read, &this.templates) }, cx);
+        self.run_on(client.clone(), "read-templates", |client| client.bot_templates(), move |this, read, _| if this.form.on == mine {
+            this.templates = reading(read, &this.templates);
+            this.keep_what_is_offered();
+        }, cx);
         self.run_on(client, "read-offered", |client| client.offered_models(None, None), move |this, read, _| if this.form.on == on { this.offered = reading(read, &this.offered) }, cx);
     }
 
@@ -909,125 +938,121 @@ impl BotsView {
     fn start_form(&mut self, cx: &mut Context<Self>) {
         self.form = Form { request: new_request(), ..Form::default() };
         self.new_name.update(cx, |field, cx| field.set_text("", cx));
+        self.new_job.update(cx, |field, cx| field.set_text("", cx));
+        self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.wants_focus = Some(self.new_name.focus_handle(cx));
     }
 
-    /// The look New Bot shows: the one picked, else the template's; none is the box's to pick.
-    fn form_look(&self) -> Option<Look> {
-        self.form.look.clone().or_else(|| {
-            let template = self.form.template.as_ref()?;
-            self.templates()?.templates.iter().find(|each| &each.id == template)?.look.clone()
-        })
-    }
-
-    /// The personality New Bot shows: the one picked, else the template's.
-    fn form_personality(&self) -> Option<String> {
-        match &self.form.personality {
-            Some(picked) => picked.clone(),
-            None => {
-                let template = self.form.template.as_ref()?;
-                self.templates()?.templates.iter().find(|each| &each.id == template)?.personality.clone()
-            }
+    /// New Bot's suggestion and personality, let go where the computer picked doesn't offer them
+    /// (it would refuse them, and they'd show nowhere to clear).
+    fn keep_what_is_offered(&mut self) {
+        let Some(templates) = self.templates() else { return };
+        let template = self.form.template.as_ref().is_none_or(|id| templates.templates.iter().any(|each| &each.id == id));
+        let personality = match &self.form.personality {
+            Some(Some(id)) => templates.personalities.iter().any(|each| &each.id == id),
+            _ => true,
+        };
+        if !template {
+            self.form.template = None;
+        }
+        if !personality {
+            self.form.personality = None;
         }
     }
 
+    /// The suggestion New Bot started from, as the box offers it.
+    fn form_template(&self) -> Option<&kuvo_box::bots::Template> {
+        let template = self.form.template.as_ref()?;
+        self.templates()?.templates.iter().find(|each| &each.id == template)
+    }
+
+    /// The look New Bot shows, and makes the bot with: the one picked, else one of the box's own
+    /// for this New Bot (the same each time it's drawn). None until the box says its looks.
+    pub fn form_look(&self) -> Option<Look> {
+        if let Some(look) = &self.form.look {
+            return Some(look.clone());
+        }
+        let looks = &self.templates()?.looks;
+        let seed = self.form.request.bytes().fold(0usize, |seed, byte| seed.wrapping_mul(31).wrapping_add(usize::from(byte)));
+        let pick = |list: &[String], salt: usize| list.get(seed.wrapping_add(salt) % list.len().max(1)).cloned();
+        Some(Look { color: pick(&looks.colors, 0)?, shape: pick(&looks.shapes, 7)?, face: pick(&looks.faces, 13)? })
+    }
+
+    /// The personality New Bot shows: the one picked (none: the default tone).
+    fn form_personality(&self) -> Option<String> {
+        self.form.personality.clone().flatten()
+    }
+
+    /// New Bot's items, while what it offers is read (or couldn't be): it's drawn whole once it's
+    /// there ([`new`]).
     fn new_items(&self) -> Vec<Item> {
         let mut items = vec![Item::Title("New Bot".into())];
-        let templates = match &self.templates {
-            Reading::NotYet => {
-                items.push(Item::Note { key: "new-loading".into(), words: "Loading…".into(), busy: true });
-                items.push(Item::End);
-                return items;
-            }
-            Reading::Failed(why) => {
-                items.push(Item::Note { key: "new-failed".into(), words: format!("New Bot couldn’t be read: {why}"), busy: false });
-                items.push(Item::End);
-                return items;
-            }
-            Reading::Ready(templates) => templates,
-        };
-        // (Ready-made bots are the Marketplace's: New Bot makes one of your own.)
-        if self.client.drawn_gate().has("marketplace") {
-            items.push(Item::Marketplace);
+        match &self.templates {
+            Reading::NotYet => items.push(Item::Note { key: "new-loading".into(), words: "Loading…".into(), busy: true }),
+            Reading::Failed(why) => items.push(Item::Note { key: "new-failed".into(), words: format!("New Bot couldn’t be read: {why}"), busy: false }),
+            Reading::Ready(_) => return Vec::new(),
         }
-        items.push(Item::Group("Bot".into()));
-        let personality = self.form_personality();
-        let has = personality.as_ref().and_then(|id| templates.personalities.iter().find(|each| &each.id == id));
-        let mut choices = vec![(OWN_WAY.to_owned(), String::new(), Act::FormPersonality(None), personality.is_none())];
-        choices.extend(templates.personalities.iter().map(|each| (each.name.clone(), each.description.clone(), Act::FormPersonality(Some(each.id.clone())), personality.as_ref() == Some(&each.id))));
-        // The model it starts on is the box's (`startingModel`) unless another's picked.
-        let starting = templates.starting().map(|model| self.model_name(model).unwrap_or_else(|| model.id.clone()));
-        let model_shown = match (&self.form.model, &starting) {
-            (Some(model), _) => self.model_name(model).unwrap_or_else(|| model.id.clone()),
-            (None, Some(starting)) => starting.clone(),
-            (None, None) => "Picked for you".into(),
-        };
-        let unset = (starting.clone().unwrap_or_else(|| "Picked for you".into()), format!("What a new bot starts on, on {}", self.this_box));
-        let mut rows = vec![
-            Row { key: "new-name".into(), title: "Name".into(), detail: "What it’s called, here and in group chats.".into(), control: Control::NameField },
-            Row {
-                key: "new-look".into(),
-                title: "Look".into(),
-                detail: if self.form_look().is_some() { "Its colour and shape, wherever it shows.".into() } else { "Picked for it when it’s made, unless you choose.".into() },
-                control: Control::Face(self.form_look(), "Choose…".into(), Act::FormLook),
-            },
-            Row {
-                key: "new-personality".into(),
-                title: "Personality".into(),
-                detail: has.map(|each| each.description.clone()).filter(|line| !line.is_empty()).unwrap_or_else(|| "How it talks.".into()),
-                control: Control::Menu { shown: has.map(|each| each.name.clone()).or(personality).unwrap_or_else(|| OWN_WAY.to_owned()), choices, personality: false },
-            },
-            Row { key: "new-model".into(), title: "Model".into(), detail: "What it thinks with.".into(), control: Control::Model { shown: model_shown, current: self.form.model.clone(), new: Some(unset) } },
-        ];
-        // Runs on, with more than one computer: where it's made and works. One that's away says
-        // when it was seen, and can't be picked.
-        if self.runs_on.len() > 1 {
-            let choices = self
-                .runs_on
-                .iter()
-                .map(|row| {
-                    let key = (!row.here).then(|| row.computer.id.clone());
-                    let said = if !row.away { String::new() } else if row.updating { "Updating…".to_owned() } else { row.last_seen.map(|seen| format!("seen {}", crate::time::ago(seen, self.runs_on_now))).unwrap_or_else(|| "Away".into()) };
-                    let checked = key == self.form.on;
-                    (self.runs_on_name(key.as_deref()), said, Act::FormRunsOn(key), checked)
-                })
-                .collect();
-            rows.insert(0, Row { key: "new-runs-on".into(), title: "Runs on".into(), detail: "The computer it lives and works on.".into(), control: Control::Menu { shown: self.runs_on_name(self.form.on.as_deref()), choices, personality: false } });
-        }
-        if !templates.projects.is_empty() {
-            let mut projects = vec![("A folder of its own".to_owned(), String::new(), Act::FormProject(None), self.form.project.is_none())];
-            projects.extend(templates.projects.iter().map(|project| (self.project_name(&project.directory), String::new(), Act::FormProject(Some(project.directory.clone())), self.form.project.as_ref() == Some(&project.directory))));
-            rows.push(Row {
-                key: "new-project".into(),
-                title: "Works in".into(),
-                // (A template made for a project says so; whether one's needed is the box's to say.)
-                detail: if self.form.template.as_ref().is_some_and(|id| templates.templates.iter().any(|each| &each.id == id && each.wants_project)) {
-                    "This one is made to work in one of your projects.".into()
-                } else {
-                    "Its own folder, or one of your projects.".into()
-                },
-                control: Control::Menu { shown: self.form.project.as_deref().map(|project| self.project_name(project)).unwrap_or_else(|| "A folder of its own".into()), choices: projects, personality: false },
-            });
-        }
-        let count = rows.len();
-        items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
-        items.push(Item::Foot { error: self.form.error.clone(), creating: self.form.creating });
         items.push(Item::End);
         items
+    }
+
+    /// A suggestion picked: its look, name, job and personality fill New Bot, each yours to change.
+    /// None: cleared, back to a blank bot (a name or job you changed since stays).
+    fn pick_template(&mut self, template: Option<String>, cx: &mut Context<Self>) {
+        let before = self.form_template().cloned();
+        let picked = template.as_ref().and_then(|id| self.templates()?.templates.iter().find(|each| &each.id == id)).cloned();
+        if template.is_some() && picked.is_none() {
+            return;
+        }
+        let (name, job) = (self.new_name.read(cx).text().trim().to_owned(), self.new_job.read(cx).text().trim().to_owned());
+        match &picked {
+            Some(picked) => {
+                self.new_name.update(cx, |field, cx| field.set_text(picked.name.clone(), cx));
+                self.new_job.update(cx, |field, cx| field.set_text(picked.instructions.trim().to_owned(), cx));
+                self.form.look = picked.look.clone().or_else(|| self.form.look.clone());
+                self.form.personality = Some(picked.personality.clone());
+            }
+            // (What's been changed since stays.)
+            None => {
+                if let Some(before) = &before {
+                    if name == before.name {
+                        self.new_name.update(cx, |field, cx| field.set_text("", cx));
+                    }
+                    if job == before.instructions.trim() {
+                        self.new_job.update(cx, |field, cx| field.set_text("", cx));
+                    }
+                    if self.form.look.is_some() && self.form.look == before.look {
+                        self.form.look = None;
+                    }
+                    if self.form.personality == Some(before.personality.clone()) {
+                        self.form.personality = None;
+                    }
+                }
+            }
+        }
+        self.form.template = template;
+        self.form.error = None;
+        // (Back up to the bot as it is now, the keyboard in its name, to change it.)
+        self.new_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.wants_focus = Some(self.new_name.focus_handle(cx));
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
         if self.form.creating {
             return;
         }
-        // Everything is sent as written: what a bot may be called is the box's to say.
+        // Everything is sent as written: what a bot may be called is the box's to say. The job
+        // goes as typed (a suggestion's, untouched, with its own short line).
+        let details = self.new_job.read(cx).text().trim().to_owned();
+        let line = self.form_template().filter(|template| template.instructions.trim() == details).map(|template| template.job.clone());
         let new = NewBot {
             name: self.new_name.read(cx).text().trim().to_owned(),
-            look: self.form.look.clone(),
-            personality: self.form.personality.clone().flatten(),
+            look: self.form_look(),
+            personality: self.form.personality.clone(),
             model: self.form.model.clone(),
             project: self.form.project.clone(),
             template: self.form.template.clone(),
+            job: (self.form.template.is_some() || !details.is_empty()).then_some((line, details)),
             request: self.form.request.clone(),
         };
         self.form.creating = true;
@@ -1050,6 +1075,7 @@ impl BotsView {
                         if its_form {
                             // Made: the next New Bot starts empty, with an id of its own.
                             this.form = Form::default();
+                            this.new_job.update(cx, |field, cx| field.set_text("", cx));
                         }
                         // On to its conversation (from a template its job waits in the composer,
                         // to edit and send; otherwise it writes first), unless you've gone
@@ -1118,19 +1144,13 @@ impl BotsView {
             Act::EditLook => {
                 // From the look it has; a bot elsewhere whose computer said none, the box's first.
                 let Some(look) = self.subject().and_then(|(_, _, look)| look.or_else(|| self.first_look())) else { return };
-                self.open_editor(Sheet::Look { look, new: false }, None);
+                self.open_editor(Sheet::Look { look }, None);
             }
             Act::EditPersonality => {
                 let Some(personality) = self.editable_personality().cloned() else { return };
                 self.personality_name.update(cx, |field, cx| field.set_text(personality.name.clone(), cx));
                 self.personality_description.update(cx, |field, cx| field.set_text(personality.description.clone(), cx));
                 self.open_editor(Sheet::Personality(personality), Some(self.personality_name.focus_handle(cx)));
-            }
-            Act::FormLook => {
-                // From the look shown; with none, the first of each the box offers.
-                let look = self.form_look().or_else(|| self.first_look());
-                let Some(look) = look else { return };
-                self.open_editor(Sheet::Look { look, new: true }, None);
             }
             Act::SetEffort(effort) => self.change("bot-effort", BotChange { effort: Some(effort), ..BotChange::default() }, cx),
             Act::SetPersonality(personality) => {
@@ -1139,21 +1159,18 @@ impl BotsView {
             Act::SetModel(model) => self.change("bot-model", BotChange { model: Some(model), ..BotChange::default() }, cx),
             Act::Delete => self.open_editor(Sheet::Delete, None),
             Act::New => cx.emit(BotsEvent::Select(Some("new".into()))),
-            Act::PickTemplate(template) => {
-                // A template's name goes in while the name is still a template's (or empty).
-                let templates = self.templates().map(|templates| templates.templates.clone()).unwrap_or_default();
-                let typed = self.new_name.read(cx).text().trim().to_owned();
-                if typed.is_empty() || templates.iter().any(|each| each.name == typed) {
-                    let name = template.as_ref().and_then(|id| templates.iter().find(|each| &each.id == id)).map(|each| each.name.clone()).unwrap_or_default();
-                    self.new_name.update(cx, |field, cx| field.set_text(name, cx));
+            Act::PickTemplate(template) => self.pick_template(template, cx),
+            Act::FormColor(color) => {
+                if let Some(look) = self.form_look() {
+                    self.form.look = Some(Look { color, ..look });
                 }
-                // Its look and personality show as the template's again.
-                self.form.template = template;
-                // (The keyboard goes back to its name, to change it.)
-                self.wants_focus = Some(self.new_name.focus_handle(cx));
-                self.form.look = None;
-                self.form.personality = None;
             }
+            Act::FormShape(shape) => {
+                if let Some(look) = self.form_look() {
+                    self.form.look = Some(Look { shape, ..look });
+                }
+            }
+            Act::AllSuggestions(all) => self.form.all_suggestions = all,
             Act::FormPersonality(personality) => self.form.personality = Some(personality),
             Act::FormModel(model) => self.form.model = model,
             Act::FormProject(project) => self.form.project = project,
@@ -1437,13 +1454,7 @@ impl BotsView {
             return;
         }
         let change = match &editor {
-            // The new bot's look: kept for when it's made.
-            Sheet::Look { look, new: true } => {
-                self.form.look = Some(look.clone());
-                self.close_editor(cx);
-                return;
-            }
-            Sheet::Look { look, new: false } => Some(BotChange { look: Some(look.clone()), ..BotChange::default() }),
+            Sheet::Look { look } => Some(BotChange { look: Some(look.clone()), ..BotChange::default() }),
             Sheet::Delete => None,
             Sheet::Personality(_) => unreachable!("saved separately"),
         };
@@ -1610,9 +1621,9 @@ impl BotsView {
     }
 }
 
-/// How a personality left to the model is named.
-const OWN_WAY: &str = "The model’s own way";
-const OWN_WAY_DESCRIPTION: &str = "Uses the model’s default style.";
+/// How a personality left to the model is named (on a bot's page and on New Bot).
+pub(crate) const OWN_WAY: &str = "Default tone";
+pub(crate) const OWN_WAY_DESCRIPTION: &str = "Uses the model’s default style.";
 
 fn delete_row() -> Row {
     Row { key: "bot-delete".into(), title: "Delete Bot".into(), detail: String::new(), control: Control::Delete }

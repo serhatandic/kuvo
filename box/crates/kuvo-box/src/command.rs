@@ -115,6 +115,8 @@ pub enum Command<'a> {
     Hold(&'a [OsString]),
     /// The stdio MCP forwarder an agent starts in its sandbox.
     Mcp,
+    /// OpenSSH reads the previously confirmed keys from this box’s private known_hosts file.
+    SshKnownHosts(&'a [OsString]),
     /// The independently installed Bun runtime for npm tools.
     Bun(&'a [OsString]),
     /// The keeper's update preparation. Its own words are read by the keeper.
@@ -219,6 +221,7 @@ impl<'a> Command<'a> {
             [Some("fixture-write"), _] => Ok(Self::FixtureWrite(&args[1])),
             [Some("hold"), ..] => Ok(Self::Hold(rest)),
             [Some("mcp")] => Ok(Self::Mcp),
+            [Some("ssh-known-hosts"), ..] => Ok(Self::SshKnownHosts(rest)),
             [Some("bun"), ..] => Ok(Self::Bun(rest)),
             [Some("update"), ..] => Ok(Self::Update(rest)),
             #[cfg(target_os = "macos")]

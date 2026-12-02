@@ -162,7 +162,7 @@ impl PeerReads {
         let here = self.clone();
         let name = name.to_owned();
         let source = blocking(move || {
-            let all = here.store.items()?;
+            let all = here.store.seen_items()?;
             Ok(here
                 .refs
                 .parse(&name)
@@ -233,7 +233,7 @@ impl PeerReads {
             let Some(reference) = here.refs.parse(&lookup) else {
                 return Ok((None, None));
             };
-            let mut all = here.store.items()?;
+            let mut all = here.store.seen_items()?;
             mentions::recover(&here.refs.mentions, &mut all);
             if let Some(item) = here.refs.find(&all, &reference) {
                 // Tools use a live match on another computer before a deleted

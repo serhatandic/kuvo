@@ -87,7 +87,7 @@ fn quote_opens_a_reply_box_whose_reply_and_pictures_join_the_message_as_a_chip(c
     cx.run_until_parked();
     let composer = view.read_with(cx, |view, _| view.composer().clone());
     assert_eq!(composer.read_with(cx, |composer, _| composer.reply_attached().to_vec()), [form.clone()], "attached to the reply");
-    assert!(shows(cx, "attached-picture-0"), "shown in the reply box");
+    assert!(shows(cx, "attached-0"), "its tile shown in the reply box");
 
     // Return: the quote joins the message as a chip, "With reply"; the box goes, and the keyboard
     // is back in the composer.
@@ -109,7 +109,7 @@ fn quote_opens_a_reply_box_whose_reply_and_pictures_join_the_message_as_a_chip(c
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let body = stand_in.seen_at("POST", "kuvo/sessions/ses_signup/send").last().and_then(|seen| seen.body.clone()).expect("sent");
-    assert_eq!(body["words"], "> When the server answers 409 (the email is taken)\n\nShould it say which field? [Image 1]\n\n> the error path calls\n\nThanks");
+    assert_eq!(body["words"], "> When the server answers 409 (the email is taken)\n\nShould it say which field? [form.png]\n\n> the error path calls\n\nThanks");
     assert_eq!(body["files"].as_array().map(Vec::len), Some(1), "the picture pasted in the reply went with it");
     assert!(!shows(cx, "quotes"), "gone with the message");
 }
@@ -186,9 +186,9 @@ fn a_picture_added_to_the_message_while_a_reply_is_written_keeps_each_name_on_it
     composer.update(cx, |composer, cx| composer.attach_named([page.clone()], cx));
     cx.run_until_parked();
     let (field, reply) = composer.read_with(cx, |composer, cx| (composer.field().read(cx).text().to_owned(), composer.reply_field().map(|field| field.read(cx).text().to_owned())));
-    assert_eq!((field.as_str(), reply.as_deref()), ("[Image 1] ", Some("[Image 2] ")));
+    assert_eq!((field.as_str(), reply.as_deref()), ("[page.png] ", Some("[form.png] ")), "each named by its file, wherever it's added");
     composer.update(cx, |composer, cx| composer.commit_reply(cx));
     cx.run_until_parked();
     assert_eq!(composer.read_with(cx, |composer, _| composer.attached().to_vec()), [page, form], "each picture where its name says");
-    assert_eq!(composer.read_with(cx, |composer, cx| composer.quotes(cx)[0].response.clone()), "[Image 2]");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.quotes()[0].response.clone()), "[form.png]");
 }

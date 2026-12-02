@@ -1,10 +1,10 @@
 //! A sign-in's page coming back from a client on another computer (PROTOCOL.md, "Signing in"):
 //! its page returns to an address on this computer, which that client's browser can't load. The
 //! box keeps which client started each such sign-in (`run/sign-in-returns`, one file each, since a
-//! request over SSH may come in a new process), tells the client to paste the address the last
-//! page couldn't load (`pasteAddress`) or that its browser comes back to the box (`returnToBox`,
-//! a coding agent's), and loads a pasted address here (`kuvo/sign-in/return`) only where it is the
-//! return the one sign-in under way named.
+//! request over SSH may come in a new process), tells the client where its browser comes back to
+//! the box (`returnToBox`) and to paste the address if that page can't load (`pasteAddress`),
+//! and loads the address here (`kuvo/sign-in/return`) only where it is the return the one sign-in
+//! under way named.
 
 use http::{Method, StatusCode};
 use kuvo_server::Refusal;
@@ -137,7 +137,10 @@ impl Returns {
             to.set_query(None);
             to.set_fragment(None);
             back.insert("returnToBox".into(), to.as_str().into());
-        } else {
+        }
+        // The browser on the client can always fall back to pasting the address, including
+        // if another local program already uses the sign-in's return port.
+        if !by_code || attempt.get("mode").and_then(Value::as_str) != Some("code") {
             back.insert("pasteAddress".into(), true.into());
             back.insert("instructions".into(), PASTE.into());
         }
@@ -174,8 +177,12 @@ impl Returns {
         let side = if expected.agents { agents_side } else { opencode };
         let current = side.call(Method::GET, &route, None, Duration::from_secs(5)).await.ok();
         let latest = Self::read(&file);
-        let going = current.as_ref().is_some_and(|current| current["data"]["status"] == "pending");
-        if !going || latest.is_none_or(|latest| latest.owner != owner || latest.state.as_deref() != Some(state)) {
+        let going = current.as_ref().is_some_and(|current| {
+            let data = &current["data"];
+            data["status"] == "pending"
+                && data["url"].as_str().and_then(callback_of).is_some_and(|(current_callback, current_state)| current_callback == callback && current_state == state)
+        });
+        if !going || latest.is_none_or(|latest| latest.owner != owner || latest.state.as_deref() != Some(state) || latest.callback != expected.callback) {
             return Err(refused());
         }
         load(url, true).await
@@ -203,5 +210,26 @@ mod tests {
         assert!(returns.coming_back(attempt.as_object().unwrap(), &other, "anthropic", "att_1", false).is_empty(), "only its own client");
         returns.ended("client:ab", "anthropic", "att_1", false);
         assert!(Returns::read(&returns.file(false, "anthropic", "att_1")).is_none());
+    }
+
+    #[test]
+    fn a_forwarded_browser_return_keeps_the_paste_fallback() {
+        let folder = tempfile::tempdir().unwrap();
+        let returns = Returns::new(folder.path());
+        let asker = Asker { local: false, owner: Some("client:ab".into()), computer: "Studio".into() };
+        returns.started("client:ab", "codex", "att_2", true, true);
+        let attempt = json!({ "url": "https://auth.example.test/oauth?redirect_uri=http%3A%2F%2F127.0.0.1%3A54545%2Fcallback&state=s2", "mode": "auto" });
+        let back = returns.coming_back(attempt.as_object().unwrap(), &asker, "codex", "att_2", true);
+        assert_eq!(back["returnToBox"], "http://127.0.0.1:54545/callback");
+        assert_eq!(back.get("pasteAddress"), Some(&Value::Bool(true)), "a busy port must leave a way to paste the address");
+        assert_eq!(back.get("instructions"), Some(&Value::String(PASTE.into())));
+
+        let mut code_page = attempt.clone();
+        code_page["mode"] = "code".into();
+        code_page["acceptsCode"] = true.into();
+        let back = returns.coming_back(code_page.as_object().unwrap(), &asker, "codex", "att_2", true);
+        assert_eq!(back["returnToBox"], "http://127.0.0.1:54545/callback");
+        assert!(!back.contains_key("pasteAddress"), "native code entry remains available");
+        assert!(!back.contains_key("instructions"), "native code instructions are kept");
     }
 }

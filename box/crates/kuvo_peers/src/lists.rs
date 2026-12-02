@@ -109,6 +109,9 @@ impl Default for Catalog {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct BotActivity {
     pub session: String,
+    /// The name of a bot here, for the menu announcements (not sent with its activity).
+    #[serde(default, skip_serializing)]
+    pub name: Option<String>,
     pub now: GetKuvoBotsStatus200BotsItemNow,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
@@ -253,8 +256,56 @@ impl LocalList {
         rows
     }
 
+    /// A project's display name, not a session's folder (which may be a worktree).
+    pub fn work_project(&self, facts: &Facts) -> Option<String> {
+        let directory = facts
+            .project
+            .as_deref()
+            .or_else(|| (facts.kind == Kind::Project).then_some(facts.directory.as_str()))?;
+        self.projects
+            .get(directory)
+            .and_then(|project| project.name.as_deref())
+            .and_then(crate::directory::work_title)
+            .or_else(|| {
+                Path::new(directory)
+                    .file_name()?
+                    .to_str()
+                    .and_then(crate::directory::work_title)
+            })
+    }
+
+    /// The session's own bot, or the one that sent it to work. Use names, not bot ids.
+    pub fn work_bot<'a>(
+        id: &str,
+        facts: &Facts,
+        bots: impl Iterator<Item = (&'a str, &'a str, &'a str)> + Clone,
+    ) -> Option<String> {
+        bots.clone()
+            .find(|(_, session, _)| *session == id)
+            .or_else(|| bots.into_iter().find(|(bot, _, _)| Some(*bot) == facts.bot.as_deref()))
+            .and_then(|(_, _, name)| crate::directory::work_title(name))
+    }
+
+    /// One of the menu's session rows, from this computer's own list and bot names.
+    pub fn work_session(
+        &self,
+        id: &str,
+        facts: &Facts,
+        bot: Option<String>,
+    ) -> GetKuvoComputersStatus200ComputersItemAtWorkItem {
+        GetKuvoComputersStatus200ComputersItemAtWorkItem {
+            id: id.to_owned(),
+            title: facts.title.as_deref().and_then(crate::directory::work_title),
+            project: self.work_project(facts),
+            bot,
+        }
+    }
+
     /// Local sessions waiting on you, newest ask first, with the list's summary.
-    pub fn asking(&self) -> Vec<GetKuvoBoxAtWorkStatus200AskingItem> {
+    pub fn asking(
+        &self,
+        bot_name: impl Fn(&str, &Facts) -> Option<String>,
+    ) -> Vec<GetKuvoBoxAtWorkStatus200AskingItem> {
         let summaries: BTreeMap<_, _> = self
             .needs_you
             .iter()
@@ -273,6 +324,8 @@ impl LocalList {
                     .title
                     .as_deref()
                     .and_then(crate::directory::work_title),
+                project: self.work_project(facts),
+                bot: bot_name(id, facts),
                 asks: summaries
                     .get(id.as_str())
                     .filter(|text| !text.is_empty())
@@ -292,6 +345,9 @@ pub struct Local {
     pub ownership: Ownership,
     /// Sessions created before the engine list reports them.
     pub created: BTreeMap<String, (Place, Option<String>)>,
+    /// `list` is the one kept when this computer last ran, not read since it started: it may miss
+    /// conversations that came after it was kept.
+    pub from_last_run: bool,
 }
 
 /// The open items in the Work Queue, as merged by its own store. Each entry is
@@ -334,6 +390,16 @@ impl Local {
             ownership: load_ownership(run),
             ..Self::default()
         }
+    }
+
+    /// Whether `list` says what this computer's conversations are now: read since it started,
+    /// none of it still to be read. Until then, one missing from it may just have come since.
+    pub(crate) fn knows_its_own(&self) -> bool {
+        !self.from_last_run
+            && self
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pending.as_ref().is_none_or(Vec::is_empty))
     }
 
     pub(crate) fn holds(&self, id: &str) -> bool {

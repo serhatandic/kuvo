@@ -1,7 +1,13 @@
 agents.edit-resend
 agents.undo.status
+bots.make.job
+file.preview
+marketplace.integrations
 outputs.pages
 projects.remove
 sessions.read.project
+sign-in.forward
+work-queue.lifecycle
+work-queue.main
 work-queue.pages
 work-queue.preferences

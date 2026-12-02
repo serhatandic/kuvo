@@ -168,7 +168,7 @@ pub fn setup(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
 }
 
 /// Usage responses drawn by the screenshot harness.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UsageSample {
     #[default]
     Default,
@@ -184,6 +184,9 @@ pub enum UsageSample {
     CardsFew,
     /// One Antigravity account last read three hours ago (not running here since): its last numbers, as of then.
     CardsAsOf,
+    /// The Cards sample where the box says other than this app would guess: Max's closed row shows
+    /// its week, the foot names only $20's 5-hour, and $20's sign-in has expired (Sign In).
+    CardsSaid,
 }
 
 /// A machine whose Kuvo the stand-in brings up to date (`computers.update`).
@@ -252,7 +255,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), None),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid => {
                     let (rows, rail) = carded(now, areas.usage, areas.resets_used);
                     (rows, Some(rail))
                 }
@@ -575,7 +578,7 @@ fn listed(areas: &Areas) -> Vec<Value> {
                 if let Some(target) = areas.fleet.as_ref().and_then(|summary| summary["target"].as_str()).filter(|_| !areas.fleet_rows.iter().any(|(key, _)| key == "key_old")) {
                     computer["fleetUpdate"] = json!({
                         "current": null, "target": target, "state": "behind", "canRetry": false,
-                        "line": { "words": "Getting beta.38 ready…", "tone": "working" },
+                        "line": { "words": "Getting beta.38 ready…", "tone": "working", "brief": "Getting ready…" },
                     });
                 }
             }
@@ -786,7 +789,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsSaid => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -908,7 +911,7 @@ pub fn fleet(areas: &mut Areas, method: &str, route: &str, body: &Value) -> Opti
         Some(row) if row["canRetry"] == json!(true) => {
             let target = row["target"].as_str().unwrap_or_default().to_owned();
             let short = target.split_once('-').map_or(target.as_str(), |(_, pre)| pre).to_owned();
-            *row = json!({ "current": row["current"], "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": format!("Getting {short} ready…"), "tone": "working" } });
+            *row = json!({ "current": row["current"], "target": target, "state": "getting-ready", "canRetry": false, "line": { "words": format!("Getting {short} ready…"), "tone": "working", "brief": "Getting ready…" } });
             Some((202, row.clone()))
         }
         _ => Some((409, json!({ "message": "This computer has no update to retry." }))),
@@ -937,10 +940,28 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         let short = minutes < 1440;
         let card_title = if minutes == 300 { "5-hour" } else { "Weekly" };
         let level = level(used);
+        // (When it resets, short, as the box writes it: how long within a day or past the week
+        // ahead, else its day and time.)
+        let written = if resets < DAY || resets >= 6.0 * DAY { "in" } else { "time" };
         (
             json!({ "id": id, "title": title, "used": used, "resetsAt": resets_at, "minutes": minutes, "read": now - 2.0 * MINUTE, "source": "usage", "level": level, "span": if short { "short" } else { "long" } }),
-            json!({ "window": id, "title": card_title, "left": left, "tone": tone, "words": words }),
+            json!({ "window": id, "title": card_title, "left": left, "tone": tone, "words": words, "resets": { "text": "", "at": resets_at, "as": written, "tone": "muted" } }),
         )
+    };
+    // What needs you of an account, as the box says it at its card's foot: each window used up,
+    // then each that runs out, the soonest first; at most two.
+    let insights_of = |card: &Value| -> Vec<Value> {
+        let mut said: Vec<(bool, f64, Value)> = card["lines"].as_array().into_iter().flatten().filter(|line| line["stale"] != true).filter_map(|line| {
+            let title = line["title"].as_str().unwrap_or_default();
+            let at = |tone: &str| line["words"].as_array().into_iter().flatten().find(|word| word["tone"] == tone).and_then(|word| word["at"].as_f64());
+            match line["tone"].as_str() {
+                Some("danger") => at("danger").map(|at| (true, at, json!({ "window": line["window"], "words": [{ "text": format!("{title} used up · "), "tone": "muted" }, { "text": "back at ", "at": at, "as": "time", "tone": "danger" }] }))),
+                Some("warning") => at("warning").map(|at| (false, at, json!({ "window": line["window"], "words": [{ "text": format!("{title} runs out "), "tone": "muted" }, { "text": "~", "at": at, "as": "time", "tone": "warning" }] }))),
+                _ => None,
+            }
+        }).collect();
+        said.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+        said.into_iter().take(2).map(|(_, _, insight)| insight).collect()
     };
     let row = |id: &str, service: &str, title: &str, label: &str, plan: &str, windows: Vec<(Value, Value)>, card: Value| {
         let mut rings = json!({});
@@ -959,6 +980,21 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
         card["tone"] = json!(if danger { "danger" } else if warning { "warning" } else if windows.is_empty() { "unknown" } else { "calm" });
         if let Some(left) = windows.iter().map(|(_, line)| line["left"].as_f64().unwrap()).min_by(f64::total_cmp) {
             card["left"] = json!(left);
+        }
+        // What needs you, the window its closed row shows, and its row's tooltip, as the box says.
+        let insights = insights_of(&card);
+        let shown = insights.first().map(|insight| insight["window"].clone()).or_else(|| windows.iter().map(|(_, line)| line).min_by(|a, b| a["left"].as_f64().unwrap().total_cmp(&b["left"].as_f64().unwrap())).map(|line| line["window"].clone()));
+        let shown_title = shown.as_ref().and_then(|shown| windows.iter().find(|(_, line)| line["window"] == *shown)).map(|(_, line)| line["title"].clone()).or_else(|| card.get("note").cloned());
+        let mut tip = vec![json!({ "text": "This Mac" })];
+        if let Some(title) = shown_title {
+            tip.extend([sep.clone(), json!({ "text": title })]);
+        }
+        card["tip"] = json!(tip);
+        if !insights.is_empty() {
+            card["insights"] = json!(insights);
+        }
+        if let Some(shown) = shown {
+            card["line"] = shown;
         }
         let windows: Vec<Value> = windows.into_iter().map(|(window, _)| window).collect();
         let mut row = json!({ "id": id, "service": service, "agent": service, "title": title, "label": label, "plan": plan, "windows": windows, "rings": rings, "checked": now - MINUTE, "boxes": [{ "key": "here-key", "name": "This Mac", "here": true }], "card": card });
@@ -1023,11 +1059,25 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             if row["id"] == selected["id"] && row["card"]["inUse"] == true {
                 heading.extend([sep.clone(), json!({ "text": "in use", "tone": "muted" })]);
             }
-            json!({ "row": row["id"], "name": row["card"]["name"], "left": row["card"]["left"], "tone": row["card"]["tone"], "heading": heading })
+            json!({ "row": row["id"], "name": row["card"]["name"], "left": row["card"]["left"], "tone": row["card"]["tone"], "heading": heading, "line": row["card"]["line"] })
         }).collect();
         let ring = strip.iter().find(|row| row["card"]["left"].is_number()).unwrap_or(&strip[0]);
+        // What needs you across them, each named by its account: at most two, the most pressing first.
+        let mut insights: Vec<Value> = strip.iter().flat_map(|row| {
+            row["card"]["insights"].as_array().cloned().unwrap_or_default().into_iter().map(|mut insight| {
+                insight["words"].as_array_mut().unwrap().insert(0, json!({ "text": format!("{} · ", row["card"]["name"].as_str().unwrap_or_default()), "tone": "muted" }));
+                insight["row"] = row["id"].clone();
+                insight
+            })
+        }).collect();
+        let rank = |insight: &Value| {
+            let words = insight["words"].as_array().unwrap();
+            (!words.iter().any(|word| word["tone"] == "danger"), words.iter().rev().find_map(|word| word["at"].as_f64()).unwrap_or(f64::MAX))
+        };
+        insights.sort_by(|a, b| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1)));
+        insights.truncate(2);
         json!({ "key": key, "rows": strip.iter().map(|row| row["id"].clone()).collect::<Vec<_>>(), "ring": ring["id"], "selected": selected["id"],
-            "title": title, "dot": dot, "count": labs.len(), "summary": format!("{fine} of {} fine", labs.len()), "strip": marks })
+            "title": title, "dot": dot, "count": labs.len(), "summary": format!("{fine} of {} fine", labs.len()), "strip": marks, "insights": insights })
     };
     match sample {
         UsageSample::CardsFew => {
@@ -1047,6 +1097,7 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             }
             studio["card"]["asOf"] = json!([{ "text": "as of ", "at": read, "as": "time", "tone": "faint" }]);
             studio["card"]["stale"] = json!(true);
+            studio["card"]["tip"].as_array_mut().unwrap().extend([sep.clone(), json!({ "text": "as of ", "at": read, "as": "time", "tone": "faint" })]);
             for line in studio["card"]["lines"].as_array_mut().unwrap() {
                 line["stale"] = json!(true);
             }
@@ -1099,7 +1150,19 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             for name in ["Lab 08", "Lab 13", "Lab 17"] {
                 labs.push(lab(name, 0.0, 0.0, None, false, true));
             }
-            let rail = json!([group(vec![max.clone(), twenty.clone()]), single(&codex), group(labs.clone())]);
+            let (mut max, mut twenty) = (max, twenty);
+            if sample == UsageSample::CardsSaid {
+                twenty["card"]["action"] = json!({ "id": "sign-in", "label": "Sign In" });
+                // (As the box says it, card and strip alike: Max's row shows its week.)
+                max["card"]["line"] = json!("seven_day");
+                max["card"]["tip"] = json!([{ "text": "This Mac" }, sep, { "text": "Weekly" }]);
+            }
+            let mut claude = group(vec![max.clone(), twenty.clone()]);
+            if sample == UsageSample::CardsSaid {
+                let twenties = claude["insights"].as_array().unwrap().iter().filter(|insight| insight["row"] == twenty["id"]).cloned().collect::<Vec<_>>();
+                claude["insights"] = json!(twenties);
+            }
+            let rail = json!([claude, single(&codex), group(labs.clone())]);
             let mut rows = vec![max, twenty, codex];
             rows.extend(labs);
             (rows, rail)

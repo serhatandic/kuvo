@@ -11,8 +11,10 @@
 //! (`Debug` leaves it out).
 
 pub mod accounts;
+mod sign_in_return;
 pub mod approval;
 pub mod areas;
+pub mod attachments;
 pub mod asks;
 pub mod artifacts;
 pub mod background;

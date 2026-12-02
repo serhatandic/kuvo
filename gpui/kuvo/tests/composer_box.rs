@@ -1,0 +1,312 @@
+//! The composer as approved for #5269: the rounded box holds only what you write (quotes, the
+//! attachments' tiles, the field) and Send at its right; +, the model with its effort, the mode
+//! and the status slot sit on a row under it, the slot spinning while the agent works and a ring
+//! of how full the context is while idle. Every attachment is the same tile, drawn from what its
+//! box says of it. The conversation's notices and its composer's are said in one slot over it
+//! (#5103), and a subagent's composer is a session's. Against the stand-in box (which names and
+//! previews files as a box does, reading them from this computer's disk); keys, pastes and clicks
+//! go through the window.
+
+use gpui::{Bounds, ClipboardEntry, ClipboardItem, Entity, ExternalPaths, Focusable as _, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::composer::Composer;
+use kuvo::stand_in::{Replies, StandIn};
+use kuvo::workspace::Workspace;
+use kuvo_box::BoxClient;
+use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
+
+const NOW: f64 = 1_794_650_000_000.0;
+const MINUTE: f64 = 60_000.0;
+
+fn window(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = BoxClient::new(stand_in);
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(1000.)));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// `session` open, read now, and its composer with the keyboard.
+fn open(workspace: &Entity<Workspace>, session: &str, cx: &mut VisualTestContext) -> Entity<Composer> {
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once(session, window, cx));
+    cx.run_until_parked();
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    composer
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
+}
+
+fn at(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"))
+}
+
+fn shown(cx: &mut VisualTestContext, selector: &str) -> bool {
+    bounds(cx, selector).is_some()
+}
+
+fn click(cx: &mut VisualTestContext, selector: &str) {
+    let point = at(cx, selector).center();
+    cx.simulate_click(point, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn inside(inner: Bounds<Pixels>, outer: Bounds<Pixels>) -> bool {
+    inner.left() >= outer.left() - px(0.5) && inner.right() <= outer.right() + px(0.5) && inner.top() >= outer.top() - px(0.5) && inner.bottom() <= outer.bottom() + px(0.5)
+}
+
+fn paste_files(paths: &[std::path::PathBuf], cx: &mut VisualTestContext) {
+    cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths.iter().cloned().collect()))] });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+}
+
+fn written(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> String {
+    composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned())
+}
+
+/// Empty, typed and at work: the box holds the field and Send; the row under it holds +, the
+/// model, the mode and the status slot, and doesn't move as you type a line or a run starts.
+#[gpui::test]
+fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_approvals(true, None);
+    stand_in.set_context("ses_signup", json!({ "used": 76_000, "window": 200_000, "summarizeAt": 160_000 }));
+    stand_in.set_running("ses_signup", false);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+
+    // Empty.
+    let card = at(cx, "composer-card");
+    assert!(inside(at(cx, "composer-field-line"), card) && inside(at(cx, "send"), card), "the field and Send in the box");
+    let line = at(cx, "attach").center().y;
+    for each in ["attach", "model-chip", "mode-chip", "composer-status"] {
+        let control = at(cx, each);
+        assert!(control.top() >= card.bottom(), "{each} is on the row under the box, not in it");
+        assert!((control.center().y - line).abs() < px(0.5), "{each} is on the row's line");
+    }
+    assert!(at(cx, "attach").right() < at(cx, "model-chip").left(), "+ on the left, the model on the right");
+    let mode = composer.read_with(cx, |composer, _| composer.approval().map(|shown| shown.title_of(&shown.approval).to_owned())).expect("its mode, as its box says it");
+    assert!(shown(cx, &format!("mode-chip-{mode}")), "the mode in its own chip, in its box's words");
+    // Idle: the status slot is a ring of how full its context is (76k of 200k).
+    assert!(shown(cx, "composer-context-38"), "the context ring, 38% round");
+    assert!(!shown(cx, "composer-working"));
+
+    // Typed: the words in the box; the row stays where it was.
+    cx.simulate_input("Move the model out of the box");
+    cx.run_until_parked();
+    assert_eq!(written(&composer, cx), "Move the model out of the box");
+    assert!(inside(at(cx, "composer-field-line"), at(cx, "composer-card")));
+    assert!((at(cx, "attach").center().y - line).abs() < px(0.5), "the row didn't move");
+
+    // At work: the slot spins in the ring's place; nothing else on the row moves.
+    let model = at(cx, "model-chip");
+    composer.update(cx, |composer, cx| composer.set_running(true, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "composer-working") && !shown(cx, "composer-context-38"));
+    assert_eq!(at(cx, "model-chip"), model, "the model chip stays put");
+}
+
+/// Every attachment is the same tile in the box, over the field: a preview its box made (a
+/// picture, a code file's and a log's first lines, a sheet's cells, else its kind's mark), its name
+/// and its box's words for its kind and size; each named in the words by its file name.
+#[gpui::test]
+fn every_attachment_is_one_kind_of_tile_drawn_from_what_its_box_says(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str, bytes: &[u8]| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let png = {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(40, 30, image::Rgb([10, 122, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let files: [(&str, Vec<u8>, &str); 5] = [
+        ("shot.png", png, "PNG"),
+        ("main.rs", b"pub fn main() {\n    println!(\"hi\");\n}\n".to_vec(), "Rust"),
+        ("crash.log", b"15:02:46 INFO started\n15:02:47 ERROR composer\n".to_vec(), "Log"),
+        ("weeks.csv", b"Week,Sent\n47,1204\n".to_vec(), "Sheet"),
+        ("shots.zip", b"PK\x03\x04".to_vec(), "ZIP"),
+    ];
+    let paths: Vec<_> = files.iter().map(|(name, bytes, _)| file(name, bytes)).collect();
+    paste_files(&paths, cx);
+    assert_eq!(written(&composer, cx), "[shot.png] [main.rs] [crash.log] [weeks.csv] [shots.zip] ", "each named in the words by its file name");
+
+    let card = at(cx, "composer-card");
+    let field = at(cx, "composer-field-line");
+    let top = at(cx, "attached-0").top();
+    for tile in 0..5 {
+        let bounds = at(cx, &format!("attached-{tile}"));
+        assert!(inside(bounds, card), "tile {tile} is in the box");
+        assert!(bounds.bottom() <= field.top(), "tile {tile} is over the field");
+        assert!((bounds.top() - top).abs() < px(0.5), "one row of tiles");
+        assert!((f32::from(bounds.size.width) - 88.).abs() < 0.5, "every tile the same width");
+    }
+    // What each shows, as its box said it.
+    assert!(shown(cx, "tile-picture-0"), "the picture's preview");
+    assert!(shown(cx, "tile-lines-1") && shown(cx, "tile-lines-2"), "the code's and the log's first lines");
+    assert!(shown(cx, "tile-cells-3"), "the sheet's first cells");
+    assert!(shown(cx, "tile-mark-4"), "nothing to show: its kind's mark");
+    for (tile, (name, bytes, label)) in files.iter().enumerate() {
+        let detail = format!("{label} · {} B", bytes.len());
+        assert!(shown(cx, &format!("attached-name-{name}")), "{name} under its tile");
+        assert!(shown(cx, &format!("attached-detail-{tile}-{detail}")), "{name}: {detail}");
+    }
+    // Its × takes it off, and its name out of the words.
+    click(cx, "detach-1");
+    assert_eq!(written(&composer, cx), "[shot.png] [crash.log] [weeks.csv] [shots.zip] ");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.attached().len()), 4);
+}
+
+/// A box from before previews (no `file.preview`, as the TypeScript box): every file is still named
+/// by its file name, a picture still drawn from its file, and the rest show their kind's mark.
+#[gpui::test]
+fn with_a_box_from_before_previews_files_are_named_and_pictures_drawn_from_their_files(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.from_before_previews();
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let folder = tempfile::tempdir().unwrap();
+    let (shot, log) = (folder.path().join("shot.png"), folder.path().join("crash.log"));
+    std::fs::write(&shot, b"png").unwrap();
+    std::fs::write(&log, b"15:02 INFO started").unwrap();
+    paste_files(&[shot, log], cx);
+    assert_eq!(written(&composer, cx), "[shot.png] [crash.log] ");
+    assert!(shown(cx, "tile-picture-0"), "the picture, from its file");
+    assert!(shown(cx, "tile-mark-1"), "the log's mark: no box said its lines");
+    assert!(stand_in.seen_at("GET", "kuvo/file/info").is_empty(), "nothing asked of a box that can't say it");
+}
+
+/// A file is named the moment it's attached, before its box answers, so one sent at once goes under
+/// a name of its own; a file coming back with its words (a message taken back to edit) keeps the
+/// name they write it as.
+#[gpui::test]
+fn a_file_is_named_at_once_and_one_coming_back_keeps_the_name_its_words_say(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx, StandIn::at(Replies::Never, NOW));
+    let composer = open(&workspace, "ses_signup", cx);
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (first, second) = (one.path().join("notes.md"), two.path().join("notes.md"));
+    std::fs::write(&first, b"# One").unwrap();
+    std::fs::write(&second, b"# Two").unwrap();
+    composer.update(cx, |composer, cx| composer.attach_named([first.clone(), second.clone()], cx));
+    // (Before its box has answered.)
+    let named = composer.read_with(cx, |composer, _| (composer.reference(&first).map(str::to_owned), composer.reference(&second).map(str::to_owned)));
+    assert_eq!(named, (Some("notes.md".to_owned()), Some("notes (2).md".to_owned())), "named at once, apart");
+    cx.run_until_parked();
+    composer.update(cx, |composer, cx| composer.detach(0, cx));
+    composer.update(cx, |composer, cx| composer.detach(0, cx));
+    cx.run_until_parked();
+    assert!(composer.read_with(cx, |composer, _| composer.attached().is_empty()));
+
+    // Taken back to edit: "[notes (2).md]" in its words, its file the only one now.
+    let file = kuvo_box::parts::File { uri: kuvo_box::parts::File::at(&second).uri, name: Some("notes (2).md".into()) };
+    composer.update(cx, |composer, cx| composer.restore("Compare with [notes (2).md]", &[file], cx));
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |composer, _| composer.reference(&second).map(str::to_owned)), Some("notes (2).md".to_owned()), "the name its words say");
+    let chips = composer.read_with(cx, |composer, cx| composer.field().read(cx).atoms().len());
+    assert_eq!(chips, 1, "so its name in the words is its chip");
+}
+
+/// A quote is a one-line row in the box, over the field; its × takes it off.
+#[gpui::test]
+fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx, StandIn::at(Replies::Never, NOW));
+    let composer = open(&workspace, "ses_signup", cx);
+    composer.update(cx, |composer, cx| composer.quote("Notices move above the box, in one slot.", cx));
+    cx.run_until_parked();
+    let (card, quote, field) = (at(cx, "composer-card"), at(cx, "quote-0"), at(cx, "composer-field-line"));
+    assert!(inside(quote, card), "in the box");
+    assert!(quote.bottom() <= field.top(), "over the field");
+    assert!(f32::from(quote.size.height) <= 32.5, "one line");
+    click(cx, "unquote-0");
+    assert!(!shown(cx, "quote-0") && composer.read_with(cx, |composer, _| composer.quotes().is_empty()));
+}
+
+/// Its computer away and a Stop that couldn't go: both said in the one slot over the composer, the
+/// warning first and "+1" opening the other; typing lets the warning go and "isn't answering"
+/// stays until the computer answers (a warning used to stick and hide it, #5103).
+#[gpui::test]
+fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.enable_delivery();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = window(cx, stand_in.clone());
+    open(&workspace, "ses_releases", cx);
+    devbox.set_down(true);
+    stand_in.setup_away("key_devbox", NOW - 5.0 * MINUTE, false);
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
+    let composer = open(&workspace, "ses_releases", cx);
+    let away = "devbox isn’t answering · seen 5m";
+    assert_eq!(composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string())).as_deref(), Some(away));
+    assert!(shown(cx, "composer-quiet") && !shown(cx, "conversation-notices-more"), "alone, it's said");
+    let slot = at(cx, "conversation-notices");
+    assert!(slot.bottom() <= at(cx, "composer-card").top(), "over the composer, never under it");
+
+    // Stop, with its computer away: it didn't stop, said as a warning, first.
+    composer.update(cx, |composer, cx| composer.set_running(true, cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let warning = composer.read_with(cx, |composer, _| composer.note().map(|note| (note.text.to_string(), note.warning)));
+    assert!(warning.as_ref().is_some_and(|(text, warning)| text.starts_with("It didn’t stop") && *warning), "{warning:?}");
+    assert!(shown(cx, "composer-note") && !shown(cx, "composer-quiet"), "the warning first");
+    assert!(shown(cx, "conversation-notices-more"), "+1 for the other");
+    click(cx, "conversation-notices-more");
+    assert!(shown(cx, "composer-note") && shown(cx, "composer-quiet"), "both, opened");
+
+    // Typing lets the warning go; its computer not answering is still said.
+    let field = composer.read_with(cx, |composer, _| composer.field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_input("x");
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |composer, _| composer.note().map(|note| note.text.to_string())).as_deref(), Some(away));
+    assert!(!shown(cx, "composer-note") && shown(cx, "composer-quiet"));
+    assert!(bounds(cx, "composer-notices").is_none(), "one slot: none of the composer's own in a conversation");
+}
+
+/// A subagent's composer is a session's: the same box, as wide and in the same place, the same
+/// row (its model and mode said, not picked); one that takes no messages keeps the row under its
+/// note (#39).
+#[gpui::test]
+fn a_subagents_composer_is_a_sessions(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.subagent_of("ses_sub", "ses_signup");
+    stand_in.set_model_state("ses_sub", json!({ "model": { "providerID": "anthropic", "id": "claude-haiku-4-5" }, "name": "Haiku 4.5", "runs": true, "fixed": true }));
+    let (workspace, cx) = window(cx, stand_in.clone());
+    open(&workspace, "ses_signup", cx);
+    let row = ["attach", "model-chip", "mode-chip", "composer-status"];
+    let session = (at(cx, "composer-card"), row.map(|each| bounds(cx, each).map(|each| each.center().y)));
+    open(&workspace, "ses_sub", cx);
+    let card = at(cx, "composer-card");
+    assert_eq!((card.left(), card.size.width, card.bottom()), (session.0.left(), session.0.size.width, session.0.bottom()), "the same box, in the same place");
+    assert_eq!(row.map(|each| bounds(cx, each).map(|each| each.center().y)), session.1, "the same row");
+    assert!(shown(cx, "mode-chip"), "its mode said beside its model");
+
+    // One that takes none: its note in the box's place, the row still under it.
+    stand_in.set_facts("ses_sub", |facts| facts["messages"] = json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    let note = at(cx, "subagent-no-messages");
+    assert!(!shown(cx, "composer-card"));
+    for each in ["model-chip", "composer-status"] {
+        assert!(at(cx, each).top() >= note.bottom(), "{each} on the row under its note");
+    }
+}

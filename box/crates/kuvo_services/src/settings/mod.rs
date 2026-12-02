@@ -295,6 +295,8 @@ struct Context {
     request: DispatchRequest,
     cancel: CancellationToken,
     receipts: Arc<std::sync::Mutex<Vec<String>>>,
+    /// A flow this request started, so its client can prepare the browser return.
+    started_flow: Arc<std::sync::Mutex<Option<String>>>,
     vault_client: Arc<tokio::sync::OnceCell<Option<crate::vault::VerifiedVaultClient>>>,
     quiet: bool,
     /// Read for a search (`search.rs`): Storage starts no measuring and lists no sessions, and the
@@ -324,6 +326,7 @@ impl Context {
             request,
             cancel,
             receipts: Default::default(),
+            started_flow: Default::default(),
             vault_client: Default::default(),
             quiet: false,
             searching: false,
@@ -550,6 +553,9 @@ async fn mutate(
     let receipts = ctx.receipts.lock().expect("receipts");
     if !receipts.is_empty() {
         page["configChanges"] = json!(*receipts);
+    }
+    if let Some(flow) = ctx.started_flow.lock().expect("started flow").as_ref() {
+        page["startedFlow"] = json!(flow);
     }
     Ok(page)
 }
