@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
+
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
 - Agent usage follows the fresh reading on another computer instead of keeping an old weekly percentage; after a limit resets, its old percentage no longer shows as current.
 - Questions answered by you or a bot leave Notifications on every computer, and the notification count matches the list.

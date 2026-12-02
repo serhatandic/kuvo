@@ -37,8 +37,8 @@ const NO_CODE: &str = "Enter the installer code shown on your device.";
 const RETRY: &str = "Your main computer didn't finish adding this computer. Check that it’s online and run the installer again with the same code.";
 const OFFLINE: &str =
     "Couldn't connect to your setup's relay. Run the installer again with the same code.";
-const IN_USE: &str = "This computer already belongs to a setup or has paired devices. Unlink it before adding it to another setup.";
-const HAS_WORK: &str = "This computer has setup data. Use a setup merge to bring that data along.";
+const IN_USE: &str =
+    "This computer is still finishing a setup change. Finish unlinking it before adding it here.";
 
 #[derive(Debug, Serialize)]
 pub struct Joined {
@@ -150,6 +150,9 @@ struct Reply {
     nonce: String,
     #[serde(default)]
     ready: bool,
+    #[serde(default)]
+    work_capable: bool,
+    joined_work: Option<super::carried::JoinedWork>,
     #[serde(default)]
     recovery_capable: bool,
     #[serde(default)]
@@ -356,37 +359,83 @@ async fn join_at(
             && link.extra.get("codeIdentity").and_then(Value::as_str) != Some(&id)
             && !claim.as_ref().is_some_and(|claim| claim.invite == id)
         {
-            let standalone = link.setup.take();
-            link.key = Some(encode(&random::<32>()?));
-            link.sign = Some(encode(&random::<32>()?));
-            link.secret = Some(encode(&random::<32>()?));
-            // The old bootstrap certificate belongs to the old signer.
-            link.leadership.clear();
-            link.shared_setup = None;
-            link.shared.clear();
-            link.shared_outcomes.clear();
-            if let Some(receipt) = claim.as_ref().and_then(LocalClaim::cancellation) {
-                link.extra
-                    .entry("installerCancellations")
-                    .or_insert_with(|| json!([]))
-                    .as_array_mut()
-                    .ok_or(Error::Invalid("installer cancellation receipts"))?
-                    .push(json!(receipt));
+            if !link.extra.contains_key("joinWork")
+                && (link.extra.contains_key("releasedSetup")
+                    || has_work(&files, &link, false).unwrap_or(true))
+            {
+                if let Some(work) = super::carried::Work::read(&files, &link)? {
+                    link.extra.insert("joinWork".into(), json!(work));
+                }
             }
-            for field in ["own", "docs", "setupReplica", "installerClaim"] {
-                link.extra.shift_remove(field);
-            }
-            claim = None;
-            link.extra.insert("codeIdentity".into(), json!(id));
-            if let Some(standalone) = standalone {
-                let released = link.extra.get("releasedSetup").and_then(Value::as_str)
-                    == Some(&standalone.position.id);
-                let own = Identity::read(&link)?;
-                bootstrap(&files, &mut link, &own, KIND)?;
-                if released {
-                    let setup = link.setup()?;
+            // A standalone identity that has never been enrolled is still valid: do not
+            // replace its setup or local shared data until the new membership is accepted.
+            let reuse = link.extra.contains_key("joinWork")
+                && link.setup.is_some()
+                && !link.extra.contains_key("releasedSetup")
+                && !link.extra.contains_key("departedKey")
+                && claim.is_none();
+            if reuse {
+                link.extra.insert("codeIdentity".into(), json!(id));
+            } else {
+                let previous_shared = link.shared.clone();
+                let standalone = link.setup.take();
+                link.key = Some(encode(&random::<32>()?));
+                link.sign = Some(encode(&random::<32>()?));
+                link.secret = Some(encode(&random::<32>()?));
+                // The old bootstrap certificate belongs to the old signer.
+                link.leadership.clear();
+                link.shared_setup = None;
+                link.shared.clear();
+                link.shared_outcomes.clear();
+                if let Some(receipt) = claim.as_ref().and_then(LocalClaim::cancellation) {
                     link.extra
-                        .insert("releasedSetup".into(), json!(setup.position.id));
+                        .entry("installerCancellations")
+                        .or_insert_with(|| json!([]))
+                        .as_array_mut()
+                        .ok_or(Error::Invalid("installer cancellation receipts"))?
+                        .push(json!(receipt));
+                }
+                for field in [
+                    "own",
+                    "docs",
+                    "setupReplica",
+                    "installerClaim",
+                    "phones",
+                    "appPairing",
+                    "pairing",
+                ] {
+                    link.extra.shift_remove(field);
+                }
+                claim = None;
+                link.extra.insert("codeIdentity".into(), json!(id));
+                if let Some(standalone) = standalone {
+                    let released = link.extra.get("releasedSetup").and_then(Value::as_str)
+                        == Some(&standalone.position.id);
+                    let own = Identity::read(&link)?;
+                    bootstrap(&files, &mut link, &own, KIND)?;
+                    // A released computer may have made new additions while alone. Its
+                    // candidate setup must retain these even if enrollment is interrupted.
+                    for (kind, entry) in previous_shared {
+                        if matches!(
+                            kind,
+                            SharedKind::QueueLabels
+                                | SharedKind::SetupPersonalities
+                                | SharedKind::MarketplaceInstallations
+                                | SharedKind::SetupTimeZone
+                                | SharedKind::SetupStarredModels
+                                | SharedKind::SetupUsageDisplay
+                                | SharedKind::SetupAnalytics
+                                | SharedKind::SetupInstructions
+                                | SharedKind::SetupQueueUse
+                        ) {
+                            link.put(&own, kind, entry.value, None, None)?;
+                        }
+                    }
+                    if released {
+                        let setup = link.setup()?;
+                        link.extra
+                            .insert("releasedSetup".into(), json!(setup.position.id));
+                    }
                 }
             }
         }
@@ -406,6 +455,14 @@ async fn join_at(
             },
             prior,
         ));
+    }
+    if !already_joined
+        && cancellation.is_none()
+        && let Some(old) = link.extra.get("joinWork").cloned()
+        && let Some(mut work) = super::carried::Work::read(&files, &link)?
+    {
+        work.keep_origin(serde_json::from_value(old).map_err(|_| Error::Invalid("joining work"))?);
+        link.extra.insert("joinWork".into(), json!(work));
     }
     let identity = Identity::read(&link)?;
     if !already_joined && cancellation.is_none() {
@@ -443,6 +500,16 @@ async fn join_at(
         credential_receipt: true,
         cancel: false,
         merging: false,
+        joined: None,
+        work_part: None,
+        carrying: link.extra.contains_key("joinWork"),
+        work: link
+            .extra
+            .get("joinWork")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Invalid("joining work"))?,
         credential_ack: false,
     };
     if let Some(problem) = cancellation {
@@ -524,6 +591,9 @@ async fn join_at(
             .map(|joined| (joined, prior));
         }
         let accepted = accepted?.ok_or(Error::Invalid("installer membership"))?;
+        for field in ["own", "docs", "setupReplica"] {
+            link.extra.shift_remove(field);
+        }
         adopt(&mut link, &identity, &code, accepted.doc)?;
         let saved = claim.as_mut().ok_or(Error::Conflict)?;
         saved.adopted = true;
@@ -566,7 +636,8 @@ async fn join_at(
     }
     if let Some(claim) = &mut claim
         && claim.activation_pending
-        && exchange(
+    {
+        let activation = exchange(
             &mut relay,
             &primary,
             &mut given,
@@ -575,12 +646,20 @@ async fn join_at(
             },
             |_| Ok(None),
         )
-        .await
-        .is_ok()
-    {
-        claim.activation_pending = false;
-        claim.portable_activation = false;
-        saved_link.keep_claim(&mut link, claim)?;
+        .await;
+        if activation.is_ok() {
+            if let Some(work) = given.joined.as_ref() {
+                super::carried::map_bots(&files, work, &identity.public)?;
+            } else if given.work.is_some() {
+                return Err(refused(RETRY));
+            }
+            link.extra.shift_remove("joinWork");
+            claim.activation_pending = false;
+            claim.portable_activation = false;
+            saved_link.keep_claim(&mut link, claim)?;
+        } else if given.work.is_some() {
+            activation?;
+        }
     }
     if let Some(choice) = copy {
         let seed = choice
@@ -691,6 +770,21 @@ async fn exchange(
     let mut seed = None;
     let mut membership = None;
 
+    let work_bytes = given
+        .work
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|_| Error::Invalid("joining work"))?;
+    let work_parts = if matches!(mode, Exchange::Enroll | Exchange::Activate { .. }) {
+        work_bytes
+            .as_ref()
+            .filter(|bytes| bytes.len() > 30_000)
+            .map(|bytes| credentials::split(bytes))
+            .transpose()?
+    } else {
+        None
+    };
     let deadline = tokio::time::sleep(max);
     tokio::pin!(deadline);
     loop {
@@ -703,8 +797,22 @@ async fn exchange(
             },
             _ = resend.tick() => {
                 timer_fires::fired(Timer::InstallerJoinRetry);
-                let payload = serde_json::to_vec(given).expect("installer claim serializes");
-                let _ = relay.sender.installer(to.clone(), payload).await;
+                let sending_work = given.confirmed || given.activation_ack;
+                if let Some(parts) = work_parts.as_ref().filter(|_| sending_work) {
+                    let work = given.work.take();
+                    for part in parts {
+                        given.work_part = Some(part.clone());
+                        let payload = serde_json::to_vec(given).expect("installer claim serializes");
+                        let _ = relay.sender.installer(to.clone(), payload).await;
+                    }
+                    given.work_part = None;
+                    given.work = work;
+                } else {
+                    let work = if sending_work { None } else { given.work.take() };
+                    let payload = serde_json::to_vec(given).expect("installer claim serializes");
+                    let _ = relay.sender.installer(to.clone(), payload).await;
+                    if !sending_work { given.work = work; }
+                }
             }
             event = observations.recv() => {
                 let Ok(event) = event else { continue };
@@ -722,7 +830,9 @@ async fn exchange(
                     continue;
                 }
                 if let Exchange::Activate { portable } = mode {
+                    if let Some(message) = reply.message { return Err(Error::Installer(message)); }
                     if reply.activated && (!portable || reply.portable_activation) {
+                        given.joined = reply.joined_work;
                         return Ok(None);
                     }
                     continue;
@@ -735,6 +845,9 @@ async fn exchange(
                     return Err(Error::Installer(message));
                 }
                 if reply.ready && !given.confirmed {
+                    if given.carrying && !reply.work_capable {
+                        return Err(refused("Update your main computer before adding a computer with its own Kuvo work."));
+                    }
                     given.recovery_commitment = reserve(reply.recovery_capable)?;
                     given.confirmed = true;
                     resend.reset_immediately();

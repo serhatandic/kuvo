@@ -5,14 +5,13 @@ use std::{collections::HashSet, fs, path::{Path, PathBuf}, sync::{Mutex, OnceLoc
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::Url;
 
 use crate::{
     config::in_test_folder,
     skills::{
         library::limited_bytes,
-        names::{is_item_id, is_relative_file},
-        store::{SKILL_FILE_LIMIT, SKILL_MAX_FILES, SkillFailure, SkillFile, sha256_hex},
+        names::is_item_id,
+        store::{SkillFailure, SkillFile},
     },
 };
 
@@ -41,10 +40,7 @@ pub struct CatalogAgent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Catalog { pub format: u32, pub apps: Vec<CatalogApp>, pub agents: Vec<CatalogAgent>, pub skills: Vec<CatalogSkill> }
 
-pub fn is_endpoint(value: &str) -> bool {
-    value.len() <= 1024 && !value.chars().any(|c| c.is_whitespace() || matches!(c, '{' | '}'))
-        && Url::parse(value).is_ok_and(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none())
-}
+pub use kuvo_setup::marketplace_data::is_endpoint;
 
 fn non_empty(s: &str, max: usize) -> bool { !s.trim().is_empty() && s.len() <= max }
 fn valid_id_63(s: &str) -> bool {
@@ -59,17 +55,7 @@ fn valid_logo(raw: Option<&str>) -> bool {
         && (1..=1024).contains(&u32::from_be_bytes([b[20], b[21], b[22], b[23]]))
 }
 
-pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
-    if files.is_empty() || files.len() > SKILL_MAX_FILES { return false; }
-    let (mut total, mut paths) = (0usize, HashSet::new());
-    for f in files {
-        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > 90_000 { return false; }
-        let Ok(bytes) = STANDARD.decode(&f.data) else { return false };
-        total = total.saturating_add(bytes.len());
-        if total > SKILL_FILE_LIMIT || STANDARD.encode(&bytes) != f.data || sha256_hex(&bytes) != f.sha256 || !paths.insert(f.path.as_str()) { return false; }
-    }
-    paths.contains("SKILL.md") && paths.iter().all(|f| { let p: Vec<&str> = f.split('/').collect(); (1..p.len()).all(|n| !paths.contains(p[..n].join("/").as_str())) })
-}
+pub use kuvo_setup::marketplace_data::valid_catalog_skill_files;
 
 fn distinct<'a>(mut iter: impl Iterator<Item = &'a str>) -> bool { let mut s = HashSet::new(); iter.all(|x| s.insert(x)) }
 

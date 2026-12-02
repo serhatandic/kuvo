@@ -16,8 +16,7 @@ pub const AGENT_PLACES: &[&str] = &[".claude", ".codex", ".agents", ".cursor", "
 #[derive(Debug, Clone)]
 pub struct FolderSkill { pub id: String, pub title: String, pub summary: String, pub folder: PathBuf, pub text: String }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuiltinSkill { pub id: String, pub title: String, pub summary: String }
+pub use kuvo_setup::marketplace_data::BuiltinSkill;
 
 #[derive(Debug, Clone)]
 pub struct BuiltinOffer { pub skill: BuiltinSkill, pub text: Option<String> }
