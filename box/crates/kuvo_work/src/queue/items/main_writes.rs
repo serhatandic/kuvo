@@ -40,6 +40,8 @@ fn main_route(method: &http::Method, path: &str) -> bool {
         ("POST", ["items"]) => true,
         ("PATCH" | "DELETE", ["items", _]) => true,
         ("POST", ["items", _, "restore"]) => true,
+        // (Imports are made on the main too: it gives their numbers.)
+        ("POST", ["import"]) => true,
         _ => false,
     }
 }
@@ -88,20 +90,21 @@ impl Writer {
         .await
     }
 
-    /// Whether a change to `reference` is made on the main: it's one of the main's items (in this
-    /// computer's copy, or waiting for it), not one this computer keeps itself.
-    async fn goes_to_main(&self, reference: &str) -> Result<bool, Refusal> {
+    /// Whether a change to `reference` is made on the main: one of the items shown here (in this
+    /// computer's copy, waiting for the main, or its own not yet moved there). None: there's no such
+    /// item here. True: it's one of this computer's own, which waits for its move to the main.
+    async fn goes_to_main(&self, reference: &str) -> Result<Option<bool>, Refusal> {
         let writer = self.clone();
         let reference = reference.to_owned();
         blocking(move || {
             let Some(parsed) = writer.refs.parse(&reference) else {
-                return Ok(false);
+                return Ok(None);
             };
-            if writer.refs.find(&writer.store.items()?, &parsed).is_some() {
-                return Ok(false);
-            }
             let seen = writer.store.seen_items()?;
-            Ok(writer.refs.find(&seen, &parsed).is_some_and(|item| item.on_main))
+            let Some(item) = writer.refs.find(&seen, &parsed) else {
+                return Ok(None);
+            };
+            Ok(Some(!item.on_main && !item.waiting && writer.unmoved()))
         })
         .await
     }
@@ -121,13 +124,23 @@ impl Writer {
         if !main_route(&request.method, &request.path) {
             return Ok(None);
         }
-        if let Some(item) = item
-            && !self.goes_to_main(item).await?
-        {
-            return Ok(None);
-        }
+        let after_move = match item {
+            Some(item) => match self.goes_to_main(item).await? {
+                Some(after_move) => after_move,
+                None => return Ok(None),
+            },
+            None => false,
+        };
         let mut body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        if body["files"].as_array().is_some_and(|files| !files.is_empty()) {
+        if request.path.starts_with("kuvo/work-queue/import") {
+            // (The Markdown files named are on this computer: their text goes along.)
+            let given = body["files"].clone();
+            let texts = blocking(move || Ok(importing::texts(&given))).await?.map_err(bad)?;
+            body["texts"] = texts.into();
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("files");
+            }
+        } else if body["files"].as_array().is_some_and(|files| !files.is_empty()) {
             // (Files go along in the request: a path here means nothing on the main.)
             let given = body["files"].clone();
             let name = computer["name"].as_str().unwrap_or_default().to_owned();
@@ -145,7 +158,7 @@ impl Writer {
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
         let shown = if paired { None } else { self.shown_for_app(request, &body, item).await? };
         let act = json!({"method":request.method.as_str(),"path":request.path,"headers":headers,"body":body});
-        let answer = self.to_main(main, computer, Kind::Route, act, shown, None).await?;
+        let answer = self.to_main(main, computer, Kind::Route, act, shown, None, after_move).await?;
         Ok(Some(answer))
     }
 
@@ -214,17 +227,14 @@ impl Writer {
             }
             return Ok(None);
         };
-        let item = match name {
-            "queue_add" => None,
-            // (An import is made here, numbered from this computer's block, like the app's: the
-            // numbers it asks back are this computer's to give until the move.)
-            "queue_import" => return Ok(None),
+        let (item, after_move) = match name {
+            "queue_add" | "queue_import" => (None, false),
             "queue_update" | "queue_remove" | "queue_hand" => {
                 let reference = self.tool_item_reference(&args["item"])?;
-                if !self.goes_to_main(&reference).await? {
-                    return Ok(None);
+                match self.goes_to_main(&reference).await? {
+                    Some(after_move) => (Some(reference), after_move),
+                    None => return Ok(None),
                 }
-                Some(reference)
             }
             _ => return Ok(None),
         };
@@ -280,7 +290,7 @@ impl Writer {
             _ => None,
         };
         let act = json!({"name":name,"args":args,"agent":agent,"operation":operation});
-        self.to_main(main, computer, Kind::Tool, act, shown, Some(caller.root.clone()))
+        self.to_main(main, computer, Kind::Tool, act, shown, Some(caller.root.clone()), after_move)
             .await
             .map(Some)
     }
@@ -300,7 +310,8 @@ impl Writer {
                 None => return false,
             },
         };
-        if !self.goes_to_main(&reference).await.unwrap_or(false) {
+        // (One of this computer's own, not yet on the main, links itself as the session works.)
+        if self.goes_to_main(&reference).await.ok().flatten() != Some(false) {
             return false;
         }
         let Ok(id) = waiting::new_id(Timestamp::now().as_millisecond()) else {
@@ -323,11 +334,13 @@ impl Writer {
         act: Value,
         shown: Option<Shown>,
         session: Option<String>,
+        after_move: bool,
     ) -> Result<Value, Refusal> {
         let now = Timestamp::now().as_millisecond();
         let id = waiting::new_id(now).map_err(internal)?;
         let store = self.store.clone();
-        let behind = blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
+        // (A change to an item of this computer's own waits for its move to the main, in order.)
+        let behind = after_move || blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
         // (One made while others wait goes after them, in order; one that can't wait goes now.)
         if !behind || shown.is_none() {
@@ -458,7 +471,7 @@ impl Writer {
     async fn member_tool(&self, body: Value) -> Reply {
         let agent = &body["agent"];
         let (Some(name), Some(session)) = (
-            body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_update" | "queue_remove" | "queue_hand")),
+            body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_import" | "queue_update" | "queue_remove" | "queue_hand")),
             agent["session"].as_str().filter(|id| store::session_id(id)),
         ) else {
             return Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) };
@@ -509,6 +522,11 @@ impl Writer {
                 };
                 let view = self.peers.view();
                 if !view.relay_connected || view.away(&main) || !view.advertises(&main, copies::FEATURE) {
+                    return Ok(());
+                }
+                // (What waits goes after this computer's own items reach the main: some of it
+                // changes them.)
+                if self.unmoved() {
                     return Ok(());
                 }
                 Some((main, computer))
@@ -628,7 +646,7 @@ mod tests {
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items"));
         assert!(main_route(&http::Method::PATCH, "kuvo/work-queue/items/wqi_x"));
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items/%2312/restore"));
-        assert!(!main_route(&http::Method::POST, "kuvo/work-queue/import"));
+        assert!(main_route(&http::Method::POST, "kuvo/work-queue/import"));
         assert!(!main_route(&http::Method::GET, "kuvo/work-queue/items/wqi_x"));
         assert!(!main_route(&http::Method::POST, "kuvo/settings"));
         assert!(!main_route(&http::Method::POST, "kuvo/work-queue/labels"));

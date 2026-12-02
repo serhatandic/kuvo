@@ -94,6 +94,11 @@ impl Store {
             ),
             Ok(()) => {}
         }
+        // (A computer whose own items went to the main keeps their files where they were, set
+        // aside: read no more here, and found as they were by an older version.)
+        if super::items::moved_path(self).exists() {
+            return Ok(Arc::new(Vec::new()));
+        }
         Self::parse_folder(&self.root.join("queues"), &self.parsed, false)
     }
 

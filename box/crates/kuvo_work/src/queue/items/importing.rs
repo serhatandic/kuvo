@@ -1,6 +1,7 @@
 //! Import a numbered Markdown backlog through the normal queue owner lock.
 
 mod parse;
+pub(super) use parse::texts;
 
 use super::book::{Book, assign, flag, imported_as, number, wanted};
 use super::*;
@@ -38,7 +39,14 @@ impl Writer {
                 let setup = writer.setup.queue_setup();
                 let parsed = tokio::task::spawn_blocking(move || {
                     let labels = labels::shown(&home, setup.as_ref()).map_err(storage_refusal)?;
-                    parser.files(&body["files"], &labels).map_err(bad)
+                    // (Texts: the files' own, carried from another computer to the main.)
+                    match body["texts"].as_array() {
+                        Some(texts) => {
+                            let texts: Vec<String> = texts.iter().filter_map(Value::as_str).map(str::to_owned).take(10).collect();
+                            Ok(parser.parse(&texts, &labels))
+                        }
+                        None => parser.files(&body["files"], &labels).map_err(bad),
+                    }
                 })
                 .await
                 .map_err(internal)??;
