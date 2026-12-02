@@ -509,17 +509,15 @@ impl Resets {
         }
         let holder = &reset["on"];
         let (account, via) = if holder["here"] == true {
-            (
-                Some(
-                    self.limits
-                        .reset_account(Some(row), None)
-                        .ok_or_else(|| {
-                            conflict("This computer's sign-in can't use this account's resets.")
-                        })?
-                        .0,
-                ),
-                None,
-            )
+            let (account, _) = self.limits.reset_account(Some(row), None).ok_or_else(|| {
+                conflict("This computer's sign-in can't use this account's resets.")
+            })?;
+            if self.limits.held(&account, now()) {
+                return Err(conflict(
+                    "Its maker is turning requests away for now: try again later.",
+                ));
+            }
+            (Some(account), None)
         } else {
             let key = holder["key"].as_str().ok_or_else(|| {
                 conflict("None of your computers can use this account's resets now.")
@@ -673,6 +671,10 @@ impl Resets {
         let Some(account) = account else {
             return Ok(self.done(row, Outcome::NotNow, open.is_some()));
         };
+        // (Its maker turning requests away: nothing's asked of it, and nothing goes.)
+        if self.limits.held(&account, now()) {
+            return Ok(self.done(row, Outcome::NotNow, open.is_some()));
+        }
         self.see(journal, &account, row)?;
         if (unasked || existing.is_some_and(|i| journal.spends[i].unasked))
             && (!Self::allowed(journal, row) || self.transport.as_ref().is_some_and(|t| !t.known()))
