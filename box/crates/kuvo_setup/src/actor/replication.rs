@@ -20,6 +20,11 @@ use crate::{
     object,
 };
 
+pub(super) enum AuthoritySendError {
+    UnknownPeer,
+    Relay(relay::Error),
+}
+
 fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[String]) -> bool {
     invite.live(now)
         && !invite
@@ -847,20 +852,22 @@ impl Owner {
         Host::from_text(&peer.key, &peer.address)
     }
 
-    pub(super) async fn send_authority(&self, to: &str, mut fields: Value) -> bool {
-        let Ok(setup) = self.link.setup() else {
-            return false;
-        };
-        let Some(peer) = self.host(to) else {
-            return false;
-        };
+    pub(super) async fn send_authority(&self, to: &str, fields: Value) -> bool {
+        self.deliver_authority(to, fields).await.is_ok()
+    }
+
+    pub(super) async fn deliver_authority(
+        &self, to: &str, mut fields: Value,
+    ) -> Result<(), AuthoritySendError> {
+        let setup = self.link.setup().map_err(|_| AuthoritySendError::UnknownPeer)?;
+        let peer = self.host(to).ok_or(AuthoritySendError::UnknownPeer)?;
         fields["id"] = json!(setup.position.id);
         fields["epoch"] = json!(setup.position.epoch);
-        self.send(
-            &peer,
-            json!({"setupAuthority": fields, "at": lease::wall()}),
-        )
-        .await
+        let network = self.network.as_ref()
+            .ok_or(AuthoritySendError::Relay(relay::Error::Offline))?;
+        network.sender.mail(
+            peer, mail::Envelope(object(json!({"setupAuthority": fields, "at": lease::wall()}))),
+        ).await.map_err(AuthoritySendError::Relay)
     }
 }
 

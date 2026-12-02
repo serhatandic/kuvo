@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::Instant};
 
-use super::{Owner, Response};
+use super::{Owner, Response, replication::AuthoritySendError};
 use crate::{
     Error, edits,
     lease::Action,
@@ -297,8 +297,8 @@ impl Owner {
             if let Some(unlink) = &unlink {
                 request["unlink"] = unlink.clone();
             }
-            if !self.send_authority(primary, request).await {
-                return refused(if self.handover_relay_offline() { Refused::Offline } else { Refused::MainUnreachable });
+            if let Err(error) = self.deliver_authority(primary, request).await {
+                return refused(Refused::from_delivery(error, Refused::MainUnreachable));
             }
             primary.clone()
         } else {
@@ -321,8 +321,8 @@ impl Owner {
             if let Some(unlink) = unlink {
                 ready["unlink"] = unlink;
             }
-            if !self.send_authority(target, ready).await {
-                return refused(if self.handover_relay_offline() { Refused::Offline } else { Refused::Unreachable(chosen.name) });
+            if let Err(error) = self.deliver_authority(target, ready).await {
+                return refused(Refused::from_delivery(error, Refused::Unreachable(chosen.name)));
             }
             target.to_owned()
         };
@@ -331,10 +331,6 @@ impl Owner {
             token,
             forwarded,
         })
-    }
-
-    fn handover_relay_offline(&self) -> bool {
-        self.network.is_none() || self.handle.heard.get().is_some_and(|peers| !peers.view().relay_connected)
     }
 
     async fn finish_handover(
@@ -406,6 +402,19 @@ enum Refused {
 }
 
 impl Refused {
+    fn from_delivery(error: AuthoritySendError, unknown_peer: Self) -> Self {
+        use kuvo_peers::relay::Error as RelayError;
+        match error {
+            AuthoritySendError::UnknownPeer => unknown_peer,
+            AuthoritySendError::Relay(RelayError::Offline | RelayError::Closed(_) |
+                RelayError::WebSocket(_) | RelayError::WriteTimeout | RelayError::HeartbeatTimeout) => Self::Offline,
+            AuthoritySendError::Relay(error) => {
+                eprintln!("Sending the handover request: {error}");
+                Self::Failed
+            }
+        }
+    }
+
     fn response(self) -> Response {
         let (status, message) = match self {
             Self::NoSetup => (409, "This computer doesn't have an active setup.".to_owned()),
