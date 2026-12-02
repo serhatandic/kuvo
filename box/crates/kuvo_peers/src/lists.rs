@@ -243,6 +243,9 @@ pub struct Local {
     pub ownership: Ownership,
     /// Sessions created before the engine list reports them.
     pub created: BTreeMap<String, (Place, Option<String>)>,
+    /// `list` is the one kept when this computer last ran, not read since it started: it may miss
+    /// conversations that came after it was kept.
+    pub from_last_run: bool,
 }
 
 /// The open items in the Work Queue, as merged by its own store. Each entry is
@@ -285,6 +288,16 @@ impl Local {
             ownership: load_ownership(run),
             ..Self::default()
         }
+    }
+
+    /// Whether `list` says what this computer's conversations are now: read since it started,
+    /// none of it still to be read. Until then, one missing from it may just have come since.
+    pub(crate) fn knows_its_own(&self) -> bool {
+        !self.from_last_run
+            && self
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pending.as_ref().is_none_or(Vec::is_empty))
     }
 
     pub(crate) fn holds(&self, id: &str) -> bool {
