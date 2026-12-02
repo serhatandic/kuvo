@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Marketplace checks a command even when its suggested name is taken, supplies the filtered counts and Add Integration action, and shows only the safe web address of custom links.
+
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.

@@ -195,6 +195,9 @@ impl MarketplaceService {
             "kind": "web", "origin": app.origin, "installed": installed, "added": installed, "actions": actions,
         });
         let m = out.as_object_mut().unwrap();
+        if app.origin == "custom" && let Some(address) = super::integrations::display_address(&app.url) {
+            m.insert("address".into(), json!(address));
+        }
         if let Some(l) = logo { m.insert("logo".into(), json!(l)); }
         if let Some(c) = conn { m.insert("connection".into(), json!(c)); }
         if let Some(s) = status { m.insert("status".into(), s); }
@@ -370,14 +373,9 @@ impl MarketplaceService {
             "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
-                    "id": "custom", "title": "Add Custom",
-                    "form": { "title": "Add Custom App", "submit": "Add", "fields": [
-                        { "id": "title", "title": "Name" },
-                        { "id": "url", "title": "MCP server address", "placeholder": "https://example.com/mcp" },
-                        { "id": "auth", "title": "Sign-in", "choices": [
-                            { "id": "open", "title": "No sign-in" }, { "id": "token", "title": "Personal access token" },
-                            { "id": "oauth", "title": "Sign in with the service" },
-                        ] },
+                    "id": "custom", "title": "Add Integration",
+                    "form": { "title": "Add Integration", "submit": "Add", "fields": [
+                        { "id": "input", "title": "Link or command", "placeholder": "https://example.com/mcp" },
                     ] }
                 }])),
                 build_area("agents", "Agents", agents, query, json!([])),
@@ -392,6 +390,7 @@ impl MarketplaceService {
                 let app: InstalledApp = serde_json::from_value(body.get("app").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_app(&app) { return Err(no(404, MISSING)); }
                 if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
+                    if body["rejectTaken"] == true { return Err(no(409, "An app already uses that name.")); }
                     return Err(if b.url == app.url && b.auth == app.auth && b.origin == app.origin && b.headers == app.headers && b.codemode == app.codemode { (200, json!({ "installed": true })) } else { no(409, "An app already uses that name.") });
                 }
                 if state.apps.len() >= 60 { return Err(no(413, "Remove an app before adding another.")); }
@@ -857,10 +856,10 @@ fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, 
         let m = titles.remove(pos);
         titles.insert(0, m);
     }
-    let categories: Vec<Value> = titles.iter().map(|t| json!({ "title": t, "count": items.iter().filter(|i| opt(i, "category") == Some(t.as_str())).count() })).collect();
+    let added_filter = id == "apps" && query.get("added").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
+    let categories: Vec<Value> = titles.iter().map(|t| json!({ "title": t, "count": items.iter().filter(|i| opt(i, "category") == Some(t.as_str()) && (!added_filter || i["added"] == true)).count() })).collect();
     let search = query.get("q").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
     let (cat_f, orig_f, total) = (query.get("category").filter(|s| !s.is_empty()), query.get("origin").filter(|s| !s.is_empty()), items.len());
-    let added_filter = id == "apps" && query.get("added").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
     let added_count = items.iter().filter(|i| i["added"] == true).count();
     let results: Vec<Value> = items.into_iter().filter(|i| {
         cat_f.is_none_or(|c| opt(i, "category") == Some(c.as_str()))
@@ -875,6 +874,15 @@ fn build_area(id: &str, title: &str, items: Vec<Value>, query: &HashMap<String, 
         "id": id, "title": title, "line": line, "count": total, "categories": categories, "items": results,
         "actions": actions, "empty": if search.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
     });
+    if cat_f.is_some() || added_filter {
+        let count = results.len();
+        let noun = match id { "apps" => "integration", "agents" => "agent", _ => "skill" };
+        let added = if added_filter { "added " } else { "" };
+        let mut words = format!("{count} {added}{noun}{}", if count == 1 { "" } else { "s" });
+        if let Some(category) = cat_f { words.push_str(&format!(" in {category}")); }
+        out["filteredCount"] = json!(count);
+        out["filteredLine"] = json!(words);
+    }
     if id == "apps" { out["filters"] = json!([{ "id": "added", "title": "Added", "count": added_count }]); }
     else if id != "agents" { out["filters"] = json!([{ "id": "kuvo", "title": "Kuvo" }, { "id": "yours", "title": "Yours" }]); }
     out
