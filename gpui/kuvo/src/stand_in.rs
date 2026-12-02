@@ -2925,6 +2925,7 @@ impl StandIn {
         {
             return answer(404, json!({}));
         }
+        state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
         if let Some((status, value)) = state.bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, now) {
             state.sync_bots();
             return answer(status, value);
@@ -3002,6 +3003,7 @@ impl StandIn {
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 features.push(crate::insights::SUMMARY);
+                features.push(kuvo_box::bots::MAKE_JOB);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)
