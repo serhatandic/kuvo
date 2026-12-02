@@ -472,8 +472,9 @@ pub(super) struct Elsewhere {
 
 /// The items of each computer that hasn't sent its own to the main yet, as it last told them: none
 /// this computer lists itself (they're on the main), and none of the main's (they're in this
-/// computer's copy). A computer whose items this computer's list holds every one of has sent them:
-/// what it last told is forgotten, so nothing the main has deleted since comes back from it.
+/// computer's copy). A computer whose items this computer's list holds every one of has sent them
+/// (and on the main, one whose move it took): what it last told is forgotten, so nothing the main
+/// has deleted since comes back from it.
 pub(super) fn items_elsewhere(
     store: &Store,
     local: &[store::Item],
@@ -501,7 +502,9 @@ pub(super) fn items_elsewhere(
         };
         seen.insert(other.key);
         let sent = kept.told.items.iter().chain(kept.told.removed.iter().flatten()).all(|item| item["id"].as_str().is_some_and(|id| listed.contains(id)));
-        if sent && copied.is_some() && view.advertises(&other.key, super::items::MOVE_FEATURE) {
+        if view.advertises(&other.key, super::items::MOVE_FEATURE)
+            && (sent || super::items::moving::took_from(store, &encode(&other.key)))
+        {
             forget(store, &other.key)?;
             continue;
         }

@@ -6,7 +6,7 @@ mod fences;
 mod importing;
 mod main_writes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
-mod moving;
+pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path};
 mod offline;
 mod peer_actions;
@@ -532,13 +532,26 @@ impl Writer {
         let by = kuvo_wire::keys::encode(key);
         let now = Timestamp::now().as_millisecond();
         // (An older computer handing an item to a conversation here, the way it did before the Work
-        // Queue lived on the main: told no, it calls the hand-off off and keeps the item.)
+        // Queue lived on the main: told no, it calls the hand-off off and keeps the item. One this
+        // computer took before it updated, whose answer was lost, is told yes again.)
         if let Some(hand) = queue.get("evidenceHand").or_else(|| queue.get("hand"))
             && let Some(id) = hand["id"].as_str().filter(|id| id.starts_with("wqh_"))
         {
-            let here = self.peers.view().roster.name.clone();
-            let why = format!("{here} has a newer Kuvo Code, where the main computer keeps the Work Queue: update this computer to hand items to conversations there.");
-            send(relay, peer.clone(), json!({"handed":{"id":id,"ok":false,"why":why}}), now).await;
+            let (store, given) = (self.store.clone(), id.to_owned());
+            let took = blocking(move || {
+                const SEEN: ObjectFormat = ObjectFormat::additive("Work Queue handoff receipts");
+                Ok(store::read(&store.root.join("handed.json"), SEEN).ok().flatten().is_some_and(|seen| seen.contains_key(&given)))
+            })
+            .await
+            .unwrap_or(false);
+            let answer = if took {
+                json!({"id":id,"ok":true})
+            } else {
+                let here = self.peers.view().roster.name.clone();
+                let why = format!("{here} has a newer Kuvo Code, where the main computer keeps the Work Queue: update this computer to hand items to conversations there.");
+                json!({"id":id,"ok":false,"why":why})
+            };
+            send(relay, peer.clone(), json!({"handed":answer}), now).await;
             return Ok(());
         }
         if queue.get("scopedAct").is_none()
