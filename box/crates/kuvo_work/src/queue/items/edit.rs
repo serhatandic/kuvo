@@ -31,6 +31,7 @@ impl Writer {
                 if let Some(answer) = writer.app_to_main(&call.request, Some(&reference)).await? {
                     return typed(answer);
                 }
+                writer.summary_refusal(&reference).await?;
                 let local = local_work_queue_app(&call.request.caller);
                 let answer = writer.edit(reference, fields, local).await?;
                 writer.copies.confirm().await;

@@ -1,7 +1,7 @@
 //! The summary a computer last told of its own items, before the Work Queue lived on the main
 //! (#5340): what's shown of a computer that hasn't sent its items to the main since the update
-//! (it's been off), until it does. Computers on this version tell none; one still on an older
-//! version is heard as before. (Once every computer has sent its items, this goes.)
+//! (it's been off, or is still on an older version, which goes on telling), until it has. A computer
+//! on this version tells none. (Once every computer has sent its items, this goes.)
 
 use super::{
     labels, status,
@@ -88,6 +88,33 @@ fn path(store: &Store, sender: &ComputerKey) -> PathBuf {
 fn read(store: &Store, sender: &ComputerKey) -> Result<Option<Kept>, Error> {
     Ok(store::read(&path(store, sender), FORMAT)?
         .and_then(|fields| serde_json::from_value(Value::Object(fields)).ok()))
+}
+
+/// Each number an older computer's summary shows with its title: an import tells an item it had
+/// before from a new one with the same number.
+pub(super) fn known_numbers(store: &Store) -> Result<std::collections::BTreeMap<u64, String>, Error> {
+    let mut found = std::collections::BTreeMap::new();
+    for sender in store::queue_files(&store.root.join("peers"))
+        .iter()
+        .filter_map(|file| kuvo_wire::keys::decode_exact(file.file_stem()?.to_str()?))
+    {
+        if let Some(kept) = read(store, &sender)? {
+            for item in kept.told.items.into_iter().filter(|item| item["source"].is_null()) {
+                if let (Some(number), Some(title)) = (store::positive_integer(&item["number"]), item["title"].as_str()) {
+                    found.insert(number as u64, title.into());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A computer's items are on the main now: its summary goes.
+pub(super) fn forget(store: &Store, sender: &ComputerKey) -> Result<(), Error> {
+    match std::fs::remove_file(path(store, sender)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Keep late mail only if the sender reset its clock. Acknowledge duplicates as well.
@@ -444,8 +471,9 @@ pub(super) struct Elsewhere {
 }
 
 /// The items of each computer that hasn't sent its own to the main yet, as it last told them: none
-/// this computer lists itself (they're on the main), and none of a computer on this version (it
-/// sends its items as soon as it reaches the main).
+/// this computer lists itself (they're on the main), none of the main's (they're in this computer's
+/// copy), and none of a computer on this version that's here now (it sends its items as soon as it
+/// reaches the main, if it hasn't).
 pub(super) fn items_elsewhere(
     store: &Store,
     local: &[store::Item],
@@ -462,8 +490,11 @@ pub(super) fn items_elsewhere(
     let mut labels = HashSet::new();
     let mut index = HashMap::new();
     let mut items: Vec<(i64, Value)> = Vec::new();
+    let copied = super::copies::files::read_mark(store).map(|mark| mark.main);
     for other in &view.roster.members {
-        if view.advertises(&other.key, super::items::MOVE_FEATURE) {
+        if copied.as_deref() == Some(encode(&other.key).as_str())
+            || (view.advertises(&other.key, super::items::MOVE_FEATURE) && !view.standing(other.key, now).away())
+        {
             seen.insert(other.key);
             continue;
         }

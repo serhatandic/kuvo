@@ -255,7 +255,6 @@ pub(super) fn list(
     peers: &View,
 ) -> Result<Value, Error> {
     let all = store.items()?;
-    let moving = store.move_fences().ok();
     let seen = Seen::read(store)?;
     let mut labels = labels::shown(store, setup)?;
     let assignees = Assignees::read(store);
@@ -317,12 +316,6 @@ pub(super) fn list(
         if let Some((done, count)) = subs.get(item.id.as_str()) {
             row["subItems"] = json!({"done": done, "all": count});
         }
-        if moving.as_ref().map_or_else(
-            || peers.local.ownership.frozen.contains(&item.owner),
-            |fences| !fences.permits(&item.owner, |_| true),
-        ) {
-            held(&mut row);
-        }
         row["labels"] = json!(
             item.labels
                 .iter()
@@ -344,7 +337,7 @@ pub(super) fn list(
         let away = elsewhere.computers.iter().any(|computer| {
             computer["key"] == row["computer"]["key"] && computer.get("away").is_some()
         });
-        row["can"] = can_elsewhere(&row, peers, away, true);
+        row["can"] = can_elsewhere(&row, peers, away);
         row["labels"] = json!(
             array(row.get("labels"))
                 .iter()
@@ -828,36 +821,21 @@ pub(super) fn references<'a>(
     answer
 }
 
-pub(super) fn can_elsewhere(row: &Value, peers: &View, away: bool, client: bool) -> Value {
-    let key = row["computer"]["key"]
-        .as_str()
-        .and_then(kuvo_wire::keys::decode_exact::<32>);
-    let has = |feature| key.is_some_and(|key| peers.advertises(&key, feature));
+/// What can be done to an item only another computer's last summary shows: nothing, until that
+/// computer has sent its items to the main (#5340).
+pub(super) fn can_elsewhere(row: &Value, peers: &View, away: bool) -> Value {
+    let key = row["computer"]["key"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>);
     let there = row["computer"]["name"].as_str().unwrap_or("Its computer");
-    let blocked = if away {
-        Some(format!(
-            "{there} isn't answering now (it may be asleep, off or offline): it can be changed once it's back."
-        ))
-    } else if !client || !has("work-queue.forward") {
-        Some(format!("It's on {there}: change it there."))
+    let why = if away {
+        format!("{there} isn't answering now (it may be asleep, off or offline): it can be changed once it's back and has sent its items to the main computer.")
+    } else if key.is_some_and(|key| peers.advertises(&key, super::items::MOVE_FEATURE)) {
+        format!("It's on its way to the main computer from {there}: it can be changed in a moment.")
     } else {
-        None
+        format!("{there} needs the latest Kuvo Code: it can be changed once {there} is updated and has sent its items to the main computer.")
     };
-    if let Some(why) = blocked {
-        return json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why});
-    }
-    let mut can = can(row);
-    can["assign"] = false.into();
-    can["attach"] = (can["attach"] == true && has("work-queue.attachments")).into();
-    can
+    json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why})
 }
 
-pub(super) fn held(row: &mut Value) {
-    row["can"] = json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":"Its conversation is moving to another computer: it can be changed once it's there."});
-    if row.get("canLinkItems").is_some() {
-        row["canLinkItems"] = false.into();
-    }
-}
 
 fn can(row: &Value) -> Value {
     let mut can = json!({"edit": false, "set": false, "assign": false, "close": false, "delete": false, "restore": false, "attach": false});

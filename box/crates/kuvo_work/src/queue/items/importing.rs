@@ -84,9 +84,7 @@ impl Writer {
             writer.admit(&owner)?;
             let (items, compaction) = writer.changes(now)?;
             let mut book = Book::new(items);
-            // (Every item is on the main, and a number it lent another computer before is never
-            // granted again: an item that computer hasn't sent yet keeps its own.)
-            let elsewhere = BTreeMap::new();
+            let elsewhere = told::known_numbers(&writer.store).map_err(storage_refusal)?;
             let plan = Plan::prepare(
                 &mut book,
                 &owner,
