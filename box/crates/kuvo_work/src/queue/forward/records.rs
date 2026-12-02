@@ -64,6 +64,8 @@ pub(in crate::queue) enum RequestKind<'a> {
         action: &'a str,
     },
     Agent,
+    /// A write made on the main (#5340).
+    Main,
     File(&'a str),
     Edit,
     Delete,
@@ -94,6 +96,12 @@ impl Act {
                 .then_some(RequestKind::Agent);
         }
         if let Some(area) = self.area.as_deref() {
+            if area == crate::queue::items::MAIN_AREA {
+                return (matches!(self.method, Method::Post)
+                    && self.action.is_none()
+                    && matches!(self.item.as_str(), "route" | "tool" | "link"))
+                .then_some(RequestKind::Main);
+            }
             if area == "marketplace" && self.action.is_none() {
                 // The Marketplace service checks the item and method, and whether a shared
                 // change is addressed to the main computer.
@@ -318,6 +326,24 @@ pub(in crate::queue) fn receipt(
         store.root.parent().expect("Work Queue under run"),
     )?;
     Ok(None)
+}
+
+/// Takes back a claim with no outcome kept: the act is made afresh when it comes again.
+pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, id: &str) -> Result<(), Error> {
+    let _lock = StaleLock::acquire(
+        &store.root.join(".acted.lock"),
+        Duration::from_secs(10),
+        Duration::from_secs(3),
+        OnBusy::Refuse,
+    )?;
+    let file = store.root.join("acted.json");
+    let mut entries = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
+    if entries.remove(&format!("{peer} {id}")).is_none() {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec(&RECEIPTS.encode(entries)).map_err(io::Error::other)?;
+    files::write_atomic_through(&file, &bytes, store.root.parent().expect("Work Queue under run"))?;
+    Ok(())
 }
 
 #[derive(Clone, Deserialize, Serialize)]

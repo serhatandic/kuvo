@@ -504,8 +504,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "landing-sky-dusk", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dusk) },
     Screen { slug: "landing-sky-night", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_night) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
-    // What the box asks itself: a command outside the sandbox, an item from the vault.
-    Screen { slug: "asking-sandbox", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "question", width: 1280., height: 820., session: Some("ses_cms"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -892,7 +891,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "usage-stale", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "settings-a-models", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(models) },
     Screen { slug: "settings-a-permissions", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(permissions) },
-    Screen { slug: "settings-a-permissions-services", width: 1280., height: 1640., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(permissions) },
     Screen { slug: "settings-a-browser", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(browser) },
     // Settings › This Mac (`kuvo/settings/computer`): how Kuvo stands here; what needs you; a
     // confirmation in the box's words; what macOS allows Kuvo Helper.
@@ -3848,9 +3846,6 @@ fn main() -> anyhow::Result<()> {
             let mut second = kuvo::stand_in::redis_permission();
             second["id"] = serde_json::json!("per_push");
             stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
-            if screen.slug == "asking-sandbox" {
-                stand_in.set_asks("ses_limits", vec![kuvo::stand_in::sandbox_ask()]);
-            }
             if screen.slug == "asking-vault" {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask()]);
             }
@@ -4023,9 +4018,6 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug == "settings-a-unreached" {
                 stand_in.forget_peers();
-            }
-            if screen.slug == "settings-a-permissions-services" {
-                stand_in.set_sandbox(serde_json::json!({ "on": true, "needsYou": true, "able": true, "agents": true, "gaps": ["services"], "needs": "user namespaces", "why": "Commands run in the sandbox, but this machine doesn’t let it keep them from your login’s services, like systemd. Until it allows user namespaces, agents don’t use your vault here and goals don’t run on their own.", "action": "help", "actionLabel": "How to Check…", "opens": "https://www.kuvo.run/code/docs/machines/#sandbox" }));
             }
             if screen.slug.starts_with("bot-move-") {
                 stand_in.set_move_scenario(match screen.slug {
@@ -4618,7 +4610,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             if screen.slug == "mode-chip-held" {
-                stand_in.set_approvals(false, Some("The sandbox isn’t running on this computer."));
+                stand_in.set_approvals(false, Some("Auto isn’t available in this version."));
             }
             match screen.slug {
                 "agents-accounts-down" | "agents-accounts-down-narrow" | "agents-usage-down" | "agents-rail-down" => stand_in.agents_down("The coding agents keep stopping. Kuvo tries again in about 5 minutes.", true),

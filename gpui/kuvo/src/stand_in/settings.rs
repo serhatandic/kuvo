@@ -5,8 +5,7 @@
 //! `…/methods`, shaped as `Vectors/sign-in.json` records them), sign-ins started through the box
 //! (`kuvo/sign-in/start`, with a device code apart) that go on until a test says how they end (or, in the app's `--stand-in`, finish after a
 //! few asks), keys, installs, Disconnect and Sign Out; and this computer's settings (`kuvo/config`,
-//! `kuvo/approval`, `kuvo/sandbox`, `kuvo/sandbox/allowed`, `kuvo/browser/settings`, the usage
-//! settings). All made up: no key is real, and every page is at `.invalid`, which never resolves.
+//! `kuvo/approval`, `kuvo/browser/settings`, the usage settings). All made up: no key is real, and every page is at `.invalid`, which never resolves.
 
 use std::collections::BTreeMap;
 
@@ -53,8 +52,6 @@ pub struct Settings {
     config: Value,
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default, Auto held.
     pub approval: Value,
-    sandbox: Value,
-    allowed: Vec<Value>,
     browser: Value,
     usage: Value,
     usage_version: u32,
@@ -302,11 +299,6 @@ impl Default for Settings {
             defer_pasted_codes: false,
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: json!({ "fullAccess": false, "default": "auto", "auto": { "engine": {}, "agents": {} }, "otherComputers": false }),
-            sandbox: json!({ "on": true, "able": true, "agents": true }),
-            allowed: vec![
-                json!({ "id": "alw_1", "project": "/Users/sam/Projects/storefront", "kind": "write", "path": "/Users/sam/Library/Caches/storefront-build", "at": 1_794_000_000_000.0_f64, "owner": { "kind": "project", "name": "storefront" } }),
-                json!({ "id": "alw_2", "kind": "write", "path": "/Users/sam/Documents/Release Notes", "at": 1_793_500_000_000.0_f64, "owner": { "kind": "bot", "id": "bot_release", "name": "Release Captain" } }),
-            ],
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
@@ -689,14 +681,6 @@ impl Settings {
                 }
                 (200, super::work_bars::with_options(&self.approval))
             }
-            ("GET", ["kuvo", "sandbox"]) => (200, self.sandbox.clone()),
-            ("POST", ["kuvo", "sandbox", "check"]) => (200, json!({})),
-            ("GET", ["kuvo", "sandbox", "allowed"]) => (200, json!({ "allowed": self.allowed })),
-            ("DELETE", ["kuvo", "sandbox", "allowed", id]) => {
-                let before = self.allowed.len();
-                self.allowed.retain(|rule| rule["id"] != *id);
-                if self.allowed.len() == before { (404, json!({ "message": "That folder isn’t allowed here." })) } else { (200, json!({})) }
-            }
             ("GET", ["kuvo", "browser", "settings"]) => (200, self.browser.clone()),
             ("PATCH", ["kuvo", "browser", "settings"]) => {
                 if let Some(engine) = body.get("searchEngine").and_then(Value::as_str) {
@@ -730,8 +714,10 @@ impl Settings {
     }
 
     /// A section added to its settings (`section`: its line in `kuvo/settings`; `page`: its page,
-    /// each row's revision worked out as it's read), for kinds its own pages don't have yet.
+    /// each row's revision worked out as it's read), for kinds its own pages don't have yet; one
+    /// added again in place of the one before.
     pub fn add_section(&mut self, section: Value, page: Value) {
+        self.more_sections.retain(|(listed, _)| listed["id"] != section["id"]);
         self.more_sections.push((section, page));
     }
 
@@ -741,18 +727,9 @@ impl Settings {
         page["groups"].as_array()?.iter().flat_map(|group| group["rows"].as_array().into_iter().flatten()).find(|each| each["id"] == serde_json::json!(row)).map(|each| each["value"].clone())
     }
 
-    /// The folders also allowed, in place of the sample's.
-    pub fn set_allowed(&mut self, allowed: Vec<Value>) {
-        self.allowed = allowed;
-    }
-
     /// A browser setting changes, as from another client meanwhile.
     pub fn set_browser(&mut self, key: &str, value: Value) {
         self.browser[key] = value;
-    }
-
-    pub fn set_sandbox(&mut self, sandbox: Value) {
-        self.sandbox = sandbox;
     }
 
     pub fn set_account_said(&mut self, account: &str, said: Value) {

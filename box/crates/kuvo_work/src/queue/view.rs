@@ -325,7 +325,8 @@ fn listed(
     peers: &View,
     answered: Option<&Answered>,
 ) -> Result<Value, Error> {
-    let all = store.items()?;
+    // (Another computer asking is shown this computer's own items: never its copy of the main's.)
+    let all = if answered.is_some() { store.seen_items()? } else { store.items()? };
     let moving = store.move_fences().ok();
     let seen = Seen::read(store)?;
     let mut labels = labels::shown(store, setup)?;
@@ -622,9 +623,16 @@ fn counts<'a>(
         open += totals.open;
         deleted += totals.removed;
     }
+    // (When each Needs you item here last changed: the queue's badge counts all of them, not the
+    // page listed.)
+    let needs_you_at: Vec<i64> = items
+        .iter()
+        .filter(|row| !answering(row) && row["computer"].is_null() && row["status"] == "needs-you")
+        .filter_map(|row| row["updated"]["at"].as_f64().map(|at| at as i64))
+        .collect();
     json!({
         "open": open, "statuses": by_status, "priorities": by_priority, "labels": by_label,
-        "sources": sources, "computers": by_computer, "removed": deleted,
+        "sources": sources, "computers": by_computer, "removed": deleted, "needsYouAt": needs_you_at,
     })
 }
 
@@ -657,14 +665,20 @@ pub(super) fn summary(
         "priority": item.priority, "labels": item.labels,
         "sessions": item.sessions.iter().filter_map(|link| {
             let id = link["session"].as_str()?;
-            Some(json!({"session": id, "title": assignees.title(sessions, id),
-                "working": item.removed.is_none() && !status::closed(&item.status) && sessions.running(id)}))
+            let mut row = json!({"session": id, "title": assignees.title(sessions, id),
+                "working": item.removed.is_none() && !status::closed(&item.status) && sessions.running(id)});
+            // (Which computer the conversation is on: the main keeps links from every computer.)
+            if let Some(computer) = link["computer"].as_str() {
+                row["computer"] = computer.into();
+            }
+            Some(row)
         }).collect::<Vec<_>>(),
         "noteCount": item.notes.len(), "fileCount": item.files.len(), "linkCount": item.links.len(),
         "created": item.created, "updated": item.updated,
     });
     if let Some(number) = item.number {
-        row["number"] = json!(number);
+        // (A whole number, as one: a client reads `1`, not `1.0`.)
+        row["number"] = json!(number as u64);
     } else if item.source().is_none() {
         row["numberPending"] = true.into();
     }
@@ -673,7 +687,7 @@ pub(super) fn summary(
         row["numberAliases"] = json!(aliases);
     }
     if let Some(wanted) = item.saved.get("wanted").and_then(positive_integer) {
-        row["wanted"] = json!(wanted);
+        row["wanted"] = json!(wanted as u64);
     }
     if let Some(assignee) = item.saved.get("assignee")
         && let (Some(kind @ ("bot" | "agent")), Some(id)) =
@@ -737,8 +751,17 @@ pub(super) fn summary(
     if let Some(removed) = &item.removed {
         row["removed"] = json!(removed);
     }
+    if item.waiting {
+        // (Made on this computer while the main is away: it's made there once it's back.)
+        row["waitingFor"] = item.saved.get("waitingFor").cloned().unwrap_or_default();
+    }
     seen.apply(references, &mut row);
     row["can"] = can(&row);
+    if item.waiting && item.saved.get("waitingFixed") == Some(&Value::Bool(true)) {
+        // (An agent's item the main hasn't made yet: its id is the main's to give.)
+        let why = format!("Waiting for {}", row["waitingFor"].as_str().unwrap_or_default());
+        row["can"] = json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why});
+    }
     row
 }
 

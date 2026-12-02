@@ -7,7 +7,7 @@ import * as fsPromises from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { recordRelayLease } from "../../box/bridge-tests/relay-lease-stand-in.js";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -690,6 +690,13 @@ test("the main grants unique Work Queue numbers across two computers", { timeout
   await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // Items Lab kept from before the Work Queue moved to the main (#5340), still without numbers:
+  // Lab numbers them from a block the main grants. (A new one is made, and numbered, on the main.)
+  const stamp = { at: Date.now(), by: { user: true } };
+  const labRow = (letter, title) => ({ id: "wqi_" + letter.repeat(20), owner: "usr_you", title, status: "todo", order: 1, created: stamp, updated: stamp });
+  const labQueue = path.join(lab.home, "run", "work-queue", "queues", "usr_you.json");
+  write(path.join(lab.home, "run", "work-queue", "model.json"), '{"formatVersion":1,"model":2}');
+  write(labQueue, JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [labRow("f", "Lab first item")] }));
   const member = lab.connect(await lab.start().ready());
   const labSetup = await member("GET", "kuvo/setup");
   assert.equal(labSetup.status, 200, labSetup.text);
@@ -702,7 +709,7 @@ test("the main grants unique Work Queue numbers across two computers", { timeout
     return answer.json.item.id;
   };
   const mainItem = await add(main, "studio-one", "Studio item");
-  const first = await add(member, "lab-one", "Lab first item");
+  const first = "wqi_" + "f".repeat(20);
   const number = async (call, id) => until(async () => {
     const answer = await call("GET", items + "/" + id);
     assert.equal(answer.status, 200, answer.text);
@@ -711,7 +718,9 @@ test("the main grants unique Work Queue numbers across two computers", { timeout
   const [mainNumber, firstNumber] = await Promise.all([number(main, mainItem), number(member, first)]);
   const ledger = JSON.parse(readFileSync(path.join(studio.home, "run", "work-queue", "numbers.json"), "utf8"));
   await primary.stop();
-  const second = await add(member, "lab-two", "Lab second item");
+  const kept = readJSON(labQueue);
+  write(labQueue, JSON.stringify({ ...kept, items: [...kept.items, labRow("s", "Lab second item")] }));
+  const second = "wqi_" + "s".repeat(20);
   const secondNumber = await number(member, second);
   assert.equal(new Set([mainNumber, firstNumber, secondNumber]).size, 3);
   assert.equal(secondNumber, firstNumber + 1);
@@ -804,14 +813,19 @@ test("work queue views merge live and deleted rows by their owning computer", { 
   await until(() => leases.leaseFor(setup.json.setup), "The main did not obtain its number lease.");
   const joined = await lab.join(enrollment.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // An item Lab kept from before the Work Queue moved to the main (#5340): it stays on Lab, and the
+  // main shows and changes it there. (A new one is made on the main.)
+  const id = "wqi_LabPrototype00000000";
+  const stamp = { at: Date.now(), by: { user: true } };
+  const labQueue = path.join(lab.home, "run", "work-queue");
+  write(path.join(labQueue, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(labQueue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [{
+    id, owner: "usr_you", number: 700, title: "Lab prototype", body: "The keeper's full description.", status: "todo",
+    order: 1, created: stamp, updated: stamp, files: [{ name: "proof.txt", size: 5, type: "text/plain", at: stamp.at }],
+  }] }));
+  write(path.join(labQueue, "files", id, "proof.txt"), "bytes");
   const member = lab.connect(await lab.start().ready());
   const items = "kuvo/work-queue/items";
-  const added = await member("POST", items, {
-    operation: "told-from-lab", title: "Lab prototype", body: "The keeper's full description.",
-    files: [{ name: "proof.txt", uri: "data:text/plain;base64,Ynl0ZXM=" }],
-  }, app);
-  assert.equal(added.status, 200, added.text);
-  const id = added.json.item.id;
   const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
   const seen = await until(async () => {
     const answer = await main("GET", route);
@@ -827,9 +841,12 @@ test("work queue views merge live and deleted rows by their owning computer", { 
   const copy = JSON.parse(readFileSync(path.join(studio.home, "run", "work-queue", "peers", `${seen.item.computer.key}.json`), "utf8"));
   assert.equal(copy.formatVersion, 1);
   assert.equal(copy.items.find(item => item.id === id).title, "Lab prototype");
-  const detail = await main("GET", `${items}/${id}`, undefined, app);
-  assert.equal(detail.status, 200, detail.text);
-  assert.equal(detail.json.item.told, false);
+  // (Read whole from Lab once it answers such reads, just after it started.)
+  const detail = await until(async () => {
+    const answer = await main("GET", `${items}/${id}`, undefined, app);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.item.told === false && answer;
+  }, "Studio never read the item whole from Lab.", 30000);
   assert.equal(detail.json.item.body, "The keeper's full description.");
   const file = await main("GET", `${items}/${id}/files/proof.txt`, undefined, app);
   assert.equal(file.status, 200, file.text);
@@ -873,11 +890,15 @@ test("a paired device changes an item another computer keeps, decided once for e
   await until(() => leases.leaseFor(setup.json.setup), "The main did not obtain its number lease.");
   const joined = await lab.join(enrollment.json.code);
   assert.equal(joined.code, 0, joined.log);
+  // An item Lab kept from before the Work Queue moved to the main (#5340): it's changed on Lab.
+  const id = "wqi_LabOwnItem0000000000";
+  const stamp = { at: Date.now(), by: { user: true } };
+  write(path.join(lab.home, "run", "work-queue", "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(lab.home, "run", "work-queue", "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [{
+    id, owner: "usr_you", number: 600, title: "Lab's own item", status: "todo", order: 1, created: stamp, updated: stamp,
+  }] }));
   const member = lab.connect(await lab.start().ready());
   const items = "kuvo/work-queue/items";
-  const added = await member("POST", items, { operation: "kept-on-lab", title: "Lab's own item" }, app);
-  assert.equal(added.status, 200, added.text);
-  const id = added.json.item.id;
   const route = `${items}/${id}`;
   await until(async () => (await main("GET", "kuvo/work-queue?owner=all&glance=1&counts=1")).json.items?.some(item => item.id === id),
     "Studio did not receive the Lab queue.", 30000);
@@ -913,7 +934,7 @@ test("a paired device changes an item another computer keeps, decided once for e
   const decision = JSON.parse(readFileSync(path.join(lab.home, "run", "owned-data", "mutations", file), "utf8"));
   assert.equal(decision.forward.kind, "forwardedQueueDecisions");
   assert.deepEqual(decision.forward.submitter, { kind: "paired", key: laptop.key, pairing: laptop.pairing });
-  assert.deepEqual(decision.forward.ref, { kind: "queueItems", id, queue: added.json.item.owner });
+  assert.deepEqual(decision.forward.ref, { kind: "queueItems", id, queue: "usr_you" });
   assert.equal(decision.answer.status, 200);
   const decisionOf = operation => path.join(lab.home, "run", "owned-data", "mutations",
     createHash("sha256").update(JSON.stringify(["scoped-forward", setup.json.setup, operation])).digest("base64url") + ".json");
@@ -970,6 +991,28 @@ test("a paired device changes an item another computer keeps, decided once for e
 });
 
 // Another computer's Work Queue is asked of it, a page at a time, never cut (#5334).
+/** Adds items a computer kept from before the Work Queue moved to the main (#5340) to its own
+ * queue, still without numbers; it may be running. (A new item is made on the main: these stand
+ * for the older ones a computer numbers itself, from a block the main grants it.) */
+function keepOlder(computer, ...rows) {
+  const folder = path.join(computer.home, "run", "work-queue");
+  if (!existsSync(path.join(folder, "model.json"))) write(path.join(folder, "model.json"), '{"formatVersion":1,"model":2}');
+  return rows.map((row, index) => {
+    const { title, owner = "usr_you", ...more } = typeof row === "string" ? { title: row } : row;
+    const file = path.join(folder, "queues", owner + ".json");
+    const kept = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { formatVersion: 1, owner, items: [] };
+    const stamp = { at: Date.now() + index, by: { user: true } };
+    const id = "wqi_" + createHash("sha256").update(title).digest("hex").slice(0, 20);
+    // (Whole at once, as the box writes it: a running box never reads half of it.)
+    const next = path.join(folder, "keep-older.tmp");
+    write(next, JSON.stringify({ ...kept, items: [...kept.items,
+      { id, owner, title, status: "todo", order: kept.items.length + 1, created: stamp, updated: stamp, ...more }] }));
+    mkdirSync(path.dirname(file), { recursive: true });
+    renameSync(next, file);
+    return id;
+  });
+}
+
 const pagedRows = (count, status, more = () => ({})) => Array.from({ length: count }, (_, index) => {
   const stamp = { at: 1760000000000 + index, by: { user: true } };
   return {
@@ -979,21 +1022,27 @@ const pagedRows = (count, status, more = () => ({})) => Array.from({ length: cou
   };
 });
 
-async function twoQueues(t, rows, options = {}, prepareLab = () => {}) {
+/** Studio, the main, and Lab, which keeps `rows` from before the Work Queue moved to the main
+ * (#5340): Studio lists them from Lab, a page at a time. */
+async function twoQueues(t, rows, options = {}, prepareStudio = () => {}) {
   const { computer } = await bench(t, options);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   const queue = path.join(studio.home, "run", "work-queue");
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(path.join(queue, "labels.json"), JSON.stringify({ formatVersion: 1, labels: [{ id: "lbl_paged", name: "Paged", color: "blue" }] }));
-  write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
+  prepareStudio(studio);
   // (A main alone claims no number lease: one comes once Lab joins.)
   const main = studio.connect(await studio.start().ready());
   const enrollment = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(enrollment.status, 201, enrollment.text);
   const joined = await lab.join(enrollment.json.code);
   assert.equal(joined.code, 0, joined.log);
-  prepareLab(lab);
+  const kept = path.join(lab.home, "run", "work-queue");
+  write(path.join(kept, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(kept, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
+  // (Lab knows the label it narrows by, as the keeper did.)
+  write(path.join(kept, "labels.json"), readFileSync(path.join(queue, "labels.json"), "utf8"));
   return { studio, lab, main, member: lab.connect(await lab.start().ready()) };
 }
 
@@ -1003,19 +1052,21 @@ test("another computer's Work Queue is listed a page at a time, asked of it, wit
 }, async t => {
   const done = pagedRows(250, "done", index => ({ labels: index % 2 ? ["lbl_paged"] : [], ...(index === 7 ? { body: "Only its description says zebraledger." } : {}) }));
   const open = pagedRows(130, "todo");
-  const { main, member } = await twoQueues(t, [...done, ...open]);
+  const { main: studio, member: lab } = await twoQueues(t, [...done, ...open]);
+  // (Studio, the main, lists what Lab keeps: asked of Lab.)
+  const [main, member] = [lab, studio];
   const route = "kuvo/work-queue?owner=all&glance=1&counts=1&rows=40";
   const first = await until(async () => {
     const answer = await member("GET", route);
     assert.equal(answer.status, 200, answer.text);
     return answer.json.counts.statuses.done === 250 && answer.json;
-  }, "Lab never counted all of Studio's Done items.", 60000);
+  }, "Studio never counted all of Lab's Done items.", 60000);
   const key = first.items[0].computer.key;
   assert.deepEqual([first.counts.statuses.todo, first.counts.open, first.counts.computers[key]], [130, 130, 380]);
   assert.equal(first.counts.labels.lbl_paged, 125);
   assert.deepEqual(first.more, { done: 210, todo: 90 });
   assert.equal(first.items.filter(row => row.status === "done").length, 40);
-  // Further down Done: every one of them, in Studio's order, each once.
+  // Further down Done: every one of them, in Lab's order, each once.
   const ids = [];
   for (let rows = 40; ; rows += 40) {
     const page = await member("GET", route + "&more=done:" + rows);
@@ -1030,7 +1081,7 @@ test("another computer's Work Queue is listed a page at a time, asked of it, wit
   // Narrowed there, counted there: a label, words, an owner.
   const labelled = await member("GET", route + "&labels=lbl_paged");
   assert.deepEqual([labelled.json.counts.statuses.done, labelled.json.counts.open, labelled.json.more], [125, 0, { done: 85 }]);
-  // (Only Studio can find what only a description says: what it tells of its items leaves that out.)
+  // (Only Lab can find what only a description says: what it tells of its items leaves that out.)
   const described = await member("GET", route + "&q=zebraledger");
   assert.deepEqual([described.json.counts.statuses.done, described.json.items.map(row => row.id)], [1, [done[7].id]]);
   const nobody = await member("GET", route + "&owners=ses_nobody");
@@ -1039,13 +1090,13 @@ test("another computer's Work Queue is listed a page at a time, asked of it, wit
   const whole = await member("GET", "kuvo/work-queue?owner=all&glance=1&counts=1");
   assert.equal(whole.json.items.length, 380);
   assert.equal(whole.json.more, undefined);
-  // A change there is listed here at once (Lab is told of it, and asks again).
+  // A change there is listed here at once (Studio is told of it, and asks again).
   const closed = await main("PATCH", "kuvo/work-queue/items/" + open[0].id, { status: "done" }, { "x-kuvo-from": "app" });
   assert.equal(closed.status, 200, closed.text);
   await until(async () => {
     const answer = await member("GET", route);
     return answer.json.counts.statuses.done === 251 && answer.json.counts.open === 129;
-  }, "Lab never listed Studio's change.", 30000);
+  }, "Studio never listed Lab's change.", 30000);
 });
 
 test("queue_list lists every Done item on another computer, a page at a time", {
@@ -1054,18 +1105,19 @@ test("queue_list lists every Done item on another computer, a page at a time", {
 }, async t => {
   const done = pagedRows(260, "done");
   const scout = { id: "ses_pagedScout", title: "Scout", time: { created: 1, updated: 2 } };
-  const { lab, member } = await twoQueues(t, [...done, ...pagedRows(5, "todo")], { agents: true }, lab => seedSessions(lab, scout));
-  await until(async () => (await member("GET", "kuvo/work-queue?owner=all&glance=1&counts=1&rows=0")).json?.counts?.statuses?.done === 260,
-    "Lab never counted Studio's Done items.", 60000);
+  // (An agent on Studio, the main, lists what Lab keeps.)
+  const { studio, main } = await twoQueues(t, [...done, ...pagedRows(5, "todo")], { agents: true }, studio => seedSessions(studio, scout));
+  await until(async () => (await main("GET", "kuvo/work-queue?owner=all&glance=1&counts=1&rows=0")).json?.counts?.statuses?.done === 260,
+    "Studio never counted Lab's Done items.", 60000);
   const call = async args => {
-    await lab.agents.holdTurn(scout.id, { name: "queue_list", args });
-    const answer = await member("POST", "kuvo/work-queue/tools", { name: "queue_list", arguments: args, session: scout.id });
+    await studio.agents.holdTurn(scout.id, { name: "queue_list", args });
+    const answer = await main("POST", "kuvo/work-queue/tools", { name: "queue_list", arguments: args, session: scout.id });
     assert.equal(answer.status, 200, answer.text);
     return answer.json;
   };
   const first = await call({ done: true });
   assert.equal(first.isError, false, first.text);
-  assert.match(first.text, /^Work Queue \(5 open\):\n\nTodo:\n- #301 "todo item 0" · Todo.* · on Studio, updated /);
+  assert.match(first.text, /^Work Queue \(5 open\):\n\nTodo:\n- #301 "todo item 0" · Todo.* · on Lab, updated /);
   assert.match(first.text, /Items 1–200 of 265\. For the next ones, call queue_list again with page: 2\.$/);
   const second = await call({ done: true, page: 2 });
   assert.match(second.text, /Items 201–265 of 265: the last page\.$/);
@@ -1216,6 +1268,235 @@ test("a member saves an offline Work Queue edit and merges it when the keeper re
   assert.equal(changed.json.item.title, "Release plans for next week");
   assert.equal(changed.json.item.body, "Check the release build.\n\nSend the note to the team.");
   assert.equal(changed.json.item.priority, "high");
+});
+
+// The Work Queue lives on the main computer (#5340): the main keeps every item in its own
+// `queues/`, every other computer keeps a read copy in `copy/queues/` and makes its writes on the
+// main, and what it writes while the main is away waits in `to-main/` until it's back.
+const onMainSkip = boxBinary().typescript && "The TypeScript box is frozen: the Work Queue on the main is the Rust box's.";
+const queueRoot = computer => path.join(computer.home, "run", "work-queue");
+const ownQueues = computer => path.join(queueRoot(computer), "queues");
+const copyQueues = computer => path.join(queueRoot(computer), "copy", "queues");
+// (A box removes these files as it works: one gone while it's read is read as gone.)
+const missing = (read, gone) => {
+  try { return read(); } catch (error) { if (error.code === "ENOENT") return gone; throw error; }
+};
+const readIf = file => missing(() => readJSON(file), undefined);
+const jsonFiles = folder => missing(() => readdirSync(folder), []).filter(name => name.endsWith(".json"));
+/** Every item kept in a folder of queue files, each with the queue (file) it's in. */
+const queueRows = folder => jsonFiles(folder).flatMap(name =>
+  (readIf(path.join(folder, name))?.items ?? []).map(item => ({ ...item, queue: name.slice(0, -".json".length) })));
+const toMain = computer => jsonFiles(path.join(queueRoot(computer), "to-main"));
+
+/** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
+ * main, and Lab holds its copy of Studio's queue. */
+async function mainAndMember(t, { agents = false, handover = false, sessions = [] } = {}) {
+  const { computer, leases, relay } = await bench(t, { agents, handover });
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  const primary = studio.start();
+  const main = studio.connect(await primary.ready());
+  const setup = await main("GET", "kuvo/setup");
+  assert.equal(setup.status, 200, setup.text);
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  seedSessions(lab, ...sessions);
+  const member = lab.connect(await lab.start().ready());
+  const labSetup = await member("GET", "kuvo/setup");
+  assert.equal(labSetup.status, 200, labSetup.text);
+  const [studioKey, labKey] = [setup.json.you.key, labSetup.json.you.key];
+  const hears = (ask, key, why) => until(async () => (await ask("GET", "kuvo/computers")).json?.computers
+    ?.find(row => row.key === key)?.features?.includes("work-queue.main"), why, 45000, 250);
+  await hears(member, studioKey, "Lab did not hear that Studio keeps the Work Queue.");
+  await hears(main, labKey, "Studio did not hear that Lab keeps a copy of the Work Queue.");
+  await until(() => readIf(path.join(queueRoot(lab), "copy", "state.json"))?.main === studioKey,
+    "Lab never took its copy of Studio's Work Queue.", 45000, 100);
+  const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
+  return { studio, lab, primary, main, member, setup: setup.json, studioKey, labKey, relay, studioAddress };
+}
+
+test("a member's app and agents write the Work Queue on the main and list it from their copy", {
+  timeout: 150000, skip: onMainSkip,
+}, async t => {
+  const author = { id: "ses_LabQueueAuthor", title: "Lab author", time: { created: 1, updated: 2 } };
+  const { studio, lab, main, member, labKey } = await mainAndMember(t, { agents: true, sessions: [author] });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const list = "kuvo/work-queue?owner=all&glance=1";
+  // The app on Lab adds an item: it's kept on Studio, and Lab holds a copy.
+  const added = await member("POST", items, { operation: "lab-adds-on-main", title: "Written on Lab" }, app);
+  assert.equal(added.status, 200, added.text);
+  const id = added.json.item.id;
+  const kept = queueRows(ownQueues(studio)).find(row => row.id === id);
+  assert.deepEqual([kept?.title, kept?.queue], ["Written on Lab", "usr_you"]);
+  assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === id), "Lab's copy did not take the new item.", 15000, 100);
+  const number = await until(async () => {
+    const answer = await member("GET", items + "/" + id);
+    assert.equal(answer.status, 200, answer.text);
+    return answer.json.item.number;
+  }, "The item never got its number from the main.", 30000, 100);
+  assert.equal(queueRows(ownQueues(studio)).find(row => row.id === id).number, number);
+  const listed = (await member("GET", list)).json.items.find(row => row.id === id);
+  assert.deepEqual([listed?.title, listed?.number, listed?.computer], ["Written on Lab", number, undefined]);
+  // Lab's edit is made on Studio, and Lab shows it.
+  const changed = await member("PATCH", items + "/" + id, { priority: "high" }, app);
+  assert.equal(changed.status, 200, changed.text);
+  assert.equal(changed.json.item.priority, "high");
+  assert.equal(queueRows(ownQueues(studio)).find(row => row.id === id).priority, "high");
+  assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
+  await until(async () => (await member("GET", items + "/" + id)).json?.item?.priority === "high",
+    "Lab did not show its edit made on Studio.", 15000, 100);
+  // An agent on Lab adds an item: it's made on Studio, in the agent's queue, linked to it on Lab.
+  await until(async () => (await main("GET", `kuvo/sessions/${author.id}/location`, undefined, app)).json?.on?.id === labKey,
+    "Studio never learned the conversation is on Lab.", 60000, 250);
+  const args = { title: "Check the installer", working: true };
+  await lab.agents.holdTurn(author.id, { name: "queue_add", args });
+  const tool = await member("POST", "kuvo/work-queue/tools", { name: "queue_add", arguments: args, session: author.id, operation: "lab-agent-adds-on-main" });
+  assert.equal(tool.status, 200, tool.text);
+  assert.equal(tool.json.isError, false, tool.text);
+  const told = tool.json.text.match(/^Added #(\d+) "Check the installer" as In progress, linked to you\. Refer to it as #\1\.$/)?.[1];
+  assert.ok(told, tool.text);
+  await lab.agents.finishTurn(author.id);
+  const made = queueRows(ownQueues(studio)).find(row => row.title === "Check the installer");
+  assert.ok(made, "The agent's item is not in Studio's queue.");
+  assert.deepEqual([made.queue, made.number], [author.id, Number(told)]);
+  assert.deepEqual(made.created.by, { session: author.id, name: author.title });
+  assert.deepEqual(made.sessions.map(link => [link.session, link.computer]), [[author.id, labKey]]);
+  assert.equal(queueRows(ownQueues(lab)).some(row => row.id === made.id), false);
+  const row = await until(async () => (await member("GET", list)).json?.items?.find(row => row.id === made.id),
+    "Lab did not list the agent's item.", 15000, 100);
+  assert.deepEqual([row.title, row.number, row.computer], ["Check the installer", Number(told), undefined]);
+  assert.deepEqual(row.sessions.map(link => [link.session, link.computer]), [[author.id, labKey]]);
+});
+
+test("a new item made on a member while the main is away waits for it and lands there numbered once it's back", {
+  timeout: 180000, skip: onMainSkip,
+}, async t => {
+  const { studio, lab, primary, main, member, relay, studioAddress } = await mainAndMember(t);
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const list = "kuvo/work-queue?owner=all&glance=1";
+  const earlier = await main("POST", items, { operation: "studio-earlier-item", title: "Studio's earlier item" }, app);
+  assert.equal(earlier.status, 200, earlier.text);
+  const earlierId = earlier.json.item.id;
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === earlierId), "Lab's copy did not take Studio's item.", 15000, 100);
+  await primary.stop();
+  await until(() => !relay.has(studioAddress), "Studio is still on the relay.", 15000, 100);
+  const added = await member("POST", items, { operation: "lab-adds-while-away", title: "Written while Studio is off" }, app);
+  assert.equal(added.status, 200, added.text);
+  const id = added.json.item.id;
+  assert.deepEqual([added.json.item.title, added.json.item.waitingFor, added.json.item.number, added.json.item.numberPending],
+    ["Written while Studio is off", "Studio", undefined, true]);
+  assert.equal(toMain(lab).length, 1);
+  const away = await member("GET", list);
+  assert.equal(away.status, 200, away.text);
+  const waiting = away.json.items.find(row => row.id === id);
+  assert.deepEqual([waiting?.title, waiting?.waitingFor, waiting?.number, waiting?.computer],
+    ["Written while Studio is off", "Studio", undefined, undefined]);
+  // Studio's own items are still listed, from Lab's copy.
+  const copied = away.json.items.find(row => row.id === earlierId);
+  assert.deepEqual([copied?.title, copied?.computer, copied?.waitingFor], ["Studio's earlier item", undefined, undefined]);
+  // Studio comes back: the item is made there, with a number, and stops waiting on Lab.
+  await studio.start().ready();
+  const landed = await until(() => queueRows(ownQueues(studio)).find(row => row.id === id && row.number),
+    "The waiting item never landed on Studio with a number.", 90000, 250);
+  assert.deepEqual([landed.title, landed.queue, landed.waitingFor], ["Written while Studio is off", "usr_you", undefined]);
+  await until(() => toMain(lab).length === 0, "Lab still keeps the item it sent to Studio.", 30000, 100);
+  const shown = await until(async () => {
+    const row = (await member("GET", list)).json?.items?.find(row => row.id === id);
+    return row?.number && row.waitingFor === undefined && row;
+  }, "Lab never listed the item as Studio numbered it.", 45000, 250);
+  assert.deepEqual([shown.number, shown.computer], [landed.number, undefined]);
+  assert.equal(queueRows(ownQueues(lab)).some(row => row.id === id), false);
+});
+
+test("the main changing hands loses no confirmed Work Queue change, and the old main writes on the new one", {
+  timeout: 180000, skip: onMainSkip,
+}, async t => {
+  const { studio, lab, main, member, labKey, setup } = await mainAndMember(t, { handover: true });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const added = await main("POST", items, { operation: "studio-before-handover", title: "Kept through the handover" }, app);
+  assert.equal(added.status, 200, added.text);
+  const id = added.json.item.id;
+  // Studio answered once Lab held it: Lab's copy has it already.
+  assert.equal(queueRows(copyQueues(lab)).find(row => row.id === id)?.title, "Kept through the handover");
+  await until(() => readJSON(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
+    "Lab did not receive the current leadership certificate.", 20000, 100);
+  const sent = await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000);
+  assert.equal(sent.status, 202, sent.text);
+  for (const ask of [main, member]) {
+    await until(async () => {
+      const state = (await ask("GET", "kuvo/setup")).json;
+      return state?.epoch === setup.epoch + 1 && state.primary?.key === labKey;
+    }, "The computers did not accept Lab as the main.", 20000, 100);
+  }
+  // Lab catches up, keeps the whole queue as its own, and takes writes.
+  await until(() => readIf(path.join(queueRoot(lab), "main.json"))?.ready === true,
+    "Lab did not take over the Work Queue.", 60000, 100);
+  assert.equal(existsSync(path.join(queueRoot(lab), "copy")), false);
+  assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.title, "Kept through the handover");
+  const next = await member("POST", items, { operation: "lab-as-the-main", title: "Lab's first as the main" }, app);
+  assert.equal(next.status, 200, next.text);
+  assert.equal(queueRows(ownQueues(lab)).find(row => row.id === next.json.item.id)?.title, "Lab's first as the main");
+  // Studio makes its queue its copy of Lab's.
+  await until(() => queueRows(ownQueues(studio)).length === 0 && queueRows(copyQueues(studio)).some(row => row.id === id),
+    "Studio did not make its queue a copy of Lab's.", 60000, 100);
+  assert.equal(existsSync(path.join(queueRoot(studio), "main.json")), false);
+  await until(() => queueRows(copyQueues(studio)).some(row => row.id === next.json.item.id),
+    "Studio's copy did not take Lab's new item.", 30000, 100);
+  // An edit on Studio is made on Lab.
+  const edited = await main("PATCH", items + "/" + id, { priority: "high" }, app);
+  assert.equal(edited.status, 200, edited.text);
+  assert.equal(edited.json.item.priority, "high");
+  assert.equal(queueRows(ownQueues(lab)).find(row => row.id === id)?.priority, "high");
+  assert.equal(queueRows(ownQueues(studio)).length, 0);
+});
+
+test("a waiting Work Queue change the main refuses is dropped and told to the conversation that made it", {
+  timeout: 180000, skip: onMainSkip,
+}, async t => {
+  const editor = { id: "ses_LabQueueEditor", title: "Lab editor", time: { created: 1, updated: 2 } };
+  const { studio, lab, primary, main, member, relay, studioAddress } = await mainAndMember(t, { agents: true, sessions: [editor] });
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const added = await main("POST", items, { operation: "studio-item-to-refuse", title: "Gone before Lab's note lands" }, app);
+  assert.equal(added.status, 200, added.text);
+  const id = added.json.item.id;
+  await until(() => queueRows(copyQueues(lab)).some(row => row.id === id), "Lab's copy did not take Studio's item.", 15000, 100);
+  await primary.stop();
+  await until(() => !relay.has(studioAddress), "Studio is still on the relay.", 15000, 100);
+  // The agent on Lab notes on Studio's item while Studio is off: it waits.
+  const args = { item: id, note: "Checked on Lab." };
+  await lab.agents.holdTurn(editor.id, { name: "queue_update", args });
+  const tool = await member("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: editor.id, operation: "lab-note-while-away" });
+  assert.equal(tool.status, 200, tool.text);
+  assert.deepEqual(tool.json, { isError: false,
+    text: "Studio keeps the Work Queue and is away now, so this waits for it and is made once it's back." });
+  await lab.agents.finishTurn(editor.id);
+  assert.equal(toMain(lab).length, 1);
+  const waiting = await member("GET", items + "/" + id);
+  assert.equal(waiting.status, 200, waiting.text);
+  assert.deepEqual([waiting.json.item.waitingFor, waiting.json.item.notes.at(-1)?.text], ["Studio", "Checked on Lab."]);
+  // While Studio is off, its item goes.
+  const file = path.join(ownQueues(studio), "usr_you.json");
+  const saved = readJSON(file);
+  write(file, JSON.stringify({ ...saved, items: saved.items.filter(row => row.id !== id) }));
+  await studio.start().ready();
+  await until(() => toMain(lab).length === 0, "Lab never sent Studio the change that waited for it.", 90000, 250);
+  const notice = await until(() => readIf(path.join(lab.home, "run", "notices", "told.json"))
+    ?.find(entry => entry.notice?.category === "work-queue"), "Lab did not tell of the refused change.", 15000, 100);
+  assert.equal(notice.notice.title, "Studio didn't take a Work Queue change");
+  assert.equal(notice.notice.data?.session, editor.id);
+  assert.match(notice.notice.body, /^Studio didn't take a Work Queue change made while it was away: ./);
+  await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo Code] Studio didn't take a Work Queue change")),
+    () => `The conversation was never told: ${JSON.stringify(lab.agents.prompts())}`, 30000, 100);
+  assert.equal(queueRows(ownQueues(studio)).some(row => row.id === id
+    || (row.notes ?? []).some(note => note.text === "Checked on Lab.")), false);
 });
 
 test("ordinary revision-aware queue routes and the outbox replay the same decisions", { timeout: 60000 }, async t => {
@@ -1431,11 +1712,13 @@ test("a running agent adds a GitHub issue and another computer sees the same ite
   }, "The member did not observe the GitHub issue.", 40000, 100);
   assert.equal(expected.title, "Issue from the stand-in");
   assert.equal(expected.status, "waiting");
-  assert.equal(expected.computer.name, "Studio");
+  // (Studio is the main: Lab lists the item from its copy of the Work Queue, as everyone's.)
+  assert.equal(expected.computer, undefined);
   assert.equal(expected.number, undefined);
   const detail = await member("GET", "kuvo/work-queue/items/" + expected.id, undefined, { "x-kuvo-from": "app" });
   assert.equal(detail.status, 200, detail.text);
-  assert.equal(detail.json.item.told, false);
+  // (Whole, from the copy: not as told by another computer.)
+  assert.notEqual(detail.json.item.told, true);
   assert.equal(detail.json.item.body, "A description from the stand-in.");
   assert.deepEqual(detail.json.item.created.by, { session: session.id, name: session.title });
   const readArgs = { item: reference };
@@ -1734,7 +2017,9 @@ test("an agent records work edits and only restores agent deletions", { timeout:
   const read = () => JSON.parse(readFileSync(file, "utf8")).items.find(row => row.id === item);
   let saved = read();
   assert.deepEqual(saved.updated.by, { session: session.id, name: session.title });
-  assert.deepEqual(saved.sessions, [{ session: session.id, since: saved.updated.at }]);
+  // (A link names the computer its conversation is on: #5340.)
+  const here = boxBinary().typescript ? {} : { computer: (await ask("GET", "kuvo/setup")).json.you.key };
+  assert.deepEqual(saved.sessions, [{ session: session.id, since: saved.updated.at, ...here }]);
   assert.equal(saved.notes.at(-1).text, "Task picked up.");
   assert.deepEqual(saved.events.map(event => event.kind), ["moved", "started", "edited"]);
   assert.deepEqual(saved.events.at(-1).fields, ["body", "progress"]);
@@ -2051,7 +2336,8 @@ test("a keeper records the agent's changes and files from another computer", { t
   const item = created.json.item.id;
   await until(async () => {
     const answer = await member("GET", "kuvo/work-queue?owner=all&glance=1");
-    return answer.json?.items.some(row => row.id === item && row.computer?.name === "Studio");
+    // (Studio is the main: Lab lists the item from its copy of the Work Queue.)
+    return answer.json?.items.some(row => row.id === item);
   }, "The recipient did not see the keeper's queue.");
   const route = "kuvo/work-queue/tools";
   const call = async (name, args, operation) => {
@@ -2570,11 +2856,7 @@ test("a member spends its last granted number offline and edits an unnumbered it
   let member = lab.connect(await resident.ready());
   const app = { "x-kuvo-from": "app" };
   const route = "kuvo/work-queue/items";
-  const add = async (operation, title) => {
-    const answer = await member("POST", route, { operation, title }, app);
-    assert.equal(answer.status, 200, answer.text);
-    return answer.json.item.id;
-  };
+  const add = (operation, title) => keepOlder(lab, title)[0];
   const numberOf = id => until(async () => (await member("GET", route + "/" + id)).json?.item?.number,
     "The pending item did not receive a number.", 25000);
   const first = await add("lease-start", "Initial granted item");
@@ -2704,9 +2986,9 @@ test("the main returns the original number grant after its reply was lost", { ti
   const kept = JSON.parse(readFileSync(mainFile, "utf8"));
   assert.deepEqual(kept.given[grantID], grant);
   assert.equal(kept.next, 12);
-  const made = await far("POST", "kuvo/work-queue/items", { operation: "spend-original-grant", title: "Use the saved block" }, { "x-kuvo-from": "app" });
-  assert.equal(made.status, 200, made.text);
-  assert.equal((await far("GET", "kuvo/work-queue/items/" + made.json.item.id)).json.item.number, 10);
+  const [made] = keepOlder(lab, "Use the saved block");
+  assert.equal(await until(async () => (await far("GET", "kuvo/work-queue/items/" + made)).json?.item?.number,
+    "Lab did not number its item from the saved block.", 20000), 10);
   assert.equal((await ask("GET", "kuvo/setup")).status, 200);
   const spareFile = path.join(standby.home, "run", "work-queue", "numbers.json");
   write(spareFile, JSON.stringify({ formatVersion: 1, asking: { id: grantID, count: 2, since: Date.now() }, leases: [] }));
@@ -2764,9 +3046,9 @@ test("a grant cannot cross the relay's high mark even with a retained lease", { 
   assert.equal(ledger.given[wide], undefined);
   assert.equal(ledger.given[narrow].from, high);
   assert.equal(ledger.given[narrow].to, high);
-  const made = await far("POST", "kuvo/work-queue/items", { operation: "last-high-number", title: "Last number in the lease" }, { "x-kuvo-from": "app" });
-  assert.equal(made.status, 200, made.text);
-  assert.equal((await far("GET", "kuvo/work-queue/items/" + made.json.item.id)).json.item.number, high);
+  const [made] = keepOlder(lab, "Last number in the lease");
+  assert.equal(await until(async () => (await far("GET", "kuvo/work-queue/items/" + made)).json?.item?.number,
+    "Lab did not number its item from the last number.", 20000), high);
 });
 
 test("a main without its relay lease can spend an already granted number but cannot grant a new range", { timeout: 100000 }, async t => {
@@ -2812,9 +3094,9 @@ test("a main without its relay lease can spend an already granted number but can
   assert.ok(block.from >= 10);
   await until(() => !JSON.parse(readFileSync(memberFile, "utf8")).asking,
     "The recovered grant did not reach the member.", 25000);
-  const made = await far("POST", route, { operation: "spend-after-recovery", title: "New number after recovery" }, app);
-  assert.equal(made.status, 200, made.text);
-  assert.equal((await far("GET", route + "/" + made.json.item.id)).json.item.number, block.from);
+  const [made] = keepOlder(lab, "New number after recovery");
+  assert.equal(await until(async () => (await far("GET", route + "/" + made)).json?.item?.number,
+    "Lab did not number its item from the recovered block.", 20000), block.from);
 });
 
 test("client status edits validate fields atomically and keep the untouched fields", { timeout: 45000 }, async t => {
@@ -3030,29 +3312,31 @@ test("an unlisted older item is read and edited at its keeper, even if another c
   const studio = await computer("Studio");
   const lab = await computer("Lab");
   const spare = await computer("Spare");
-  const { main: firstPeer, spare: third } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  const { member: keeper, spare: third } = seedPeerSetup(studio.home, relay.url, 1, 3);
   seedPeerSetup(lab.home, relay.url, 2, 3);
   seedPeerSetup(spare.home, relay.url, 3, 3);
-  const queue = path.join(studio.home, "run", "work-queue");
+  // Lab keeps them from before the Work Queue moved to the main (#5340); Studio, the main, reads
+  // and edits them there.
+  const queue = path.join(lab.home, "run", "work-queue");
   const contents = "Old item attachment.";
   const rows = Array.from({ length: 105 }, (_, index) => {
     const stamp = { at: 1760000000000 + index, by: { user: true } };
     return {
       id: "wqi_" + String(index).padStart(20, "0"), owner: "usr_you", title: "Old work " + index,
-      number: index + 1, body: "Kept on Studio.", status: "done", order: index, created: stamp, updated: stamp, doneAt: stamp.at,
+      number: index + 1, body: "Kept on Lab.", status: "done", order: index, created: stamp, updated: stamp, doneAt: stamp.at,
       files: index === 0 ? [{ name: "old.txt", size: Buffer.byteLength(contents), type: "text/plain", at: stamp.at }] : [],
     };
   });
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
   write(path.join(queue, "files", rows[0].id, "old.txt"), contents);
-  const receiver = lab.start();
+  const receiver = studio.start();
   const receiverRecord = await receiver.ready();
-  const source = studio.start();
+  const source = lab.start();
   const absent = spare.start();
   const [sourceRecord] = await Promise.all([source.ready(), absent.ready()]);
-  const main = studio.connect(sourceRecord);
-  const member = lab.connect(receiverRecord);
+  const main = lab.connect(sourceRecord);
+  const member = studio.connect(receiverRecord);
   const route = "kuvo/work-queue?owner=all&glance=1&counts=1";
   const first = await until(async () => {
     const answer = await member("GET", route);
@@ -3060,11 +3344,11 @@ test("an unlisted older item is read and edited at its keeper, even if another c
   }, "The keeper did not tell its latest 100 closed items.", 65000);
   assert.ok(!first.items.some(row => row.number === 1));
   // Snapshots can arrive before the peers have announced their forwarding support.
-  const announcements = path.join(lab.home, "run", "peer-agents.json");
+  const announcements = path.join(studio.home, "run", "peer-agents.json");
   await until(() => {
     try {
       const known = JSON.parse(readFileSync(announcements, "utf8"));
-      return [firstPeer, third].every(peer => known[peer.key]?.features?.includes("work-queue.forward"));
+      return [keeper, third].every(peer => known[peer.key]?.features?.includes("work-queue.forward"));
     } catch { return false; }
   }, "The forwarding capabilities did not arrive.", 30000);
   const address = "kuvo/work-queue/items/1";
@@ -3075,7 +3359,7 @@ test("an unlisted older item is read and edited at its keeper, even if another c
     assert.equal(answer.status, 200, answer.text);
     return answer;
   }, "The peers did not publish forwarding support.", 30000);
-  assert.deepEqual([read.json.item.id, read.json.item.body, read.json.item.computer.name, read.json.item.told], [rows[0].id, "Kept on Studio.", "Studio", false]);
+  assert.deepEqual([read.json.item.id, read.json.item.body, read.json.item.computer.name, read.json.item.told], [rows[0].id, "Kept on Lab.", "Lab", false]);
   const file = await member("GET", address + "/files/old.txt", undefined, { "x-kuvo-from": "app" });
   assert.equal(file.status, 200, file.text);
   assert.equal(file.text, contents);
@@ -3180,7 +3464,9 @@ test("a multipart queue snapshot is published only after all its pieces arrive",
   const lab = await computer("Lab");
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
-  const queue = path.join(studio.home, "run", "work-queue");
+  // Lab keeps them from before the Work Queue moved to the main (#5340), and tells Studio, the
+  // main, of them in pieces. (The main's own items go to every computer's copy instead.)
+  const queue = path.join(lab.home, "run", "work-queue");
   const stamp = { at: Date.now(), by: { user: true } };
   const rows = Array.from({ length: 400 }, (_, index) => ({
     id: "wqi_" + String(index).padStart(20, "0"), number: index + 1, owner: "usr_you",
@@ -3191,17 +3477,17 @@ test("a multipart queue snapshot is published only after all its pieces arrive",
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
   const withheld = [];
-  const release = relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
+  const release = relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
     // Queue part letters are tens of kilobytes; the other letters can still arrive.
     if (packet.payload.length < 30000) return false;
     withheld.push(packet);
     return true;
   });
   t.after(release);
-  const receiver = lab.start();
-  const source = studio.start();
+  const receiver = studio.start();
+  const source = lab.start();
   const [target] = await Promise.all([receiver.ready(), source.ready()]);
-  const ask = lab.connect(target);
+  const ask = studio.connect(target);
   const view = async () => {
     const answer = await ask("GET", "kuvo/work-queue?owner=all&glance=1&counts=1");
     assert.equal(answer.status, 200, answer.text);
@@ -3210,7 +3496,7 @@ test("a multipart queue snapshot is published only after all its pieces arrive",
   await until(() => withheld.length >= 3, "The large queue was not sent in pieces.", 35000);
   const first = withheld.shift();
   for (const packet of withheld.splice(0).reverse()) relay.replay(packet);
-  const partial = await until(async()=>{const value=await view();return value.pendingComputers?.some(peer=>peer.id===main.key) && value;},"The member did not name the computer whose first copy is pending.",15000);
+  const partial = await until(async()=>{const value=await view();return value.pendingComputers?.some(peer=>peer.id===member.key) && value;},"The main did not name the computer whose first copy is pending.",15000);
   assert.equal(partial.items.length,0);
   release();
   for (const packet of withheld.splice(0).reverse()) relay.replay(packet);
@@ -3221,7 +3507,7 @@ test("a multipart queue snapshot is published only after all its pieces arrive",
     return found.items.length === rows.length && found;
   }, "The complete snapshot did not arrive.", 35000);
   assert.equal(complete.counts.statuses.todo, rows.length);
-  assert.ok(!complete.pendingComputers?.some(peer=>peer.id===main.key));
+  assert.ok(!complete.pendingComputers?.some(peer=>peer.id===member.key));
   assert.equal(new Set(complete.items.map(row => row.id)).size, rows.length);
   assert.equal(complete.items.find(row => row.number === 400).title, rows[399].title);
 });
@@ -3974,14 +4260,10 @@ test("a signed label removal while a member is offline strips live and deleted r
   let member = lab.connect(await resident.ready());
   await until(async () => (await member("GET", labels)).json?.labels?.some(label => label.id === mine.id), "The signed label library did not reach the member.", 30000);
   const items = "kuvo/work-queue/items";
-  const add = async (title, operation) => {
-    const answer = await member("POST", items, { title, operation, labels: [defect.id, mine.id] }, app);
-    assert.equal(answer.status, 200, answer.text);
-    return answer.json.item.id;
-  };
-  const live = await add("Live with labels", "signed-label-live");
-  const removed = await add("Deleted with labels", "signed-label-removed");
-  assert.equal((await member("DELETE", items + "/" + removed, undefined, app)).status, 200);
+  // Rows Lab kept from before the Work Queue moved to the main (#5340), one of them deleted.
+  const [live, removed] = keepOlder(lab, { title: "Live with labels", number: 1, labels: [defect.id, mine.id] },
+    { title: "Deleted with labels", number: 2, labels: [defect.id, mine.id], removed: { at: Date.now(), by: { user: true } } });
+  await until(async () => (await member("GET", items + "/" + live)).json?.item?.labels?.length === 2, "Lab did not read its kept rows.", 15000);
   await resident.stop();
   const changed = await keep({ change: mine.id, name: "Docs", color: "violet" });
   assert.deepEqual(changed.label, { id: mine.id, name: "Docs", color: "violet" });
@@ -4010,16 +4292,18 @@ test("a signed label removal while a member is offline strips live and deleted r
 });
 test("a fresh peer GitHub reading avoids another query, clamps future clocks and yields to a newer reading", { timeout: 150000 }, async t => {
   const { computer, relay } = await bench(t);
+  // Lab keeps the item from before the Work Queue moved to the main (#5340); Studio, the main,
+  // hears Lab's GitHub readings of it.
   let sourceGh, targetGh;
-  const studio = await computer("Studio", undefined, folder => { sourceGh = standInGh(folder); return sourceGh.env; });
-  const lab = await computer("Lab", undefined, folder => { targetGh = standInGh(folder); return targetGh.env; });
-  seedPeerSetup(studio.home, relay.url);
-  const { member: seededMember } = seedPeerSetup(lab.home, relay.url, 2);
+  const studio = await computer("Studio", undefined, folder => { targetGh = standInGh(folder); return targetGh.env; });
+  const lab = await computer("Lab", undefined, folder => { sourceGh = standInGh(folder); return sourceGh.env; });
+  const { main: seededMain } = seedPeerSetup(studio.home, relay.url);
+  seedPeerSetup(lab.home, relay.url, 2);
   const ref = "gh:kuvo-test/app#12", key = "github.com/kuvo-test/app#12";
   const node = { __typename: "Issue", id: "I_12", number: 12, title: "Issue at keeper", url: "https://github.com/kuvo-test/app/issues/12", state: "OPEN" };
   sourceGh.answer({ data: { p0: { issueOrPullRequest: node } } });
   targetGh.answer({ data: { p0: { issueOrPullRequest: { ...node, title: "Read on the member", state: "CLOSED", stateReason: "NOT_PLANNED", closedAt: "2026-11-10T09:00:00Z" } } } });
-  const queue = path.join(studio.home, "run", "work-queue");
+  const queue = path.join(lab.home, "run", "work-queue");
   const stamp = { at: Date.now() - 7200000, by: { user: true } };
   const id = "wqi_" + "abcdefghijklmnopqrst";
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
@@ -4033,19 +4317,19 @@ test("a fresh peer GitHub reading avoids another query, clamps future clocks and
       ...(state === "completed" ? { closedAt: at } : {}), ...more } },
   }, hosts: {} }));
   cached("completed", stamp.at, Date.now());
-  const target = lab.start();
+  const target = studio.start();
   const record = await target.ready();
-  await until(() => relay.has(Buffer.from(seededMember.address, "base64url")), "The member did not reach the relay.");
-  await studio.start().ready();
-  const far = lab.connect(record);
+  await until(() => relay.has(Buffer.from(seededMain.address, "base64url")), "The main did not reach the relay.");
+  await lab.start().ready();
+  const far = studio.connect(record);
   const view = async (glance = false) => {
     const answer = await far("GET", "kuvo/work-queue?owner=all" + (glance ? "&glance=1" : ""));
     assert.equal(answer.status, 200, answer.text);
     return answer.json.items.find(row => row.id === id);
   };
-  await until(async () => (await view(true))?.seen?.state === "completed", "The member did not hear the keeper's closure.", 65000);
+  await until(async () => (await view(true))?.seen?.state === "completed", "The main did not hear the keeper's closure.", 65000);
   let item = await view();
-  assert.deepEqual([item.status, item.keptIn, item.seen.state, item.computer.name], ["done", "backlog", "completed", "Studio"]);
+  assert.deepEqual([item.status, item.keptIn, item.seen.state, item.computer.name], ["done", "backlog", "completed", "Lab"]);
   assert.deepEqual(targetGh.queries(), []);
   const ahead = Date.now() + 3600000;
   cached("completed", ahead, ahead, { title: "Clock ahead" });
@@ -4059,7 +4343,7 @@ test("a fresh peer GitHub reading avoids another query, clamps future clocks and
   item = await view();
   assert.deepEqual([item.status, item.seen.state, item.struck, item.title], ["done", "not_planned", true, "Read on the member"]);
   assert.equal(targetGh.queries().length, 1);
-  const memberLedger = path.join(lab.home, "run", "work-queue", "seen.json");
+  const memberLedger = path.join(studio.home, "run", "work-queue", "seen.json");
   const earlier = JSON.parse(readFileSync(memberLedger, "utf8"));
   earlier.reads[key].at -= 1000;
   if (earlier.reads[key].checked) earlier.reads[key].checked -= 1000;
@@ -4075,9 +4359,10 @@ test("recently closed and gone GitHub items are among the latest hundred peer ro
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio");
   const lab = await computer("Lab");
-  seedPeerSetup(studio.home, relay.url);
-  const { member: seededMember } = seedPeerSetup(lab.home, relay.url, 2);
-  const queue = path.join(studio.home, "run", "work-queue");
+  // Lab keeps them from before the Work Queue moved to the main (#5340); Studio, the main, hears them.
+  const { main: seededMain } = seedPeerSetup(studio.home, relay.url);
+  seedPeerSetup(lab.home, relay.url, 2);
+  const queue = path.join(lab.home, "run", "work-queue");
   const stamp = { at: Date.now() - 72 * 3600000, by: { user: true } };
   const rows = Array.from({ length: 100 }, (_, index) => ({ id: "wqi_" + String(index).padStart(20, "0"),
     number: index + 1, owner: "usr_you", title: "Older item " + index, status: "done", order: index, created: stamp, updated: stamp, doneAt: stamp.at }));
@@ -4094,11 +4379,11 @@ test("recently closed and gone GitHub items are among the latest hundred peer ro
   write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
   write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: rows }));
   write(path.join(queue, "seen.json"), JSON.stringify({ reads, hosts: {} }));
-  const target = lab.start();
+  const target = studio.start();
   const record = await target.ready();
-  await until(() => relay.has(Buffer.from(seededMember.address, "base64url")), "The member did not reach the relay.");
-  await studio.start().ready();
-  const far = lab.connect(record);
+  await until(() => relay.has(Buffer.from(seededMain.address, "base64url")), "The main did not reach the relay.");
+  await lab.start().ready();
+  const far = studio.connect(record);
   const found = await until(async () => {
     const answer = await far("GET", "kuvo/work-queue?owner=all&glance=1");
     return answer.json?.items?.length === 100 && answer.json.items;
@@ -4661,9 +4946,12 @@ test("a handed item without a number receives one from its new keeper", { timeou
   }, "The item did not arrive and receive a number.", 90000);
   assert.equal(arrival.owner, recipient.id);
   assert.ok(Number.isInteger(arrival.number) && arrival.number > 0);
+  // (Studio is the main: Lab lists the item from its copy of the Work Queue, as Studio numbered it.)
   await until(async () => {
     const view = await far("GET", "kuvo/work-queue?owner=all&glance=1");
-    return view.json?.items.filter(row => row.id === id).length === 1 && view.json.items.find(row => row.id === id).computer?.name === "Studio";
+    const rows = view.json?.items.filter(row => row.id === id) ?? [];
+    return rows.length === 1 && rows[0].number === arrival.number && rows[0].owner === recipient.id
+      && !queueRows(ownQueues(lab)).some(row => row.id === id && !row.removed);
   }, "The source did not retire its pending copy.", 30000);
 });
 test("a canceled handoff cannot restore the source when the destination already has the item", { timeout: 65000 }, async t => {
@@ -4684,6 +4972,9 @@ test("a canceled handoff cannot restore the source when the destination already 
   await until(() => relay.has(Buffer.from(member.address, "base64url")), "The member did not reach the relay.");
   const ask = studio.connect(await studio.start().ready());
   await until(async () => (await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json?.items.some(item => item.id === id && item.computer?.name === "Lab"), "The destination's live copy did not arrive.", 60000);
+  // (A restore checks what Lab last told of its items, which may come just after a page Lab answered.)
+  await until(() => readIf(path.join(studio.home, "run", "work-queue", "peers", member.key + ".json"))?.items?.some(item => item.id === id),
+    "Lab did not tell Studio of its live copy.", 30000, 100);
   const restored = await ask("POST", "kuvo/work-queue/items/" + id + "/restore", {}, { "x-kuvo-from": "app" });
   assert.equal(restored.status, 400, restored.text);
   assert.match(restored.json.message, /got there before its hand-off was called off/);
@@ -5590,7 +5881,8 @@ test("a peer change with a lost answer says its outcome is unknown while the kee
   t.after(release);
   const route = "kuvo/work-queue/items/" + id;
   const changed = ask("PATCH", route, { status: "backlog" }, { "x-kuvo-from": "app" });
-  await until(async () => (await far("GET", route)).json?.item?.status === "backlog", "The keeper did not save the forwarded change.", 15000);
+  // (Studio may first finish catching up on the Work Queue, which waits for Lab's answer it never hears: #5340.)
+  await until(async () => (await far("GET", route)).json?.item?.status === "backlog", "The keeper did not save the forwarded change.", 30000);
   const answer = await changed;
   assert.equal(answer.status, 503, answer.text);
   assert.match(answer.json.message, /didn't answer in time|stopped answering/);
@@ -5869,7 +6161,9 @@ test("live session links do not set status; an agent can start, stop and close l
   const first=items["Write the tests"], second=items["Only linked"];
   assert.equal(first.status,"in-progress");
   assert.deepEqual([first.priority,first.assignee?.id,first.due,first.owner],["urgent",botId,"2026-12-24",worker.id]);
-  assert.deepEqual(first.sessions,[{session:worker.id,title:worker.title,working:false}]);
+  // (A link names the computer its conversation is on: #5340.)
+  const onRust = boxBinary().typescript ? {} : { computer: setup.json.you.key };
+  assert.deepEqual(first.sessions,[{session:worker.id,title:worker.title,working:false,...onRust}]);
   const events = await openLine(record, "?owner="+worker.id+"&glance=1&counts=1", "kuvo/work-queue/events");
   t.after(() => events.close());
   const frames = events.frames();
@@ -6315,9 +6609,10 @@ test("a late answer to a replaced number request cannot spend an import's reserv
   const held = [];
   const resume = relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => { held.push(packet); return true; });
   t.after(resume);
-  const a = studio.start(), b = lab.start();
-  const [ar, br] = await Promise.all([a.ready(), b.ready()]);
-  const far = lab.connect(br);
+  const a = studio.start();
+  let b = lab.start();
+  const [, br] = await Promise.all([a.ready(), b.ready()]);
+  let far = lab.connect(br);
   await until(() => {
     try { return JSON.parse(readFileSync(mainFile)).given?.[oldID] && held.length > 0; } catch { return false; }
   }, "The main did not save its first answer.", 40000);
@@ -6340,7 +6635,14 @@ test("a late answer to a replaced number request cannot spend an import's reserv
   await new Promise(resolve => setTimeout(resolve, 900));
   assert.equal(JSON.parse(readFileSync(memberFile)).asking.id, asking);
   assert.deepEqual(JSON.parse(readFileSync(memberFile)).leases, []);
-  assert.match(await tool("queue_add", { title: "Meanwhile" }), /It has no number yet/);
+  // (An item Lab kept from before the Work Queue moved to the main, #5340, waits for a number too:
+  // a new one is made on the main. Added while Lab is stopped: its own writes can't cross the test's.)
+  await b.stop();
+  const [meanwhile] = keepOlder(lab, { title: "Meanwhile", owner });
+  b = lab.start();
+  far = lab.connect(await b.ready());
+  await until(async () => (await far("GET", "kuvo/work-queue/items/" + meanwhile)).json?.item?.numberPending === true,
+    "Lab did not read the item it kept.", 15000);
   resume();
   for (const packet of held) relay.replay(packet);
   const saved = await until(async () => {
@@ -6510,12 +6812,15 @@ test("an import preserves the held block and cannot take numbers of departed ite
     const answer = await far("GET", "kuvo/work-queue?owner=" + owner + "&glance=1");
     return answer.json?.items?.length === count && answer.json.items.every(row => row.number) && answer.json.items;
   }, "The member's numbers did not settle.", 55000);
-  await tool("queue_add", { title: "Early" });
+  // (Items Lab kept from before the Work Queue moved to the main, #5340: a new one is made there.)
+  keepOlder(lab, { title: "Early", owner });
   const early = (await settled(1))[0].number;
   assert.ok(JSON.parse(readFileSync(memberFile)).leases.length > 0);
   const items = Array.from({ length: 60 }, (_, index) => ({ number: early + index, title: `Item ${early + index}` }));
   assert.match(await tool("queue_import", { items }), new RegExp(`#${early} waits for a new number`));
-  await tool("queue_add", { title: "Meanwhile" });
+  // (Added once Lab has numbered the import, so its own writes can't cross the test's.)
+  await settled(61);
+  keepOlder(lab, { title: "Meanwhile", owner });
   const saved = await settled(62), byTitle = Object.fromEntries(saved.map(row => [row.title, row.number]));
   assert.equal(byTitle.Early, early);
   for (const item of items.slice(1)) assert.equal(byTitle[item.title], item.number);
@@ -6588,7 +6893,8 @@ test("three new imports retain every claimed number despite interleaved actual r
     return items.length === 447 && items.every(item => item.number && item.wanted === undefined) && items;
   }, "The new imports did not settle.", 65000);
   for (const item of saved) assert.equal(item.number, Number(item.title.slice(5)), item.title);
-  await tool("queue_add", { title: "After the imports" });
+  // (An item Lab kept from before the Work Queue moved to the main, #5340: a new one is made there.)
+  keepOlder(lab, { title: "After the imports", owner });
   const final = await until(() => JSON.parse(readFileSync(file)).items.find(item => item.title === "After the imports")?.number, "The next ordinary number did not settle.", 40000);
   assert.ok(final > 448);
 });
@@ -6785,10 +7091,10 @@ test("a bot changes peer work with its workspace file and can hand work both way
     return result.json.text;
   };
   const mac = (name,args) => tool(studio, ask, lead, name, args);
-  const machine = (name,args) => tool(lab, far, recipient, name, args);
   await mac("queue_add", { title: "Ship the release" });
   const own = await until(async () => (await ask("GET", "kuvo/work-queue?owner=" + lead.id + "&glance=1")).json.items.find(item => item.title === "Ship the release" && item.number), "The bot's item did not get a number.");
-  await machine("queue_add", { title: "Port the importer" });
+  // (An item Lab kept from before the Work Queue moved to the main, #5340: a new one is made there.)
+  keepOlder(lab, { title: "Port the importer", owner: recipient.id });
   const ref = await until(async () => (await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items.find(item => item.title === "Port the importer" && item.number && item.computer?.name === "Lab"), "The member's numbered item did not reach the bot.", 40000);
   assert.ok(ref.number > own.number);
   const id = ref.id, route = "kuvo/work-queue/items/" + id;
@@ -6970,7 +7276,8 @@ test("a return handoff waits for the source to receive the first placement recei
   release();for(const packet of held)relay.replay(packet);
   const landed=await until(async()=>{const detail=(await ask("GET",route)).json.item;return detail?.owner===author.id&&!detail.computer&&!detail.handing&&detail;},"The first receipt did not retire the old copy and allow the return.",95000);
   assert.deepEqual([landed.number,landed.body],[81,row.body]);
-  await until(async()=>{const view=(await far("GET","kuvo/work-queue?owner=all&glance=1")).json;return view.items.filter(item=>item.id===id).length===1&&view.items.find(item=>item.id===id).computer?.name==="Studio";},"The returning keeper did not retire its copy.",30000);
+  // (Studio is the main: Lab lists the item from its copy of the Work Queue, once, and keeps none itself.)
+  await until(async()=>{const view=(await far("GET","kuvo/work-queue?owner=all&glance=1")).json;const rows=view.items.filter(item=>item.id===id);return rows.length===1&&rows[0].owner===author.id&&!rows[0].computer&&!queueRows(ownQueues(lab)).some(item=>item.id===id&&!item.removed);},"The returning keeper did not retire its copy.",30000);
 });
 
 test("a destination attachment conflict leaves the source queue intact and a clean retry moves it", { timeout: 150000 }, async t => {

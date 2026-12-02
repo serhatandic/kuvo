@@ -267,8 +267,12 @@ impl Watcher {
             .filter(|(ask, _)| !was.told_ask(ask.as_deref()))
             .collect();
         // (One stopped tells only what didn't go with its stop, as while the box runs.)
-        if !asks.is_empty() && self.asks_anew(engine, id).await {
-            self.tell_asks_once(id, starter, asks);
+        if !asks.is_empty() {
+            if self.asks_anew(engine, id).await {
+                self.tell_asks_once(id, starter, asks);
+            } else {
+                self.kept().suppress_ask_news(id, asks.into_iter().filter_map(|(ask, _)| ask));
+            }
         }
         whole
     }
