@@ -500,3 +500,97 @@ async fn an_accepted_letter_with_a_lost_reply_is_never_a_terminal_failure() {
     assert_eq!(agents.line.lock().unwrap().len(), 1);
     assert_eq!(agents.took.load(Ordering::SeqCst), 1);
 }
+
+/// The queue the conversation's computer says, line by line as the test tells it, through this
+/// box's own peer route (what a client here following its queue reads it by).
+fn owner_says(routes: &mut Registry) -> tokio::sync::mpsc::UnboundedSender<Value> {
+    use kuvo_protocol::routes::get_kuvo_peer_session_computer_session_queue_events as owner_events;
+    let (say, said) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let said = Arc::new(tokio::sync::Mutex::new(Some(said)));
+    routes.register::<owner_events::Spec, _, _>(kuvo_server::Access::Any, move |_| {
+        let said = said.clone();
+        async move {
+            let Some(mut said) = said.lock().await.take() else {
+                return Err(kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Followed once only."));
+            };
+            let lines = async_stream::stream! {
+                while let Some(line) = said.recv().await {
+                    let mut bytes = serde_json::to_vec(&line).unwrap();
+                    bytes.push(b'\n');
+                    yield Ok::<_, io::Error>(hyper::body::Bytes::from(bytes));
+                }
+            };
+            Ok(kuvo_server::RouteReply::forwarded(kuvo_server::Reply::stream(StatusCode::OK, "application/x-ndjson", lines)))
+        }
+    });
+    say
+}
+
+/// A followed line, read a JSON line at a time.
+struct Followed {
+    body: kuvo_server::Body,
+    pending: Vec<u8>,
+}
+
+impl Followed {
+    async fn open(dispatcher: &Dispatcher, path: &str) -> Self {
+        let request = DispatchRequest {
+            method: Method::GET,
+            path: path.into(),
+            headers: HeaderMap::new(),
+            body: Default::default(),
+            caller: Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false }),
+        };
+        let answer = dispatcher.dispatch(request, CancellationToken::new()).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        Self { body: answer.body, pending: Vec::new() }
+    }
+
+    /// The first line that's `wanted`, waiting a few seconds at most.
+    async fn until(&mut self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+        let reading = async {
+            loop {
+                while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = self.pending.drain(..=end).collect();
+                    let line: Value = serde_json::from_slice(&line).unwrap();
+                    if wanted(&line) {
+                        return line;
+                    }
+                }
+                let frame = self.body.frame().await.expect("the line ended").unwrap();
+                if let Ok(data) = frame.into_data() {
+                    self.pending.extend_from_slice(&data);
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), reading).await.unwrap_or_else(|_| panic!("no line {what}"))
+    }
+}
+
+/// A conversation on another computer whose agents can't be read there for a moment (its queue
+/// says `items: null`): what waits there stays in the queue a client here follows, rather than
+/// blinking out until they can be read again (#5228).
+#[tokio::test]
+async fn messages_waiting_on_the_conversations_computer_stay_listed_while_its_agents_cant_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let other = Arc::new(OtherComputer { key: [9; 32], features: Vec::new(), asked: AtomicUsize::new(0) });
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(Arc::new(LostAnswers::default()))
+        .with_session_ownership(other.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let owner = owner_says(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let waiting = json!({ "id": "msg_waitsThere", "words": "Run the tests after this", "files": [], "from": null,
+        "on": "engine", "delivery": "queue", "held": false });
+    owner.send(json!({ "paused": false, "held": [], "items": [waiting] })).unwrap();
+    let key = kuvo_wire::keys::encode(&other.key);
+    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events?computer={key}")).await;
+    let shown = feed.until("listing the waiting message", |line| line["items"].as_array().is_some_and(|items| !items.is_empty())).await;
+    assert_eq!(shown["items"], json!([waiting]));
+    // Its agents can't be read there just now; it says its queue is paused meanwhile.
+    owner.send(json!({ "paused": true, "held": [], "items": null })).unwrap();
+    let shown = feed.until("saying the queue is paused", |line| line["paused"] == true).await;
+    assert_eq!(shown["items"], json!([waiting]), "the waiting message dropped out of the queue");
+}
