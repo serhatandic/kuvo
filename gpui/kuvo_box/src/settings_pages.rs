@@ -856,9 +856,9 @@ mod tests {
                 { "id": "mode", "title": "New sessions start in", "kind": "status", "value": "Auto", "revision": "r3" },
                 { "id": "later", "title": "Something newer", "line": "From a newer box.", "kind": "hologram", "revision": "r4" },
                 { "id": "broken", "kind": "switch" }
-            ] }, { "id": "allowed", "rows": [
-                { "id": "allowed", "title": "Also Allowed", "kind": "list", "revision": "r5", "empty": "Nothing else is allowed yet.", "items": [
-                    { "id": "allowed-1", "title": "/srv/cache", "kind": "actions", "revision": "r6", "actions": [{ "id": "remove", "title": "Remove" }] }
+            ] }, { "id": "never", "rows": [
+                { "id": "never", "title": "Never Offered", "kind": "list", "revision": "r5", "empty": "None yet.", "items": [
+                    { "id": "never-1", "title": "bank.example", "kind": "actions", "revision": "r6", "actions": [{ "id": "offer-again", "title": "Offer Again" }] }
                 ] }
             ] }],
             "notes": [{ "words": "Rules aren't on this page yet.", "tone": "quiet" }, { "words": "Later", "tone": "glowing" }]
@@ -872,7 +872,7 @@ mod tests {
         assert!(page.row("other").unwrap().is_on());
         assert_eq!(page.row("mode").unwrap().words(), Some("Auto"));
         assert_eq!(page.row("later").unwrap().kind, Kind::Unknown);
-        assert_eq!(page.row("allowed-1").unwrap().actions[0].title, "Remove");
+        assert_eq!(page.row("never-1").unwrap().actions[0].title, "Offer Again");
         assert_eq!(page.notes[1].tone, Tone::Quiet);
     }
 }
