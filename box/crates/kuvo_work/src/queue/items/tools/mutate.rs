@@ -20,15 +20,7 @@ impl Writer {
         let answer = self.reads.item_for_tool(reference).await?;
         let target = &answer["item"];
         if target.get("computer").is_some() {
-            return self
-                .change_there(
-                    target,
-                    forward::records::Tool::Remove,
-                    args,
-                    caller,
-                    operation,
-                )
-                .await;
+            return Err(not_yet_on_main(target));
         }
         let id = target["id"].as_str().expect("queue item id").to_owned();
         self.change_as(id, removal, actor(&caller), operation).await
@@ -44,18 +36,10 @@ impl Writer {
         let answer = self.reads.item_for_tool(reference).await?;
         let target = &answer["item"];
         if target.get("computer").is_some() {
-            return self
-                .change_there(
-                    target,
-                    forward::records::Tool::Update,
-                    args,
-                    caller,
-                    operation,
-                )
-                .await;
+            return Err(not_yet_on_main(target));
         }
         let id = target["id"].as_str().expect("queue item id").to_owned();
-        self.update_local(id, args, caller, operation, false).await
+        self.update_local(id, args, caller, operation).await
     }
 
     pub(super) async fn update_local(
@@ -64,13 +48,12 @@ impl Writer {
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
-        forwarded: bool,
     ) -> Result<Value, Refusal> {
         let existing = self.store.clone();
         let item = id.clone();
         let target = blocking(move || {
             Ok(existing
-                .items()?
+                .kept()?
                 .into_iter()
                 .find(|row| row.id == item)
                 .map(|row| Value::Object(row.saved)))
@@ -105,13 +88,9 @@ impl Writer {
         let root = caller.root.clone();
         let file_args = args.get("files").cloned();
         let staged = tokio::task::spawn_blocking(move || {
-            if forwarded {
-                writer.files.stage(&writer.store, file_args.as_ref(), false)
-            } else {
-                writer
-                    .files
-                    .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref(), Some(&root))
-            }
+            writer
+                .files
+                .stage_agent(&writer.store, file_args.as_ref(), folder.as_deref(), Some(&root))
         })
         .await
         .map_err(internal)??;
@@ -130,7 +109,6 @@ impl Writer {
             if item.removed.is_some() {
                 return Err(deleted(item));
             }
-            edit::refuse_handing(item)?;
             let people = Assignees::read(&writer.store);
             let actor = actor(&caller);
             let initial = if let Some(issue) = &linked {
@@ -208,34 +186,27 @@ impl Writer {
             Ok(result.expect("saved tool answer"))
         }).await.map_err(internal)?
     }
+    /// The other computer a conversation is on, where it isn't on this one.
+    fn session_elsewhere(&self, session: &str) -> Option<kuvo_peers::directory::ComputerKey> {
+        let view = self.peers.view();
+        let location = view.owner_of(RecordScope::Session, session, self.peers.now())?;
+        (!location.local).then_some(location.key).flatten()
+    }
+
     pub(super) async fn hand_words(
         &self,
         args: Value,
         caller: ActiveTool,
         operation: Option<String>,
         engine: &Engine,
-        forwarded: bool,
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
-        let id = if forwarded {
-            args["item"]
-                .as_str()
-                .expect("parsed forwarded item id")
-                .to_owned()
-        } else {
+        let id = {
             let reference = self.tool_item_reference(&args["item"])?;
             let answer = self.reads.item_for_tool(reference).await?;
             let target = &answer["item"];
             if target.get("computer").is_some() {
-                return self
-                    .change_there(
-                        target,
-                        forward::records::Tool::Hand,
-                        args,
-                        caller,
-                        operation,
-                    )
-                    .await;
+                return Err(not_yet_on_main(target));
             }
             target["id"].as_str().expect("queue item id").to_owned()
         };
@@ -251,7 +222,9 @@ impl Writer {
             ));
         }
         let people = Assignees::read(&self.store);
-        let (owner, name, peer) = if store::session_id(to) {
+        // (A conversation on another computer is found there: handing is a change of queue on the
+        // main, wherever the conversation is.)
+        let (owner, name) = if store::session_id(to) {
             let (computer, heading) = self.computer_words();
             let found = engine.tool_session_owner(to).await.map_err(|_| {
                 bad(format!(
@@ -262,14 +235,14 @@ impl Writer {
                 if let Some(bot) = people.for_session(&owner) {
                     name = bot.info.name.clone();
                 }
-                (owner, name, None)
-            } else if let Some(peer) = self.hand_peer(to) {
+                (owner, name)
+            } else if let Some(peer) = self.session_elsewhere(to) {
                 let view = self.peers.view();
                 let name = view
-                    .peer_session_name(&peer.key, to)
+                    .peer_session_name(&peer, to)
                     .unwrap_or(to)
                     .to_owned();
-                (to.to_owned(), name, Some(peer))
+                (to.to_owned(), name)
             } else {
                 return Err(bad(format!(
                     "There's no session {to} on {computer} or your other computers that this one knows of. Give the address list_agents or list_sessions shows."
@@ -294,13 +267,12 @@ impl Writer {
                 (
                     owner.to_owned(),
                     bot["name"].as_str().unwrap_or_default().to_owned(),
-                    None,
                 )
             } else {
                 let view = self.peers.view();
                 let far = view.peer_bot_named(to).and_then(|bot| {
-                    self.hand_peer(&bot.session)
-                        .map(|peer| (bot.session.clone(), bot.name.clone(), Some(peer)))
+                    self.session_elsewhere(&bot.session)
+                        .map(|_| (bot.session.clone(), bot.name.clone()))
                 });
                 far.ok_or_else(|| bad(format!(
                     "There's no bot called {to} on {} or your other computers. Give a session's address (from start_session or list_sessions).",
@@ -333,20 +305,7 @@ impl Writer {
                 let item = read::item_name(&Value::Object(item.saved.clone()));
                 return Err(bad(format!("{item} is in that queue already.")));
             }
-            if let Some(peer) = peer {
-                let answer = writer.hand_away(
-                    item,
-                    &all,
-                    hand::Destination { peer, owner, name },
-                    actor(&caller),
-                    operation,
-                    now,
-                )?;
-                compaction.finish(&writer, now)?;
-                return Ok(answer);
-            }
             writer.admit(&owner)?;
-            edit::refuse_handing(item)?;
             if all
                 .iter()
                 .filter(|item| {
@@ -362,7 +321,7 @@ impl Writer {
             let mut row = Value::Object(item.saved.clone());
             row["owner"] = owner.clone().into();
             row["updated"] = json!({"at":now,"by":who});
-            hand::note_hand(&mut row, &item.owner, &owner, &who, now);
+            moving::note_hand(&mut row, &item.owner, &owner, &who, now);
             let mut docs = BTreeMap::new();
             if owner.starts_with("ses_") && !status::closed(&item.status) {
                 writer.link_session(&all, &mut docs, &mut row, &owner, &who, now)?;
@@ -686,4 +645,14 @@ pub(in crate::queue::items) fn keep_reply(
         }
         row["toolReplies"][operation] = result.clone();
     }
+}
+
+/// An item only another computer's last summary shows: that computer hasn't sent its own items to
+/// the main yet (it's been off since the update), so it can't be changed until it's back (#5340).
+fn not_yet_on_main(target: &Value) -> Refusal {
+    let computer = target["computer"]["name"].as_str().unwrap_or("another computer");
+    bad(format!(
+        "{} is kept on {computer}, which hasn't sent its items to the main computer yet: it can be changed once {computer} is back.",
+        read::item_name(target)
+    ))
 }

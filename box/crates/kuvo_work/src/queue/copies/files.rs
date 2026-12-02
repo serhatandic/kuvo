@@ -303,6 +303,12 @@ pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// Rows put into this computer's own queue as given, in place of the same items (moved to the
+/// queue a row names, where that changed).
+pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
+    put(&own_queues(store), rows, &[], false)
+}
+
 /// Rows put into this computer's own queue, each kept as it changed last.
 pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
     put(&own_queues(store), rows, &[], true)

@@ -224,7 +224,9 @@ impl Writer {
     fn move_contents(&self) -> Result<(Vec<Vec<Row>>, Vec<Sent>), Error> {
         let mut rows = copy_files::own_rows(&self.store)?;
         let mut files = Vec::new();
+        let now = Timestamp::now().as_millisecond();
         for row in &mut rows {
+            complete_handing(row, now);
             let Some(id) = row.id().map(str::to_owned) else { continue };
             if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
                 for link in links.iter_mut().filter(|link| link.get("computer").is_none()) {
@@ -373,6 +375,58 @@ impl Writer {
         arrival.chunks.entry((item.to_owned(), name.to_owned())).or_default().insert(chunk);
         Ok(())
     }
+}
+
+/// An item that was being handed to a conversation on another computer when the queue moved to
+/// the main: handed, as it would have been once that computer took it. (A hand-off is only a
+/// change of queue on the main.)
+pub(in crate::queue) fn complete_handing(row: &mut Row, now: i64) -> bool {
+    let Some(to) = row.item["handing"]["to"].as_str().filter(|to| store::owner_id(to)).map(str::to_owned) else {
+        return row.item.as_object_mut().and_then(|fields| fields.remove("handing")).is_some();
+    };
+    let from = std::mem::replace(&mut row.owner, to.clone());
+    let who = json!({"source":"kuvo","name":"Kuvo Code"});
+    row.item["owner"] = to.clone().into();
+    row.item["updated"] = json!({"at":now,"by":who});
+    note_hand(&mut row.item, &from, &to, &who, now);
+    row.item.as_object_mut().expect("an item").remove("handing");
+    true
+}
+
+impl Writer {
+    /// The main's own items left being handed to another computer when the queue moved to the main,
+    /// handed (once, at start).
+    pub(super) async fn complete_handings(&self) -> Result<(), Error> {
+        if !matches!(self.copies.role(), Role::Main { .. } | Role::Alone) {
+            return Ok(());
+        }
+        let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let mut rows = copy_files::own_rows(&store)?;
+            let now = Timestamp::now().as_millisecond();
+            rows.retain_mut(|row| complete_handing(row, now));
+            if !rows.is_empty() {
+                copy_files::replace_own(&store, rows)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+}
+
+/// Who handed an item, and to whom, as its history says.
+pub(in crate::queue) fn note_hand(row: &mut Value, from: &str, to: &str, who: &Value, now: i64) {
+    if row.get("handedBy").is_none() {
+        row["handedBy"] = from.into();
+    }
+    let mut handed = store::array(row.get("handed")).to_vec();
+    handed.push(json!({"from":from,"to":to,"at":now}));
+    handed.drain(..handed.len().saturating_sub(20));
+    row["handed"] = handed.into();
+    append_event(row, json!({"at":now,"by":who,"kind":"handed","to":to}));
 }
 
 fn read_chunk(store: &Store, item: &str, name: &str, chunk: usize) -> Result<Vec<u8>, Error> {

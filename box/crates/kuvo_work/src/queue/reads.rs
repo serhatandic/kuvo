@@ -1,0 +1,245 @@
+//! Reads of an item or its attachment, from what this computer lists: the main's queue on the
+//! main, its read copy of it elsewhere (#5340). An attachment of one of the main's items is
+//! brought from the main when it isn't here. An item only a computer's last summary shows (one
+//! that hasn't sent its own items to the main since the update) is shown as that summary says.
+
+use super::{
+    assignees::Assignees,
+    attachments,
+    github::Seen,
+    mentions,
+    refs::{Reference, References},
+    routes::blocking,
+    sessions::Sessions,
+    store::{Item, Store},
+    told, view,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http::StatusCode;
+use kuvo_engine::LocalSessions;
+use kuvo_peers::{
+    directory::ComputerKey,
+    memory_read::{Answer, Handle, Kind, Read},
+    setup_lists::Reader,
+};
+use kuvo_server::Refusal;
+use kuvo_setup::SetupHandle;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const MOST_FILE: usize = 4_000_000;
+
+#[derive(Clone)]
+pub struct Reads {
+    pub(super) github: super::github::Reader,
+    pub(super) restore_labels: super::labels::Restores,
+    pub(super) store: Store,
+    pub(super) refs: Arc<References>,
+    pub(super) sessions: LocalSessions,
+    pub(super) peers: Reader,
+    pub(super) setup: SetupHandle,
+    pub(super) transport: Handle,
+}
+
+impl Reads {
+    pub fn serves_ownership(&self, read: &Read) -> bool {
+        read.area.as_deref() == Some("ownership") && read.item == super::labels::RESTORE_ROUTE
+    }
+
+    /// Another computer's read of this one (the shared memory transport only calls this for a GET
+    /// from an accepted computer): a label restore's preview, or, on the main, an attachment.
+    pub async fn answer(&self, read: Read) -> Answer {
+        if self.serves_ownership(&read) {
+            return self.restore_labels.answer_peer(read).await;
+        }
+        let Kind::File { name } = read.kind else {
+            return Answer { status: 404, value: json!({"message":"There is no such read."}) };
+        };
+        if read.area.is_some() {
+            return Answer { status: 404, value: json!({"message":"There is no such read."}) };
+        }
+        let here = self.clone();
+        match blocking(move || {
+            let all = here.store.items()?;
+            let Some(item) = here.refs.parse(&read.item).and_then(|reference| here.refs.find(&all, &reference)) else {
+                return Ok(Answer { status: 404, value: json!({"message":"There's no such item."}) });
+            };
+            let Some(file) = attachments::read(&here.store, item, &name) else {
+                return Ok(Answer { status: 404, value: json!({"message":"There's no such file."}) });
+            };
+            if file.bytes.len() > MOST_FILE {
+                let size = file.bytes.len().div_ceil(100_000) as f64 / 10.0;
+                let computer = &here.peers.view().roster.name;
+                return Ok(Answer { status: 413, value: json!({"message":format!("{name} is {size:.1} MB: too big to bring from {computer} (4 MB at most). Open it there.")}) });
+            }
+            Ok(Answer { status: 200, value: json!({"type":file.media_type,"data":STANDARD.encode(file.bytes)}) })
+        })
+        .await
+        {
+            Ok(answer) => answer,
+            Err(_) => Answer { status: 500, value: json!({"message":"The Work Queue couldn't be read."}) },
+        }
+    }
+
+    async fn refresh(&self, name: &str) {
+        let here = self.clone();
+        let name = name.to_owned();
+        let source = blocking(move || {
+            let all = here.store.items()?;
+            Ok(here
+                .refs
+                .parse(&name)
+                .and_then(|reference| here.refs.find(&all, &reference))
+                .filter(|item| item.removed.is_none())
+                .and_then(|item| item.source())
+                .map(|source| json!({"source":source})))
+        })
+        .await;
+        if let Ok(Some(source)) = source {
+            let _ = self.github.read_seen(self.refs.clone(), vec![source], super::github::WAIT).await;
+        }
+    }
+
+    fn detail(&self, item: &Item, all: &[Item]) -> Result<Value, super::store::Error> {
+        let sessions = Sessions::read(&self.sessions);
+        let far = told::items_elsewhere(&self.store, all, &self.peers.view(), "all", &sessions, &[], self.peers.now())?;
+        let mut answer = view::detail(
+            item,
+            all,
+            &far.items,
+            &self.refs,
+            &Seen::read(&self.store)?,
+            &sessions,
+            &Assignees::read(&self.store),
+        );
+        if self.store.move_fences().map_or_else(
+            |_| self.peers.view().local.ownership.frozen.contains(&item.owner),
+            |fences| !fences.permits(&item.owner, |_| true),
+        ) {
+            view::held(&mut answer["item"]);
+        }
+        Ok(answer)
+    }
+
+    pub(super) async fn item(&self, name: String, client: bool) -> Result<Value, Refusal> {
+        self.item_view(name, client, true).await
+    }
+
+    pub(super) async fn item_for_tool(&self, name: String) -> Result<Value, Refusal> {
+        self.item_view(name, true, false).await
+    }
+
+    async fn item_view(&self, name: String, client: bool, refresh: bool) -> Result<Value, Refusal> {
+        if refresh {
+            self.refresh(&name).await;
+        }
+        let here = self.clone();
+        blocking(move || {
+            let Some(reference) = here.refs.parse(&name) else {
+                return Ok(None);
+            };
+            let mut all = here.store.items()?;
+            mentions::recover(&here.refs.mentions, &mut all);
+            if let Some(item) = here.refs.find(&all, &reference) {
+                return Ok(Some(here.detail(item, &all)?));
+            }
+            Ok(here.summary(&all, &reference, client)?.map(|item| json!({"item":item})))
+        })
+        .await?
+        .ok_or_else(no_item)
+    }
+
+    /// An item only another computer's last summary shows, as it shows it: what only that computer
+    /// keeps is read once it has sent its items to the main.
+    fn summary(&self, all: &[Item], reference: &Reference<'_>, deleted: bool) -> Result<Option<Value>, super::store::Error> {
+        let view = self.peers.view();
+        let far = told::items_elsewhere(&self.store, all, &view, "all", &Sessions::default(), &[], self.peers.now())?;
+        let found = far
+            .items
+            .into_iter()
+            .chain(far.removed.into_iter().filter(|_| deleted))
+            .filter(|item| self.refs.names_summary(item, reference))
+            .min_by(|a, b| {
+                a["removed"].is_object().cmp(&b["removed"].is_object()).then_with(|| {
+                    b["updated"]["at"].as_f64().unwrap_or_default().total_cmp(&a["updated"]["at"].as_f64().unwrap_or_default())
+                })
+            });
+        let Some(mut item) = found else {
+            return Ok(None);
+        };
+        let key = item["computer"]["key"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>);
+        let away = key.is_none_or(|key| view.standing(key, self.peers.now()).away());
+        let can = view::can_elsewhere(&item, &view, away, false);
+        let fields = item.as_object_mut().expect("a summary's item");
+        fields.remove("handedFrom");
+        for key in ["notes", "events", "files", "links", "handed"] {
+            fields.insert(key.into(), json!([]));
+        }
+        fields.insert("body".into(), "".into());
+        fields.insert("told".into(), true.into());
+        fields.insert("can".into(), can);
+        Ok(Some(item))
+    }
+
+    pub(super) async fn file(
+        &self,
+        reference: String,
+        name: String,
+        client: bool,
+    ) -> Result<attachments::Download, Refusal> {
+        let missing = || Refusal::new(StatusCode::NOT_FOUND, "There's no such file.");
+        let here = self.clone();
+        let (requested, lookup) = (name.clone(), reference.clone());
+        let found = blocking(move || {
+            let Some(named) = here.refs.parse(&lookup) else {
+                return Ok(None);
+            };
+            let all = here.store.items()?;
+            Ok(here.refs.find(&all, &named).map(|item| (item.id.clone(), item.on_main, attachments::read(&here.store, item, &requested))))
+        })
+        .await?;
+        let Some((id, on_main, local)) = found else {
+            return Err(missing());
+        };
+        if let Some(local) = local {
+            return Ok(local);
+        }
+        if !on_main || !client || name.is_empty() || name.encode_utf16().count() > 300 {
+            return Err(missing());
+        }
+        // (One of the main's items: its files are on the main.)
+        let Some((main, computer)) = self.main() else {
+            return Err(missing());
+        };
+        let display = computer["name"].as_str().unwrap_or_default().to_owned();
+        let failed = |status, message: String| Refusal::json(status, json!({"message":message,"computer":computer}));
+        let answer = self
+            .transport
+            .request(main, Read { area: None, item: id, kind: Kind::File { name }, body: None })
+            .await
+            .ok()
+            .ok_or_else(|| failed(StatusCode::SERVICE_UNAVAILABLE,
+                format!("{display} keeps the Work Queue and isn't answering now (it may be asleep, off or offline). Try again once it's back.")))?;
+        if answer.status != 200 {
+            let mut value = if answer.value.is_object() { answer.value } else { json!({}) };
+            value["computer"] = computer;
+            return Err(Refusal::json(StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY), value));
+        }
+        let parts = answer.value["type"].as_str().zip(answer.value["data"].as_str());
+        parts
+            .and_then(|(media_type, data)| Some(attachments::Download { media_type: media_type.to_owned(), bytes: STANDARD.decode(data).ok()? }))
+            .ok_or_else(|| failed(StatusCode::BAD_GATEWAY, format!("{display} answered something this computer can't read.")))
+    }
+
+    /// The main computer, where it's another: its key and how it's named.
+    fn main(&self) -> Option<(ComputerKey, Value)> {
+        let setup = self.setup.queue_setup().filter(|setup| !setup.main_here && !setup.merging)?;
+        let key = kuvo_wire::keys::decode_exact(&setup.primary)?;
+        let member = self.peers.view().roster.member(&key)?.clone();
+        Some((key, json!({"key":setup.primary,"name":member.name,"kind":member.kind})))
+    }
+}
+
+fn no_item() -> Refusal {
+    Refusal::new(StatusCode::NOT_FOUND, "There's no such item.")
+}
