@@ -1126,6 +1126,53 @@ fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
     assert_eq!(yours::queue_count_badge(2, restarted.now().queue_opened_count.get("other").copied()), 2);
 }
 
+/// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
+/// order: whether it shows, as each is sent.
+fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {
+    stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).collect()
+}
+
+/// The Work Queue hidden or shown in this app is told to this computer's box (so its agents, with
+/// no app connected, use it only when asked while it's hidden): as the app opens, and as it
+/// changes from either place, once each; another area hidden tells it nothing.
+#[gpui::test]
+fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"appearance": {"hiddenAreas": ["queue"]}}"#).unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false })], "hidden as it opens");
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false }), json!({ "visible": true })]);
+    click(cx, "row-show-insights-switch");
+    assert_eq!(queue_told(&stand_in).len(), 2, "Insights is no agent's business");
+    // A right-click on it in the rail: Hide Work Queue.
+    let at = bounds(cx, "rail-queue").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "menu-item-Hide Work Queue");
+    assert_eq!(queue_told(&stand_in).last(), Some(&json!({ "visible": false })));
+    assert_eq!(queue_told(&stand_in).len(), 3);
+}
+
+/// A box from before it kept the choice (no `work-queue.preferences`) is told nothing.
+#[gpui::test]
+fn a_box_without_the_choice_is_told_nothing(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert!(queue_told(&stand_in).is_empty());
+}
+
 /// An area you don't use leaves the rail, from a right-click on it or Settings › Appearance, and
 /// stays gone as the app opens again; its keys still open it, and it shows again from either place.
 #[gpui::test]
