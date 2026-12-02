@@ -17,7 +17,8 @@ pub mod store;
 pub mod turnfiles;
 
 pub use routes::{
-    ArtifactHandle, FEATURES, OutputPeerCopy, OutputsFuture, OutputsPeers, OutputsSnapshot,
-    PeerOutputLatest, PeerOutputRow, PendingComputer, local_output_copy, register,
+    ArtifactHandle, AskedFuture, AskedOutputs, FEATURES, OUTPUTS_PAGE, OUTPUTS_PAGES_FEATURE,
+    OutputOrder, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputLatest, PeerOutputRow,
+    PeerOutputs, PendingComputer, local_output_copy, outputs_page, page_of_rows, register,
 };
 pub use store::{ArtifactStore, StoreError, StoreOptions};

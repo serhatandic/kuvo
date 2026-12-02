@@ -701,3 +701,119 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     }
     assert_eq!(seen.len(), 300, "every Done item of X's, listed on A");
 }
+
+// MARK: Another computer's outputs are asked for, never copied (#5206)
+
+/// Writes computer `home`'s record of outputs as its box keeps it (`artifacts/log`): each `(path,
+/// session)` made by an agent's tool, the later in the list the later made. Its box must be
+/// stopped: it reads them as it starts.
+fn outputs_made(home: &std::path::Path, made: &[(String, &str)]) {
+    use std::fmt::Write as _;
+    let mut log = String::new();
+    for (n, (path, session)) in made.iter().enumerate() {
+        let at = format!("2026-11-{:02}T{:02}:{:02}:{:02}.{:03}Z", 1 + n / 86_400_000 % 28, n / 3_600_000 % 24, n / 60_000 % 60, n / 1000 % 60, n % 1000);
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let header = json!({
+            "id": format!("art_{n:024x}"), "path": path, "name": name, "kind": "code", "type": "text/plain",
+            "where": { "bots": [], "sessions": [session], "groups": [] },
+            "pinned": null, "gone": null, "updated": at,
+        });
+        let version = json!({
+            "n": 1, "at": at, "by": { "kind": "agent", "session": session, "agent": "claude" },
+            "via": ["write"], "edits": 1, "status": "added", "size": 12, "hash": null, "kept": false,
+        });
+        writeln!(log, "{}", json!({ "a": header, "v": version, "formatVersion": 1 })).unwrap();
+    }
+    let file = home.join("artifacts/log/2026-11.jsonl");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, log).unwrap();
+}
+
+/// The processor time computer `home`'s box has had so far (seconds).
+fn box_cpu_seconds(home: &std::path::Path) -> f64 {
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("run/serve.json")).unwrap()).unwrap();
+    let pid = record["pid"].as_u64().expect("its pid").to_string();
+    let out = std::process::Command::new("ps").args(["-o", "time=", "-p", &pid]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().split(':').fold(0.0, |total, part| total * 60.0 + part.parse::<f64>().unwrap())
+}
+
+/// B's conversation made 50,000 outputs. The app on A lists every one of them, a page at a time,
+/// each page asked of B as it's shown (filtered and ordered there), never a copy of them all (too
+/// large for any mail, so A showed none of them); and B stays quiet meanwhile. A search reaches
+/// both computers, and names B when it's away (#5206).
+#[test]
+fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
+    use std::collections::HashSet;
+    const MADE: usize = 50_000;
+    let two = TwoComputers::start();
+    let session = "ses_manyOutputsOnB";
+    two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
+    two.stop_box("B");
+    two.stop_box("A");
+    let mut on_b: Vec<(String, &str)> = (0..MADE).map(|n| (format!("/scratch/b/out/made-{n:05}.txt"), session)).collect();
+    on_b.insert(MADE / 2, ("/scratch/b/notes/Quarterly Report on B.md".to_owned(), "ses_elsewhereOnB"));
+    outputs_made(&two.b.home, &on_b);
+    outputs_made(&two.a.home, &[("/scratch/a/notes/quarterly report on A.md".to_owned(), "ses_onA")]);
+    two.start_box("A");
+    two.start_box("B");
+
+    let app = two.app();
+    let from_b = |row: &kuvo_box::artifacts::Artifact| row.computer.as_ref().is_some_and(|computer| computer.id == two.b.key);
+    let first = until("A to list B's outputs", Duration::from_secs(120), || {
+        app.session_outputs(session, None).ok().filter(|page| page.artifacts.iter().any(from_b))
+    });
+    assert_eq!(first.artifacts.len(), 200, "a page");
+
+    // Every one, a page at a time, newest first.
+    let started = std::time::Instant::now();
+    let (mut seen, mut page, mut last) = (HashSet::new(), first, None::<String>);
+    loop {
+        for row in &page.artifacts {
+            assert!(from_b(row), "{row:?}");
+            assert!(last.as_deref().is_none_or(|before| row.path.as_str() < before), "newest first: {} after {last:?}", row.path);
+            last = Some(row.path.clone());
+            assert!(seen.insert(row.path.clone()), "{} twice", row.path);
+        }
+        let Some(next) = page.next.clone() else { break };
+        page = app.session_outputs(session, Some(&next)).expect("the next page, asked of B");
+    }
+    eprintln!("{} outputs paged in {:?}", seen.len(), started.elapsed());
+    assert_eq!(seen.len(), MADE, "every output of B's conversation, listed on A");
+    let copy = two.a.home.join(format!("run/peers/{}/outputs-v1.json", two.b.key));
+    assert!(!copy.exists(), "A keeps no copy of B's outputs");
+
+    // B, asked nothing, stays quiet.
+    std::thread::sleep(Duration::from_secs(3));
+    let quiet = box_cpu_seconds(&two.b.home);
+    std::thread::sleep(Duration::from_secs(10));
+    let quiet = box_cpu_seconds(&two.b.home) - quiet;
+    eprintln!("B's processor time: {quiet:.2}s over 10 quiet seconds");
+    assert!(quiet < 1.0, "{quiet:.2}s of processor time over 10 quiet seconds");
+
+    // A search for "quarterly report": the match on each computer, each named.
+    let search = |words: &str| app.get::<serde_json::Value>(&format!("kuvo/setup/outputs?q={}", words.replace(' ', "%20")));
+    let found = until("both matches", Duration::from_secs(30), || search("quarterly report").ok().filter(|found| found["artifacts"].as_array().is_some_and(|rows| rows.len() == 2)));
+    let mut names: Vec<_> = found["artifacts"].as_array().unwrap().iter().map(|row| (row["name"].as_str().unwrap().to_owned(), row["computer"]["id"].as_str().unwrap().to_owned())).collect();
+    names.sort();
+    assert_eq!(names, vec![
+        ("Quarterly Report on B.md".to_owned(), two.b.key.clone()),
+        ("quarterly report on A.md".to_owned(), two.a.key.clone()),
+    ]);
+
+    // B away: A's match, and B named as not answering.
+    two.stop_box("B");
+    let found = until("B to be named as away", Duration::from_secs(120), || {
+        search("quarterly report").ok().filter(|found| found["computers"].as_array().is_some_and(|computers| computers.iter().any(|computer| computer["id"] == two.b.key && computer["state"] == "away")))
+    });
+    let rows = found["artifacts"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["computer"]["id"], two.a.key);
+    let b = found["computers"].as_array().unwrap().iter().find(|computer| computer["id"] == two.b.key).unwrap().clone();
+    assert_eq!(b["message"], "B didn’t answer, so its outputs aren’t included.", "{b}");
+    // (And B's conversation's outputs say so too, rather than showing none as if it had none.)
+    let away = until("B's conversation to name B", Duration::from_secs(30), || {
+        app.get::<serde_json::Value>(&format!("kuvo/setup/outputs?session={session}")).ok()
+            .filter(|page| page["computers"].as_array().is_some_and(|computers| computers.iter().any(|computer| computer["id"] == two.b.key && computer["state"] == "away")))
+    });
+    assert!(away["artifacts"].as_array().unwrap().is_empty(), "{away}");
+}
