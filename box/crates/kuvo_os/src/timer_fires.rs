@@ -1,5 +1,6 @@
 //! Debug-only resident timer fire counters. A caller records completed timer branches,
-//! not timer registration or ordinary events. No periodic reporting task.
+//! not timer registration or ordinary events, except the few wakes a test counts (the last ones
+//! listed). No periodic reporting task.
 
 macro_rules! timers {
     ($($timer:ident => $label:literal),+ $(,)?) => {
@@ -102,6 +103,9 @@ timers! {
     NumberForwardWait => "work-queue.forward-wait",
     BackupRelayRetry => "backup.relay-retry",
     InstallerJoinRetry => "setup.installer-join-retry",
+    // Not timers: wakes a test counts.
+    PeersViewTold => "peers.view-told",
+    WakeBackgroundForPeers => "agents.background-peers-wake",
 }
 
 #[cfg(debug_assertions)]
