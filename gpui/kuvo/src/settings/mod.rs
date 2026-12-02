@@ -172,8 +172,8 @@ pub struct SettingsView {
     /// What makes sure it's you (Touch ID, or the computer's password) before what lets something
     /// use what's yours from now on (`verified`); none where this app can't ask.
     confirm_you: Option<crate::confirm_you::ConfirmYou>,
-    /// Drawn in dark: the page is built again when the app's light or dark changes (System follows the Mac).
-    dark: bool,
+    /// The theme it's drawn in: the page is built again when the theme changes (System follows the Mac).
+    theme: &'static str,
     /// The page open, followed as it changes (where the app runs against a box that streams).
     follow: Option<(String, Follow<Followed<Page>>)>,
     search: Entity<TextField>,
@@ -369,7 +369,7 @@ impl SettingsView {
             reading_sections: false,
             pages: HashMap::new(),
             confirm_you: crate::confirm_you::ConfirmYou::of(cx),
-            dark: cx.theme().appearance.is_dark(),
+            theme: cx.theme().id,
             follow: None,
             search,
             query: String::new(),
@@ -985,6 +985,8 @@ impl SettingsView {
         self.items.iter().find_map(|item| match item {
             Item::Row { row, .. } if row.key == key => match &row.control {
                 rows::Control::Menu { shown, .. } => shown.clone(),
+                rows::Control::Themes { shown, .. } => Some(shown.clone()),
+                rows::Control::Segments(choices) => choices.iter().find(|(_, _, chosen)| *chosen).map(|(label, ..)| label.clone()),
                 _ => None,
             },
             _ => None,
@@ -1046,7 +1048,7 @@ impl SettingsView {
 
     /// Works the page's items out again, from what it's drawn from now.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.dark = cx.theme().appearance.is_dark();
+        self.theme = cx.theme().id;
         self.yours_now = cx.try_global::<crate::yours::Store>().map(|store| (store.now().clone(), store.problem())).unwrap_or_default();
         let name = self.computer_name();
         let mut items = Vec::new();

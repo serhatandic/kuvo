@@ -1,6 +1,6 @@
 //! The computer's servers as its settings files have them, with your
-//! sign-ins from OpenCode's database and a stand-in for OpenCode's API
-//! (renewals only), and Kuvo Code's tools as an agent is given them. Each
+//! sign-ins (OpenCode's taken from its database) and a stand-in for OpenCode's
+//! API, and Kuvo Code's tools as an agent is given them. Each
 //! case names the bridge's behaviour it ports (servers.ts, kuvotools.ts,
 //! toolrelay.ts `agentToolsFor`).
 
@@ -128,8 +128,10 @@ async fn the_computers_servers_for_a_folder_reach_agents_while_opencode_isnt_run
     assert!(engine.asked.lock().unwrap().is_empty());
 }
 
+/// OpenCode's sign-in, taken by the box: one it can't refresh (no refresh token) is used until it
+/// runs out, and OpenCode isn't asked to renew it, even while it runs (#991).
 #[tokio::test]
-async fn a_sign_in_running_out_is_renewed_while_opencode_runs() {
+async fn a_sign_in_opencode_made_is_used_until_it_runs_out_and_opencode_isnt_asked() {
     let (home, folder, database) = machine();
     sign_in(&database, "stale", now_ms() + 10_000.0);
     let engine = Arc::new(Engine::default());
@@ -138,13 +140,11 @@ async fn a_sign_in_running_out_is_renewed_while_opencode_runs() {
     let host = SettingsServers::new(home.path().to_owned(), engine.clone());
     let found = host.servers(&folder, true).await;
     let ServerKind::Remote { headers, expires, .. } = &found.servers[1].kind else { panic!() };
-    assert_eq!(headers, &[("Authorization".to_owned(), "Bearer fresh".to_owned())]);
-    assert!(expires.is_some_and(|at| at > SystemTime::now() + Duration::from_secs(3000)));
-    assert!(engine.asked.lock().unwrap().iter().any(|asked| asked.starts_with("POST /api/experimental/mcp/linear/connect?location%5Bdirectory%5D=")));
+    assert_eq!(headers, &[("Authorization".to_owned(), "Bearer stale".to_owned())]);
+    assert!(expires.is_some_and(|at| at < SystemTime::now() + Duration::from_secs(11)));
+    assert!(engine.asked.lock().unwrap().is_empty(), "OpenCode was asked: {:?}", engine.asked.lock().unwrap());
     // Read again only every few seconds; the last known while a file can't be read.
-    let asked = engine.asked.lock().unwrap().len();
     host.servers(&folder, false).await;
-    assert_eq!(engine.asked.lock().unwrap().len(), asked);
     std::fs::write(folder.join("opencode.jsonc"), "{ not json").unwrap();
     assert_eq!(host.servers(&folder, true).await.key, "files linear marketplace-kept");
 }
@@ -183,23 +183,24 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
     );
 }
 
-/// A server you sign in to through OpenCode that turned its sign-in down for an agent wants signing
-/// in (Your Servers offers it, #5310) until you sign in again; one with its own key doesn't.
+/// A server you sign in to that turned its sign-in down for an agent wants signing in (Your Servers
+/// offers it, #5310) until you sign in again (here, in OpenCode, whose newer sign-in the box takes);
+/// one with its own key doesn't.
 #[tokio::test]
 async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again() {
     let (home, folder, database) = machine();
     let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
     host.servers(&folder, false).await;
     assert_eq!(sign_ins::integration_id("linear", "https://linear.example/mcp"), LINEAR);
-    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR));
+    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
     host.reconnect(&folder, "linear").await;
     host.reconnect(&folder, "marketplace-kept").await;
-    assert!(sign_ins::wants_sign_in(home.path(), LINEAR));
+    assert!(sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
     assert_eq!(sign_ins::turned_down(home.path()).keys().collect::<Vec<_>>(), [LINEAR], "only one you sign in to through OpenCode");
     // Signed in since, in OpenCode: it doesn't any more.
     sign_in(&database, "new", now_ms() + 3_600_000.0);
     rusqlite::Connection::open(&database).unwrap().execute("UPDATE credential SET time_updated = ?1 WHERE id = 'now'", [now_ms() as i64 + 1]).unwrap();
-    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR));
+    assert!(!sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
 }
 
 #[tokio::test]

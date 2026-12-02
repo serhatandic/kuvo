@@ -382,8 +382,10 @@ fn sized(path: &str) -> Option<(IconName, IconSize)> {
 }
 
 /// Kuvo's own mark as Kuvo Helper draws it in the menu bar (the app icon's artwork in one colour,
-/// the user's pick, 11-16): black for a light theme, white for a dark one.
-pub fn kuvo_mark(dark: bool) -> std::sync::Arc<gpui::Image> {
+/// the user's pick, 11-16): black for a light theme, white for a dark one. (A picture, not a
+/// colour: it's picked by the theme's appearance.)
+pub fn kuvo_mark(appearance: crate::theme::Appearance) -> std::sync::Arc<gpui::Image> {
+    let dark = appearance == crate::theme::Appearance::Dark;
     static LIGHT: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     static DARK: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
     let (cell, bytes): (_, &'static [u8]) = if dark { (&DARK, include_bytes!("../../assets/marks/kuvo-dark.png")) } else { (&LIGHT, include_bytes!("../../assets/marks/kuvo-light.png")) };

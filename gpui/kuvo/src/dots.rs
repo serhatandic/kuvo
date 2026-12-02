@@ -27,7 +27,15 @@ impl Dot {
         let c = &cx.theme().colors;
         match self {
             Dot::New => c.accent,
-            Dot::NeedsYou => c.needs_you,
+            Dot::NeedsYou => c.warning,
+        }
+    }
+
+    /// What it means, in a few words: what it says on hover.
+    pub fn words(self) -> &'static str {
+        match self {
+            Dot::New => "Something new",
+            Dot::NeedsYou => "Waiting on you",
         }
     }
 

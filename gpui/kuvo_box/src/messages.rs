@@ -81,6 +81,15 @@ impl Location {
     }
 }
 
+/// Words sent again in place of one of yours (`BoxClient::edit_resend`): the new message's `id`
+/// (the same one asked again after an answer that was lost, with the same words) and its `text`.
+/// Everything else the message went with (its files, comments, the agents it named) its box keeps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditResend {
+    pub id: String,
+    pub text: String,
+}
+
 /// When something happened, in ms since 1970.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
 pub struct Time {
@@ -123,6 +132,10 @@ pub struct UserMessage {
     /// The parts its box read of it, for one from before that keeps none (`kuvo/messages/parts`).
     #[serde(skip)]
     pub read_parts: Option<Parts>,
+    /// Its box offers to edit it and send it again in its place (`canEdit`, worked out by the box
+    /// on each read: `agents.edit-resend`). False where the box doesn't say.
+    #[serde(default, rename = "canEdit")]
+    pub can_edit: bool,
 }
 
 impl UserMessage {
@@ -277,9 +290,35 @@ pub enum Content {
     /// (PROTOCOL.md, "Tool steps"); none from a box before it did, or until the step's read again.
     /// `started`: the session a `start_session` step made, as its box names it (`startedSession`);
     /// none for any other step, and from a box that names none. `answered`: the session an
-    /// `answer_ask` step answered, as its box names it (`answeredSession`), likewise.
-    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession> },
+    /// `answer_ask` step answered, as its box names it (`answeredSession`), likewise. `sent`: how a
+    /// `send_message` step went, as its box words it (`sendResult`); none from a box before it did.
+    Tool { id: String, name: String, state: Value, title: Option<String>, doing: Option<String>, failure: Option<Failure>, started: Option<StartedSession>, answered: Option<StartedSession>, sent: Option<SendResult> },
     Other { kind: String, raw: Value },
+}
+
+/// On a tool step's `state`, this client's own: it failed as it was heard, and is read again for
+/// what its box says of it (a send's [`SendResult`]); until then a client says nothing of how.
+pub const AWAITS_RESULT: &str = "kuvoAwaitsResult";
+
+/// How a message an agent sent (`send_message`) went, as its box says it (PROTOCOL.md, "Tool
+/// steps"): what came of it, who it was for (from the call, even where nothing was sent), and the
+/// box's words for it. Never the tool's own reply, which is the agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SendResult {
+    pub outcome: SendOutcome,
+    pub target: String,
+    pub words: String,
+}
+
+/// What came of a message sent: `refused`, nothing was sent (the call was wrong); `sent`,
+/// accepted (its words say where delivery couldn't be confirmed); `failed`, sent and not
+/// delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SendOutcome {
+    Refused,
+    Sent,
+    Failed,
 }
 
 /// The session a `start_session` step made (or an `answer_ask` step answered), as its box names it
@@ -338,6 +377,7 @@ impl<'de> Deserialize<'de> for Content {
                 failure: raw.get("failure").cloned().and_then(|failure| serde_json::from_value::<Failure>(failure).ok()).filter(|failure| !failure.line.trim().is_empty()),
                 started: named_session(&raw, "startedSession"),
                 answered: named_session(&raw, "answeredSession"),
+                sent: raw.get("sendResult").cloned().and_then(|sent| serde_json::from_value::<SendResult>(sent).ok()),
             },
             _ => Content::Other { kind, raw },
         })
@@ -767,7 +807,7 @@ impl Conversation {
                 *previous = name.to_owned();
             } else {
                 step.content.push(Content::Tool {
-                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None,
+                    id: id.to_owned(), name: name.to_owned(), state: serde_json::json!({ "status": "streaming", "input": "" }), title: None, doing: None, failure: None, started: None, answered: None, sent: None,
                 });
             }
             return Applied::Changed;
@@ -804,6 +844,9 @@ impl Conversation {
                 }
                 if failed {
                     state["error"] = data["error"].clone();
+                    // (How a failed step went is its box's to say, on the step as it's read again
+                    // (a send's `sendResult`): until then, this client's own mark that it waits.)
+                    state[AWAITS_RESULT] = Value::Bool(true);
                 }
                 Applied::ChangedAndReadAgain
             }

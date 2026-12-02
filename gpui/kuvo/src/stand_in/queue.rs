@@ -23,6 +23,9 @@ pub struct Queue {
     next_label: u64,
     /// Its view can't be read now (503).
     pub down: bool,
+    /// Whether the app on its computer shows the Work Queue, as it last said
+    /// (`work-queue.preferences`): agents there use it only when asked while it's hidden.
+    pub visible: Option<bool>,
     /// What it says a new item starts as (a status and a priority), where a test says otherwise
     /// than Todo and Normal.
     pub starts: Option<(String, String)>,
@@ -368,7 +371,7 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward"]
+        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences"]
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -416,6 +419,14 @@ impl Queue {
             ("PATCH", ["items", id]) => self.change(id, body, now),
             ("POST", ["items", id, "restore"]) => self.restore(id, now),
             ("DELETE", ["items", id]) => self.delete(id, now),
+            ("GET", ["preferences"]) => (200, json!({ "visible": self.visible.unwrap_or(true) })),
+            ("PATCH", ["preferences"]) => match body.get("visible").and_then(Value::as_bool) {
+                Some(visible) => {
+                    self.visible = Some(visible);
+                    (200, json!({ "visible": visible }))
+                }
+                None => (400, json!({ "message": "Say whether it shows (visible)." })),
+            },
             _ => (404, json!({ "message": "Not found." })),
         })
     }

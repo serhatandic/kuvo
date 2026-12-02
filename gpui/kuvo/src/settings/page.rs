@@ -61,7 +61,15 @@ impl SettingsView {
             let name = if computer.here { here.clone() } else { computer.name.clone() };
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
-            let dot = div().debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") }).size(px(7.)).rounded(radius::PILL).bg(if reached { c.success } else { c.text_faint });
+            // (What its dot means on hover, as the computer's own dot says it.)
+            let words = crate::computers::dot_words(&computer);
+            let dot = div()
+                .id(SharedString::from(format!("{selector}-dot-mark")))
+                .debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") })
+                .size(px(7.))
+                .rounded(radius::PILL)
+                .bg(if reached { c.success } else { c.text_faint })
+                .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)));
             let row = NavRow::new(SharedString::from(selector.clone()), name)
                 .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
                 .muted(!reached)
@@ -145,7 +153,7 @@ impl SettingsView {
                 .items_start()
                 .gap(space::S2)
                 .text_ui(TypeSize::Small)
-                .text_color(if warning { c.warning } else { c.text_muted })
+                .text_color(if warning { c.warning_text } else { c.text_muted })
                 .children(busy.then(|| div().pt(px(3.)).child(spinner("settings-reading", IconSize::Nav, c.text_muted))))
                 .child(div().flex_1().min_w_0().child(words))
                 .into_any_element(),
@@ -553,7 +561,7 @@ impl SettingsView {
                     .gap(space::S0_5)
                     .p(px(2.))
                     .rounded(radius::NAV)
-                    .bg(c.sunken)
+                    .bg(c.element)
                     .children(choices.into_iter().enumerate().map(|(ix, (label, act, chosen))| {
                         let selector = format!("{key}-segment-{ix}");
                         let this = this.clone();
@@ -566,7 +574,7 @@ impl SettingsView {
                             .items_center()
                             .rounded(radius::SMALL)
                             .text_ui(TypeSize::Small)
-                            .when(chosen, |d| d.bg(c.card).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
+                            .when(chosen, |d| d.bg(c.element_raised).text_color(c.text).medium().shadow(cx.theme().card_shadow()))
                             .when(!chosen, |d| d.text_color(c.text_muted))
                             .when(!chosen && act.is_some(), |d| d.cursor_pointer().hover(|d| d.text_color(c.text)))
                             .child(label)
@@ -635,6 +643,48 @@ impl SettingsView {
                 .align_right()
                 .into_any_element()
             }
+            Control::Themes { shown, choices } => {
+                let this = cx.entity().downgrade();
+                let id = SharedString::from(format!("{key}-menu"));
+                let picked = choices.iter().find(|(_, _, picked, _)| *picked).map(|(id, ..)| *id);
+                let trigger = div()
+                    .id(id.clone())
+                    .debug_selector({
+                        let id = id.to_string();
+                        move || id
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .min_w(px(200.))
+                    .h(px(32.))
+                    .px(space::S3)
+                    .rounded(radius::NAV)
+                    .border_1()
+                    .border_color(c.border_strong)
+                    .bg(c.card)
+                    .cursor_pointer()
+                    .children(picked.map(|id| kuvo_ui::menu::swatch_drawn(swatch(id))))
+                    .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Body).text_color(c.text).child(shown))
+                    .child(div().flex().flex_none().flex_col().child(Icon::new(IconName::ChevronUp).size(IconSize::Indicator).color(c.icon)).child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.icon)));
+                PopoverMenu::new(SharedString::from(format!("{key}-popover")), trigger, move |_, cx| {
+                    let (choices, this) = (choices.clone(), this.clone());
+                    cx.new(|cx| {
+                        let ids: Vec<&'static str> = choices.iter().map(|(id, ..)| *id).collect();
+                        // Pointing at one (or moving to it with the keys) tries it; none puts back the one picked.
+                        let mut menu = Menu::new(cx).width(px(240.)).check_at_end().on_highlight(move |ix, cx| crate::yours::preview(ix.and_then(|ix| ids.get(ix).copied()), cx), cx);
+                        for (id, name, picked, act) in choices {
+                            let this = this.clone();
+                            menu = menu.entry(MenuEntry::new(name).checked(picked).swatch(swatch(id)).on_select(move |_, cx| {
+                                this.update(cx, |this, cx| this.act(act.clone(), cx)).ok();
+                            }));
+                        }
+                        menu
+                    })
+                })
+                .align_right()
+                .into_any_element()
+            }
             Control::Windows(meters) => windows(key, &meters, self.now.unwrap_or_else(time::now_ms), cx),
             Control::Thing { buttons, menu, switch, busy } => {
                 let menu = (!menu.is_empty()).then(|| self.control(key, Control::Menu { shown: None, choices: menu.into_iter().map(|push| (push.label, None, None, push.act, false)).collect() }, cx));
@@ -675,17 +725,10 @@ impl SettingsView {
 /// The colours a whole's parts are drawn in, in order: the last a neutral grey, for what's left.
 fn part_color(ix: usize, count: usize, cx: &App) -> Hsla {
     let c = &cx.theme().colors;
-    let dark = cx.theme().appearance.is_dark();
     if ix + 1 == count && count > 1 {
         return c.text_faint;
     }
-    let (lightness, saturation) = if dark { (0.62, 0.70) } else { (0.52, 0.72) };
-    match ix % 4 {
-        0 => gpui::hsla(214. / 360., saturation, lightness, 1.),
-        1 => gpui::hsla(146. / 360., saturation - 0.15, lightness - 0.06, 1.),
-        2 => gpui::hsla(38. / 360., 0.88, lightness + 0.04, 1.),
-        _ => gpui::hsla(268. / 360., saturation - 0.12, lightness + 0.04, 1.),
-    }
+    c.art.parts[ix % c.art.parts.len()]
 }
 
 /// A whole by its parts: one bar of them, each its colour and share; under it each one's dot,
@@ -795,6 +838,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
             let selector = format!("{key}-window-{ix}");
             // Its colour is the box's level, as the rail's rings.
             let color = crate::rail::level_color(meter.level, cx);
+            let words = crate::rail::level_words_color(meter.level, cx);
             let calm = matches!(meter.level, Level::Calm | Level::Unknown);
             let resets = meter.resets_at.map(|at| format!("Resets in {}", time::until(at, now)));
             div()
@@ -810,7 +854,7 @@ fn windows(key: &str, meters: &[Meter], now: f64, cx: &App) -> AnyElement {
                         .gap(space::S2)
                         .text_ui(TypeSize::Small)
                         .child(div().min_w_0().truncate().text_color(c.text).child(meter.title.clone()))
-                        .child(div().flex_none().text_color(if calm { c.text_muted } else { color }).child(meter.said.clone())),
+                        .child(div().flex_none().text_color(if calm { c.text_muted } else { words }).child(meter.said.clone())),
                 )
                 .child(div().h(px(4.)).w_full().rounded(radius::PILL).bg(c.border).child(div().h_full().w(gpui::relative(meter.share)).rounded(radius::PILL).bg(color)))
                 .children(resets.map(|resets| div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(resets)))
@@ -828,7 +872,7 @@ impl Render for SettingsView {
         if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some()) {
             window.focus(&self.confirm_focus, cx);
         }
-        if self.dark != cx.theme().appearance.is_dark() {
+        if self.theme != cx.theme().id {
             self.rebuild(cx);
         }
         self.hear_blurs(window, cx);
@@ -1060,7 +1104,23 @@ pub(crate) struct ConfirmIds {
 pub(crate) fn confirm_card(
     ids: ConfirmIds,
     focus: &gpui::FocusHandle,
+    words: (String, String, String),
+    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
+    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    confirm_card_with(ids, focus, words, None, cancel, escape, go, cx)
+}
+
+/// A confirm (as [`confirm_card`]) with a choice of its own between what it comes to and its
+/// buttons (a checkbox the box offers, say).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn confirm_card_with(
+    ids: ConfirmIds,
+    focus: &gpui::FocusHandle,
     (title, message, label): (String, String, String),
+    choice: Option<AnyElement>,
     cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
     go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -1085,6 +1145,7 @@ pub(crate) fn confirm_card(
         .shadow(cx.theme().elevated_shadow())
         .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
         .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message))
+        .children(choice)
         .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child(Button::new(ids.go, label).destructive().on_click(go)))
         .into_any_element()
 }
@@ -1154,4 +1215,11 @@ fn keys_line(shortcut: super::rows::Shortcut, cx: &App) -> AnyElement {
         .child(div().w(px(200.)).flex_none().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(place))
         .child(div().w(px(140.)).flex_none().flex().justify_end().gap(space::S1).children(caps))
         .into_any_element()
+}
+
+/// A theme's picture in the theme menus: its own surface, edge and accent.
+fn swatch(id: &str) -> kuvo_ui::menu::Swatch {
+    let theme = kuvo_ui::Theme::named(id, kuvo_ui::Appearance::Light);
+    let c = &theme.colors;
+    kuvo_ui::menu::Swatch { fill: c.surface, edge: c.border_strong, dot: c.accent }
 }

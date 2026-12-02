@@ -85,9 +85,45 @@ impl BotEngine {
 
     /// The conversations in a turn now.
     pub async fn running_ids(&self) -> std::collections::HashSet<String> {
-        let rows = self.agent_sessions().await.into_iter();
-        let turns = rows.filter(|(_, running)| *running);
-        turns.filter_map(|(header, _)| header["id"].as_str().map(str::to_owned)).collect()
+        let Some(source) = self.engine.agent_sessions.get().cloned() else {
+            return Default::default();
+        };
+        let rows = source.listing().await.unwrap_or_default();
+        let turns = rows.into_iter().filter(|row| row.running);
+        turns.filter_map(|row| row.header.get("id")?.as_str().map(str::to_owned)).collect()
+    }
+
+    /// The `most` conversations changed last that no other started (no `parentID`), the latest
+    /// first; the others aren't copied (#5263).
+    pub async fn newest_roots(&self, most: usize) -> Vec<Value> {
+        let Some(source) = self.engine.agent_sessions.get().cloned() else {
+            return Vec::new();
+        };
+        let rows = source.listing().await.unwrap_or_default();
+        let updated = |header: &serde_json::Map<String, Value>| {
+            header.get("time").and_then(|time| time["updated"].as_f64()).unwrap_or(0.0)
+        };
+        let mut roots: Vec<_> = rows
+            .iter()
+            .filter(|row| row.header.get("parentID").is_none_or(Value::is_null))
+            .collect();
+        roots.sort_by(|a, b| updated(&b.header).total_cmp(&updated(&a.header)));
+        roots.into_iter().take(most).map(|row| Value::Object(row.header.as_ref().clone())).collect()
+    }
+
+    /// As `agent_sessions`, only those `keep` keeps: the others aren't copied (#5263).
+    pub async fn agent_sessions_where(
+        &self,
+        keep: impl Fn(&serde_json::Map<String, Value>, bool) -> bool,
+    ) -> Vec<(Value, bool)> {
+        let Some(source) = self.engine.agent_sessions.get().cloned() else {
+            return Vec::new();
+        };
+        let rows = source.listing().await.unwrap_or_default();
+        rows.into_iter()
+            .filter(|row| keep(&row.header, row.running))
+            .map(|row| (Value::Object(std::sync::Arc::unwrap_or_clone(row.header)), row.running))
+            .collect()
     }
 
     /// A conversation's last `limit` rows, newest first; none where it isn't here.

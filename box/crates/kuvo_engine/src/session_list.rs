@@ -1,6 +1,9 @@
 //! A local session list that can be followed by the line and read by the peers crate.
 
 mod activity;
+mod derive;
+#[cfg(test)]
+mod derive_tests;
 mod engine_facts;
 mod work;
 
@@ -41,7 +44,12 @@ pub use activity::{Activity, ActivityState};
 #[derive(Clone)]
 pub struct LocalSessions {
     snapshot: watch::Receiver<Option<Arc<Snapshot>>>,
+    /// Counts each publish that changed more than moments (thinking, waking, retrying): for
+    /// readers that don't show those (`changed_beyond_moments`).
+    listed: watch::Receiver<u64>,
     refresh: mpsc::Sender<()>,
+    /// Asks the list to keep what it has now (`flush`).
+    flush: mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     ask_changes: watch::Receiver<Arc<crate::asks::Book>>,
     _tasks: Arc<ListTasks>,
 }
@@ -50,6 +58,10 @@ pub struct LocalSessions {
 pub struct SessionCatalog(Option<Arc<Snapshot>>);
 
 impl SessionCatalog {
+    pub(crate) fn of(snapshot: Option<Arc<Snapshot>>) -> Self {
+        Self(snapshot)
+    }
+
     fn facts(&self, id: &str) -> Option<&Facts> {
         Some(&self.0.as_ref()?.sessions.get(id)?.facts)
     }
@@ -78,6 +90,154 @@ impl SessionCatalog {
 
     pub fn running(&self, id: &str) -> bool {
         self.facts(id).is_some_and(|facts| facts.flag("running"))
+    }
+
+    /// Whether the list has been read yet.
+    pub fn is_listed(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// A conversation's row, typed.
+    pub fn row(&self, id: &str) -> Option<ListedRow<'_>> {
+        Some(ListedRow(self.0.as_ref()?.sessions.get(id)?))
+    }
+
+    /// Every row, by id.
+    pub fn rows(&self) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
+        self.0
+            .iter()
+            .flat_map(|snapshot| snapshot.sessions.iter())
+            .map(|(id, row)| (id.as_str(), ListedRow(row)))
+    }
+
+    /// Where the list is: its epoch and revision, and the oldest revision it can still tell the
+    /// changes since (`rows_since`, `gone_since`).
+    pub fn revision(&self) -> Option<Revision<'_>> {
+        let snapshot = self.0.as_deref()?;
+        Some(Revision { epoch: &snapshot.epoch, seq: snapshot.seq, floor: snapshot.floor })
+    }
+
+    /// The rows changed since revision `since` (all of them for `None`). A revision is only
+    /// good in its list's epoch, from its floor on (`revision`): from an older one, read them all.
+    pub fn rows_since(&self, since: Option<u64>) -> impl Iterator<Item = (&str, ListedRow<'_>)> {
+        self.rows().filter(move |(_, row)| since.is_none_or(|since| row.0.seq > since))
+    }
+
+    /// The rows gone since revision `since`: each with the revision it went at, and when (ms).
+    /// As `rows_since`, only from the list's floor on: those gone before it are forgotten.
+    pub fn gone_since(&self, since: Option<u64>) -> impl Iterator<Item = (&str, u64, u64)> {
+        self.0
+            .iter()
+            .flat_map(|snapshot| snapshot.gone.iter())
+            .filter(move |(_, gone)| since.is_none_or(|since| gone.seq > since))
+            .map(|(id, gone)| (id.as_str(), gone.seq, gone.at))
+    }
+
+    /// Each project's row, by its folder, as the list has it.
+    pub fn projects(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.0.iter().flat_map(|snapshot| snapshot.projects.iter()).map(|(id, row)| (id.as_str(), row))
+    }
+
+    /// A project's name, as the list has it.
+    pub fn project_name(&self, directory: &str) -> Option<&str> {
+        self.0.as_ref()?.projects.get(directory)?["name"].as_str()
+    }
+
+    /// The conversations waiting on you, newest ask first (`{session, asks}`).
+    pub fn needs_you(&self) -> Option<&[Value]> {
+        self.0.as_ref()?.needs_you.as_deref()
+    }
+
+    /// What's still to be read.
+    pub fn pending(&self) -> &[String] {
+        self.0.as_ref().map_or(&[][..], |snapshot| snapshot.pending.as_slice())
+    }
+
+    /// The conversations of a bot's work here, unarchived, by id.
+    pub fn work_by_bot(&self, bot: &str) -> &[String] {
+        self.0
+            .as_ref()
+            .and_then(|snapshot| snapshot.work_by_bot.get(bot))
+            .map_or(&[][..], Vec::as_slice)
+    }
+}
+
+/// Where a list is (`SessionCatalog::revision`).
+#[derive(Clone, Copy, Debug)]
+pub struct Revision<'a> {
+    pub epoch: &'a str,
+    pub seq: u64,
+    pub floor: u64,
+}
+
+/// A conversation's row in this computer's list, typed: what its readers read rather than the
+/// list as JSON (#5263).
+#[derive(Clone, Copy)]
+pub struct ListedRow<'a>(&'a Listed);
+
+impl<'a> ListedRow<'a> {
+    /// `project`, `chat`, `subagent`, `bot`, `seat` or `hidden`.
+    pub fn kind(&self) -> &'static str {
+        match self.0.facts.kind {
+            Kind::Project => "project",
+            Kind::Chat => "chat",
+            Kind::Subagent => "subagent",
+            Kind::Bot => "bot",
+            Kind::Seat => "seat",
+            Kind::Hidden => "hidden",
+        }
+    }
+
+    pub fn directory(&self) -> &'a str {
+        &self.0.facts.directory
+    }
+
+    pub fn created(&self) -> u64 {
+        self.0.facts.created
+    }
+
+    pub fn updated(&self) -> u64 {
+        self.0.facts.updated
+    }
+
+    /// One of its other facts as the list says it (`title`, `bot`, `asked`, `unread`, `running`,
+    /// `archived`, `away`, `project`, `line`, `parent`, `thinking`, `blocked`, ...).
+    pub fn fact(&self, name: &str) -> Option<&'a Value> {
+        self.0.facts.extra.get(name)
+    }
+
+    /// Whether a fact is `true`.
+    pub fn flag(&self, name: &str) -> bool {
+        self.0.facts.flag(name)
+    }
+
+    pub fn text(&self, name: &str) -> Option<&'a str> {
+        self.fact(name)?.as_str()
+    }
+
+    /// Its title, unless it has none.
+    pub fn title(&self) -> Option<&'a str> {
+        self.text("title").filter(|title| !title.is_empty())
+    }
+
+    /// The list's revision when it last changed.
+    pub fn seq(&self) -> u64 {
+        self.0.seq
+    }
+
+    /// A bot's work's or a subagent's work fields, beside its facts.
+    pub fn work(&self) -> Option<&'a Value> {
+        self.0.work.as_ref()
+    }
+
+    /// The row as the list keeps it on disk (`{facts, seq, place, work, turn, askingMessage}`).
+    pub fn record(&self) -> Value {
+        serde_json::to_value(self.0).unwrap_or_default()
+    }
+
+    /// Its facts as the list's route answers them.
+    pub fn facts_value(&self) -> Value {
+        serde_json::to_value(&self.0.facts).unwrap_or_default()
     }
 }
 
@@ -163,18 +323,11 @@ impl LocalSessions {
             .filter_map(|id| snapshot.sessions.get(id.as_str()?).map(|row| row.seq))
             .collect();
         Some(ArchiveRevision {
-            groups: snapshot.archived.clone(),
+            groups: snapshot.archived.as_ref().clone(),
             rows,
             pending: snapshot.pending.clone(),
             epoch: snapshot.epoch.clone(),
         })
-    }
-
-    /// The compatible on-disk representation, passed in memory to the peer publisher.
-    /// The list as last published, in its on-disk shape. Every reader of one list shares one
-    /// copy: it was made again for each, the whole list each time (#5165).
-    pub fn latest_record(&self) -> Option<Arc<Value>> {
-        self.snapshot.borrow().clone()?.record()
     }
 
     /// An immutable typed view of the local session inventory. Readers that
@@ -197,8 +350,23 @@ impl LocalSessions {
         })
     }
 
+    /// Until the list changes in any way, a moment (thinking, waking, retrying) among them.
     pub async fn changed(&mut self) -> bool {
         self.snapshot.changed().await.is_ok()
+    }
+
+    /// Until the list changes in more than moments (thinking, waking, retrying): for readers that
+    /// don't show them, which a conversation's every thought woke (#5263).
+    pub async fn changed_beyond_moments(&mut self) -> bool {
+        self.listed.changed().await.is_ok()
+    }
+
+    /// Keep the list as it is now (it's kept every few seconds): before the computer stops.
+    pub async fn flush(&self) {
+        let (done, flushed) = tokio::sync::oneshot::channel();
+        if self.flush.send(done).await.is_ok() {
+            let _ = flushed.await;
+        }
     }
 
     /// Until the list has `id`, a conversation just made here (it's read again for it), or `most`
@@ -209,6 +377,14 @@ impl LocalSessions {
         let _ = tokio::time::timeout(most, listed).await;
     }
 
+    /// The same conversation has appeared under its new folder in the list.
+    pub(crate) async fn until_in_folder(&self, id: &str, directory: &str, most: std::time::Duration) {
+        let mut changes = self.snapshot.clone();
+        let listed = changes.wait_for(|now| now.as_ref().and_then(|list| list.sessions.get(id))
+            .is_some_and(|row| row.facts.directory == directory));
+        let _ = tokio::time::timeout(most, listed).await;
+    }
+
     pub(crate) fn start(engine: Engine) -> Self {
         let (refresh, mut requests) = mpsc::channel(1);
         let (updates, snapshot) = watch::channel(None);
@@ -216,6 +392,8 @@ impl LocalSessions {
         let (agent_revision, revisions) = watch::channel(0);
         let (ask_updates, mut ask_changes) = watch::channel(Arc::new(crate::asks::Book::default()));
         let (moments, mut thought) = watch::channel(Arc::new(Moments::default()));
+        let (listed, listed_changes) = watch::channel(0u64);
+        let (flush, mut flushes) = mpsc::channel::<tokio::sync::oneshot::Sender<()>>(1);
         let events = engine.agent_sessions.get().and_then(|source| source.events());
         let following = stop.clone();
         let limits = crate::queue::watch_limits(engine.clone(), stop.clone());
@@ -243,7 +421,7 @@ impl LocalSessions {
                 let mut cached = last.clone();
                 // (The coding agents' rows come with the first read.)
                 cached.pending = vec!["bridge".to_owned()];
-                updates.send_replace(Some(Arc::new(cached)));
+                publish(&updates, &cached, Some(&listed));
             }
             let mut first = true;
             let mut state = engine.states();
@@ -294,7 +472,10 @@ impl LocalSessions {
             // The agents' saved rows have their own source. Keep their baseline even
             // while the first engine inventory is in flight: a watcher rescan of an
             // unchanged agent directory must not invalidate that engine page.
-            let mut agents = agent_rows(&engine).await.map(Arc::new);
+            let mut typed = derive::Typed::default();
+            let mut agents = typed.read(&engine).await.map(Arc::new);
+            let mut derive = derive::Derive::default();
+            let mut linked = engine_facts::Linked::default();
             let mut inventory: Option<(u64, Inventory, EngineFacts)> = None;
             let mut reads = JoinSet::new();
             let mut read_again = true;
@@ -310,14 +491,15 @@ impl LocalSessions {
                         .as_ref()
                         .map(|(_, _, facts)| Arc::clone(&facts.databases));
                     let bridge_rows = agents.clone();
+                    let checked = linked.clone();
                     reads.spawn(async move {
                         let (rows, mut facts) = tokio::join!(
                             Inventory::read(&reader, bridge_rows),
                             engine_facts::read(&reader.home, previous)
                         );
                         let rows = rows?;
-                        facts.add_linked(rows.rows()).await;
-                        Some((at, rows, facts))
+                        let checked = facts.add_linked(rows.rows().map(|row| row.session.as_ref()), checked).await;
+                        Some((at, rows, facts, checked))
                     });
                 }
                 let has_agent_asks = agent_asks.as_ref().is_some_and(|asks| !asks.borrow().is_empty());
@@ -325,7 +507,8 @@ impl LocalSessions {
                     biased;
                     // (A finished read first: notices that change nothing mustn't keep it from landing.)
                     finished = reads.join_next(), if !reads.is_empty() => {
-                        let Some(Ok(Some((at, rows, facts)))) = finished else { continue; };
+                        let Some(Ok(Some((at, rows, facts, checked)))) = finished else { continue; };
+                        linked = checked;
                         if at != *revisions.borrow() { continue; }
                         inventory = Some((at, rows, facts));
                     },
@@ -333,9 +516,17 @@ impl LocalSessions {
                         checkpoint.flush(&engine.home).await;
                         continue;
                     },
+                    flush = flushes.recv() => {
+                        // (Stopping: what's kept is the list as it is now.)
+                        checkpoint.flush(&engine.home).await;
+                        match flush {
+                            Some(done) => { let _ = done.send(()); continue; }
+                            None => break,
+                        }
+                    },
                     next = requests.recv() => {
                         if next.is_none() { break; }
-                        refresh_agents(&engine, &mut agents, &agent_revision).await;
+                        refresh_agents(&engine, &mut typed, &mut agents, &agent_revision).await;
                         read_again = true;
                         continue;
                     },
@@ -345,7 +536,7 @@ impl LocalSessions {
                     changed = thought.changed() => {
                         if changed.is_err() { break; }
                         if !first && last.apply_moments(&thought.borrow_and_update()) {
-                            checkpoint.offer(&engine.home, publish(&updates, &last)).await;
+                            checkpoint.offer(&engine.home, publish(&updates, &last, None)).await;
                         }
                         continue;
                     },
@@ -367,7 +558,7 @@ impl LocalSessions {
                     },
                     changed = state.changed() => {
                         if changed.is_err() { break; }
-                        refresh_agents(&engine, &mut agents, &agent_revision).await;
+                        refresh_agents(&engine, &mut typed, &mut agents, &agent_revision).await;
                         read_again = true;
                         continue;
                     },
@@ -386,7 +577,7 @@ impl LocalSessions {
                                 // rewritten identical record or another event in
                                 // the agent folder. Recheck the agent rows, but
                                 // don't invalidate OpenCode's unchanged inventory.
-                                read_again |= refresh_agents(&engine, &mut agents, &agent_revision).await;
+                                read_again |= refresh_agents(&engine, &mut typed, &mut agents, &agent_revision).await;
                             }
                             None => agent_edits = None,
                         }
@@ -399,7 +590,7 @@ impl LocalSessions {
                         }
                     } => {
                         if changed.is_ok() {
-                            read_again |= refresh_agents(&engine, &mut agents, &agent_revision).await;
+                            read_again |= refresh_agents(&engine, &mut typed, &mut agents, &agent_revision).await;
                         } else {
                             agent_runs = None;
                         }
@@ -425,29 +616,30 @@ impl LocalSessions {
                 let Ok(worktrees) = worktrees else {
                     continue;
                 };
-                let (mut sessions, projects, archived, needs_you) = measure(
-                    inventory.rows(),
-                    inventory.retained(&last),
+                let revision = *revisions.borrow();
+                if revision != *began {
+                    // The feed queued another read. A stale page cannot revive a deleted row.
+                    continue;
+                }
+                let mut measured = derive.measure(
+                    &inventory.shared(),
                     &engine.home,
                     &projects,
                     &worktrees.filed,
                     facts,
                     &book,
                 );
-                let published = {
-                    let revision = revisions.borrow();
-                    if *revision != *began {
-                        // The feed queued another read. A stale page cannot revive a deleted row.
-                        continue;
-                    }
-                    let moments = thought.borrow_and_update();
-                    for (id, facts) in &mut sessions {
+                let moments = thought.borrow_and_update().clone();
+                for (id, facts) in &mut measured.rows {
+                    if let Some(facts) = facts {
                         facts.moments(id, &moments);
                     }
-                    let write_first = std::mem::take(&mut first);
-                    (last.commit(sessions, projects, archived, needs_you, inventory) || write_first)
-                        .then(|| publish(&updates, &last))
-                };
+                }
+                let write_first = std::mem::take(&mut first);
+                let changed = last.commit(measured, &derive, &projects, inventory.pending());
+                let moved = last.apply_moments(&moments);
+                let published = (changed || moved || write_first)
+                    .then(|| publish(&updates, &last, Some(&listed)));
                 if let Some(saved) = published {
                     checkpoint.offer(&engine.home, saved).await;
                 }
@@ -455,7 +647,9 @@ impl LocalSessions {
         });
         Self {
             snapshot,
+            listed: listed_changes,
             refresh,
+            flush,
             ask_changes: known_asks,
             _tasks: Arc::new(ListTasks {
                 list,
@@ -557,9 +751,18 @@ impl LocalSessions {
     }
 }
 
-fn publish(updates: &watch::Sender<Option<Arc<Snapshot>>>, snapshot: &Snapshot) -> Arc<Snapshot> {
+/// Hand the list to its readers. `listed`: more than moments changed, which every reader hears
+/// of; a moment wakes only those who follow every change (`LocalSessions::changed`).
+fn publish(
+    updates: &watch::Sender<Option<Arc<Snapshot>>>,
+    snapshot: &Snapshot,
+    listed: Option<&watch::Sender<u64>>,
+) -> Arc<Snapshot> {
     let published = Arc::new(snapshot.clone());
     updates.send_replace(Some(published.clone()));
+    if let Some(listed) = listed {
+        listed.send_modify(|count| *count += 1);
+    }
     published
 }
 
@@ -628,13 +831,13 @@ mod checkpoint_tests {
             })).unwrap();
             list.sessions.insert(format!("ses_{i:04}"), Arc::new(row));
         }
-        let record = list.record().unwrap();
+        let record = serde_json::to_value(&list).unwrap();
         let catalog = SessionCatalog(Some(Arc::new(list)));
         let ids = ["ses_0002","ses_0123","ses_1999"];
         let before = std::time::Instant::now();
         let mut legacy_results = Vec::new();
         for _ in 0..50 {
-            let legacy = Legacy::deserialize(record.as_ref()).unwrap();
+            let legacy = Legacy::deserialize(&record).unwrap();
             for id in ids {
                 let facts = &legacy.sessions[id].facts;
                 legacy_results.push((facts.title.clone(), facts.line.clone(), facts.running));
@@ -674,6 +877,13 @@ mod checkpoint_tests {
         assert_eq!(changed["sessions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["ses_one"]);
         assert_eq!(changed["sessions"]["ses_one"]["thinking"], true);
         assert!(Arc::ptr_eq(&old.sessions["ses_two"], &list.sessions["ses_two"]));
+        // Its thought over, the row says so again: only the rows that carry a moment are looked at.
+        let thought = list.clone();
+        assert!(list.apply_moments(&Moments::default()));
+        assert!(!list.sessions["ses_one"].facts.flag("thinking"));
+        let changed = list.answer(Some(&thought.cursor()));
+        assert_eq!(changed["sessions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["ses_one"]);
+        assert!(!list.apply_moments(&Moments::default()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -726,7 +936,6 @@ pub struct ArchiveRevision {
     epoch: String,
 }
 
-type Sessions = BTreeMap<String, Facts>;
 type Projects = BTreeMap<String, Value>;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -735,33 +944,26 @@ pub(crate) struct Snapshot {
     seq: u64,
     floor: u64,
     sessions: BTreeMap<String, Arc<Listed>>,
-    gone: BTreeMap<String, Gone>,
+    /// (Shared: copied only as a row goes or comes back, not each time the list is published.)
+    gone: Arc<BTreeMap<String, Gone>>,
     projects: Projects,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<String>,
     // Older homes need neither of these derived fields in order to open the list.
     #[serde(default, skip_serializing)]
-    archived: Vec<Value>,
+    archived: Arc<Vec<Value>>,
     #[serde(default, rename = "needsYou")]
     needs_you: Option<Vec<Value>>,
     #[serde(default, rename = "workByBot")]
-    work_by_bot: BTreeMap<String, Vec<String>>,
+    work_by_bot: Arc<BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started: Option<String>,
+    /// The rows whose facts carry a moment (`Facts::carries_moments`): with those the moments
+    /// name, all a change of moments can change (#5263).
     #[serde(skip)]
-    record: Record,
-}
-
-/// A published list as `latest_record` hands it out: made once, on the first ask, and shared by
-/// every reader of that list. A copy of the list starts without one, as it may change. (A
-/// stopgap: readers are to read typed rows of a list kept from events instead, #5263.)
-#[derive(Default)]
-struct Record(std::sync::OnceLock<Option<Arc<Value>>>);
-
-impl Clone for Record {
-    fn clone(&self) -> Self { Self::default() }
+    marked: BTreeSet<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -852,6 +1054,11 @@ impl Facts {
         self.moment_fields(id, moments).apply(self);
     }
 
+    /// Whether it says any moment of its own: thinking, a wake-up's turn, retrying, blocked.
+    fn carries_moments(&self) -> bool {
+        ["thinking", "wakeTurn", "retrying", "blocked"].iter().any(|field| self.extra.contains_key(*field))
+    }
+
     /// What it was stopped by as kept: blocked by an error or a limit, not a retry, its turn unread.
     fn kept_stop(&self) -> Option<Blocked> {
         if self.flag("retrying") || !self.extra.contains_key("unread") {
@@ -902,27 +1109,51 @@ impl MomentFields {
 }
 
 impl Snapshot {
-    /// This list in its on-disk shape, made once (`LocalSessions::latest_record`).
-    pub(crate) fn record(&self) -> Option<Arc<Value>> {
-        self.record.0.get_or_init(|| serde_json::to_value(self).ok().map(Arc::new)).clone()
-    }
-
     /// Stopped-on-error/limit facts are the one non-inventory restart seed.
     /// Persist a transition immediately, including clearing a kept stop.
     fn kept_stops(&self) -> BTreeMap<String, Blocked> {
-        self.sessions.iter().filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?))).collect()
+        self.sessions
+            .iter()
+            .filter(|(_, row)| row.facts.extra.contains_key("blocked"))
+            .filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?)))
+            .collect()
+    }
+
+    /// Note whether a row carries a moment, as it's changed.
+    fn mark(&mut self, id: &str) {
+        match self.sessions.get(id).is_some_and(|row| row.facts.carries_moments()) {
+            true if !self.marked.contains(id) => {
+                self.marked.insert(id.to_owned());
+            }
+            false => {
+                self.marked.remove(id);
+            }
+            true => {}
+        }
     }
 
     fn apply_moments(&mut self, moments: &Moments) -> bool {
         let next = self.seq + 1;
         let mut changed = false;
-        for (session, row) in &mut self.sessions {
-            let fields = row.facts.moment_fields(session, moments);
+        // (Only rows that carry a moment, or that one names: no other can change.)
+        let named = self
+            .marked
+            .iter()
+            .chain(&moments.thinking)
+            .chain(&moments.waking)
+            .chain(moments.retrying.keys())
+            .chain(moments.stopped.keys())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        for session in named {
+            let Some(row) = self.sessions.get_mut(&session) else { continue };
+            let fields = row.facts.moment_fields(&session, moments);
             if fields.differs(&row.facts) {
                 let row = Arc::make_mut(row);
                 fields.apply(&mut row.facts);
                 row.seq = next;
                 changed = true;
+                self.mark(&session);
             }
         }
         if changed {
@@ -1016,44 +1247,60 @@ impl Snapshot {
             seq: 0,
             floor: 0,
             sessions: BTreeMap::new(),
-            gone: BTreeMap::new(),
+            gone: Arc::default(),
             projects: BTreeMap::new(),
             pending: Vec::new(),
-            archived: Vec::new(),
+            archived: Arc::default(),
             needs_you: Some(Vec::new()),
-            work_by_bot: BTreeMap::new(),
+            work_by_bot: Arc::default(),
             owner: None,
             started: None,
-            record: Record::default(),
+            marked: BTreeSet::new(),
         }
     }
 
+    /// Change the rows measured, and list again the projects, archived groups and bots' work
+    /// they were or are in. Whether anything changed.
     fn commit(
         &mut self,
-        fresh: Sessions,
-        projects: Projects,
-        archived: Vec<Value>,
-        needs_you: Vec<Value>,
-        inventory: &Inventory,
+        measured: derive::Measured,
+        derive: &derive::Derive,
+        projects: &[Project],
+        pending: Vec<String>,
     ) -> bool {
-        let pending = inventory.pending();
+        let derive::Measured { rows, all, needs_you } = measured;
         let mut changed = self.seq == 0
             || self.needs_you.as_ref() != Some(&needs_you)
-            || self.pending != pending
-            || self.projects != projects
-            || self.archived != archived;
+            || self.pending != pending;
         let next = self.seq + 1;
         self.pending = pending;
         self.needs_you = Some(needs_you);
-        let removed = self
-            .sessions
-            .keys()
-            .filter(|id| !fresh.contains_key(*id))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut touched = BTreeSet::new();
+        let (mut archived_touched, mut bots_touched) = (all, all);
+        let mut note = |facts: &Facts| {
+            if let Some(project) = facts.project() {
+                touched.insert(project.to_owned());
+            }
+            archived_touched |= facts.flag("archived");
+            bots_touched |= facts.extra.contains_key("bot") || facts.extra.contains_key("line");
+        };
+        let mut removed = Vec::new();
+        if all {
+            // (Rows kept from before that no conversation here has now.)
+            removed.extend(self.sessions.keys().filter(|id| !derive.has(id)).cloned());
+        }
+        let mut fresh = Vec::with_capacity(rows.len());
+        for (id, facts) in rows {
+            match facts {
+                Some(facts) => fresh.push((id, facts)),
+                None => removed.push(id),
+            }
+        }
         for id in removed {
-            self.sessions.remove(&id);
-            self.gone.insert(
+            let Some(row) = self.sessions.remove(&id) else { continue };
+            self.marked.remove(&id);
+            note(&row.facts);
+            Arc::make_mut(&mut self.gone).insert(
                 id,
                 Gone {
                     seq: next,
@@ -1063,15 +1310,22 @@ impl Snapshot {
             changed = true;
         }
         for (id, facts) in fresh {
-            let place = inventory.place(&id, self.sessions.get(&id).map(Arc::as_ref));
-            if self
-                .sessions
-                .get(&id)
-                .is_some_and(|row| row.facts == facts && row.place.as_deref() == Some(place))
-            {
-                continue;
+            let place = "bridge";
+            if let Some(row) = self.sessions.get(&id) {
+                if row.facts == facts && row.place.as_deref() == Some(place) {
+                    continue;
+                }
+                note(&row.facts);
             }
-            self.gone.remove(&id);
+            note(&facts);
+            if self.gone.contains_key(&id) {
+                Arc::make_mut(&mut self.gone).remove(&id);
+            }
+            if facts.carries_moments() {
+                self.marked.insert(id.clone());
+            } else {
+                self.marked.remove(&id);
+            }
             self.sessions.insert(
                 id,
                 Arc::new(Listed {
@@ -1086,25 +1340,41 @@ impl Snapshot {
             );
             changed = true;
         }
+        let listed = derive.projects(&self.sessions, &self.projects, (!all).then_some(touched), projects);
+        changed |= listed != self.projects;
+        let archived = archived_touched.then(|| {
+            archived_groups(
+                self.sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
+                &listed,
+                projects,
+            )
+        });
+        changed |= archived.as_ref().is_some_and(|archived| *archived != *self.archived);
         if changed {
             self.seq = next;
-            self.projects = projects;
-            self.archived = archived;
-            self.work_by_bot = work_by_bot(&self.sessions);
+            self.projects = listed;
+            if let Some(archived) = archived {
+                self.archived = Arc::new(archived);
+            }
+            if bots_touched {
+                self.work_by_bot = Arc::new(work_by_bot(&self.sessions));
+            }
             let now = crate::disk::now();
+            let old = |gone: &Gone| now.saturating_sub(gone.at) >= 24 * 3_600_000;
+            if self.gone.len() <= 2000 && !self.gone.values().any(old) {
+                return changed;
+            }
             let mut disappeared = self.gone.iter().collect::<Vec<_>>();
             disappeared.sort_by_key(|(_, gone)| std::cmp::Reverse(gone.seq));
             let expired = disappeared
                 .into_iter()
                 .enumerate()
-                .filter(|(index, (_, gone))| {
-                    *index >= 2000 || now.saturating_sub(gone.at) >= 24 * 3_600_000
-                })
+                .filter(|(index, (_, gone))| *index >= 2000 || old(gone))
                 .map(|(_, (id, gone))| (id.clone(), gone.seq))
                 .collect::<Vec<_>>();
             for (id, seq) in expired {
                 self.floor = self.floor.max(seq);
-                self.gone.remove(&id);
+                Arc::make_mut(&mut self.gone).remove(&id);
             }
         }
         changed
@@ -1243,6 +1513,12 @@ async fn load(home: &Path) -> Option<Snapshot> {
             .ok()?,
     )
     .ok()?;
+    saved.marked = saved
+        .sessions
+        .iter()
+        .filter(|(_, row)| row.facts.carries_moments())
+        .map(|(id, _)| id.clone())
+        .collect();
     for row in saved.sessions.values_mut() {
         let row = Arc::make_mut(row);
         row.facts.work.clone_from(&row.work);
@@ -1273,12 +1549,12 @@ async fn load(home: &Path) -> Option<Snapshot> {
         .values()
         .any(|session| session.facts.flag("archived"))
     {
-        let facts = saved
-            .sessions
-            .iter()
-            .map(|(id, row)| (id.clone(), row.facts.clone()))
-            .collect();
-        saved.archived = archived_groups(&facts, &saved.projects, &read_projects(home).await);
+        let projects = read_projects(home).await;
+        saved.archived = Arc::new(archived_groups(
+            saved.sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
+            &saved.projects,
+            &projects,
+        ));
     }
     Some(saved)
 }
@@ -1288,7 +1564,7 @@ struct ProjectFile {
     projects: Vec<Project>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Project {
     directory: String,
     name: Option<String>,
@@ -1314,43 +1590,30 @@ pub(crate) struct Observed {
 
 /// The conversations listed here: the coding agents' (OpenCode's older ones among them).
 struct Inventory {
-    bridge_rows: Option<Arc<Vec<Observed>>>,
-    /// Whether their rows were read; none where no coding agents run here.
-    bridge_known: Option<bool>,
+    bridge_rows: Option<Arc<Vec<derive::Row>>>,
 }
 
 impl Inventory {
     /// None while their rows can't be read yet.
-    async fn read(engine: &Engine, bridge_rows: Option<Arc<Vec<Observed>>>) -> Option<Self> {
-        let bridge_known = engine.agent_sessions.get().map(|_| bridge_rows.is_some());
-        if bridge_known == Some(false) {
+    async fn read(engine: &Engine, bridge_rows: Option<Arc<Vec<derive::Row>>>) -> Option<Self> {
+        if engine.agent_sessions.get().is_some() && bridge_rows.is_none() {
             return None;
         }
-        Some(Self { bridge_rows, bridge_known })
+        Some(Self { bridge_rows })
     }
 
-    fn rows(&self) -> impl Iterator<Item = &Observed> {
+    fn rows(&self) -> impl Iterator<Item = &derive::Row> {
         self.bridge_rows.iter().flat_map(|rows| rows.iter())
     }
 
+    /// Its rows, shared.
+    fn shared(&self) -> Arc<Vec<derive::Row>> {
+        self.bridge_rows.clone().unwrap_or_default()
+    }
+
+    /// What's still to be read: nothing, once there's an inventory.
     fn pending(&self) -> Vec<String> {
-        match self.bridge_known {
-            Some(false) => vec!["bridge".to_owned()],
-            _ => Vec::new(),
-        }
-    }
-
-    fn retained(&self, previous: &Snapshot) -> Sessions {
-        previous
-            .sessions
-            .iter()
-            .filter(|(_, row)| self.bridge_known == Some(false) && row.place.as_deref() == Some("bridge"))
-            .map(|(id, row)| (id.clone(), row.facts.clone()))
-            .collect()
-    }
-
-    fn place(&self, _id: &str, _previous: Option<&Listed>) -> &'static str {
-        "bridge"
+        Vec::new()
     }
 }
 
@@ -1358,10 +1621,11 @@ impl Inventory {
 /// whether the engine has finished its first inventory.
 async fn refresh_agents(
     engine: &Engine,
-    kept: &mut Option<Arc<Vec<Observed>>>,
+    typed: &mut derive::Typed,
+    kept: &mut Option<Arc<Vec<derive::Row>>>,
     revision: &watch::Sender<u64>,
 ) -> bool {
-    let current = agent_rows(engine).await;
+    let current = typed.read(engine).await;
     if kept.as_deref() == current.as_ref() {
         return false;
     }
@@ -1532,237 +1796,6 @@ impl<'a> Filing<'a> {
     }
 }
 
-fn measure<'a>(
-    rows: impl Iterator<Item = &'a Observed>,
-    mut sessions: Sessions,
-    home: &Path,
-    projects: &[Project],
-    worktrees: &BTreeMap<String, String>,
-    engine_facts: &EngineFacts,
-    asks: &crate::asks::Book,
-) -> (Sessions, Projects, Vec<Value>, Vec<Value>) {
-    let filing = Filing::new(projects, worktrees, engine_facts);
-    let background = kuvo_store::background::at_work(&home.join("run"), crate::disk::now());
-    let mut news_sessions = BTreeMap::new();
-    sessions.extend(rows.map(|row| {
-        let notes = row.session.notes();
-        if let Some(starter) = notes
-            .and_then(|notes| notes.get("startedBy"))
-            .and_then(Value::as_str)
-            .filter(|starter| !starter.is_empty())
-            .filter(|_| notes
-                .and_then(|notes| notes.get("wake"))
-                .and_then(Value::as_array)
-                .is_some_and(|wake| wake.iter().any(|when| when == "asks")))
-        {
-            news_sessions.insert(row.session.id.clone(), starter.to_owned());
-        }
-        (
-            row.session.id.clone(),
-            facts(
-                &row.session,
-                home,
-                &filing,
-                row.running,
-                background.get(&row.session.id).copied(),
-            ),
-        )
-    }));
-
-    let mut busy_ancestors = BTreeSet::new();
-    for facts in sessions
-        .values()
-        .filter(|facts| facts.kind == Kind::Subagent && facts.flag("running"))
-    {
-        let mut current = facts;
-        for _ in 0..100 {
-            let Some(parent) = current.extra.get("parent").and_then(Value::as_str) else {
-                break;
-            };
-            let Some(next) = sessions.get(parent) else {
-                break;
-            };
-            if !busy_ancestors.insert(parent.to_owned()) {
-                break;
-            }
-            current = next;
-        }
-    }
-    for id in busy_ancestors {
-        if let Some(parent) = sessions.get_mut(&id) {
-            parent.extra.insert("running".into(), json!(true));
-        }
-    }
-
-    let children = sessions
-        .iter()
-        .filter(|(_, facts)| facts.kind == Kind::Subagent)
-        .filter_map(|(id, facts)| {
-            Some((
-                facts.extra.get("parent")?.as_str()?.to_owned(),
-                id.clone(),
-                facts.flag("running"),
-                facts.created,
-            ))
-        })
-        .collect::<Vec<_>>();
-    let mut by_parent: BTreeMap<String, Vec<_>> = BTreeMap::new();
-    for (parent, id, running, updated) in children {
-        by_parent
-            .entry(parent)
-            .or_default()
-            .push((id, running, updated));
-    }
-    for (parent, mut children) in by_parent {
-        if let Some(facts) = sessions.get_mut(&parent) {
-            children.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then_with(|| b.2.cmp(&a.2))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            facts.extra.insert(
-                "subagents".into(),
-                json!(
-                    children
-                        .into_iter()
-                        .map(|(id, _, _)| id)
-                        .collect::<Vec<_>>()
-                ),
-            );
-        }
-    }
-
-    let mut asked = BTreeMap::<String, &crate::asks::Pending>::new();
-    let mut direct = BTreeMap::<&str, (&str, u64)>::new();
-    for (key, ask) in asks {
-        let entry = direct.entry(&ask.session).or_insert((key, ask.at));
-        if (ask.at, key.as_str()) < (entry.1, entry.0) {
-            *entry = (key, ask.at);
-        }
-        let mut root = ask.session.as_str();
-        for _ in 0..10 {
-            let Some(parent) = sessions
-                .get(root)
-                .and_then(|row| row.extra.get("parent"))
-                .and_then(Value::as_str)
-            else {
-                break;
-            };
-            root = parent;
-        }
-        let entry = asked.entry(root.to_owned()).or_insert(ask);
-        if ask.at < entry.at {
-            *entry = ask;
-        }
-    }
-    // The work watcher records the message ID against the ask ID, never against
-    // the last news of the session. A new ask has no news ID until it is assigned.
-    let told: Value = if direct.is_empty() {
-        Value::Null
-    } else {
-        kuvo_store::files::text_of(&home.join("run/work/told.json"))
-            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
-    };
-    let stopped: Value = if direct.is_empty() {
-        Value::Null
-    } else {
-        kuvo_store::files::text_of(&home.join("run/work/stopped.json"))
-            .and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
-    };
-    let news: BTreeMap<String, (Option<String>, bool)> = direct.iter().filter_map(|(&session, &(key, at))| {
-        let ask = key.strip_prefix("agents:")?;
-        // The watcher tells a native subagent's news as its root conversation's.
-        let mut root = session;
-        for _ in 0..5 {
-            let Some(parent) = sessions.get(root)
-                .and_then(|facts| facts.extra.get("parent")).and_then(Value::as_str)
-            else { break; };
-            root = parent;
-        }
-        let record = &told["sessions"][root];
-        let message = record["askNews"][ask].as_str().map(str::to_owned);
-        let has = |field: &str| record[field].as_array()
-            .is_some_and(|asks| asks.iter().any(|each| each == ask));
-        // A new ask may precede the watcher. Once told, only hold one that the
-        // watcher explicitly kept pending. Old releases recorded asks without
-        // their message IDs; those must remain visible and not wait forever.
-        let reachable_lead = news_sessions.get(root)
-            .and_then(|starter| sessions.get(starter))
-            .is_some_and(|lead| !lead.flag("archived") && !lead.flag("away"));
-        let can_tell = reachable_lead
-            && sessions.get(root).is_some_and(|session| !session.flag("archived"))
-            && stopped[root].as_u64().is_none_or(|stop| at > stop);
-        let waiting = message.is_none() && can_tell
-            && !has("askNewsSuppressed")
-            && (!has("asks") || has("askNewsPending"));
-        Some((session.to_owned(), (message, waiting)))
-    }).collect();
-    for (session, facts) in &mut sessions {
-        let (message, waiting) = news.get(session).cloned().unwrap_or_default();
-        facts.asking_message = message;
-        facts.waiting_for_ask_news = waiting;
-    }
-    let mut needs = Vec::new();
-    for (session, facts) in &mut sessions {
-        match asked.get(session) {
-            Some(ask) => {
-                facts.extra.insert("asked".into(), json!(ask.at));
-                if !direct.contains_key(session.as_str()) {
-                    facts.extra.insert("childAsk".into(), json!(true));
-                }
-                if facts.waiting() && matches!(facts.kind, Kind::Project | Kind::Chat) {
-                    needs.push((session, ask));
-                }
-            }
-            None if direct.contains_key(session.as_str()) => {
-                facts.extra.insert("ownAsk".into(), json!(true));
-            }
-            None => {}
-        }
-    }
-    needs.sort_by(|(a, one), (b, other)| other.at.cmp(&one.at).then(a.cmp(b)));
-    let needs_you = needs
-        .into_iter()
-        .map(|(session, ask)| json!({"session":session,"asks":ask.asks}))
-        .collect();
-
-    let mut listed = Projects::new();
-    let directories = projects
-        .iter()
-        .filter(|project| !project.removed && filing.known(&project.directory).is_none())
-        .map(|project| project.directory.as_str())
-        .chain(
-            sessions
-                .values()
-                .filter(|facts| !facts.flag("archived"))
-                .filter_map(Facts::project),
-        )
-        .collect::<BTreeSet<_>>();
-    for directory in directories {
-        let rows = project_rows(&sessions, directory);
-        let (shown, more) = project_page(&rows, 6, 0);
-        let mut project = json!({ "asking": rows.iter().filter(|(_, facts)| facts.waiting()).count(), "working": rows.iter().filter(|(_, facts)| !facts.flag("away") && !facts.waiting() && facts.flag("running")).count(),
-            "shown": shown, "total": rows.len() });
-        if let Some(updated) = rows.iter().map(|(_, facts)| facts.updated).max() {
-            project["updated"] = json!(updated);
-        }
-        if let Some(name) = projects
-            .iter()
-            .find(|project| project.directory == directory)
-            .and_then(|project| project.name.as_ref())
-        {
-            project["name"] = json!(name);
-        }
-        if let Some(more) = more {
-            project["more"] = more;
-        }
-        listed.insert(directory.to_owned(), project);
-    }
-    let archived = archived_groups(&sessions, &listed, projects);
-    (sessions, listed, archived, needs_you)
-}
-
-
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -1879,12 +1912,31 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
     facts
 }
 
-fn project_rows<'a>(sessions: &'a Sessions, project: &str) -> Vec<(&'a str, &'a Facts)> {
+/// A project's unarchived rows, in the order it shows them (`first`: only its first few, in order),
+/// with how many there are, how many ask, how many work and when the newest was active.
+struct ProjectRows<'a> {
+    rows: Vec<(&'a str, &'a Facts)>,
+    total: usize,
+    asking: usize,
+    working: usize,
+    updated: Option<u64>,
+}
+
+fn project_rows<'a>(
+    sessions: impl Iterator<Item = (&'a str, &'a Facts)>,
+    project: &str,
+    first: Option<usize>,
+) -> ProjectRows<'a> {
     let mut rows = sessions
-        .iter()
         .filter(|(_, facts)| facts.project() == Some(project) && !facts.flag("archived"))
-        .map(|(id, facts)| (id.as_str(), facts))
         .collect::<Vec<_>>();
+    let total = rows.len();
+    let asking = rows.iter().filter(|(_, facts)| facts.waiting()).count();
+    let working = rows
+        .iter()
+        .filter(|(_, facts)| !facts.flag("away") && !facts.waiting() && facts.flag("running"))
+        .count();
+    let updated = rows.iter().map(|(_, facts)| facts.updated).max();
     let rank = |facts: &Facts| {
         if facts.flag("pinned") {
             0
@@ -1896,22 +1948,29 @@ fn project_rows<'a>(sessions: &'a Sessions, project: &str) -> Vec<(&'a str, &'a 
             2
         }
     };
-    rows.sort_by(|(a, one), (b, other)| {
+    let order = |(a, one): &(&str, &Facts), (b, other): &(&str, &Facts)| {
         rank(one)
             .cmp(&rank(other))
             .then_with(|| other.updated.cmp(&one.updated))
             .then_with(|| a.cmp(b))
-    });
-    rows
+    };
+    // (Only the first few in order, when that's all that's shown: a project of thousands isn't
+    // sorted for its first six.)
+    if let Some(first) = first.filter(|first| *first > 0 && *first < rows.len()) {
+        rows.select_nth_unstable_by(first - 1, order);
+        rows.truncate(first);
+    }
+    rows.sort_by(order);
+    ProjectRows { rows, total, asking, working, updated }
 }
 
 fn project_page<'a>(
     rows: &[(&'a str, &Facts)],
     shown: usize,
     step: u32,
+    total: usize,
 ) -> (Vec<&'a str>, Option<Value>) {
-    let count = rows
-        .len()
+    let count = total
         .saturating_sub(shown)
         .min(10 << step)
         .min(5000 - shown);
@@ -1920,9 +1979,12 @@ fn project_page<'a>(
     (rows.iter().take(shown).map(|(id, _)| *id).collect(), more)
 }
 
-fn archived_groups(sessions: &Sessions, projects: &Projects, saved: &[Project]) -> Vec<Value> {
+fn archived_groups<'a>(
+    sessions: impl Iterator<Item = (&'a str, &'a Facts)>,
+    projects: &Projects,
+    saved: &[Project],
+) -> Vec<Value> {
     let mut rows = sessions
-        .iter()
         .filter(|(_, facts)| {
             facts.flag("archived")
                 && !facts.flag("away")
@@ -2043,10 +2105,13 @@ pub(crate) fn register(
                     });
             }
             let snapshot = local.current(&call.cancel).await?;
-            let facts = snapshot.sessions.iter().map(|(id, row)| (id.clone(), row.facts.clone())).collect();
-            let rows = project_rows(&facts, &project);
-            let (sessions, more) = project_page(&rows, shown, step);
-            Ok(RouteReply::json::<200>(typed(json!({ "project": project, "sessions": sessions, "total": rows.len(), "more": more }))?))
+            let rows = project_rows(
+                snapshot.sessions.iter().map(|(id, row)| (id.as_str(), &row.facts)),
+                &project,
+                None,
+            );
+            let (sessions, more) = project_page(&rows.rows, shown, step, rows.total);
+            Ok(RouteReply::json::<200>(typed(json!({ "project": project, "sessions": sessions, "total": rows.total, "more": more }))?))
         }
     });
 }

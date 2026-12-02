@@ -70,7 +70,7 @@ pub fn menu_popover(handle: &PopoverMenuHandle) -> Option<AnyElement> {
 pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) -> AnyElement {
     let theme = cx.theme();
     let c = &theme.colors;
-    let dark = theme.appearance.is_dark();
+    let appearance = theme.appearance;
     let changelog = help.links.changelog.clone();
     let items = grouped(&help.news.highlights, cx);
     let scrim = crate::overlay::backdrop("whats-new-scrim", cx)
@@ -113,7 +113,7 @@ pub fn whats_new(help: &Help, focus: &FocusHandle, cx: &mut Context<Workspace>) 
                         .flex()
                         .items_center()
                         .gap(space::S3)
-                        .child(tile(div().child(img(kuvo_mark(dark)).size(px(20.)).flex_none()), cx))
+                        .child(tile(div().child(img(kuvo_mark(appearance)).size(px(20.)).flex_none()), cx))
                         .child(
                             div()
                                 .flex_1()

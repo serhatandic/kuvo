@@ -8,6 +8,8 @@ use std::process::ExitCode;
 use serde::Deserialize;
 
 mod generate;
+mod project_removal;
+mod queue_preferences;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -156,6 +158,26 @@ fn extend_send_result(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// A Rust conversation's project-move action. Keep the TypeScript vectors frozen.
+fn extend_session_actions(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    let mismatch = || "The exported session actions shape has changed";
+    let route = answers.routes.iter_mut().find(|route| route.route == "GET kuvo/sessions/:id/actions")
+        .ok_or_else(mismatch)?;
+    let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+        else { return Err(mismatch().into()); };
+    let field = fields.0.to_mut().iter_mut().find(|field| field.name == "actions").ok_or_else(mismatch)?;
+    let Child::Owned(list) = &mut field.shape else { return Err(mismatch().into()); };
+    let Shape::Compound(Compound::List(Child::Owned(item))) = list.as_mut()
+        else { return Err(mismatch().into()); };
+    let Shape::Compound(Compound::Object(fields)) = item.as_mut()
+        else { return Err(mismatch().into()); };
+    let field = fields.0.to_mut().iter_mut().find(|field| field.name == "id").ok_or_else(mismatch)?;
+    let Child::Owned(id) = &mut field.shape else { return Err(mismatch().into()); };
+    let Shape::Compound(Compound::OneOf(choices)) = id.as_mut() else { return Err(mismatch().into()); };
+    choices.to_mut().push(Child::Owned(Box::new(Shape::Compound(Compound::Literal(Literal::String("move".into()))))));
+    Ok(())
+}
+
 fn build() -> Result<(), Box<dyn Error>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let protocol = root.join("protocol");
@@ -176,6 +198,9 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     extend_send_result(&mut answers)?;
+    extend_session_actions(&mut answers)?;
+    project_removal::extend(&mut answers)?;
+    queue_preferences::extend(&mut answers)?;
     features.extend(native);
     features.sort();
 

@@ -9,7 +9,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, DismissEvent, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton,
     ParentElement, Pixels, Point, Render, RenderOnce, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, actions, div,
     prelude::FluentBuilder as _, px,
@@ -41,6 +41,16 @@ pub fn bind_keys(cx: &mut App) {
 const MENU_PADDING: Pixels = px(4.);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Told which entry is highlighted now (by its place among the menu's lines), or none.
+type Highlighted = Rc<dyn Fn(Option<usize>, &mut App)>;
+
+/// A small picture of a theme, where an entry's icon goes: its surface, edged, with its accent.
+#[derive(Clone, Copy, Debug)]
+pub struct Swatch {
+    pub fill: Hsla,
+    pub edge: Hsla,
+    pub dot: Hsla,
+}
 
 /// The tallest a menu grows before it scrolls.
 const MOST_HEIGHT: f32 = 420.;
@@ -59,6 +69,7 @@ pub struct MenuEntry {
     icon: Option<IconName>,
     /// A service's mark (a provider's), drawn bare where an icon goes.
     mark: Option<SharedString>,
+    swatch: Option<Swatch>,
     shortcut: Option<SharedString>,
     checked: bool,
     disabled: bool,
@@ -76,6 +87,7 @@ impl MenuEntry {
             description: None,
             icon: None,
             mark: None,
+            swatch: None,
             shortcut: None,
             checked: false,
             disabled: false,
@@ -94,6 +106,12 @@ impl MenuEntry {
     /// The mark of `service` (a provider's), bare where an icon goes; none if Kuvo has no mark for it.
     pub fn mark(mut self, service: impl Into<SharedString>) -> Self {
         self.mark = Some(service.into());
+        self
+    }
+
+    /// A theme's picture, where an icon goes.
+    pub fn swatch(mut self, swatch: Swatch) -> Self {
+        self.swatch = Some(swatch);
         self
     }
 
@@ -158,6 +176,22 @@ impl MenuEntry {
     }
 }
 
+/// A theme's picture ([`Swatch`]), at an icon's size: its surface, edged, with its accent's dot.
+pub fn swatch_drawn(swatch: Swatch) -> gpui::Div {
+    let side = IconSize::Nav.pixels();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(side)
+        .rounded(radius::SMALL)
+        .border_1()
+        .border_color(swatch.edge)
+        .bg(swatch.fill)
+        .child(div().size(px(6.)).rounded(radius::PILL).bg(swatch.dot))
+}
+
 /// A menu. Build it with entries, then open it with a [`PopoverMenu`] or a [`ContextMenuArea`].
 pub struct Menu {
     items: Vec<MenuItem>,
@@ -170,6 +204,7 @@ pub struct Menu {
     check_at_end: bool,
     scroll: ScrollHandle,
     _source: Option<Subscription>,
+    highlighted: Option<Highlighted>,
 }
 
 impl EventEmitter<DismissEvent> for Menu {}
@@ -182,7 +217,7 @@ impl Focusable for Menu {
 
 impl Menu {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), check_at_end: false, scroll: ScrollHandle::new(), _source: None }
+        Self { items: Vec::new(), selected: None, selected_by_pointer: false, focus: cx.focus_handle(), width: px(240.), check_at_end: false, scroll: ScrollHandle::new(), _source: None, highlighted: None }
     }
 
     pub fn entry(mut self, entry: MenuEntry) -> Self {
@@ -209,6 +244,36 @@ impl Menu {
     pub fn check_at_end(mut self) -> Self {
         self.check_at_end = true;
         self
+    }
+
+    /// Tells `highlighted` whenever the entry highlighted changes, by pointer or keys (by its place
+    /// among the menu's lines), and none as the highlight goes or the menu closes, chosen or not
+    /// (a theme being tried, put back).
+    pub fn on_highlight(mut self, highlighted: impl Fn(Option<usize>, &mut App) + 'static, cx: &mut Context<Self>) -> Self {
+        let highlighted: Highlighted = Rc::new(highlighted);
+        let closed = highlighted.clone();
+        cx.on_release(move |_, cx| closed(None, cx)).detach();
+        self.highlighted = Some(highlighted);
+        self
+    }
+
+    /// Highlights entry `ix` (none: no entry), telling whoever follows it.
+    fn highlight(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if self.selected != ix {
+            self.selected = ix;
+            if let Some(highlighted) = self.highlighted.clone() {
+                highlighted(ix, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the menu: what follows its highlight hears none first.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(highlighted) = self.highlighted.clone() {
+            highlighted(None, cx);
+        }
+        cx.emit(DismissEvent);
     }
 
     /// Refreshes the open menu in place when its source changes what it shows.
@@ -241,9 +306,8 @@ impl Menu {
 
     /// Highlights the first entry that can be chosen (as when a menu opens from the keyboard).
     pub fn highlight_first(&mut self, cx: &mut Context<Self>) {
-        self.selected = self.step(None, 1);
         self.selected_by_pointer = false;
-        cx.notify();
+        self.highlight(self.step(None, 1), cx);
     }
 
     fn selectable(&self, ix: usize) -> bool {
@@ -266,21 +330,21 @@ impl Menu {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.step(self.selected, 1);
-        if let Some(ix) = self.selected {
+        let next = self.step(self.selected, 1);
+        if let Some(ix) = next {
             self.scroll.scroll_to_item(ix);
         }
         self.selected_by_pointer = false;
-        cx.notify();
+        self.highlight(next, cx);
     }
 
     fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.step(self.selected, -1);
-        if let Some(ix) = self.selected {
+        let previous = self.step(self.selected, -1);
+        if let Some(ix) = previous {
             self.scroll.scroll_to_item(ix);
         }
         self.selected_by_pointer = false;
-        cx.notify();
+        self.highlight(previous, cx);
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,7 +354,7 @@ impl Menu {
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
+        self.close(cx);
     }
 
     fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -301,7 +365,7 @@ impl Menu {
             MenuItem::Entry(entry) => entry.handler.clone(),
             _ => None,
         };
-        cx.emit(DismissEvent);
+        self.close(cx);
         if let Some(handler) = handler {
             handler(window, cx);
         }
@@ -322,7 +386,7 @@ impl Render for Menu {
                 None => mark,
             }
         });
-        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || mark(e).is_some() || e.loading));
+        let has_leading = self.items.iter().any(|i| matches!(i, MenuItem::Entry(e) if (e.checked && !check_at_end) || e.icon.is_some() || e.swatch.is_some() || mark(e).is_some() || e.loading));
         let rows = self.items.iter().enumerate().map(|(ix, item)| -> AnyElement {
             match item {
                 MenuItem::Separator => div().h(px(1.)).mx(space::S2).my(space::S1).bg(c.border_strong).into_any_element(),
@@ -371,9 +435,8 @@ impl Render for Menu {
                             d.cursor_pointer()
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     if *hovered && this.selected != Some(ix) {
-                                        this.selected = Some(ix);
                                         this.selected_by_pointer = true;
-                                        cx.notify();
+                                        this.highlight(Some(ix), cx);
                                     }
                                 }))
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, window, cx)))
@@ -381,6 +444,8 @@ impl Render for Menu {
                         .when(has_leading, |d| {
                             let leading: Option<AnyElement> = if entry.checked && !check_at_end {
                                 Some(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent).into_any_element())
+                            } else if let Some(swatch) = entry.swatch {
+                                Some(swatch_drawn(swatch).into_any_element())
                             } else if let Some(mark) = mark(entry) {
                                 Some(div().debug_selector(move || mark_selector).child(mark).into_any_element())
                             } else {
@@ -419,11 +484,10 @@ impl Render for Menu {
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !hovered && this.selected_by_pointer && this.selected.is_some() {
-                    this.selected = None;
-                    cx.notify();
+                    this.highlight(None, cx);
                 }
             }))
             .occlude()

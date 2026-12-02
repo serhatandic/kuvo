@@ -17,7 +17,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -284,6 +284,40 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move {
+            let active = self.running.as_ref().map(SessionRuns::running);
+            let saved = self.store.listing().await?;
+            let mut rows: Vec<_> = saved
+                .iter()
+                .map(|saved| AgentListedRow {
+                    header: Arc::clone(saved.shared_fields()),
+                    running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
+                })
+                .collect();
+            // (And OpenCode's older ones the store doesn't have, read again only once its
+            // database is written: none of them runs.)
+            if let Some(history) = &self.opencode {
+                match history.all().await {
+                    Ok(older) => rows.extend(
+                        older
+                            .iter()
+                            .filter(|header| {
+                                header.get("id").and_then(Value::as_str).is_some_and(|id| {
+                                    saved.binary_search_by(|saved| saved.id().cmp(id)).is_err()
+                                })
+                            })
+                            .map(|header| AgentListedRow { header: Arc::clone(header), running: false }),
+                    ),
+                    Err(error) => {
+                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                    }
+                }
+            }
+            Ok(rows)
+        })
+    }
+
     fn worktree_inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async move {
             let mut rows = self.inventory().await?;
@@ -389,6 +423,28 @@ impl AgentSessionSource for Inventory {
                 }
             }
             Ok(Some(session_view::for_clients(fields, &self.home)))
+        })
+    }
+
+    fn can_move_project(&self, header: &Map<String, Value>) -> bool {
+        kuvo_agents::session_store::can_move_project(header)
+    }
+
+    fn move_project<'a>(&'a self, id: &'a str, directory: &'a str, folders: Vec<String>)
+        -> AgentCall<'a, Option<Map<String, Value>>>
+    {
+        Box::pin(async move {
+            self.taken(id).await?;
+            let runtime = kuvo_agents::runtime::Runtime::for_home(
+                &kuvo_store::home::Home::new(self.home.clone())?);
+            if runtime.held_sessions().await?.contains(id) {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "Wait until the conversation has finished working."));
+            }
+            let info = match &self.running {
+                Some(runs) => runs.move_project(id.to_owned(), directory.to_owned(), folders).await?,
+                None => self.store.move_project(id, directory.to_owned(), folders).await?,
+            };
+            Ok(info.map(|header| session_view::for_clients(header, &self.home)))
         })
     }
 

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod edit_sent;
 mod queue_removal;
 
 use gpui::{
@@ -207,6 +208,15 @@ pub struct ConversationView {
     shown_open: HashMap<String, crate::shown_files::OpenState>,
     /// Fixed clock for shots and tests (none: system clock).
     now: Option<f64>,
+    /// Your message being edited, in a card in its place.
+    edit_sent: Option<edit_sent::EditSent>,
+    /// The keyboard's place in a card that went: given back to the composer as it's next drawn.
+    edit_sent_keys: edit_sent::Keys,
+}
+
+/// The conversation's keys: an edited message's ⌘Return.
+pub fn bind_keys(cx: &mut App) {
+    edit_sent::bind_keys(cx);
 }
 
 impl Focusable for ConversationView {
@@ -297,6 +307,8 @@ impl ConversationView {
             shown_info: HashMap::new(),
             shown_open: HashMap::new(),
             now: None,
+            edit_sent: None,
+            edit_sent_keys: None,
         };
         view._asking = Some(cx.observe(&view.bars, |this: &mut ConversationView, _, cx| this.keep_asks_open(cx)));
         if live {
@@ -1267,6 +1279,7 @@ impl ConversationView {
                 let (rows, revisions) = entries::entries(conversation);
                 let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
                 self.show(rows, revisions);
+                self.edit_sent_read(cx);
                 self.keep_asks_open(cx);
                 self.note_sent(cx);
                 self.find_pictures();
@@ -2164,7 +2177,7 @@ impl ConversationView {
                     }))
                 .when(dragging_here, |d| d.opacity(0.))
                 .child(lead)
-                .children(item.keyword.clone().map(|keyword| div().flex_none().text_ui(TypeSize::Caption).text_color(c.accent).child(keyword)))
+                .children(item.keyword.clone().map(|keyword| div().flex_none().text_ui(TypeSize::Caption).text_color(c.accent_text).child(keyword)))
                 .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
                 .children((!item.files.is_empty()).then(|| {
                     let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
@@ -2261,6 +2274,7 @@ impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.chat_references.refresh(self.entries.iter().rev().flat_map(Entry::reference_text), &self.session, &self.client, self.live, self.list.clone(), cx);
         self.keep_focus(window, cx);
+        self.give_back_keys(window, cx);
         let view = cx.entity();
         let body: AnyElement = if !self.read {
             match &self.problem {
@@ -2347,10 +2361,16 @@ impl Render for ConversationView {
                 let looks = Looks { read: &this.pictures, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone() };
                 let reply = ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
+                // Yours being edited: the card in its place, with nothing under it.
+                if this.editing_sent() == Some(entry.key()) && let Some(card) = this.edit_sent_card(&list_view, cx) {
+                    return entries::frame(ix, entry.key(), card, false);
+                }
+                // Edit, on one of yours its box says can be sent again in its place.
+                let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
                 let actions = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| {
                     let key = entry.key().to_owned();
-                    let (copier, quoter) = (list_view.clone(), list_view.clone());
-                    let (copy_key, quote_key) = (key.clone(), key.clone());
+                    let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
+                    let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
                         time,
                         shown: ends_reply && hovered_end == Some(ix),
@@ -2358,6 +2378,7 @@ impl Render for ConversationView {
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
                         copy: Rc::new(move |_, cx| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))),
                         quote: Rc::new(move |window, cx| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))),
+                        edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
                 let row = entries::render(ix, entry, &this.open, toggle, own, &around, &this.selection, &looks, actions, cx);

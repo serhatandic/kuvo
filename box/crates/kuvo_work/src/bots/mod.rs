@@ -290,12 +290,8 @@ impl Bots {
             .into_iter()
             .filter(|bot| !arriving.contains(&bot.here.id))
             .collect();
-        let record = self.inner.sessions.latest_record().unwrap_or_default();
-        let empty = Map::new();
-        let mut counts = now::counts(
-            record["sessions"].as_object().unwrap_or(&empty),
-            &self.seen(),
-        );
+        let list = self.inner.sessions.catalog();
+        let mut counts = now::counts(list.rows().map(|(_, row)| row), &self.seen());
         let view = self.inner.peers.view();
         let mut told = self.inner.told.lock().expect("bot states");
         told.keep_only(

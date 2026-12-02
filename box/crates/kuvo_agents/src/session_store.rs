@@ -25,6 +25,7 @@ mod handover;
 mod line;
 mod listed;
 mod metadata;
+pub use metadata::can_move_project;
 mod pictures;
 mod projection;
 mod repair;
@@ -55,7 +56,8 @@ pub struct MessagePage {
 #[derive(Clone)]
 pub struct SessionHeader {
     id: String,
-    fields: Map<String, Value>,
+    /// Shared: a listing hands out the headers it keeps without copying each (#5263).
+    fields: std::sync::Arc<Map<String, Value>>,
 }
 
 impl SessionHeader {
@@ -78,7 +80,12 @@ impl SessionHeader {
     }
 
     pub fn into_fields(self) -> Map<String, Value> {
-        self.fields
+        std::sync::Arc::unwrap_or_clone(self.fields)
+    }
+
+    /// Its fields as kept, shared rather than copied: the same `Arc` while it's unchanged.
+    pub fn shared_fields(&self) -> &std::sync::Arc<Map<String, Value>> {
+        &self.fields
     }
 }
 
@@ -358,26 +365,40 @@ impl SessionStore {
         .await?
     }
 
+    /// The headers, in order of their ids, as the folder has them now.
     pub async fn headers(&self) -> io::Result<Vec<SessionHeader>> {
+        Ok(std::sync::Arc::unwrap_or_clone(self.listed_headers(true).await?))
+    }
+
+    /// The headers, in order of their ids, shared: the same listing for as long as none of them
+    /// changed, came or went. What changes shows once the folder's watch tells of it, or this
+    /// store wrote it (#5263).
+    pub async fn listing(&self) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
+        self.listed_headers(false).await
+    }
+
+    async fn listed_headers(&self, whole: bool) -> io::Result<std::sync::Arc<Vec<SessionHeader>>> {
         self.listed.follow(&self.root).await;
         let store = self.clone();
         tokio::task::spawn_blocking(move || {
-            let entries = match fs::read_dir(&store.root) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-                Err(error) => return Err(error),
-            };
-            let mut ids = Vec::new();
-            for entry in entries {
-                if let Ok(id) = entry?.file_name().into_string()
-                    && valid_id(&id)
-                {
-                    ids.push(id);
+            // (The folder's conversations, read only when every one is looked at again.)
+            let ids = || {
+                let entries = match fs::read_dir(&store.root) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                    Err(error) => return Err(error),
+                };
+                let mut ids = Vec::new();
+                for entry in entries {
+                    if let Ok(id) = entry?.file_name().into_string()
+                        && valid_id(&id)
+                    {
+                        ids.push(id);
+                    }
                 }
-            }
-            let mut headers = store.listed.headers(&store.root, ids);
-            headers.sort_by(|left, right| left.id().cmp(right.id()));
-            Ok(headers)
+                Ok(ids)
+            };
+            store.listed.headers(&store.root, ids, whole)
         })
         .await?
     }
@@ -668,8 +689,6 @@ impl SessionStore {
         .await
     }
 
-    /// Update a transcript by message ID. Updating an existing step keeps its
-    /// position, including when a tool result arrives after the step ended.
     /// Kuvo Code's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
     /// them: each entry in order, a paragraph apart.
@@ -677,13 +696,10 @@ impl SessionStore {
         let Some(folder) = self.folder(id) else {
             return Ok(String::new());
         };
+        let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
-            let agent = read_agent(&folder)?;
-            Ok(agent
-                .get("kuvoInstructions")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flat_map(|entries| entries.values())
+            Ok(instruction_entries(&folder, &id)?
+                .values()
                 .filter_map(Value::as_str)
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
@@ -694,15 +710,8 @@ impl SessionStore {
 
     /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
     pub async fn kuvo_instructions(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
-        self.mutate_existing_with(id, |folder| {
-            let agent = read_agent(folder)?;
-            Ok(agent
-                .get("kuvoInstructions")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default())
-        })
-        .await
+        let session = id.to_owned();
+        self.mutate_existing_with(id, move |folder| instruction_entries(folder, &session)).await
     }
 
     /// One of Kuvo Code's instructions for the conversation (`kuvoInstructions`), set or taken
@@ -839,6 +848,28 @@ impl SessionStore {
     }
 }
 
+/// A moved chat's project-folder instructions are derived from its committed
+/// header so no turn sees instructions for a destination that wasn't saved.
+fn instruction_entries(folder: &Path, id: &str) -> io::Result<Map<String, Value>> {
+    let agent = read_agent(folder)?;
+    let mut entries = agent.get("kuvoInstructions").and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(header) = read_header(folder, id)?
+        && let Some(directory) = header.directory()
+        && let Some(note) = header.fields.get("metadata").and_then(|notes| notes.pointer("/kuvo/projectFoldersInstruction"))
+        && note["directory"].as_str() == Some(directory)
+        && let Some(folders) = note["folders"].as_array()
+        && !folders.is_empty()
+    {
+        let name = |path: &str| Path::new(path).file_name()
+            .map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned());
+        let listed = folders.iter().filter_map(Value::as_str)
+            .map(|path| format!("- {}: {path}", name(path))).collect::<Vec<_>>().join("\n");
+        entries.insert("kuvo.project-folders".into(), format!(
+            "This project spans several folders. You work in its main folder, {} ({directory}). These folders belong to the project too, and you can read, search and change files in them the same way:\n{listed}\nWhen the user mentions one of these folders by name, they mean that folder.", name(directory)).into());
+    }
+    Ok(entries)
+}
+
 fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
     Ok(FORMAT
         .read(&folder.join("session.json"))
@@ -846,7 +877,7 @@ fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
         .filter(|saved| saved.fields.get("id").and_then(Value::as_str) == Some(id))
         .map(|saved| SessionHeader {
             id: id.to_owned(),
-            fields: saved.fields,
+            fields: std::sync::Arc::new(saved.fields),
         }))
 }
 
@@ -1723,10 +1754,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let header = SessionHeader {
             id: "ses_cut".into(),
-            fields: json!({"id":"ses_cut","location":{"directory":folder.path()}})
-                .as_object()
-                .unwrap()
-                .clone(),
+            fields: std::sync::Arc::new(
+                json!({"id":"ses_cut","location":{"directory":folder.path()}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
         };
         let saved = json!({"threads":{
             "codex-cli":"not a slot",

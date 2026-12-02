@@ -67,29 +67,60 @@ fn number(value: &Value) -> Option<i64> {
     value.as_f64().map(|value| value as i64)
 }
 
+/// A session's facts as `counts` reads them: a row of the session list, or its facts as JSON.
+pub trait Facts {
+    fn fact(&self, name: &str) -> Option<&Value>;
+    fn kind(&self) -> &str;
+    fn updated(&self) -> Option<i64>;
+}
+
+impl Facts for kuvo_engine::ListedRow<'_> {
+    fn fact(&self, name: &str) -> Option<&Value> {
+        kuvo_engine::ListedRow::fact(self, name)
+    }
+    fn kind(&self) -> &str {
+        kuvo_engine::ListedRow::kind(self)
+    }
+    fn updated(&self) -> Option<i64> {
+        Some(kuvo_engine::ListedRow::updated(self) as i64)
+    }
+}
+
+impl Facts for &Value {
+    fn fact(&self, name: &str) -> Option<&Value> {
+        self.get(name)
+    }
+    fn kind(&self) -> &str {
+        self["kind"].as_str().unwrap_or_default()
+    }
+    fn updated(&self) -> Option<i64> {
+        number(&self["updated"])
+    }
+}
+
 /// What each bot's sessions come to, by bot, from the session list's facts: how many are at work
 /// and wait on you, and with neither when the newest last changed; how many at work think and how
 /// many are blocked, what blocked the newest, and when the newest turn you haven't read ended
 /// (`seen`: when you last saw each bot). Archived sessions and copies not this box's own aren't
 /// counted.
-pub fn counts(
-    sessions: &serde_json::Map<String, Value>,
+pub fn counts<F: Facts>(
+    sessions: impl IntoIterator<Item = F>,
     seen: &HashMap<String, i64>,
 ) -> BTreeMap<String, Counts> {
     let mut bots: BTreeMap<String, Counts> = BTreeMap::new();
     let mut newest_blocked: HashMap<String, i64> = HashMap::new();
-    for row in sessions.values() {
-        let facts = &row["facts"];
-        let Some(bot) = facts["bot"].as_str() else {
+    for facts in sessions {
+        let flag = |name: &str| facts.fact(name) == Some(&Value::Bool(true));
+        let Some(bot) = facts.fact("bot").and_then(Value::as_str) else {
             continue;
         };
-        if facts["archived"] == Value::Bool(true) || facts["away"] == Value::Bool(true) {
+        if flag("archived") || flag("away") {
             continue;
         }
         let now = bots.entry(bot.to_owned()).or_default();
-        let updated = number(&facts["updated"]).unwrap_or_default();
-        let asking = facts.get("asked").is_some();
-        let running = facts["running"] == Value::Bool(true);
+        let updated = facts.updated().unwrap_or_default();
+        let asking = facts.fact("asked").is_some();
+        let running = flag("running");
         let stands = if asking {
             Some(true)
         } else if running {
@@ -103,22 +134,22 @@ pub fn counts(
             None if updated != 0 => now.finished = Some(now.finished.unwrap_or(0).max(updated)),
             None => {}
         }
-        if facts["kind"] == "bot" && running && facts["wakeTurn"] == Value::Bool(true) {
+        if facts.kind() == "bot" && running && flag("wakeTurn") {
             now.waking = Some(true);
         }
-        if stands == Some(false) && facts["thinking"] == Value::Bool(true) {
+        if stands == Some(false) && flag("thinking") {
             now.thinking = Some(now.thinking.unwrap_or(0) + 1);
         }
         let seen_at = seen.get(bot).copied();
-        let unread = number(&facts["unread"]);
+        let unread = facts.fact("unread").and_then(number);
         let news = unread.is_some_and(|unread| seen_at.is_none_or(|seen| unread > seen));
-        let blocked = match facts["blocked"].as_str() {
+        let blocked = match facts.fact("blocked").and_then(Value::as_str) {
             Some("error") => Some(BlockedBy::Error),
             Some("limit") => Some(BlockedBy::Limit),
             _ => None,
         };
         if let Some(by) = blocked
-            && (facts["retrying"] == Value::Bool(true) || news)
+            && (flag("retrying") || news)
         {
             now.blocked = Some(now.blocked.unwrap_or(0) + 1);
             if newest_blocked
@@ -221,7 +252,7 @@ mod tests {
             "ses_e": {"facts": {"kind": "project", "bot": "bot_cy", "updated": 3, "archived": true}},
         });
         let seen = HashMap::from([("bot_ben".to_owned(), 8)]);
-        let counts = counts(sessions.as_object().unwrap(), &seen);
+        let counts = counts(sessions.as_object().unwrap().values().map(|row| &row["facts"]), &seen);
         let ada = &counts["bot_ada"];
         assert_eq!(
             (ada.working, ada.thinking, ada.unseen),
