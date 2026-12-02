@@ -37,7 +37,7 @@ export const LIBRARY = object({ ...PENDING_COMPUTERS,
   items: list(LIBRARY_ITEM),
   more: bool,
   sources: object({ bots: list(object({ ...BOT, computer: string })), you: bool }),
-  computers: list(object({ key: string, name: string, "here?": bool, state: words("here", "there", "away", "older", "failed"), "message?": string, "seen?": number })),
+  computers: list(object({ key: string, name: string, "here?": bool, state: words("here", "there", "receiving", "away", "older", "failed"), "message?": string, "seen?": number })),
 });
 
 export const LIBRARY_ROUTES: RouteShape[] = [

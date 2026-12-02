@@ -725,7 +725,7 @@ impl LibraryView {
         }
         if let Reading::Ready(library) = &self.library {
             for computer in &library.computers {
-                if matches!(computer.state, PartState::Away | PartState::Older | PartState::Failed)
+                if computer.state != PartState::Here
                     && let Some(message) = &computer.message
                 {
                     lines.push((message.clone(), false));
@@ -745,7 +745,9 @@ impl LibraryView {
                 .flex_col()
                 .gap(px(4.))
                 .children(lines.into_iter().map(|(line, problem)| {
+                    let selector = format!("library-note-{line}");
                     div()
+                        .debug_selector(move || selector)
                         .flex()
                         .items_center()
                         .gap(space::S1_5)
@@ -764,6 +766,9 @@ impl LibraryView {
         let (icon, line, again): (IconName, String, bool) = match &self.library {
             Reading::NotYet => (IconName::Library, "Loading…".into(), false),
             Reading::Failed(why) => (IconName::Warning, why.clone(), true),
+            // (A computer's copy is still arriving: what's listed isn't all there is; the notes
+            // line names it.)
+            Reading::Ready(library) if library.computers.iter().any(|computer| computer.state == PartState::Receiving) => (IconName::Library, "Loading…".into(), false),
             Reading::Ready(_) if !words.is_empty() => (IconName::Search, format!("Nothing matches “{words}”."), false),
             Reading::Ready(_) if self.source != Source::All || self.tab != Tab::All => (IconName::Library, "Nothing here yet.".into(), false),
             Reading::Ready(_) => (IconName::Library, "Files you attach and results agents hand over appear here.".into(), false),
@@ -779,7 +784,7 @@ impl LibraryView {
             .pb(px(72.))
             .gap(space::S3)
             .child(Icon::new(icon).size(IconSize::Card).color(c.text_faint))
-            .child(div().max_w(px(420.)).text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
+            .child(div().debug_selector({ let selector = format!("library-empty-line-{line}"); move || selector }).max_w(px(420.)).text_center().text_ui(TypeSize::Small).text_color(c.text_muted).child(line))
             .when(again, |d| d.child(Button::new("library-try-again", "Try Again").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.read_again(cx)))))
             .into_any_element()
     }

@@ -13,6 +13,47 @@ pub struct Outputs {
     pub pending_computers: Vec<crate::areas::SetupComputer>,
     pub artifacts: Vec<Artifact>,
     pub next: Option<String>,
+    /// Each computer asked and how it answered; one that didn't (away, older, failed) says so in
+    /// its `message`, and none of its outputs are listed.
+    #[serde(default)]
+    pub computers: Vec<OutputsComputer>,
+}
+
+/// How a computer answered for the outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputsState {
+    Here,
+    There,
+    Away,
+    Older,
+    #[serde(other)]
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct OutputsComputer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub here: bool,
+    pub state: OutputsState,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+impl OutputsComputer {
+    /// The box's words for it, where it says any (one that didn't answer says so).
+    pub fn note(&self) -> Option<&str> {
+        self.message.as_deref().filter(|_| self.state != OutputsState::Here)
+    }
+}
+
+impl Outputs {
+    /// The box's words for its computers, in its order.
+    pub fn notes(&self) -> impl Iterator<Item = &str> {
+        self.computers.iter().filter_map(OutputsComputer::note)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,5 +121,29 @@ impl BoxClient {
         } else {
             Err(Error::Refused(Refusal::from_answer(response.status, &response.body)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_boxs_words_for_a_computer_are_its_note_and_an_unknown_state_is_one_that_failed() {
+        let outputs: Outputs = serde_json::from_value(serde_json::json!({
+            "artifacts": [], "next": null,
+            "computers": [
+                { "id": "k1", "name": "MacBook Pro", "here": true, "state": "here" },
+                { "id": "k2", "name": "Mac Studio", "state": "there" },
+                { "id": "k3", "name": "lokum", "state": "away", "message": "lokum didn’t answer, so its outputs aren’t included." },
+                { "id": "k4", "name": "mini", "state": "busy", "message": "mini couldn’t say." },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(outputs.computers[3].state, OutputsState::Failed);
+        assert_eq!(outputs.notes().collect::<Vec<_>>(), ["lokum didn’t answer, so its outputs aren’t included.", "mini couldn’t say."]);
+        // (An older box says nothing of its computers.)
+        let older: Outputs = serde_json::from_value(serde_json::json!({ "artifacts": [], "next": null })).unwrap();
+        assert!(older.computers.is_empty());
     }
 }

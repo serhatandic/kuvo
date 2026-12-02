@@ -560,11 +560,19 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
 
   const outFrame = frames.find(f => f.t === "outputs");
   assert.ok(outFrame, `missing outputs frame in ${line.text}`);
-  assert.equal(outFrame.d.artifacts.length, 1);
-  assert.equal(outFrame.d.artifacts[0].name, "delegated.txt");
-  assert.equal(outFrame.d.artifacts[0].computer.id, member.key);
-  assert.equal(outFrame.d.artifacts[0].away, true);
-  assert.equal(typeof outFrame.d.artifacts[0].lastSeen, "number");
+  if (boxBinary().typescript) {
+    assert.equal(outFrame.d.artifacts.length, 1);
+    assert.equal(outFrame.d.artifacts[0].name, "delegated.txt");
+    assert.equal(outFrame.d.artifacts[0].computer.id, member.key);
+    assert.equal(outFrame.d.artifacts[0].away, true);
+    assert.equal(typeof outFrame.d.artifacts[0].lastSeen, "number");
+  } else {
+    // Another computer's outputs are asked of it, never copied (#5206): Lab, away, lists none,
+    // and is named, since the conversation it delegated to is on it.
+    assert.deepEqual(outFrame.d.artifacts, []);
+    const lab = outFrame.d.computers.find(c => c.id === member.key);
+    assert.deepEqual(lab, { id: member.key, name: member.name, state: "away", message: `${member.name} didn’t answer, so its outputs aren’t included.` });
+  }
 });
 
 test("an output change doesn't republish an unchanged Library to another computer", {timeout:30000, skip:boxBinary().typescript}, async t => {
@@ -580,17 +588,20 @@ test("an output change doesn't republish an unchanged Library to another compute
   seedLibrary(sender.home,[{id:libId(file),path:file,name:"notes.txt",kind:"document",type:"text/plain",how:"shown",session:"ses_notes",at},
     {id:libId(loose),path:loose,name:"loose.txt",kind:"document",type:"text/plain",how:"shown",session:"ses_notes",at}]);
   seedArtifacts(sender.home,[{a:{id,path:file,name:"notes.txt",kind:"document",type:"text/plain",where:{bots:[],sessions:["ses_notes"],groups:[]},pinned:null,gone:null,updated:at},v:{n:1,at,by:{kind:"agent",session:"ses_notes"},via:["write"],status:"added",edits:1,size:5,hash:"sha256:"+hash,kept:true}}],[[hash,Buffer.from("notes")]]);
-  await receiver.start().ready();
+  const askReceiver=receiver.connect(await receiver.start().ready());
   const ask=sender.connect(await sender.start().ready());
   await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
   const copy=name=>{
     try {return JSON.parse(readFileSync(path.join(receiver.home,"run/peers",main.key,name),"utf8"));} catch {return null;}
   };
-  await until(()=>copy("library-v1.json")?.items?.length===2 && copy("outputs-v1.json")?.artifacts?.length===1,"The initial copies never arrived.");
+  // (The outputs are asked for as they're shown, never copied, #5206.)
+  const outputs=async()=>(await askReceiver("GET","kuvo/setup/outputs?session=ses_notes")).json?.artifacts;
+  await until(async()=>copy("library-v1.json")?.items?.length===2 && (await outputs())?.length===1,"The initial Library and the sender's outputs never arrived.");
+  assert.equal(copy("outputs-v1.json"),null,"The outputs were copied.");
   const seen=copy("library-v1.json").seen;
   const pinned=await ask("POST",`kuvo/artifacts/${id}/pin`,{pinned:true});
   assert.equal(pinned.status,200,pinned.text);
-  await until(()=>copy("outputs-v1.json")?.artifacts?.[0]?.pinned===true,"The pinned output was never sent.");
+  await until(async()=>(await outputs())?.[0]?.pinned===true,"The pinned output never showed on the other computer.");
   assert.equal(copy("library-v1.json").seen,seen,"An unchanged Library was sent again.");
   rmSync(loose);
   await until(()=>copy("library-v1.json")?.items?.find(item=>item.id===libId(loose))?.there===false,"The disappeared file was never reflected in the peer Library.");
