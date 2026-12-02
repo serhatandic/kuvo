@@ -693,7 +693,7 @@ impl ActiveTurn for Live {
             self.carried.sent(&self.session, &prompt.id);
             match self.send(&prompt).await {
                 Ok(()) => Ok(Steer::Accepted),
-                Err(_) => Ok(Steer::Declined),
+                Err(failure) => Err(failure.into()),
             }
         })
     }

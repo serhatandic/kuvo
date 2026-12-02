@@ -213,6 +213,7 @@ impl WakeEngine {
             },
             files: Vec::new(),
             metadata,
+            send_now: false,
         };
         let queues = &self.engine.queues;
         let held = queues
