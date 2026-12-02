@@ -73,6 +73,9 @@ impl ComputerLimits {
     }
 }
 
+/// Rental records come from the account owner, not from the desktop.
+pub type RentalRead = std::sync::Arc<dyn Fn() -> Option<Vec<GetKuvoComputersStatus200ComputersItemSandbox>> + Send + Sync>;
+
 pub fn register(
     registry: &mut Registry,
     peers: Reader,
@@ -84,6 +87,7 @@ pub fn register(
     + Sync
     + 'static,
     limits: Option<ComputerLimits>,
+    rentals: Option<RentalRead>,
 ) {
     crate::moves::register(registry, &peers);
     follow::<get_kuvo_setup_sessions_events::Spec>(
@@ -136,12 +140,15 @@ pub fn register(
     );
     let listed = listing.clone();
     let plan_services = limits.clone();
+    let cloud = rentals.clone();
+    let poll = cloud.is_some().then_some(std::time::Duration::from_secs(10));
     follow_with_changes::<get_kuvo_computers_events::Spec>(
         registry,
         &peers,
-        move |view, now| Some(computers(view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()))),
+        move |view, now| Some(computers(view, now, listed(), &ComputerLimits::listed(plan_services.as_ref()), read_rentals(cloud.as_ref()).as_deref())),
         None,
         limits.as_ref().map(|source| source.changes.clone()),
+        poll,
     );
     read::<get_kuvo_notices::Spec>(registry, &peers, |view, now| Some(view.notices(now)));
     let state = peers.clone();
@@ -158,7 +165,7 @@ pub fn register(
         },
     );
     read::<get_kuvo_computers::Spec>(registry, &peers, move |view, now| {
-        Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref())))
+        Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref()))
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, View::waiting_counts);
 
@@ -244,6 +251,10 @@ fn read<R>(
     });
 }
 
+fn read_rentals(read: Option<&RentalRead>) -> Option<Vec<GetKuvoComputersStatus200ComputersItemSandbox>> {
+    read.and_then(|read| read())
+}
+
 pub(crate) fn follow<R>(
     registry: &mut Registry,
     peers: &Reader,
@@ -257,7 +268,7 @@ pub(crate) fn follow<R>(
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
 {
-    follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None);
+    follow_with_changes::<R>(registry, peers, snapshot, refuse_initial, None, None);
 }
 
 fn follow_with_changes<R>(
@@ -266,6 +277,7 @@ fn follow_with_changes<R>(
     snapshot: impl Fn(&View, Millis) -> Option<<R as JsonStatus<200>>::Body> + Clone + Send + Sync + 'static,
     refuse_initial: Option<&'static str>,
     changes: Option<tokio::sync::watch::Receiver<u64>>,
+    poll: Option<std::time::Duration>,
 ) where
     R: JsonStatus<200> + kuvo_protocol::RouteSpec<Body = ()> + 'static,
     <R as JsonStatus<200>>::Body: Clone + PartialEq + Send + 'static,
@@ -277,9 +289,10 @@ fn follow_with_changes<R>(
             Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, message))
         } else {
             let snapshot = snapshot.clone();
+            let next_poll = poll.map(|period| tokio::time::Instant::now() + period);
             let states = stream::unfold(
-                (peers.clone(), Some(initial), None, changes.clone()),
-                move |(mut peers, mut initial, mut before, mut changes)| {
+                (peers.clone(), Some(initial), None, changes.clone(), next_poll),
+                move |(mut peers, mut initial, mut before, mut changes, mut next_poll)| {
                     let snapshot = snapshot.clone();
                     async move {
                         loop {
@@ -305,6 +318,12 @@ fn follow_with_changes<R>(
                                             None => std::future::pending().await,
                                         }
                                     } => {},
+                                    () = async {
+                                        match next_poll {
+                                            Some(at) => tokio::time::sleep_until(at).await,
+                                            None => std::future::pending().await,
+                                        }
+                                    } => { next_poll = poll.map(|period| tokio::time::Instant::now() + period); },
                                 }
                                 snapshot(&peers.view(), peers.now())
                             };
@@ -315,7 +334,7 @@ fn follow_with_changes<R>(
                                 continue;
                             }
                             before = Some(next.clone());
-                            return Some((JsonLine::<R, 200>::new(next), (peers, initial, before, changes)));
+                            return Some((JsonLine::<R, 200>::new(next), (peers, initial, before, changes, next_poll)));
                         }
                     }
                 },
@@ -564,6 +583,7 @@ fn computers(
     now: Millis,
     listing: crate::manage::Listing,
     services: &LimitServices,
+    rentals: Option<&[GetKuvoComputersStatus200ComputersItemSandbox]>,
 ) -> get_kuvo_computers::Status200 {
     let crate::manage::Listing {
         wipe_pending: pending_wipes,
@@ -597,6 +617,7 @@ fn computers(
     local.kuvo = view.local_running_version().map(str::to_owned);
     local.app_check.clone_from(&view.versions.app_check);
     local.system = view.system.as_deref().map(str::to_owned);
+    local.system_type = system_type(match std::env::consts::OS { "macos" => "mac", "linux" => "linux", "windows" => "windows", _ => "unknown" });
     let destinations = kuvo_os::ssh_address::Destinations::here();
     local.ssh = (!destinations.addresses.is_empty()).then_some(destinations.addresses);
     local.ssh_distro = destinations.wsl.as_ref().and_then(|wsl| wsl.distro.clone());
@@ -624,6 +645,7 @@ fn computers(
         }
         let mut row = computer_row(id, peer.name.clone(), reach, Via::Relay, false, &here.name);
         row.fleet_update = view.peer_update_row(&peer.key).cloned();
+        row.last_seen = if reach == Reach::Away { heard.max(view.standing(peer.key, now).last_seen()).map(Into::into) } else { None };
         row.address = peer.address.as_ref().map(|address| encode(address));
         row.relay = view.endpoint.as_ref().map(|endpoint| endpoint.url.clone());
         if peer.kind == crate::session::ComputerKind::Mac {
@@ -644,6 +666,7 @@ fn computers(
             row.version = facts.version.clone();
             row.engine = facts.engine.clone();
             row.system = facts.system.clone();
+            row.system_type = facts.system_type.as_deref().and_then(system_type);
             row.kuvo = facts.kuvo.clone();
             let gone = reach == Reach::Away
                 && heard.is_none_or(|heard| {
@@ -658,11 +681,10 @@ fn computers(
                 let working = if gone { 0 } else { working };
                 row.working = Some(Number::from(working));
                 row.working_title = Some(working_title(working));
-                row.at_work = if gone {
-                    Some(vec![])
-                } else {
-                    facts.at_work.clone()
-                };
+                row.at_work = facts.at_work.clone();
+                if reach == Reach::Away {
+                    for work in row.at_work.iter_mut().flatten() { work.waiting = Some(true); }
+                }
             }
         }
         let saved = ssh_connections.get(&row.key);
@@ -688,6 +710,13 @@ fn computers(
             row.ssh_distro = distro;
         }
         row.wsl = wsl.and_then(|wsl| serde_json::from_value(json!(wsl)).ok());
+        if row.system_type.is_none() {
+            let system = row.system.as_deref().unwrap_or_default();
+            row.system_type = system_type(if row.kind == GetKuvoBotsStatus200ElsewhereItemKind3::Mac || system.starts_with("macOS") {
+                "mac"
+            } else if system.starts_with("Windows") { "windows" }
+            else if !system.is_empty() { "linux" } else { "unknown" });
+        }
         rows.push(row);
     }
     let manage = crate::manage::Manage::new(&manage, view, &here.name, now);
@@ -731,12 +760,89 @@ fn computers(
             row
         })
         .collect();
+    // The update is about enrolled computers, not a paid sandbox that has yet to join.
+    use GetKuvoComputersStatus200FleetUpdatePhase as Phase;
+    use GetKuvoComputersStatus200FleetUpdateStage2 as Stage;
+    use GetKuvoComputersStatus200SetupUpdateState2 as Update;
+    use GetKuvoComputersStatus200ComputersItemSandboxState4 as RentalState;
+    use GetKuvoComputersStatus200ComputersItemActionsItemId5 as Action;
+    use PostKuvoUpdateRetryStatus202 as Progress;
+    let summary = view.fleet_summary();
+    let state = summary.map_or(Update::Unknown, |summary| {
+        if summary.warning == Some(true) || summary.stage == Stage::Failed || summary.failed.as_u64().unwrap_or_default() > 0 {
+            return Update::NeedsAttention;
+        }
+        match summary.phase {
+            Some(Phase::Done | Phase::Waiting) => Update::UpToDate,
+            Some(Phase::Ready) => Update::Ready,
+            Some(Phase::GettingReady | Phase::Switching) => Update::Updating,
+            None if summary.stage == Stage::Finished => Update::UpToDate,
+            None => Update::Updating,
+        }
+    });
+    let named = |row: &GetKuvoComputersStatus200ComputersItem| GetKuvoComputersAddStatus200TriesItemComputer {
+        key: row.key.clone(), name: row.name.clone(),
+    };
+    let setup_update = GetKuvoComputersStatus200SetupUpdate {
+        state,
+        version: summary.map(|summary| summary.target.clone()).or_else(|| view.local_running_version().map(str::to_owned)),
+        away: rows.iter().filter(|row| row.reach == Reach::Away).map(named).collect(),
+        behind: rows.iter().filter(|row| match &row.fleet_update {
+            Some(Progress::Behind(_) | Progress::Cannot(_) | Progress::Failed(_)) => true,
+            Some(Progress::Object(progress)) => {
+                use PostKuvoUpdateRetryStatus202ObjectState as State;
+                match progress.state {
+                    State::Ready | State::GettingReady => true,
+                    State::Off => {
+                        !matches!(&progress.current, Nullable::Value(version) if version == &progress.target)
+                            || progress.target_sha256.as_ref().is_some_and(|target| progress.current_sha256.as_ref() != Some(target))
+                    },
+                }
+            },
+            Some(Progress::Updating(_)) => true,
+            Some(Progress::UpToDate(progress)) => progress.requires_update == Some(true),
+            None => false,
+        }).map(named).collect(),
+    };
+    for rental in rentals.into_iter().flatten() {
+        if rental.state == RentalState::Ended { continue; }
+        let key = match &rental.computer_key { Some(Nullable::Value(key)) => Some(key), _ => None };
+        let existing = key.and_then(|key| rows.iter_mut().find(|row| &row.key == key));
+        if let Some(row) = existing {
+            row.sandbox = Some(rental.clone());
+            row.actions.retain(|action| !matches!(action.id, Action::Remove | Action::Uninstall));
+        } else {
+            let name = rental.name.as_deref().unwrap_or("Sandbox");
+            let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, Via::Relay, false, &here.name);
+            row.system_type = system_type("linux");
+            row.sandbox = Some(rental.clone());
+            row.working = Some(0.into());
+            row.at_work = Some(vec![]);
+            row.notice = None;
+            row.settings_notice = None;
+            row.detail = None;
+            rows.push(row);
+        }
+    }
+    let offer_sandbox = rentals.is_some() && !rows.iter().any(|row| row.sandbox.is_some())
+        && rows.iter().any(|row| row.reach == Reach::Away && row.at_work.as_ref().is_some_and(|work| !work.is_empty()));
     get_kuvo_computers::Status200 {
+        main_computer: view.roster.main.map(|key| encode(&key)),
+        offer_sandbox: Some(offer_sandbox),
+        setup_update: Some(setup_update),
         computers: rows,
         fleet_update: view.fleet_summary().cloned(),
         joining: (!joining.is_empty()).then_some(joining),
         wipe_pending: (!pending_wipes.is_empty()).then_some(pending_wipes),
     }
+}
+
+fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSystemType3> {
+    use GetKuvoComputersStatus200ComputersItemSystemType3 as System;
+    Some(match value {
+        "mac" => System::Mac, "linux" => System::Linux, "windows" => System::Windows, "unknown" => System::Unknown,
+        _ => return None,
+    })
 }
 
 fn computer_compatibility(
@@ -862,6 +968,9 @@ fn computer_row(
         working: None,
         working_title: None,
         wsl: None,
+        system_type: None,
+        last_seen: None,
+        sandbox: None,
     }
 }
 

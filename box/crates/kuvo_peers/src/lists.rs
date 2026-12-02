@@ -155,6 +155,10 @@ pub struct LocalSession {
     /// is while only what it left running goes. None in a list an earlier Kuvo kept.
     #[serde(default)]
     pub turn: Option<bool>,
+    #[serde(default, rename = "workProvider")]
+    pub work_provider: Option<String>,
+    #[serde(default, rename = "workSince")]
+    pub work_since: Option<Number>,
     #[serde(default, rename = "askingMessage")]
     pub asking_message: Option<String>,
     #[serde(default, rename = "waitingForAskNews")]
@@ -298,6 +302,10 @@ impl LocalList {
             title: facts.title.as_deref().and_then(crate::directory::work_title),
             project: self.work_project(facts),
             bot,
+            bot_id: None,
+            agent: None,
+            since: None,
+            waiting: None,
         }
     }
 

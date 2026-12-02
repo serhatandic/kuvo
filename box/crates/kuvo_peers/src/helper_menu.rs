@@ -67,6 +67,10 @@ impl View {
                         title: row.title.clone(),
                         project: row.project.clone(),
                         bot: row.bot.clone(),
+                        bot_id: None,
+                        agent: None,
+                        since: None,
+                        waiting: None,
                     })
                     .collect();
                 Computer {

@@ -1034,6 +1034,9 @@ What a client must know that the routes don't say.
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never
   changes what you installed. Retries of an agent's add carry the same `request`.
+  With `marketplace.sign-in-all`, use the coordinator's current computer to open each sign-in
+  and send the browser return directly to that computer, never to the coordinator or shared state.
+  See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
 
 ## The browser
 

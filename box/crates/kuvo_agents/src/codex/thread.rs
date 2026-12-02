@@ -893,6 +893,10 @@ impl Actor {
                 )
                 .await?
                 {
+                    if remember_thread_effort(&mut self.state, &answer, model) {
+                        sink.save_state(self.state.clone()).await?;
+                        self.shared.account.thinking_changed();
+                    }
                     self.loaded = true;
                     self.loaded_with = Some(loaded);
                     return Ok(server);
@@ -924,7 +928,11 @@ impl Actor {
         saved.remove(super::rewind::KEY);
         // A new thread has the instructions it's given now.
         saved.insert("codexTold".into(), json!(instructions));
+        let effort_changed = remember_thread_effort(&mut saved, &started, model);
         sink.save_fresh_state(saved.clone()).await?;
+        if effort_changed {
+            self.shared.account.thinking_changed();
+        }
         self.state = saved;
         self.native = Some(id.clone());
         self.route();
@@ -2905,4 +2913,17 @@ fn codex_input(text: &str, files: &[PromptFile]) -> Vec<Value> {
     std::iter::once(json!({ "type": "text", "text": words, "text_elements": [] }))
         .chain(items)
         .collect()
+}
+
+
+// Codex's thread answer can override the model catalog's default for its own configuration.
+// Keep it with the model it belongs to, not in the user's selected ModelRef.
+fn remember_thread_effort(state: &mut crate::session::VendorState, answer: &Value, model: &str) -> bool {
+    let was = state.remove("codexEffectiveEffort");
+    let effort = answer["reasoningEffort"].as_str().filter(|effort| !effort.trim().is_empty());
+    if let Some(effort) = effort {
+        let actual = answer["model"].as_str().unwrap_or(model);
+        state.insert("codexEffectiveEffort".into(), json!({"model": actual, "effort": effort}));
+    }
+    was.as_ref() != state.get("codexEffectiveEffort")
 }

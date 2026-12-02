@@ -1,6 +1,8 @@
 // Node's directory entry for `node --test protocol/conformance`.
 const areas = new Map([
   ["app-routes", "./app-routes.test.mjs"],
+  ["account-plans", "./account-plans.test.mjs"],
+
   ["permissions", "./permissions.test.mjs"],
   ["mentions", "./mentions.test.mjs"],
   ["subagents-panel", "./subagents-panel.test.mjs"],
@@ -84,6 +86,7 @@ const areas = new Map([
   ["projects", "./projects.test.mjs"],
   ["library", "./library.test.mjs"],
   ["marketplace-agents", "./marketplace-agents.test.mjs"],
+  ["marketplace-fleet", "./marketplace-fleet.test.mjs"],
   ["usage", "./usage.test.mjs"],
   ["updates", "./updates.test.mjs"],
   ["switch", "./switch.test.mjs"],

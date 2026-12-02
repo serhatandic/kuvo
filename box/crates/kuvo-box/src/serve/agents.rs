@@ -323,6 +323,7 @@ impl AgentModelSource for Models {
                             name: model.name,
                             aliases: model.aliases,
                             efforts: model.efforts,
+                            default_effort: model.default_effort,
                             hidden: model.hidden,
                             retiring: model.retiring,
                             provisional: model.provisional,
@@ -339,6 +340,21 @@ impl AgentModelSource for Models {
                     }));
             }
             Ok(catalog)
+        })
+    }
+
+    fn session_effort<'a>(&'a self, session: &'a str, provider: &'a str, model: &'a str) -> CatalogRead<'a, Option<String>> {
+        Box::pin(async move {
+            if !Provider::of_model(provider).is_some_and(|provider| provider.kind == AgentKind::Codex) {
+                return Ok(None);
+            }
+            let Some(state) = self.runtime.sessions().saved_state(session, provider).await? else { return Ok(None) };
+            let effort = state.get("codexEffectiveEffort")
+                .filter(|effort| effort["model"] == model)
+                .and_then(|effort| effort["effort"].as_str())
+                .filter(|effort| !effort.trim().is_empty())
+                .map(str::to_owned);
+            Ok(effort)
         })
     }
 
