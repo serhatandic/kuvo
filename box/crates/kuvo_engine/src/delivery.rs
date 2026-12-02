@@ -1028,7 +1028,7 @@ impl Lanes {
                 Ok(()) = resumes.changed() => { bump(&self.reach); true }
                 _ = next_owner_change(&mut owner) => { bump(&self.updates); bump(&self.reach); false }
                 received = nudge.recv() => if received.is_none() { break; } else { true },
-                result = sessions.changed() => if !result { break; } else { bump(&self.here); false },
+                result = sessions.changed_beyond_moments() => if !result { break; } else { bump(&self.here); false },
                 result = states.changed() => if result.is_err() { break; } else { bump(&self.here); false },
                 // A lane that failed: started again when the outbox is read next, a little later
                 // (not at once: it may fail the same way).

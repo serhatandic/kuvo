@@ -1313,8 +1313,7 @@ fn the_theme_row_switches_light_and_dark(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     side(&workspace, cx, Side::Yours);
     click(cx, "setting-appearance");
-    click(cx, "row-theme-menu");
-    click(cx, "menu-item-Dark");
+    click(cx, "row-theme-segment-1");
     assert!(cx.update(|_, cx| kuvo_ui::ActiveTheme::theme(cx).appearance.is_dark()));
 }
 

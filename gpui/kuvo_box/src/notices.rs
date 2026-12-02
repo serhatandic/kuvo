@@ -159,6 +159,22 @@ impl Notice {
         }
     }
 
+    /// An agent's update its computer keeps until it's seen (`pending: "1"`): shown even on a
+    /// first read, then acknowledged ([`BoxClient::acknowledge_update`]).
+    pub fn pending(&self) -> bool {
+        self.is_update() && self.data.get("pending").is_some_and(|pending| pending == "1")
+    }
+
+    /// The update notice's own id on its computer (`notice`), to acknowledge it by.
+    pub fn update_notice(&self) -> Option<&str> {
+        self.data.get("notice").map(String::as_str).filter(|notice| !notice.is_empty())
+    }
+
+    /// The computer it's about, by name, as its box says it (`computerName`, or its `subtitle`).
+    pub fn computer_name(&self) -> Option<&str> {
+        self.data.get("computerName").or(self.subtitle.as_ref()).map(String::as_str).filter(|name| !name.is_empty())
+    }
+
     /// The session it opens, where it's one's.
     pub fn session(&self) -> Option<&str> {
         self.data.get("session").map(String::as_str)
@@ -174,6 +190,13 @@ impl BoxClient {
     /// Setup-wide history with the same origin keys on every box.
     pub fn follow_setup_notices(&self) -> Follow<Followed<SetupTold>> {
         follow_lines(self, "kuvo/setup/notices/events".into())
+    }
+
+    /// An agent's update notice seen ([`Notice::pending`]), told to the computer it's about by its
+    /// id there ([`Notice::update_notice`]): it isn't listed again.
+    pub fn acknowledge_update(&self, notice: &str) -> crate::Result<()> {
+        let _: serde_json::Value = self.value(&crate::transport::Request::delete(format!("kuvo/agents/api/kuvo/updates/notices/{}", crate::paths::segment(notice))))?;
+        Ok(())
     }
 
     /// What the box told lately, as it is now.

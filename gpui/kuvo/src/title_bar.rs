@@ -347,55 +347,51 @@ fn buttons(child: impl IntoElement) -> impl IntoElement {
     crate::chrome::control(div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(child))
 }
 
-/// The update chip's words: short, as the card's title names the computer.
-pub fn chip_label(held: &crate::workspace::HeldUpdate) -> &'static str {
-    if held.updating {
-        "Updating…"
-    } else if held.own && !held.attention && held.action.as_ref().is_some_and(|action| action.why.is_none()) {
-        // This Mac's own Kuvo, waiting for your sessions here to finish.
-        "Update Ready"
-    } else if held.action.as_ref().is_some_and(|action| action.why.is_none()) {
-        "Update Kuvo"
-    } else {
-        "Needs an update"
-    }
+/// The title bar's update button (H1, #5283): an icon button like its neighbours, with nothing to
+/// read in the bar: a lone spinner while an update runs, a mark only where it wants you; the box's
+/// title as its tooltip, the rest in the menu it opens.
+fn update_button(id: &'static str, mark: AnyElement, how: String, wants_you: bool, open: bool, title: String, cx: &Context<Workspace>) -> gpui::Stateful<gpui::Div> {
+    let c = cx.theme().colors.clone();
+    let selected = c.selected;
+    let hover = c.hover;
+    let how = format!("{id}-{how}");
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(32.))
+        .rounded(radius::NAV)
+        .cursor_pointer()
+        .when(open, |d| d.bg(selected))
+        .hover(move |s| s.bg(if open { selected } else { hover }))
+        .child(div().debug_selector(move || how).flex().items_center().justify_center().child(mark))
+        .when(wants_you, |d| d.child(div().debug_selector(move || format!("{id}-dot")).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent))))
+        .when(!open && !title.is_empty(), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(title.clone()).build(cx)))
 }
 
-/// While the box this window shows waits for its update: a small chip at the title bar's right, as
-/// Zed shows its own update (`UpdateButton` beside the title bar's other controls), never a strip
-/// that pushes the window down. It says how the update stands in a few words (a spinner while it
-/// runs), and opens a card with the box's words and, where the box that lists your computers
-/// offers it, Update Now (asked first where that box says to).
+/// While the box this window shows waits for its update: the update button at the title bar's
+/// right (`update_button`), as Zed shows its own update beside the title bar's other controls,
+/// never a strip that pushes the window down. A spinner while it runs; a warning where it couldn't
+/// or has waited long; else the arrow, with a dot where it offers Update Now. It opens a card with
+/// the box's words and, where the box that lists your computers offers it, Update Now (asked first
+/// where that box says to).
 fn update_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyElement> {
     let held = workspace.update_chip()?;
     let c = cx.theme().colors.clone();
     let open = workspace.update_card_open();
-    let label = chip_label(&held);
-    let leading = if held.updating {
-        spinner("update-chip-spinner", IconSize::Large, c.icon).into_any_element()
+    let (mark, how) = if held.updating {
+        (spinner("update-chip-spinner", IconSize::Large, c.icon).into_any_element(), "spinner")
+    } else if held.attention {
+        (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning")
     } else {
-        Icon::new(if held.attention { IconName::Warning } else { IconName::ArrowDown }).size(IconSize::Large).color(if held.attention { c.warning } else { c.icon }).into_any_element()
+        (Icon::new(IconName::ArrowDown).size(IconSize::Large).color(if open { c.icon_on } else { c.icon }).into_any_element(), "offered")
     };
-    let chip = div()
-        .id("update-chip")
-        .debug_selector(|| "update-chip".into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S1_5)
-        .h(px(28.))
-        .px(space::S2)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(c.border)
-        .bg(if open { c.selected } else { c.surface })
-        .hover(|s| s.bg(c.hover))
-        .cursor_pointer()
-        .text_ui(TypeSize::Small)
-        .text_color(c.text)
-        .child(leading)
-        .child(div().debug_selector(|| "update-chip-label".into()).child(div().id("update-chip-label").child(label).map(|d| if held.updating { d.pulsing().into_any_element() } else { d.into_any_element() })))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_update_card(cx)));
+    let offered = !held.updating && !held.attention && held.action.as_ref().is_some_and(|action| action.why.is_none());
+    let chip = update_button("update-chip", mark, how.into(), offered, open, held.title.clone(), cx).on_click(cx.listener(|this, _, _, cx| this.toggle_update_card(cx)));
     let trigger = OwnTrigger::new();
     let card = open.then(|| crate::session_menu::title_anchored_popover(update_card(workspace, &held, &trigger, cx)));
     Some(div().relative().flex_none().child(trigger.around(buttons(chip))).children(card).into_any_element())
@@ -469,156 +465,178 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigg
         .into_any_element()
 }
 
-/// The setup’s update, with the title supplied by the box.
+/// The setup's update: the update button (`update_button`), a lone spinner while it runs (getting
+/// ready, switching, or waiting on one that's off), a warning where one can't update, a check
+/// once all are done; the box's title as its tooltip. It opens the checklist (`fleet_card`).
 fn fleet_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyElement> {
     let summary = workspace.fleet_header()?.clone();
     let c = cx.theme().colors.clone();
     let open = workspace.fleet_card_open();
     let failed = summary.warning == Some(true);
-    // (Grey while they get ready, blue once they're ready and as they switch, green only when
-    // every one is up to date; an empty ring while the rest wait on one that's off.)
     use crate::fleet::SetupPhase;
     let phase = crate::fleet::setup_phase(&summary);
-    let leading = if failed {
-        Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning).into_any_element()
+    let (mark, how) = if failed {
+        (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning")
+    } else if phase == SetupPhase::Done {
+        (Icon::new(IconName::Check).size(IconSize::Large).color(c.success).into_any_element(), "check")
     } else {
-        match phase {
-            SetupPhase::Done => Icon::new(IconName::Check).size(IconSize::Nav).color(c.success).into_any_element(),
-            SetupPhase::Waiting => crate::fleet::ring(c.text_muted),
-            SetupPhase::Ready => kuvo_ui::small::status_dot(c.accent).into_any_element(),
-            SetupPhase::Switching => spinner("fleet-chip-spinner", IconSize::Nav, c.accent).into_any_element(),
-            SetupPhase::GettingReady => spinner("fleet-chip-spinner", IconSize::Nav, c.text_muted).into_any_element(),
-        }
+        (spinner("fleet-chip-spinner", IconSize::Large, c.icon).into_any_element(), "spinner")
     };
+    // (Where the setup is, named for tests.)
     let selector = format!("fleet-chip-phase-{phase:?}");
-    let leading = div().debug_selector(move || selector).flex_none().flex().items_center().child(leading);
-    let chip = div()
-        .id("fleet-chip")
-        .debug_selector(|| "fleet-chip".into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::S1_5)
-        .h(px(28.))
-        .px(space::S2)
-        .rounded(radius::PILL)
-        .border_1()
-        .border_color(if failed { c.warning.opacity(0.45) } else { c.border })
-        .bg(if open { c.selected } else { c.surface })
-        .hover(|s| s.bg(c.hover))
-        .cursor_pointer()
-        .text_ui(TypeSize::Small)
-        .text_color(c.text)
-        .child(leading)
-        .child(div().debug_selector(|| "fleet-chip-label".into()).medium().child(crate::fleet::summary_words(&summary)))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_fleet_card(cx)));
+    let mark = div().debug_selector(move || selector).child(mark).into_any_element();
+    let chip = update_button("fleet-chip", mark, how.into(), false, open, crate::fleet::summary_words(&summary), cx).on_click(cx.listener(|this, _, _, cx| this.toggle_fleet_card(cx)));
     let trigger = OwnTrigger::new();
     let card = open.then(|| crate::session_menu::title_anchored_popover(fleet_card(workspace, &summary, &trigger, cx)));
     Some(div().relative().flex_none().child(trigger.around(buttons(chip))).children(card).into_any_element())
 }
 
-/// Each computer’s update progress, with Try Again only where the box says it can be fixed.
+/// The setup's update as a checklist (M1, #5283): the box's sentence on top with its quiet line,
+/// then a plain row per computer (its mark, its name, its state at the right, in the box's words),
+/// the reason only under one that needs you, with Try Again where the box offers it; once all are
+/// done, what's new in the release; "Open Computers" as a quiet row at the foot.
 fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSummary, trigger: &OwnTrigger, cx: &Context<Workspace>) -> AnyElement {
     let theme = cx.theme().clone();
     let c = &theme.colors;
     let rows = workspace.fleet_rows();
     let retrying = workspace.fleet_retrying().map(str::to_owned);
-    let segments = rows.iter().map(|row| {
-        let (fill, shade) = crate::fleet::segment(&row.standing.line);
-        let color = crate::fleet::shade(shade, cx);
-        let selector = format!("fleet-segment-{}-{shade:?}", row.key);
-        div()
-            .debug_selector(move || selector)
-            .flex_1()
-            .h_full()
-            .rounded(radius::PILL)
-            .bg(c.text.opacity(0.1))
-            .child(div().h_full().w(gpui::relative(fill)).rounded(radius::PILL).bg(color))
-    });
-    let count = rows.len();
     let busy = retrying.is_some();
-    let computer_rows = rows.iter().enumerate().map(|(ix, row)| {
-        let key = row.key.clone();
+    let done = crate::fleet::setup_phase(summary) == crate::fleet::SetupPhase::Done;
+    let mut checklist: Vec<AnyElement> = Vec::new();
+    for row in &rows {
+        let line = &row.standing.line;
+        let off = line.phase == Some(crate::fleet::Phase::Off);
+        let wants_you = line.tone == crate::fleet::Tone::Warning;
+        // (At the right, its few words where the box gives them, else its line; all of it on resting there.)
+        let state = crate::fleet::short_words(line).map(str::to_owned).unwrap_or_else(|| crate::fleet::words(line));
+        let full = crate::fleet::words(line);
+        let state_color = if wants_you { c.warning_text } else if off { c.text_faint } else { c.text_muted };
+        let selector = format!("fleet-row-{}", row.key);
+        checklist.push(
+            div()
+                .id(SharedString::from(format!("fleet-row-{}", row.key)))
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_h(px(32.))
+                .px(px(10.))
+                .rounded(radius::NAV)
+                .text_ui(TypeSize::Small)
+                .child(div().w(px(14.)).flex_none().flex().justify_center().child(crate::fleet::checklist_mark(&row.key, line, cx)))
+                .child(div().flex_1().min_w_0().truncate().text_color(if off { c.text_muted } else { c.text }).child(row.name.clone()))
+                .child({
+                    let selector = format!("fleet-line-card-{}", row.key);
+                    div().debug_selector(move || selector).flex_none().max_w(px(180.)).truncate().text_ui(TypeSize::Caption).text_color(state_color).child(state)
+                })
+                // (All its words on resting there, where fewer are shown: its few words, or a long line cut.)
+                .when(!wants_you && (crate::fleet::short_words(line).is_some() || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
+                .into_any_element(),
+        );
+        // The reason, only under the one that needs you; Try Again beside it where the box offers it.
         let button = row.standing.can_update.then(|| {
-            let busy = retrying.as_deref() == Some(key.as_str());
+            let key = row.key.clone();
+            let loading = retrying.as_deref() == Some(key.as_str());
             let selector = format!("fleet-card-update-{key}");
             div().debug_selector(move || selector).flex_none().child(
                 Button::new(SharedString::from(format!("fleet-card-update-{key}")), "Try Again")
                     .size(ButtonSize::Small)
-                    .primary()
-                    .loading(busy)
-                    .disabled(retrying.is_some())
+                    .loading(loading)
+                    .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.fleet_retry(&key, cx))),
             )
         });
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .py(space::S2)
-            .when(ix + 1 < count, |d| d.border_b_1().border_color(c.border))
-            .child(
+        if wants_you || button.is_some() {
+            let selector = format!("fleet-why-{}", row.key);
+            checklist.push(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .debug_selector(move || selector)
                     .flex()
-                    .flex_col()
-                    .gap(space::S0_5)
-                    .child(div().truncate().text_ui(TypeSize::Small).medium().text_color(c.text).child(row.name.clone()))
-                    .child(crate::fleet::status_line(&format!("card-{}", row.key), &row.standing.line, cx)),
-            )
-            .children(button)
+                    .items_start()
+                    .gap(px(10.))
+                    .pl(px(34.))
+                    .pr(px(10.))
+                    .pb(space::S2)
+                    .text_ui(TypeSize::Caption)
+                    .text_color(c.text_muted)
+                    .child(div().flex_1().min_w_0().pt(px(2.)).when(wants_you, |d| d.child(crate::fleet::words(line))))
+                    .children(button)
+                    .into_any_element(),
+            );
+        }
+    }
+    // Once all are done: what's new in the release, as this computer's box says it (`kuvo/help`),
+    // where that's the release they're on now.
+    let help = workspace.help().filter(|help| done && help.news.version == summary.target && !help.news.highlights.is_empty()).cloned();
+    let news = help.as_ref().map(|help| {
+        div()
+            .debug_selector(|| "fleet-card-news".into())
+            .flex()
+            .flex_col()
+            .child(div().mx(px(10.)).mb(space::S1_5).h(px(1.)).bg(c.border))
+            .child(div().px(px(10.)).pt(space::S1).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child("What\u{2019}s new"))
+            .children(help.news.highlights.iter().map(|highlight| {
+                let icon = highlight.icon.as_deref().and_then(|name| IconName::ALL.iter().copied().find(|icon| icon.name() == name));
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text)
+                    .child(div().w(px(14.)).pt(px(2.)).flex_none().children(icon.map(|icon| Icon::new(icon).size(IconSize::Nav).color(c.icon))))
+                    .child(div().flex_1().min_w_0().child(highlight.title.clone().unwrap_or_else(|| highlight.body.clone())))
+            }))
     });
+    let changelog = help.map(|help| help.links.changelog.clone());
     div()
         .id("fleet-card")
         .debug_selector(|| "fleet-card".into())
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(trigger.outside(cx.listener(|this, _, _, cx| this.close_fleet_card(cx))))
-        .w(px(420.))
+        .w(px(340.))
         .flex()
         .flex_col()
-        .gap(space::S3)
-        .p(space::S4)
+        .pt(px(14.))
+        .px(px(6.))
+        .pb(px(6.))
         .rounded(radius::POPOVER)
         .bg(c.elevated)
         .border_1()
-        .border_color(c.border_strong)
+        .border_color(c.border)
         .shadow(theme.elevated_shadow())
         .child(
             div()
+                .px(px(10.))
+                .pb(px(10.))
                 .flex()
                 .flex_col()
                 .gap(space::S0_5)
-                .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Body).medium().text_color(c.text).child(crate::fleet::summary_words(summary)))
-                // (The box's line under it: why, in amber, only where you can fix it.)
-                .children(summary.detail.as_ref().map(|words| {
-                    if summary.warning == Some(true) {
-                        kuvo_ui::Notice::inline("fleet-card-detail-warning", kuvo_ui::Tone::Warning, words.clone()).into_any_element()
-                    } else {
-                        div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(words.clone()).into_any_element()
-                    }
-                })),
+                .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child(crate::fleet::summary_words(summary)))
+                // (The box's line under it, quiet; where one can't update, that line is its reason,
+                // said once, under its row.)
+                .children(summary.detail.as_ref().filter(|_| summary.warning != Some(true)).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),
         )
-        .when(count > 0, |d| d.child(div().w_full().h(px(6.)).flex().gap(px(4.)).children(segments)))
-        // (Many computers: the list scrolls, the summary and the buttons stay.)
-        .child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(computer_rows))
-        .children(workspace.fleet_error().map(|error| kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned())))
-        .child(
-            div()
-                .pt(space::S2)
-                .border_t_1()
-                .border_color(c.border)
-                .flex()
-                .items_center()
-                .gap(space::S2)
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .child(div().debug_selector(|| "fleet-card-open".into()).child(Button::new("fleet-card-open", "Open Computers").size(ButtonSize::Small).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))))),
-                ),
-        )
+        // (Many computers: the list scrolls, the sentence and the foot stay.)
+        .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist)))
+        .children(workspace.fleet_error().map(|error| div().px(px(10.)).py(space::S1).child(kuvo_ui::Notice::said("fleet-card-error", kuvo_ui::Tone::Error, error.to_owned()))))
+        .when(news.is_none(), |d| d.child(div().mx(px(10.)).my(space::S1_5).h(px(1.)).bg(c.border)))
+        .children(news)
+        .child(match changelog {
+            // (What's new shown: all of it, in the browser.)
+            Some(link) => quiet_row("fleet-card-changes", IconName::List, "All changes", cx).on_click(move |_, _, cx| kuvo_ui::links::open(&link, kuvo_ui::links::Place::WhatsNew, cx)),
+            None => quiet_row("fleet-card-open", IconName::Computer, "Open Computers", cx).disabled(busy).on_click(cx.listener(|this, _, window, cx| this.fleet_open_computers(None, window, cx))),
+        })
         .into_any_element()
+}
+
+/// A computer's state words longer than this may be cut at the row's right.
+const CUT_FROM: usize = 26;
+
+/// A quiet row at the menu's foot: its icon and words, a button you can tab to and press.
+fn quiet_row(id: &'static str, icon: IconName, words: &'static str, cx: &Context<Workspace>) -> Button {
+    let c = cx.theme().colors.clone();
+    Button::new(id, words).icon(icon).icon_color(c.text_faint).ghost().quiet().full_width().align_start().size(ButtonSize::Medium)
 }
