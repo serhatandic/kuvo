@@ -527,6 +527,7 @@ impl View {
                 &[
                     crate::memory_read::FEATURE,
                     crate::memory_read::SEARCH_FEATURE,
+                    crate::memory_read::PROJECT_REMOVAL_FEATURE,
                     crate::owner_read::FEATURE,
                 ],
                 self.conversation_search,
