@@ -2,9 +2,9 @@ import { bool, list, map, number, object, string, type RouteShape } from "../sha
 import { MADE } from "./bots";
 
 const data = map("any");
-const action = object({ id: string, title: string, "form?": data });
+const action = object({ id: string, title: string, "form?": data, "count?": number });
 const file = object({ path: string, data: string, sha256: string });
-const computer = object({ key: string, name: string, "here?": bool, available: bool });
+const computer = object({ key: string, name: string, "here?": bool, available: bool, "integrations?": bool });
 const browse = object({
   title: string, computers: list(computer), searchPlaceholder: string,
   areas: list(object({ id: string, title: string, "line?": string, count: number,
@@ -19,18 +19,26 @@ const route = (verb: string, path: string, answers: RouteShape["answers"]): Rout
   ({ route: `${verb} kuvo/marketplace${path}`, feature: "marketplace", answers });
 
 export const MARKETPLACE_ROUTES: RouteShape[] = [
-  // Browse: three ordered areas (apps, agents, skills) and the computer choices (`q`, `category`, `origin`).
+  // Browse: three ordered areas (apps, agents, skills) and computer choices (`q`, `category`, `added=true` for apps; legacy `origin`).
+  // Apps rows: `kind: "web" | "local"`, `added`, `category` (empty for custom); local rows also
+  // carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id.
+  // `connection` is the live state on the current computer (web) or owning computer (local).
+  // `marketplace.integrations` indicates unified rows; computer.integrations indicates a local
+  // integration can be installed there. Older boxes omit these fields.
   route("GET", "", { 200: browse }),
   // Reads the public catalog index again; the last good copy stays if it doesn't validate.
   route("POST", "/refresh", { 200: refresh }),
-  // Adds your own Streamable HTTP server across the setup (`{title, url, id?, summary?, auth?}`; HTTPS).
+  // Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}.
+  // With check:true, detects kind "web" (explicit HTTPS link) or "local", returns ready, title, id and URL or computer/server without installing.
+  // Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers.
+  // Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works.
   route("POST", "/apps/custom", { 200: data }),
   // An app's details and its actions' words.
   route("GET", "/apps/:id", { 200: data }),
   route("GET", "/apps/:id/logo", { 200: "bytes" }),
   // Adds a catalog app across the setup.
   route("POST", "/apps/:id/add", { 200: data }),
-  // Removes the app from the setup.
+  // Removes a setup-wide app, or a local integration by its opaque local:<computer-key>:<server> ID.
   route("DELETE", "/apps/:id", { 200: data }),
   // Connects it here: `{token}` for a token server, else an OAuth flow to open (202: `attempt`, `opens`).
   route("POST", "/apps/:id/connect", { 200: data, 202: signIn }),

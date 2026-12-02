@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { request, until, write } from "./adapter.mjs";
+import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
@@ -155,4 +155,63 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   assert.notEqual(other.json.bot.id, id);
   assert.equal(fs.readdirSync(path.join(lab.home, "bots")).filter(name => name.startsWith("bot_")).length, 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(lab.home, "bots", other.json.bot.id, "workspace", ".kuvo-marketplace.json"), "utf8")).request, otherBody.request);
+});
+
+// Two computers with the same server name, and a catalog app of that name too. The
+// computer-qualified IDs must survive listing from either computer and route removal to the owner.
+test("Integrations lists commands from both computers and removes only the chosen row", { skip: boxBinary().typescript, timeout: 120000 }, async t => {
+  const { computer, leases } = await bench(t, { presenceEvents: true });
+  const studio = await computer("Studio"), lab = await computer("Lab");
+  const seed = { mcp: { servers: { github: { type: "local", command: ["fixture-tool"], disabled: true } } } };
+  for (const { home } of [studio, lab]) {
+    write(path.join(home, "box", "opencode.json"), JSON.stringify(seed));
+  }
+  const primary = studio.connect(await studio.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The main computer did not claim a relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const member = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const studioKey = setup.you.key;
+  const labKey = (await member("GET", "kuvo/setup")).json.you.key;
+  const browse = "kuvo/marketplace";
+  const area = await until(async () => {
+    const listed = await member("GET", browse, undefined, app);
+    assert.equal(listed.status, 200, listed.text);
+    const apps = listed.json.areas.find(a => a.id === "apps");
+    return apps.items.filter(i => i.server === "github").length === 2 && apps;
+  }, "Lab did not gather Studio's local integration.", 30000);
+  const rows = area.items.filter(i => i.server === "github");
+  const expected = [
+    [`local:${studioKey}:github`, studioKey, "Studio", "off", true],
+    [`local:${labKey}:github`, labKey, "Lab", "off", true],
+  ].sort();
+  assert.deepEqual(rows.map(r => [r.id, r.computer, r.computerName, r.connection, r.added]).sort(), expected);
+  assert.equal(area.items.find(i => i.id === "github").kind, "web");
+  assert.equal(area.items.find(i => i.id === "github").added, false);
+  const filtered = await member("GET", browse + "?added=true", undefined, app);
+  assert.equal(filtered.status, 200, filtered.text);
+  assert.deepEqual(filtered.json.areas[0].items.map(r => r.id).sort(), rows.map(r => r.id).sort());
+  const removed = await member("DELETE", `${browse}/apps/${encodeURIComponent(`local:${studioKey}:github`)}`, undefined, app);
+  assert.equal(removed.status, 200, removed.text);
+  const after = await member("GET", browse + "?added=true", undefined, app);
+  assert.equal(after.status, 200, after.text);
+  assert.deepEqual(after.json.areas[0].items.map(r => r.id), [`local:${labKey}:github`]);
+  const added = await member("POST", `${browse}/apps/custom`, { input: "fixture-tool --read-only", title: "Remote Tool", computer: studioKey }, app);
+  assert.equal(added.status, 200, added.text);
+  assert.equal(added.json.id, `local:${studioKey}:Remote-Tool`);
+  assert.equal(added.json.computer, studioKey);
+  const onLab = await member("GET", browse, undefined, app);
+  assert.equal(onLab.status, 200, onLab.text);
+  const remoteRows = onLab.json.areas[0].items.filter(r => r.server === "Remote-Tool");
+  assert.deepEqual(remoteRows.map(r => [r.id, r.computer]), [[added.json.id, studioKey]]);
+  const settings = computer => JSON.parse(fs.readFileSync(path.join(computer.home, "box", "kuvo-settings-v1.json"), "utf8"));
+  assert.deepEqual(settings(studio).mcp.servers["Remote-Tool"].command, ["fixture-tool", "--read-only"]);
+  assert.equal(settings(lab).mcp.servers["Remote-Tool"], undefined);
+  const onStudio = await primary("GET", browse, undefined, app);
+  assert.equal(onStudio.status, 200, onStudio.text);
+  assert.equal(onStudio.json.areas[0].items.find(r => r.id === `local:${studioKey}:github`), undefined);
 });

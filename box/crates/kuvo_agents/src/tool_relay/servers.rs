@@ -270,6 +270,15 @@ impl Servers {
 }
 
 impl ToolRelay {
+    /// The names of command servers running for at least one agent connection right now.
+    /// A passive read: never starts a command, checks or reconnects a server.
+    pub fn running_command_servers(&self) -> HashSet<String> {
+        self.state().servers.running.iter()
+            .filter(|(_, program)| !program.stopped())
+            .map(|((_, name, _), _)| name.clone())
+            .collect()
+    }
+
     /// The computer's servers for a conversation's `directory`, as the host
     /// last read them (every few seconds).
     pub async fn computer_servers(&self, directory: &Path) -> ComputerServers {
