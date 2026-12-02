@@ -395,6 +395,12 @@ pub struct Workspace {
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Remove Project's confirm, while it's open.
     pub(crate) removing_project: Option<crate::remove_project::Removing>,
+    /// How many times Remove Project was asked for: only the last one's confirm opens.
+    pub(crate) removals_asked: u64,
+    /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
+    /// was reached), and whether it's being told now.
+    queue_told: Option<bool>,
+    queue_telling: bool,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -610,7 +616,10 @@ impl Workspace {
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
         let image_viewer = cx.new(|cx| crate::image_viewer::ImageViewer::new(live, cx));
         crate::image_viewer::register(window, &image_viewer, cx);
-        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|_, cx| cx.notify()));
+        area_subscriptions.push(cx.observe_global::<crate::yours::Store>(|this: &mut Workspace, cx| {
+            this.tell_queue_shown(cx);
+            cx.notify();
+        }));
         let side_panel = cx.new(|cx| SidePanel::new(client.clone(), live, cx));
         area_subscriptions.push(cx.subscribe_in(&side_panel, window, |this: &mut Workspace, _, event: &PanelEvent, window, cx| match event {
             PanelEvent::Close => {
@@ -681,6 +690,9 @@ impl Workspace {
             quick_search: None,
             create_project: None,
             removing_project: None,
+            removals_asked: 0,
+            queue_told: None,
+            queue_telling: false,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -921,6 +933,10 @@ impl Workspace {
                 {
                     view.update(cx, |view, cx| view.shown(cx));
                 }
+                // Reached (perhaps restarted or updated since): told again whether the Work Queue
+                // shows.
+                self.queue_told = None;
+                self.tell_queue_shown(cx);
                 // Reached (perhaps updated since): what it says of its accounts is asked again, and
                 // of your computers where they aren't followed.
                 if self.live {
@@ -951,6 +967,40 @@ impl Workspace {
         }
         self.box_changed(cx);
         cx.notify();
+    }
+
+    /// Tells this computer's box whether the Work Queue shows in the rail, where that changed
+    /// since it was last told: its agents, even with no app connected, use it only when asked
+    /// while it's hidden (`work-queue.preferences`).
+    fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
+        let visible = crate::yours::now(cx).appearance.shows_area(Area::Queue.slug());
+        // (Only this computer's own box keeps it: a window on another computer's tells nothing.
+        // One told at a time, so a quick Hide and Show arrive in order.)
+        if self.queue_told == Some(visible) || self.queue_telling || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
+            return;
+        }
+        self.queue_told = Some(visible);
+        self.queue_telling = true;
+        let client = self.client.clone();
+        // (Not told: told again as it's next reached, or the choice next changes. Told, and the
+        // choice changed meanwhile: told that too.)
+        let done = move |this: &mut Self, told: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+            this.queue_telling = false;
+            if told.is_err() {
+                this.queue_told = None;
+            } else {
+                this.tell_queue_shown(cx);
+            }
+        };
+        if !self.live {
+            let told = client.tell_work_queue_shown(visible);
+            done(self, told, cx);
+            return;
+        }
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(visible) }).await;
+            this.update(cx, |this, cx| done(this, told, cx)).ok();
+        }));
     }
 
     // MARK: The first run
@@ -4296,11 +4346,11 @@ impl Workspace {
         }));
     }
 
-    /// Where a chat's menu offers to move it (none for a session in a project): into a project
-    /// only where this computer's box moves conversations (`sessions.move`).
+    /// Where a chat's menu offers to move it to another computer (none for a session in a
+    /// project). Into a project is the box's to offer (its `move` action).
     fn is_move_chat(&self, session: &str) -> session_menu::ChatMoves {
         let chat = self.listing().facts(session).is_some_and(|facts| facts.kind.is_chat());
-        session_menu::ChatMoves { elsewhere: chat, into_project: chat && self.client.drawn_gate().has("sessions.move") }
+        session_menu::ChatMoves { elsewhere: chat }
     }
 
     pub fn open_moved(&mut self, target: &kuvo_box::moves::Target, window: &mut Window, cx: &mut Context<Self>) {

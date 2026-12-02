@@ -885,6 +885,49 @@ fn update_in_the_bell_asks_the_notices_own_computer(cx: &mut TestAppContext) {
     assert_eq!(act("ntc_older", &notifier, cx), Some(Act::Open));
 }
 
+/// An agent's update its computer keeps until it's seen (#5176), as the setup's notices tell it.
+fn pending_update(at: f64, also: Option<(&str, f64)>) -> Told {
+    let mut notices = vec![json!({ "id": "ntc_update_key_devbox_claude-available-2.1.332", "at": at, "notice": {
+        "title": "Claude Code 2.1.332 is available", "body": "Update it from here, or it updates on its own tonight.", "subtitle": "devbox",
+        "category": "update", "thread": "update:claude",
+        "data": { "notice": "claude-available-2.1.332", "pending": "1", "service": "claude", "version": "2.1.332", "provider": "claude-code",
+                  "update": "available", "action": "update", "computerID": "key_devbox", "computerName": "devbox" } } })];
+    if let Some((id, at)) = also {
+        notices.push(json!({ "id": id, "at": at, "notice": { "title": "Fixer", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } }));
+    }
+    serde_json::from_value(json!({ "telling": true, "notices": notices })).unwrap()
+}
+
+/// An agent's update its computer keeps until seen shows in the bell even on the app's first read
+/// (it may have waited days), once, by its id, named by its computer; once the bell's been seen,
+/// that computer is told, once, by the update's own id there.
+#[gpui::test]
+fn an_agents_waiting_update_shows_once_names_its_computer_and_is_told_seen(cx: &mut TestAppContext) {
+    let (notifier, desk) = notifier(cx);
+    let devbox = StandIn::at(Replies::Never, NOW);
+    let reached = devbox.clone();
+    notifier.update(cx, |notifier, _| notifier.reach_with(move |key| (key == "key_devbox").then(|| BoxClient::new(reached.clone()))));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    let bell = notifier.read_with(cx, |notifier, _| notifier.in_kuvo().to_vec());
+    assert_eq!(bell.len(), 1, "shown on the first read");
+    assert_eq!((bell[0].title.as_str(), bell[0].body.as_str()), ("Claude Code 2.1.332 is available", "devbox · Update it from here, or it updates on its own tonight."));
+    assert_eq!(bell[0].act, Act::Update(Updating::Offered));
+    // Told again, and again after news well over ten minutes newer: never shown twice.
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, Some(("ntc_later", 1.0 + 2.0 * 3_600_000.0))), cx));
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", pending_update(1.0, None), cx));
+    assert_eq!(notifier.read_with(cx, |notifier, _| notifier.in_kuvo().len()), 1);
+    assert_eq!(desk.borrow().posts.iter().filter(|post| post.title.starts_with("Claude Code")).count(), 1);
+    let acknowledged = || devbox.seen_at("DELETE", "kuvo/agents/api/kuvo/updates/notices/claude-available-2.1.332").len();
+    assert_eq!(acknowledged(), 0, "not until the bell's been seen");
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    cx.run_until_parked();
+    assert_eq!(acknowledged(), 1);
+    notifier.update(cx, |notifier, cx| notifier.seen(cx));
+    cx.run_until_parked();
+    assert_eq!(acknowledged(), 1, "told once");
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.
@@ -1124,6 +1167,66 @@ fn opening_the_queue_keeps_its_needs_you_count_across_restarts() {
     assert_eq!(yours::queue_count_badge(3, opened), 1);
     assert_eq!(yours::queue_count_badge(1, opened), 0);
     assert_eq!(yours::queue_count_badge(2, restarted.now().queue_opened_count.get("other").copied()), 2);
+}
+
+/// What this computer's box is told of the Work Queue (`PATCH kuvo/work-queue/preferences`), in
+/// order: whether it shows, as each is sent.
+fn queue_told(stand_in: &StandIn) -> Vec<serde_json::Value> {
+    stand_in.seen_at("PATCH", "kuvo/work-queue/preferences").into_iter().filter_map(|seen| seen.body).collect()
+}
+
+/// The Work Queue hidden or shown in this app is told to this computer's box (so its agents, with
+/// no app connected, use it only when asked while it's hidden): as the app opens, and as it
+/// changes from either place, once each; another area hidden tells it nothing.
+#[gpui::test]
+fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"appearance": {"hiddenAreas": ["queue"]}}"#).unwrap();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false })], "hidden as it opens");
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert_eq!(queue_told(&stand_in), vec![json!({ "visible": false }), json!({ "visible": true })]);
+    click(cx, "row-show-insights-switch");
+    assert_eq!(queue_told(&stand_in).len(), 2, "Insights is no agent's business");
+    // A right-click on it in the rail: Hide Work Queue.
+    let at = bounds(cx, "rail-queue").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    click(cx, "menu-item-Hide Work Queue");
+    assert_eq!(queue_told(&stand_in).last(), Some(&json!({ "visible": false })));
+    assert_eq!(queue_told(&stand_in).len(), 3);
+}
+
+/// A window on another computer's box tells it nothing: the choice is kept by this computer's own.
+#[gpui::test]
+fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert!(queue_told(&stand_in).is_empty());
+}
+
+/// A box from before it kept the choice (no `work-queue.preferences`) is told nothing.
+#[gpui::test]
+fn a_box_without_the_choice_is_told_nothing(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::work_queue::QUEUE_PREFERENCES]);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert!(queue_told(&stand_in).is_empty());
 }
 
 /// An area you don't use leaves the rail, from a right-click on it or Settings › Appearance, and

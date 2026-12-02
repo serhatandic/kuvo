@@ -461,10 +461,31 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                 .tooltip("Create Project")
                 .disabled(!can)
                 .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx)));
-            div()
+            // Its menu, from a ••• under the pointer and from a right-click: Mark All as Read, on
+            // every computer.
+            let build = projects_menu(cx);
+            let hover = c.pressed;
+            let more = div()
+                .id("projects-more")
+                .debug_selector(|| "projects-more".into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(radius::SMALL)
+                .opacity(0.)
+                .group_hover("header-projects", |s| s.opacity(1.))
+                .hover(move |s| s.bg(hover))
+                .tooltip(|_, cx| kuvo_ui::menu::Tooltip::new("More actions").build(cx))
+                .child(Icon::new(IconName::More).color(c.icon));
+            let more = kuvo_ui::menu::PopoverMenu::new("projects-menu", more, build.clone()).align_right();
+            let actions = div().flex().items_center().gap(space::S0_5).child(more).child(div().debug_selector(|| "add-project".into()).child(add));
+            let header = div()
+                .id("header-projects")
+                .group("header-projects")
                 .debug_selector(|| "header-Projects".into())
-                .child(SectionHeader::new("header-Projects", "Projects").action(div().debug_selector(|| "add-project".into()).child(add)))
-                .into_any_element()
+                .child(SectionHeader::new("header-Projects", "Projects").action(actions));
+            crate::shot_points::capture("header-projects".into(), div().child(ContextMenuArea::new("ctx-projects", header, build))).into_any_element()
         }
         // (Chats fold as a project does: its header opens and closes them.)
         Line::Header("Chats") if !workspace.archived_filter() => {
@@ -616,7 +637,7 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             } else {
                 header.into_any_element()
             };
-            div().debug_selector(move || selector).child(header).into_any_element()
+            crate::shot_points::capture(selector.clone(), div().debug_selector(move || selector).child(header)).into_any_element()
         }
         Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
         Line::More(directory) if workspace.project_list(directory).is_some() => {
@@ -1120,17 +1141,36 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
         .into_any_element()
 }
 
-/// A project's menu, built as it opens: Remove Project, which asks first.
+/// A project's menu, built as it opens: Mark as Read (its conversations only), and Remove
+/// Project, which asks first.
 fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
     let workspace = cx.entity().downgrade();
     move |_: &mut Window, cx: &mut App| {
         let (workspace, key) = (workspace.clone(), key.clone());
+        let (read, read_key) = (workspace.clone(), key.clone());
         cx.new(|cx| {
-            kuvo_ui::menu::Menu::new(cx).width(px(200.)).entry(
-                kuvo_ui::menu::MenuEntry::new("Remove Project…").icon(IconName::Trash).destructive().on_select(move |window, cx| {
+            kuvo_ui::menu::Menu::new(cx)
+                .width(px(200.))
+                .entry(kuvo_ui::menu::MenuEntry::new("Mark as Read").icon(IconName::Check).on_select(move |_, cx| {
+                    read.update(cx, |workspace, cx| workspace.mark_project_read(&read_key, cx)).ok();
+                }))
+                .separator()
+                .entry(kuvo_ui::menu::MenuEntry::new("Remove Project…").icon(IconName::Trash).destructive().on_select(move |window, cx| {
                     workspace.update(cx, |workspace, cx| workspace.ask_remove_project(&key, window, cx)).ok();
-                }),
-            )
+                }))
+        })
+    }
+}
+
+/// The Projects header's menu, for all your sessions: Mark All as Read, on every computer.
+fn projects_menu(cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
+    let workspace = cx.entity().downgrade();
+    move |_: &mut Window, cx: &mut App| {
+        let workspace = workspace.clone();
+        cx.new(|cx| {
+            kuvo_ui::menu::Menu::new(cx).width(px(200.)).entry(kuvo_ui::menu::MenuEntry::new("Mark All as Read").icon(IconName::Check).on_select(move |_, cx| {
+                workspace.update(cx, |workspace, cx| workspace.mark_all_read(cx)).ok();
+            }))
         })
     }
 }

@@ -569,6 +569,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
     Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
+    // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
+    Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
     Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
     Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -735,6 +737,13 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "bell1202-agents", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_agents) },
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_updating) },
+    // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
+    // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
+    Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     Screen { slug: "settings-row-storage", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage) },
     Screen { slug: "settings-row-storage-confirm", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(row_storage_confirm) },
@@ -1047,6 +1056,12 @@ fn queue_item_related(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 /// Remove Project's confirm for Website.
 fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.ask_remove_project(&format!("{}/Projects/website", kuvo::stand_in::HOME), window, cx);
+}
+
+/// Remove Project's confirm for Website, its folder to go to the Trash too.
+fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_project_confirm(workspace, window, cx);
+    workspace.pick_delete_folder(true, cx);
 }
 
 /// Settings › Appearance with the Work Queue and Insights hidden from the rail.
@@ -1733,6 +1748,20 @@ fn bell1202_agents(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Wor
 fn bell1202_updating(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     let notifier = bell_with_agents_updates(w, cx);
     notifier.update(cx, |notifier, cx| notifier.update_in_kuvo("ntc_out", cx));
+    w.toggle_notifications(cx);
+}
+
+/// The bell with Claude Code's update waiting on devbox (#5176): told before the app was there, and
+/// named with its computer.
+fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let notifier = cx.new(|cx| Notifier::new(Effects::none(), cx));
+    cx.set_global(Shared(notifier.clone()));
+    let told = serde_json::from_value::<kuvo_box::notices::Told>(serde_json::json!({ "telling": true, "notices": [
+        { "id": "ntc_update_key_devbox_claude-available-2.4.2", "at": 1, "notice": { "title": "Claude Code 2.4.2 is available", "subtitle": "devbox", "body": "You have 2.4.1.", "category": "update", "thread": "update:claude",
+          "data": { "notice": "claude-available-2.4.2", "pending": "1", "service": "claude", "provider": "claude-code", "update": "available", "action": "update", "version": "2.4.2", "computerID": "key_devbox", "computerName": "devbox" } } },
+    ] })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told, cx));
     w.toggle_notifications(cx);
 }
 
@@ -4486,6 +4515,22 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "reply-items" || screen.slug == "reply-items-hover" {
                 stage_reply_items(&stand_in);
             }
+            // A send the agent got wrong (refused, nothing sent), then its retry that went (#5050).
+            if screen.slug.starts_with("send-refused") {
+                use serde_json::json;
+                let raw = "Say what to write (text).\n\nInput schema: {\"type\":\"object\"}";
+                stand_in.add_message("ses_dark", json!({ "type": "user", "id": "msg_send_u", "time": { "created": NOW - 50_000. }, "text": "Tell the Rust box to ship 4.8." }));
+                stand_in.add_message("ses_dark", json!({ "type": "assistant", "id": "msg_send_a", "time": { "created": NOW - 49_000., "completed": NOW - 45_000. }, "agent": "build", "finish": "stop", "content": [
+                    { "type": "tool", "id": "s_read", "name": "read", "state": { "status": "completed", "input": { "filePath": "/Users/sam/Projects/website/RELEASE.md" }, "content": [{ "type": "text", "text": "4.8" }] } },
+                    { "type": "tool", "id": "s_git", "name": "shell", "state": { "status": "completed", "input": { "command": "git log --oneline -1" }, "content": [{ "type": "text", "text": "a1b2c3d Ship 4.8" }] } },
+                    { "type": "tool", "id": "s_bad", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "refused", "target": "Rust box 4.8", "words": "It had no text." },
+                      "state": { "status": "error", "input": { "to": "Rust box 4.8", "message": "Ship 4.8." }, "error": raw } },
+                    { "type": "tool", "id": "s_ok", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "sent", "target": "Rust box 4.8", "words": "Sent." },
+                      "state": { "status": "completed", "input": { "to": "Rust box 4.8", "text": "Ship 4.8 once the checks are green." }, "content": [{ "type": "text", "text": "Sent to Rust box 4.8." }] } },
+                    { "type": "text", "text": "Told the Rust box to ship 4.8 once the checks are green." }
+                ] }));
+                stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "msg_send_end", "time": { "created": NOW - 44_000. }, "outcome": "succeeded" }));
+            }
             if screen.slug == "mode-chip-held" {
                 stand_in.set_approvals(false, Some("The sandbox isn’t running on this computer."));
             }
@@ -4656,12 +4701,14 @@ fn main() -> anyhow::Result<()> {
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
             // right-click on the rail's Work Queue.
-            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide") {
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-rail-dot" => "rail-bots",
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
+                    "projects-menu-read-all" => "header-projects",
+                    "project-menu-read" => "project-Website",
                     _ => "rail-queue",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
@@ -4670,11 +4717,11 @@ fn main() -> anyhow::Result<()> {
                 let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(name).copied()).expect("the mark is drawn").center();
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if screen.slug == "rail-menu-hide" {
+                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
                         // (On the menu, as a hand would go: the button's tooltip doesn't show.)
-                        let on_menu = position + gpui::point(px(90.), px(150.));
+                        let on_menu = position + if screen.slug == "rail-menu-hide" { gpui::point(px(90.), px(150.)) } else { gpui::point(px(110.), px(24.)) };
                         mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position: on_menu, pressed_button: None, modifiers: Modifiers::default() }));
                     }
                     window.refresh();

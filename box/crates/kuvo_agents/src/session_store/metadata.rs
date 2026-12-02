@@ -105,7 +105,7 @@ impl SessionStore {
             let previous = super::read_agent(folder)?;
             let mut agent = previous.clone();
             let threads = super::slots(folder, &super::SessionHeader {
-                id: session.clone(), fields: header.clone(),
+                id: session.clone(), fields: std::sync::Arc::new(header.clone()),
             }, &mut agent)?;
             threads.clear();
             for key in ["snapshots", "revertNow", "revertAt", "revertFiles"] {
