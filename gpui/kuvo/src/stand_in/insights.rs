@@ -73,7 +73,7 @@ const FULL: &[Session] = sessions![
     ("ses_s01", "Security audit pass", Some(1), false, 5, 0, 0, 2, 26, 3, 41.20, 9.8, 0.86, None),
     ("ses_s02", "TLS cert rotation", Some(1), false, 2, 1, 1, 2, 22, 2, 29.50, 7.1, 0.81, None),
     ("ses_s03", "Vault permission check", Some(1), false, 3, 0, 2, 1, 19, 3, 24.40, 6.8, 0.88, None),
-    ("ses_s04", "Sandbox escape tests", Some(1), false, 4, 1, 3, 2, 14, 2, 22.10, 6.2, 0.77, None),
+    ("ses_s04", "Rate limiter load tests", Some(1), false, 4, 1, 3, 2, 14, 2, 22.10, 6.2, 0.77, None),
     ("ses_s05", "Device key revoke", Some(1), false, 1, 0, 2, 0, 11, 2, 17.80, 4.9, 0.89, None),
     ("ses_s06", "OAuth token expiry", Some(1), false, 2, 3, 6, 2, 7, 2, 15.60, 4.3, 0.74, None),
     ("ses_s07", "Dependency CVE sweep", Some(1), false, 3, 0, 4, 3, 4, 2, 11.40, 4.6, 0.91, None),

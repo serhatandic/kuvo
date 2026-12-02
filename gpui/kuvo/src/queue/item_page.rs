@@ -674,7 +674,8 @@ impl QueueView {
         if let Some(handing) = &item.handing {
             return vec![("item-handing", IconName::Clock, why.unwrap_or_else(|| format!("On its way to {}.", handing.name)))];
         }
-        why.map(|why| ("item-why", IconName::Info, why)).into_iter().collect()
+        let waiting = item.waiting_for.as_ref().map(|main| ("item-waiting", IconName::Clock, format!("Waiting for {main}")));
+        waiting.into_iter().chain(why.map(|why| ("item-why", IconName::Info, why))).collect()
     }
 
     /// The words of one of the page's lines, by its key, as drawn.

@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100.
 - A conversation's outputs show from every one of your computers again, however many there are: each computer is asked for the page you see, instead of copying its whole list to the others (a computer with tens of thousands of outputs was never shown elsewhere). A computer that doesn't answer is named ("lokum didn’t answer, so its outputs aren’t included").
 - Outputs no longer fill up with what commands copied, checked out, merged or logged: more than 50 files made at once by a command, files that came with other people's commits, and logs and temporary files aren't outputs. Those already recorded are tidied away once, after the update.
 - The Library says when it's still getting another computer's items ("Still getting items from mini-local…") instead of showing what has arrived as if it were all, and a search in it asks each of your computers.
@@ -40,6 +41,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - In a conversation that leads sessions, such as a bot's own chat, its answer to a session's question is a "To <session>" line whose › opens that session, and the question that stays open is exactly the one still waiting: an answered one no longer opens again when the session asks something new.
 - A refused Terminal (or anything else a computer turns down) shows that computer's own words, and no longer says the computer needs a newer Kuvo Code when every computer is on the same version.
+- A message written while the conversation's computer was off reaches it once it's back. Before, it could be dropped as "The conversation's owner changed" when it arrived in the first moment after that computer started.
 - A conversation on another of your computers says that computer isn't answering as soon as your list of computers does, when it's switched off while the conversation is open, and goes on by itself once it's back. Before, it could act as if that computer were still there.
 - Subagents can read and change their parent conversation’s Work Queue while it is running, with the parent’s permissions and name in the history.
 - Codex usage no longer gets stuck on a false 100%-left week when newer, independently supported readings show its actual week. Unidentified readings cannot make circles, and a named account stays named when another is signed in.

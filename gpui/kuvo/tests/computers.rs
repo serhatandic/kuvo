@@ -645,13 +645,13 @@ fn a_computers_settings_open_from_its_page_and_are_read_from_its_own_box(cx: &mu
     assert!(shown(cx, "settings-tabs") && shown(cx, "settings-computer-key_devbox"));
     assert!(!devbox.seen_at("GET", "kuvo/settings/computer").is_empty(), "read on devbox");
     assert!(stand_in.seen_at("GET", "kuvo/settings/computer").is_empty(), "never through this Mac");
-    click(cx, "settings-tab-permissions");
-    assert!(shown(cx, "row-allowed-alw_srv"), "devbox's own");
-    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Permissions"));
+    click(cx, "settings-tab-browser");
+    assert!(shown(cx, "row-never-staging.example"), "devbox's own");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("devbox · Browser"));
     // The Settings button, from elsewhere, opens Settings as it was left.
     click(cx, "rail-sessions");
     click(cx, "rail-settings");
-    assert!(shown(cx, "row-allowed-alw_srv"), "devbox's Permissions, as it was left");
+    assert!(shown(cx, "row-never-staging.example"), "devbox's Browser, as it was left");
 }
 
 /// A failed try names the computer it's about (`retryKey`), at an address other than the one the

@@ -2,6 +2,7 @@
 
 mod assignees;
 mod attachments;
+mod copies;
 mod forward;
 mod github;
 mod items;
