@@ -421,7 +421,12 @@ pub fn next_in_line(
 fn prompt_file(file: &Value) -> Option<PromptFile> {
     let uri = file.get("uri")?.as_str()?.to_owned();
     let name = file.get("name").and_then(Value::as_str).map(str::to_owned);
-    let mime = mime(&uri);
+    let mime = file
+        .get("mime")
+        .and_then(Value::as_str)
+        .filter(|mime| !mime.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| mime(&uri));
     if let Some(rest) = uri.strip_prefix("data:") {
         let (head, payload) = rest.split_once(',').unwrap_or((rest, ""));
         let data = if head.ends_with(";base64") {

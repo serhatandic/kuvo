@@ -5,7 +5,7 @@ use std::path::Path;
 use kuvo_protocol::routes::types::{
     GetKuvoBotsStatus200ElsewhereItemKind3 as Kind,
     GetKuvoBoxAtWorkStatus200ComputersItem as Computer,
-    GetKuvoBoxAtWorkStatus200ComputersItemSessionsItem as Session,
+    GetKuvoComputersStatus200ComputersItemAtWorkItem as Session,
     GetKuvoComputersStatus200ComputersItemReach4 as Standing,
 };
 use kuvo_wire::keys::encode;
@@ -65,7 +65,8 @@ impl View {
                     .map(|row| Session {
                         id: row.id.clone(),
                         title: row.title.clone(),
-                        bot: None,
+                        project: row.project.clone(),
+                        bot: row.bot.clone(),
                     })
                     .collect();
                 Computer {

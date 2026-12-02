@@ -294,10 +294,16 @@ impl SignIn {
                         Refusal::new(StatusCode::BAD_REQUEST, "Name the sign-in action and what it needs.")
                     })?;
                     let side = service.side(&call.request, call.dispatcher())?;
+                    let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
                     let (method, path, body) = action.request(&provider);
                     // (A coding agent's may download its program first.)
                     let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
                     let answer = side.call(method, &path, body.as_ref(), wait).await?;
+                    if let Some(attempt) = cancelled
+                        && let Some(owner) = owner(&call.request.caller, &call.request.headers)
+                    {
+                        service.returns.ended(&owner, &provider, &attempt, side.agents());
+                    }
                     if !side.agents() {
                         service.forget_provider_read().await;
                     }

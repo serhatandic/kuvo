@@ -109,6 +109,9 @@ impl PreparedSetup {
             lease,
             welcomed,
         } = self;
+        if let Err(error) = super::queue_use::mirror(&files, &link) {
+            eprintln!("keeping the setup's Work Queue preference: {error}");
+        }
         let (tx, rx) = mpsc::channel(32);
         let view = make_view(
             &files,

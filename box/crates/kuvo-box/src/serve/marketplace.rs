@@ -34,6 +34,7 @@ impl MarketplacePeers for PeerBridge {
             here: true,
             available: true,
             supports_skill_removal: true,
+            supports_integrations: true,
         }];
         for peer in &view.roster.members {
             let online = view.relay_connected && !view.standing(peer.key, now).away();
@@ -43,6 +44,7 @@ impl MarketplacePeers for PeerBridge {
                 here: false,
                 available: online && view.advertises(&peer.key, "marketplace"),
                 supports_skill_removal: view.advertises(&peer.key, "marketplace.skills.remove"),
+                supports_integrations: view.advertises(&peer.key, "marketplace.integrations"),
             });
         }
         list

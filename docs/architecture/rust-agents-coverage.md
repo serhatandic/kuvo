@@ -1856,9 +1856,12 @@ deleting 493 lines of drain/hold logic).
 
 ## Cursor on its own pinned Bun (4.5 + 4.7f)
 
-Cursor (`@cursor/sdk` `1.0.35`) runs through an embedded Bun sidecar (`kuvo-cursor-worker.mjs`)
+Cursor (`@cursor/sdk` `1.5.3`) runs through an embedded Bun sidecar (`kuvo-cursor-worker.mjs`)
 using its own small pinned Bun (`1.4.5`) instead of the 232 MB OpenCode binary. Nothing for
-Cursor downloads or starts until Cursor is set up or used.
+Cursor downloads or starts until Cursor is set up or used. The SDK runtime is installed in a
+versioned sibling folder (`agents/runtime/cursor-1.5.3`) so a running 1.0.35 worker keeps its
+original dependencies. Its held turn can finish after a box handover, and the following turn
+reopens the saved agent with the new version.
 
 ### Pinned Bun runtime (4.7f)
 

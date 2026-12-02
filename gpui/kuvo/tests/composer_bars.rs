@@ -786,8 +786,8 @@ fn stage_viewer_opens_from_composer_attachments_and_side_panel_images(cx: &mut T
         composer.update(cx, |composer, cx| composer.attach([tmp.clone()], cx));
     });
     cx.run_until_parked();
-    assert!(shown(cx, "attached-picture-0"));
-    click(cx, "attached-picture-0");
+    assert!(shown(cx, "attached-0"));
+    click(cx, "attached-0");
     assert!(shown(cx, "picture-viewer"));
     click(cx, "picture-close");
     assert!(!shown(cx, "picture-viewer"));
@@ -845,7 +845,7 @@ fn stage_viewer_leaves_room_for_the_window_buttons_and_esc_closes_it(cx: &mut Te
         composer.update(cx, |composer, cx| composer.attach([path.clone()], cx));
     });
     cx.run_until_parked();
-    click(cx, "attached-picture-0");
+    click(cx, "attached-0");
     let pill = bounds(cx, "picture-identity-pill").expect("the viewer's name pill");
     assert!(pill.origin.x >= px(kuvo::title_bar::LIGHTS), "starts at {:?}, under the window's buttons", pill.origin.x);
     // Centred over the picture, as Preview titles it (#948): its middle is the window's.

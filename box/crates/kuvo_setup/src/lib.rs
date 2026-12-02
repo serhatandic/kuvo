@@ -91,6 +91,9 @@ pub use actor::analytics::{SetupAnalytics, Shared as SharedAnalytics};
 pub use discovery::locate;
 pub use model::{Receipt, SharedKind};
 
+/// Relay used when a new setup has no saved relay.
+pub const DEFAULT_RELAY: &str = "wss://link.kuvo.run";
+
 /// What a computer whose release reads the setup's analytics switch says it answers.
 pub const ANALYTICS_FEATURE: &str = kuvo_peers::setup_lists::SETUP_ANALYTICS;
 /// What a computer whose release reads the setup's instructions for every session says it answers.

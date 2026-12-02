@@ -472,6 +472,11 @@ impl Writer {
                 moved["top"] = true.into();
             }
             append_event(&mut row, moved);
+            if status_changed && new_status == "in-review" && who["session"].is_string()
+                && fields["_kuvoLifecycle"] == "ended"
+            {
+                row["reviewedAutomatically"] = json!({"at":now,"session":who["session"]});
+            }
         }
         row["updated"] = stamp;
         if destination != item.owner {

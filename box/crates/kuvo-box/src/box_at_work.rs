@@ -15,7 +15,6 @@ use kuvo_protocol::routes::{
     types::{
         GetKuvoBotsStatus200ElsewhereItemKind3 as Kind,
         GetKuvoBoxAtWorkStatus200ComputersItem as Computer,
-        GetKuvoBoxAtWorkStatus200ComputersItemSessionsItem as Session,
         GetKuvoBoxAtWorkStatus200Waiting as Waiting,
         GetKuvoComputersStatus200ComputersItemReach4 as Reach,
     },
@@ -91,28 +90,27 @@ impl Menu {
             .into_iter()
             .filter_map(|id| BotHere::read(&folder, &id))
             .collect();
+        let view = self.peers.view();
+        let bot_name = |id: &str, facts: &kuvo_peers::lists::Facts| {
+            LocalList::work_bot(
+                id,
+                facts,
+                bots.iter().map(|bot| (bot.id.as_str(), bot.session.as_str(), bot.name())),
+            )
+            .or_else(|| view.peer_work_bot(facts))
+        };
         let sessions: Vec<_> = working
             .into_iter()
             .take(MOST_NAMED)
-            .map(|(id, facts)| Session {
-                id: id.clone(),
-                title: facts.title.as_deref().and_then(title),
-                bot: bots
-                    .iter()
-                    .find(|bot| bot.session == *id)
-                    .or_else(|| {
-                        bots.iter()
-                            .find(|bot| facts.bot.as_deref() == Some(bot.id.as_str()))
-                    })
-                    .map(|bot| bot.name())
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned),
+            .map(|(id, facts)| {
+                let mut row = list.work_session(id, facts, bot_name(id, facts));
+                row.title = facts.title.as_deref().and_then(title);
+                row
             })
             .collect();
-        let mut asking = list.asking();
+        let mut asking = list.asking(bot_name);
         let asking_count = asking.len();
         asking.truncate(MOST_NAMED);
-        let view = self.peers.view();
         let key = view
             .roster
             .here
@@ -123,7 +121,7 @@ impl Menu {
         if let Some(rows) = kuvo_store::files::text_of(&run.join("plan-limit-rows-fixture.json"))
             .and_then(|text| serde_json::from_str::<Vec<serde_json::Value>>(&text).ok())
         {
-            self.limits.publish(&rows);
+            self.limits.publish(&rows, told::now());
         }
         let rings = self.limits.rings();
         let name = if self.is_mac {
@@ -252,4 +250,195 @@ pub fn register(
             }))
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, Method, StatusCode};
+    use http_body_util::BodyExt;
+    use kuvo_engine::{
+        AgentAsk, AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentWaiting,
+    };
+    use kuvo_peers::{
+        directory::{Member, Roster},
+        session::ComputerKind,
+        setup_lists::{ResidentPeers, system_clock},
+    };
+    use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Transport};
+    use serde_json::{Value, json};
+    use tokio::sync::watch;
+
+    /// The external coding agent's session inventory and one pending question. The engine list,
+    /// project settings, bot descriptions, route and JSON answer are all real.
+    struct AgentFixture {
+        directory: PathBuf,
+        unnamed: PathBuf,
+        bot_folder: PathBuf,
+        waiting: watch::Sender<Arc<Vec<AgentWaiting>>>,
+    }
+
+    impl AgentSessionSource for AgentFixture {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async {
+                let row = |id, title, directory: &Path, metadata| AgentSessionRow {
+                    header: json!({
+                        "id":id,"title":title,"location":{"directory":directory},
+                        "time":{"created":1,"updated":2},"metadata":metadata,
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                    running: true,
+                };
+                Ok(vec![
+                    row(
+                        "ses_work",
+                        "Project work",
+                        &self.directory,
+                        json!({"kuvo":{"bot":"bot_scout"}}),
+                    ),
+                    row(
+                        "ses_wait",
+                        "Project question",
+                        &self.directory,
+                        json!({"kuvo":{"bot":"bot_scout"}}),
+                    ),
+                    row("ses_bot", "Scout", &self.bot_folder, json!({})),
+                    row(
+                        "ses_remote",
+                        "Remote bot's work",
+                        &self.unnamed,
+                        json!({"kuvo":{"bot":"bot_remote"}}),
+                    ),
+                ])
+            })
+        }
+
+        fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
+            Some(self.waiting.subscribe())
+        }
+    }
+
+    #[tokio::test]
+    async fn menu_bar_shows_local_project_and_bot_names_on_working_and_waiting_sessions() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path();
+        let directory = home.join("project");
+        let bot_folder = home.join("bots/bot_scout");
+        let unnamed = home.join("unnamed");
+        std::fs::create_dir_all(&unnamed).unwrap();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::create_dir_all(&bot_folder).unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        std::fs::write(
+            home.join("box/projects.json"),
+            json!({
+                "projects":[{"directory":directory,"name":"Named project"},{"directory":unnamed}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            bot_folder.join("bot.json"),
+            json!({
+                "kuvo":1,"id":"bot_scout","name":"Scout"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(bot_folder.join("session"), "ses_bot").unwrap();
+        let other = [2; 32];
+        let at = system_clock();
+        std::fs::create_dir_all(home.join("run")).unwrap();
+        std::fs::write(home.join("run/peer-agents.json"), json!({
+            (kuvo_wire::keys::encode(&other)): {
+                "at":at,"heard":at,"list":[
+                    {"session":"ses_remotebot","id":"bot_remote","kind":"bot","name":"Remote Scout"}
+                ]
+            }
+        }).to_string()).unwrap();
+        let source = Arc::new(AgentFixture {
+            directory,
+            unnamed,
+            bot_folder,
+            waiting: watch::channel(Arc::new(vec![AgentWaiting {
+                id: "per_question".into(),
+                session: "ses_wait".into(),
+                at: 1_700_000_000_000,
+                ask: AgentAsk::Question,
+            }]))
+            .0,
+        });
+        let engine = Engine::new(home.to_owned(), Default::default())
+            .unwrap()
+            .with_agent_sessions(source);
+        let peers = ResidentPeers::start(
+            home,
+            Roster {
+                here: None,
+                main: None,
+                name: "Fixture".into(),
+                members: vec![Member {
+                    id: None,
+                    key: other,
+                    address: None,
+                    name: "Other fixture".into(),
+                    kind: ComputerKind::Machine,
+                }],
+            },
+            None,
+            None,
+            false,
+            Arc::new(system_clock),
+        )
+        .await
+        .unwrap();
+        let mut routes = Registry::new();
+        let sessions = engine.register(&mut routes);
+        register(
+            &mut routes,
+            home,
+            false,
+            engine,
+            sessions,
+            peers.reader(),
+            MenuLimits::default(),
+        );
+        let dispatcher = routes.build(LineTiming::default());
+        let response = dispatcher
+            .dispatch(
+                DispatchRequest {
+                    method: Method::GET,
+                    path: "kuvo/box/at-work".into(),
+                    headers: HeaderMap::new(),
+                    body: Default::default(),
+                    caller: Caller::Local(Transport::Http {
+                        origin: LocalOrigin::App,
+                        internal: false,
+                    }),
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        let bytes = response.body.collect().await.unwrap().to_bytes();
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            answer["sessions"],
+            json!([
+                {"id":"ses_bot","title":"Scout","bot":"Scout"},
+                {"id":"ses_remote","title":"Remote bot's work","project":"unnamed","bot":"Remote Scout"},
+                {"id":"ses_work","title":"Project work","project":"Named project","bot":"Scout"},
+            ])
+        );
+        assert_eq!(
+            answer["asking"],
+            json!([
+                {"id":"ses_wait","title":"Project question","project":"Named project","bot":"Scout","asks":"has a question for you"},
+            ])
+        );
+        assert_eq!(answer["computers"][0]["sessions"], answer["sessions"]);
+        assert_eq!(answer["computers"][0]["asking"], answer["asking"]);
+    }
 }

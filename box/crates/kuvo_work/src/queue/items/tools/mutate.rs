@@ -94,6 +94,15 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
+        let mut active_links = Vec::new();
+        let home = self.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
+        if args.get("status").is_none() && kuvo_store::queue_preferences::enabled(home) {
+            for session in named(&args["sessions"]) {
+                if self.engine.session_running(session) && self.engine.queue_session_enabled(session).await {
+                    active_links.push(session.to_owned());
+                }
+            }
+        }
         let guard = self.lock().await?;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -105,6 +114,29 @@ impl Writer {
                 return Ok(answer);
             }
             let item = all.iter().find(|item| item.id == id).ok_or_else(|| bad("There's no item like that."))?;
+            // The main may have a newer status or link than the running computer.
+            // Never overwrite an agent's or user's intervening change.
+            if let Some(phase) = args["_kuvoLifecycle"].as_str() {
+                let expected = match phase {
+                    "started" => super::super::session_links::activity_status(item, &caller.root, true),
+                    "ended" => super::super::session_links::activity_status(item, &caller.root, false),
+                    _ => None,
+                };
+                let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
+                if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
+                    || expected.is_none() || expected != args["status"].as_str()
+                    || (phase == "ended" && writer.another_session_running(item, &caller.root))
+                {
+                    compaction.finish(&writer, now)?;
+                    return Ok(said("The item's status or link has already changed."));
+                }
+            }
+            let mut args = args;
+            if args["_kuvoLifecycle"] == "ended"
+                && super::super::session_links::has_end_note(item, &caller.root)
+            {
+                args.as_object_mut().expect("queue update").remove("note");
+            }
             writer.admit(&item.owner)?;
             if item.removed.is_some() {
                 return Err(deleted(item));
@@ -118,6 +150,11 @@ impl Writer {
             let mut result = None;
             writer.edit_row(item, &args, &staged, ChangeContext { all: &all, people: &people, now, who: &actor }, initial, |row, docs| {
                 fields(row, &args, now, &actor)?;
+                if args["_kuvoLifecycle"] == "started" {
+                    super::super::session_links::mark_first_turn(row, &caller.root);
+                } else if args["_kuvoLifecycle"] == "ended" {
+                    super::super::session_links::mark_end_noted(row, &caller.root);
+                }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
@@ -132,7 +169,16 @@ impl Writer {
                         }
                     }
                     for session in named(&args["sessions"]) {
-                        writer.link_session(&all, docs, row, session, &actor, now)?;
+                        let joined = writer.link_session(&all, docs, row, session, &actor, now)?;
+                        let current = row["status"].as_str().unwrap_or_default().to_owned();
+                        if joined && active_links.iter().any(|active| active == session)
+                            && matches!(current.as_str(), "todo" | "backlog" | "waiting")
+                        {
+                            append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":current,"to":"in-progress"}));
+                            row["status"] = "in-progress".into();
+                            row["order"] = json!(place(&all, Some(&id), "in-progress", false));
+                            super::super::session_links::mark_first_turn(row, session);
+                        }
                     }
                 }
                 if args["working"] == false {

@@ -5,6 +5,7 @@ pub mod bots;
 pub mod catalog;
 pub mod connections;
 pub mod installations;
+mod integrations;
 pub mod routes;
 pub mod skill_sources;
 
@@ -20,7 +21,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,

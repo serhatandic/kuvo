@@ -1,9 +1,14 @@
 //! The shape checker and typed answers use the same fixtures as the JavaScript contract runner.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::{FEATURES, REQUIRED, check_answer, check_shape, gate, route, routes};
+
+#[path = "../rust_only.rs"]
+mod rust_only;
 
 const SHAPES: &str = include_str!("../../../test/fixtures/routes/shapes/cases.json");
 const ANSWERS: &str = include_str!("../../../test/fixtures/routes/shapes/routes.json");
@@ -101,21 +106,51 @@ fn the_vectors_json_answers_round_trip_through_the_route_types() {
 fn every_exported_route_and_status_has_a_rust_type() {
     let exported: Value = serde_json::from_str(EXPORT).unwrap();
     let exported = exported["routes"].as_array().unwrap();
-    assert_eq!(routes::ROUTES.len(), exported.len());
-    for (entry, route) in exported.iter().zip(routes::ROUTES) {
-        assert_eq!(entry["route"], format!("{} {}", route.method, route.path));
-        assert_eq!(entry["feature"], route.feature);
-        let answers = entry["answers"].as_object().unwrap();
-        assert_eq!(route.answers.len(), answers.len(), "{}", route.path);
-        for (code, _) in route.answers {
-            assert!(
-                answers.contains_key(&code.to_string()),
-                "{} {code}",
-                route.path
-            );
-        }
-        assert_eq!(route.body.is_some(), entry.get("body").is_some());
+    let mut shared = BTreeMap::new();
+    for entry in exported {
+        let name = entry["route"].as_str().unwrap();
+        assert!(
+            shared.insert(name, entry).is_none(),
+            "duplicate export: {name}"
+        );
     }
+    let mut additions = BTreeSet::new();
+    let mut shared_order = Vec::new();
+    for route in routes::ROUTES {
+        let name = format!("{} {}", route.method, route.path);
+        let Some(entry) = shared.remove(name.as_str()) else {
+            assert!(
+                additions.insert((name.clone(), None)),
+                "duplicate Rust route: {name}"
+            );
+            continue;
+        };
+        shared_order.push(entry["route"].as_str().unwrap());
+        assert_eq!(entry["feature"], route.feature, "{name}");
+        let answers = entry["answers"].as_object().unwrap();
+        for code in answers.keys() {
+            let code: u16 = code.parse().unwrap();
+            assert!(route.answer(code).is_some(), "{name} missing status {code}");
+        }
+        for (code, _) in route.answers {
+            if !answers.contains_key(&code.to_string()) {
+                additions.insert((name.clone(), Some(*code)));
+            }
+        }
+        assert_eq!(route.body.is_some(), entry.get("body").is_some(), "{name}");
+    }
+    assert!(shared.is_empty(), "missing Rust routes: {:?}", shared.keys());
+    // Route lookup takes the first matching pattern, so relative order matters.
+    assert_eq!(
+        shared_order,
+        exported.iter().map(|entry| entry["route"].as_str().unwrap()).collect::<Vec<_>>()
+    );
+    let allowed = rust_only::ADDITIONS
+        .iter()
+        .map(|(name, status)| ((*name).to_owned(), *status))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(allowed.len(), rust_only::ADDITIONS.len(), "duplicate allowance");
+    assert_eq!(additions, allowed, "Rust-only additions to the frozen export");
 }
 
 // Select the generated types independently for the complete answers in the shared fixtures.

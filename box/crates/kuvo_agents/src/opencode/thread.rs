@@ -1387,7 +1387,7 @@ mod tests {
             InboxDelivery::Steer,
         );
         store
-            .edit_resend(id, "msg_remove", input.clone(), None)
+            .edit_resend(id, "msg_remove", input.clone(), None, None)
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
