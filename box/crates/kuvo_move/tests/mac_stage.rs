@@ -309,6 +309,26 @@ fn binary_mac_preferences_become_box_projects_worktrees_and_settings() {
 }
 
 #[test]
+fn a_moved_mac_keeps_its_saved_old_relay() {
+    let root = tempfile::tempdir().unwrap();
+    let app = example(root.path());
+    let old = "wss://kuvolink.porigam.com.tr";
+    let mut preferences = plist::Dictionary::new();
+    preferences.insert("phoneLink".into(), true.into());
+    preferences.insert("phoneLink.relay".into(), old.into());
+    let file = app
+        .home
+        .join("Library/Preferences/run.kuvo.code.stage-test.plist");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    plist::to_file_binary(&file, &plist::Value::Dictionary(preferences)).unwrap();
+    let staged = app.stage(|_| {});
+    let link: serde_json::Value =
+        serde_json::from_slice(&fs::read(staged.path.join("run/mac-link.json")).unwrap()).unwrap();
+    assert_eq!(link["relay"], old);
+    assert_eq!(link["phones"], true);
+}
+
+#[test]
 fn a_change_to_the_source_after_cloning_refuses_the_stage() {
     let root = tempfile::tempdir().unwrap();
     let app = example(root.path());

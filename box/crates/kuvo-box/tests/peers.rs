@@ -345,7 +345,7 @@ fn run_leased(listener: TcpListener, destinations: Destinations) -> JoinSet<io::
 }
 
 #[tokio::test]
-async fn a_member_forwards_device_pairing_and_revocation_to_the_main() {
+async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_to_the_main() {
     time::timeout(Duration::from_secs(25), async {
         let temp = tempfile::tempdir().unwrap();
         let a = temp.path().join("a");
@@ -356,12 +356,20 @@ async fn a_member_forwards_device_pairing_and_revocation_to_the_main() {
         let _relay_task = run_leased(listener, destinations.clone());
         let mut residents = Vec::new();
         for (home, own, other) in [(&a, 1, 2), (&b, 2, 1)] {
-            fixture(home, &url, own, Some(other));
+            // Two names for the same local relay, as with the old and new public names.
+            let alias = if own == 1 {
+                url.clone()
+            } else {
+                url.replace("127.0.0.1", "localhost")
+            };
+            fixture(home, &alias, own, Some(other));
             let prepared = SetupRuntime::prepare(home, format!("Computer {own}"), false, None)
                 .await
                 .unwrap();
             let roster = prepared.peer_roster().unwrap();
-            let relay = Relay::start(prepared.relay_config().unwrap().unwrap());
+            let config = prepared.relay_config().unwrap().unwrap();
+            assert_eq!(config.url, alias);
+            let relay = Relay::start(config);
             let setup = prepared.start(Some(relay.handle())).unwrap();
             let peers = ResidentPeers::start(
                 home,
