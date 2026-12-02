@@ -521,19 +521,21 @@ impl WorkBars {
             let mut ids = HashSet::new();
             for session in sessions.iter().filter(|row| row.session != self.session && row.is_at_work()) {
                 ids.insert(session.session.as_str());
-                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None });
+                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: None });
             }
             for subagent in self.background.subagents.iter().filter(|row| row.session != self.session && ids.insert(&row.session)) {
                 let state = if subagent.asking { WorkState::Asking } else { WorkState::Working };
-                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None });
+                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: None });
             }
             activity.asking = activity.sessions.iter().filter(|row| row.state == WorkState::Asking).count();
             activity.working = activity.sessions.len() - activity.asking;
             self.legacy_activity = activity;
         }
+        // (Each row's mark is what its box says its model is from, in the same list: drawn as the
+        // row first shows, never read after it. A bot's work, from an older box, says it there.)
         let (subagents, active): (Vec<_>, Vec<_>) = self.activity().sessions.iter().map(|row| {
-            let provider = sessions.iter().find(|session| session.session == row.session)
-                .and_then(work_session_provider);
+            let provider = row.provider.as_deref().and_then(|provider| session_mark(provider)).map(|(service, _, _)| service.to_owned())
+                .or_else(|| sessions.iter().find(|session| session.session == row.session).and_then(work_session_provider));
             SessionRow { id: row.session.clone(), title: row.title.clone(), state: row.state, provider, computer: row.computer.clone(), subagent: row.subagent }
         }).partition(|row| row.subagent);
         let recent = sessions.iter().filter(|session| session.session != self.session
@@ -1017,6 +1019,11 @@ impl ActivityCard {
     }
 
     /// Held loading, as it shows until every section has been read.
+    pub fn point_at_session(&mut self, session: &str, cx: &mut Context<Self>) {
+        self.pointed = Some(session.to_owned());
+        cx.notify();
+    }
+
     pub fn hold_loading(&mut self, cx: &mut Context<Self>) {
         self.held_loading = true;
         cx.notify();
@@ -1038,7 +1045,11 @@ impl ActivityCard {
     }
 }
 
-const STRIP_IMAGES: usize = 3;
+/// The most pictures Outputs' row holds: as many [`TILE`]s, [`space::S1_5`] apart, as fit the
+/// widest card ([`COLUMN_WIDTH`] less its padding: 286 px) …
+const STRIP_IMAGES: usize = 4;
+/// … and as fit the narrowest ([`COLUMN_NARROWEST`]: 226 px).
+const STRIP_FITS_NARROWEST: usize = 3;
 /// The most pictures the Pictures section shows before how many more.
 const PICTURES_SHOWN: usize = 8;
 /// A picture's or an image output's small tile, as D1 draws them.
@@ -1071,9 +1082,6 @@ pub struct ActivityCard {
     finished_limit: usize,
     finished_search: Entity<TextField>,
     _finished_search_sub: Subscription,
-    provider_requests: Vec<String>,
-    providers: HashMap<String, String>,
-    reading_providers: Option<Task<()>>,
     outputs: Option<Outputs>,
     outputs_failed: bool,
     thumbnails: HashMap<String, (Version, Option<std::sync::Arc<gpui::Image>>)>,
@@ -1112,6 +1120,9 @@ pub struct ActivityCard {
     /// Held loading, to show how it looks (shots).
     #[cfg(feature = "stand-in")]
     held_loading: bool,
+    /// A session's row drawn as if pointed at (shots).
+    #[cfg(feature = "stand-in")]
+    pointed: Option<String>,
 }
 
 impl Focusable for ActivityCard {
@@ -1123,8 +1134,8 @@ impl Focusable for ActivityCard {
 impl ActivityCard {
     fn new(activity: &Entity<WorkBars>, cx: &mut Context<Self>) -> Self {
         let bars = activity.read(cx);
-        let (source, sessions, recent, nearest) = (bars.wake_source(), bars.active_rows.clone(), bars.recent_rows.clone(), bars.nearest.clone());
-        Self::with_source(activity, source, nearest, &sessions, &recent, cx)
+        let (source, nearest) = (bars.wake_source(), bars.nearest.clone());
+        Self::with_source(activity, source, nearest, cx)
     }
 
     /// Follows what each section shown needs, and stops following what a hidden one did: a
@@ -1215,15 +1226,7 @@ impl ActivityCard {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn with_source(
-        activity: &Entity<WorkBars>,
-        source: wakes::Source,
-        nearest: BoxClient,
-        sessions: &[SessionRow],
-        recent: &[SessionRow],
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn with_source(activity: &Entity<WorkBars>, source: wakes::Source, nearest: BoxClient, cx: &mut Context<Self>) -> Self {
         let wake_source = source.clone();
         let wakes::Source { client, session, live, .. } = source;
         let sections = cx.new(|cx| Sections::new(nearest, live, cx));
@@ -1245,9 +1248,6 @@ impl ActivityCard {
             finished_limit: FINISHED_PAGE_SIZE,
             finished_search,
             _finished_search_sub: finished_search_sub,
-            provider_requests: Vec::new(),
-            providers: HashMap::new(),
-            reading_providers: None,
             outputs: None,
             outputs_failed: false,
             thumbnails: HashMap::new(),
@@ -1266,10 +1266,7 @@ impl ActivityCard {
                 if this.paused {
                     return;
                 }
-                let bars = activity.read(cx);
-                let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
-                this.wake_source = bars.wake_source();
-                this.read_providers(client, live, &sessions, &recent, cx);
+                this.wake_source = activity.read(cx).wake_source();
                 cx.notify();
             }),
             _outputs: None,
@@ -1293,10 +1290,11 @@ impl ActivityCard {
             _conversation: None,
             #[cfg(feature = "stand-in")]
             held_loading: false,
+            #[cfg(feature = "stand-in")]
+            pointed: None,
         };
         // (Its conversation's pictures, drawn again as they change, while the column is there.)
         card._conversation = activity.read(cx).conversation.as_ref().and_then(WeakEntity::upgrade).map(|view| cx.observe(&view, |_, _, cx| cx.notify()));
-        card.read_providers(client, live, sessions, recent, cx);
         card.follow_shown(cx);
         card
     }
@@ -1357,7 +1355,7 @@ impl ActivityCard {
         } else {
             let rows = &bars.subagent_rows;
             for row in rows.iter() {
-                marks.push(row.provider.clone().or_else(|| self.providers.get(&row.id).cloned()));
+                marks.push(row.provider.clone());
             }
             let asking = rows.iter().filter(|row| row.state == WorkState::Asking).count();
             (rows.len() - asking, asking, 0)
@@ -1452,62 +1450,6 @@ impl ActivityCard {
         self.finished_limit = FINISHED_PAGE_SIZE;
         window.focus(&self.focus, cx);
         cx.notify();
-    }
-
-    fn read_providers(
-        &mut self,
-        client: BoxClient,
-        live: bool,
-        sessions: &[SessionRow],
-        recent: &[SessionRow],
-        cx: &mut Context<Self>,
-    ) {
-        let mut ids: Vec<_> = sessions
-            .iter()
-            .chain(recent.iter())
-            .filter(|row| row.provider.is_none() && row.computer.is_none())
-            .map(|row| row.id.clone())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        if self.provider_requests == ids {
-            return;
-        }
-        self.provider_requests = ids.clone();
-        self.reading_providers = None;
-        self.providers.retain(|id, _| ids.binary_search(id).is_ok());
-        if ids.is_empty() {
-            return;
-        }
-        let expected = ids.clone();
-        let read = move || {
-            let ids: Vec<_> = ids.iter().map(String::as_str).collect();
-            client.session_models(&ids).ok().map(|states| {
-                states
-                    .into_iter()
-                    .filter_map(|(id, state)| {
-                        let provider = provider_from_model_state(&state)?;
-                        Some((id, provider))
-                    })
-                    .collect()
-            })
-        };
-        if !live {
-            self.providers = read().unwrap_or_default();
-            return;
-        }
-        let task = cx.background_executor().spawn(async move { read() });
-        self.reading_providers = Some(cx.spawn(async move |this, cx| {
-            let providers = task.await;
-            this.update(cx, |this, cx| {
-                if this.provider_requests == expected
-                    && let Some(providers) = providers
-                {
-                    this.providers = providers;
-                    cx.notify();
-                }
-            }).ok();
-        }));
     }
 
     fn thumb_budget(&self) -> usize {
@@ -1725,10 +1667,7 @@ impl ActivityCard {
             self.paused = !on;
             if on {
                 if let Some(activity) = self.activity.upgrade() {
-                    let bars = activity.read(cx);
-                    let (client, live, sessions, recent) = (bars.client.clone(), bars.live, bars.active_rows.clone(), bars.recent_rows.clone());
-                    self.wake_source = bars.wake_source();
-                    self.read_providers(client, live, &sessions, &recent, cx);
+                    self.wake_source = activity.read(cx).wake_source();
                 }
                 self.follow_shown(cx);
             } else {
@@ -1851,39 +1790,39 @@ impl ActivityCard {
             return Some(self.section(bars, Section::Outputs, None, None, vec![note], cx));
         }
 
-        // (A computer that didn't answer, in the box's words: what's listed isn't all it made.)
-        let notes = self.output_notes(cx);
-        // Never render an "Outputs" heading over an empty body.
+        // Never render an "Outputs" heading over an empty body. (A computer that didn't answer, or
+        // runs an older Kuvo, adds nothing here: its outputs show once it answers.)
         if artifacts.is_empty() {
-            return (!notes.is_empty()).then(|| self.section(bars, Section::Outputs, None, None, notes, cx));
+            return None;
         }
 
         let images: Vec<&Artifact> = artifacts.iter().filter(|a| output_kind(a) == OutputKind::Images).collect();
         let files: Vec<&Artifact> = artifacts.iter().filter(|a| output_kind(a) != OutputKind::Images).collect();
-        let more_images = images.len().saturating_sub(STRIP_IMAGES);
         let hidden_files = &files[RECENT_FILES.min(files.len())..];
         let hidden_docs = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Docs).count();
         let hidden_data = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Data).count();
         let hidden_code = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Code).count();
         let has_hidden_files = hidden_docs + hidden_data + hidden_code > 0;
-        // ("View all" only where there's more than the card shows.)
-        let can_see_all = more_images > 0 || has_hidden_files || has_next;
+        // ("View all" only where there's more than the card shows: more pictures than the
+        // narrowest card's row holds, more files, or another page.)
+        let can_see_all = images.len() > STRIP_FITS_NARROWEST || has_hidden_files || has_next;
 
         let count = div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(artifacts.len().to_string()).into_any_element();
-        let hover = c.hover;
 
-        // Its latest images as small tiles, and how many more in an outlined one.
+        // Its latest pictures in one row, as many as the card's width holds: those past the row's
+        // end wrap onto a second row that's never shown.
         let visible_images: Vec<&Artifact> = images.iter().take(STRIP_IMAGES).copied().collect();
-        let show_more_images_tile = more_images > 0 || (has_next && images.len() >= STRIP_IMAGES);
         let media_strip = (!visible_images.is_empty()).then(|| {
             div()
                 .debug_selector(|| "activity-media-strip".into())
+                .mx(space::S2)
+                .mt(space::S1)
+                .mb(space::S1_5)
+                .h(px(TILE.1))
+                .overflow_hidden()
                 .flex()
-                .items_center()
+                .flex_wrap()
                 .gap(space::S1_5)
-                .px(space::S2)
-                .pt(space::S1)
-                .pb(space::S1_5)
                 .children(visible_images.into_iter().map(|artifact| {
                     let selector = format!("activity-output-{}", artifact.id);
                     let full_name = artifact.name.clone();
@@ -1892,14 +1831,6 @@ impl ActivityCard {
                     tile(selector, thumb, cx)
                         .tooltip(move |_, cx| Tooltip::new(full_name.clone()).build(cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_output(&clicked, window, cx)))
-                }))
-                .children(show_more_images_tile.then(|| {
-                    let words = if more_images > 0 { format!("+{more_images}") } else { "More".into() };
-                    more_tile("activity-more-images", words, cx)
-                        .cursor_pointer()
-                        .hover(move |d| d.bg(hover))
-                        .tooltip(|_, cx| Tooltip::new("All images").build(cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.show_outputs_kind(OutputKind::Images, window, cx)))
                 }))
         });
 
@@ -1929,29 +1860,8 @@ impl ActivityCard {
         let body = media_strip.map(IntoElement::into_any_element).into_iter()
             .chain(files.iter().take(RECENT_FILES).map(|artifact| self.file_row(artifact, &folders, cx).into_any_element()))
             .chain(view_all)
-            .chain(notes)
             .collect();
         Some(self.section(bars, Section::Outputs, Some(count), None, body, cx))
-    }
-
-    /// What the box says of its computers (one that didn't answer, or is on an older Kuvo, says
-    /// so), each a quiet note as the card's own.
-    fn output_notes(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let c = cx.theme().colors.clone();
-        let Some(page) = &self.outputs else { return Vec::new() };
-        page.notes()
-            .map(|message| {
-                let selector = format!("activity-outputs-note-{message}");
-                div()
-                    .debug_selector(move || selector)
-                    .px(space::S2)
-                    .py(space::S1)
-                    .text_ui(TypeSize::Caption)
-                    .text_color(c.text_muted)
-                    .child(message.to_owned())
-                    .into_any_element()
-            })
-            .collect()
     }
 
     /// One of the card's sections: a quiet title with what's in it said once beside it (`meta`,
@@ -2238,7 +2148,6 @@ impl ActivityCard {
             )
             .child(div().px(space::S1).child(tabs))
             .child(body)
-            .children(self.output_notes(cx))
             .into_any_element()
     }
 
@@ -2360,26 +2269,24 @@ impl ActivityCard {
 
     /// Its agent's mark (a bot's face); at work, with a thin ring turning around it, the only
     /// sign on its row that it works (the section's title says how many do).
+    /// A session's mark: its bot's face, else its provider's or coding agent's mark as its box
+    /// says it, in a slot as wide as the card's other icons; nothing in the slot where the box
+    /// says none. No spinner: the section says how many work (#5380).
     fn avatar(&self, bars: &WorkBars, session: &SessionRow, location: &str, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
-        let working = session.state == WorkState::Working;
-        let provider = session.provider.as_deref().or_else(|| self.providers.get(&session.id).map(String::as_str));
         let bot = bars.bot_look.as_ref().and_then(|lookup| lookup(&session.id, cx));
         let size = px(20.);
-        let inner = size - px(4.);
         let (label, face) = if let Some((id, look)) = bot {
-            (format!("bot-{id}"), crate::bot_face::still_avatar(&id, &look, kuvo_ui::bot::State::Idle, inner))
-        } else if let Some((service, path, color)) = provider.and_then(session_mark) {
-            (service.to_owned(), Mark::new(path).size(px(if working { 12. } else { 14. })).color(color.unwrap_or(c.text)).into_any_element())
+            (format!("bot-{id}"), Some(crate::bot_face::still_avatar(&id, &look, kuvo_ui::bot::State::Idle, size - px(4.))))
+        } else if let Some((service, path, color)) = session.provider.as_deref().and_then(session_mark) {
+            (service.to_owned(), Some(Mark::new(path).size(px(16.)).color(color.unwrap_or(c.text)).into_any_element()))
         } else {
-            ("unknown".into(), Icon::new(IconName::Bot).size(if working { IconSize::XSmall } else { IconSize::Nav }).color(c.icon).into_any_element())
+            ("none".into(), None)
         };
         let selector = format!("activity-{location}-avatar-{}-{label}", session.id);
-        // (The mark alone, as the usage rings draw it: no disc behind it.)
-        let ring = working.then(|| div().absolute().inset_0().child(kuvo_ui::small::spinner(SharedString::from(format!("activity-working-{}", session.id)), IconSize::Card, c.text_faint)));
         div().debug_selector(move || selector)
-            .relative().flex().flex_none().items_center().justify_center().size(size)
-            .child(face).children(ring).into_any_element()
+            .flex().flex_none().items_center().justify_center().size(size)
+            .children(face).into_any_element()
     }
 
     /// A session's row, opening its conversation (on its computer).
@@ -2408,23 +2315,35 @@ impl ActivityCard {
             row = row.trailing(div().debug_selector(move || format!("activity-session-status-{status}")).text_ui(TypeSize::Caption).text_color(color).child(status));
         }
         let group: SharedString = format!("activity-session-{id}-group").into();
-        div().group(group.clone()).relative().w_full().min_w_0().flex().items_center()
+        let hover = c.hover;
+        #[cfg(feature = "stand-in")]
+        let pointed = self.pointed.as_deref() == Some(id.as_str());
+        #[cfg(not(feature = "stand-in"))]
+        let pointed = false;
+        // (One hover background for the row and its stop.)
+        div().group(group.clone()).w_full().min_w_0().h(px(30.)).flex().items_center().rounded(radius::NAV).hover(move |d| d.bg(hover)).when(pointed, |d| d.bg(hover))
             .child(
-                popover_row(row, cx)
+                unlit_row(row, cx)
                 .flex_1()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.activity.update(cx, |bars, cx| bars.open(&id, computer.as_deref(), window, cx)).ok();
                 })),
             )
-            // (Its stop shows over the row's end as you point at the row, taking no room otherwise,
-            // so the rows' details end on one line; drawn all along, so the keyboard reaches it.)
-            .children((active && local).then(|| div().absolute().top_0().bottom_0().right(px(2.)).flex().items_center()
-                .rounded(radius::NAV).bg(c.elevated).opacity(0.).group_hover(group, |d| d.opacity(1.)).child(
-                Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
-                .size(ButtonSize::Small).disabled(bars.stopping_all || bars.stopping.contains(&stop))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.activity.update(cx, |bars, cx| bars.stop_session(&stop, cx)).ok();
-                })))))
+            // (Its stop opens a slot at the row's end as you point at the row, its title giving way;
+            // closed otherwise, so the rows' details end on one line.)
+            .children((active && local).then(|| {
+                let selector = format!("activity-session-stop-{stop}");
+                div().debug_selector(move || selector).flex().flex_none().items_center().w(px(0.)).h_full().overflow_hidden()
+                    .group_hover(group, |d| d.w(ButtonSize::Small.height() + space::S1))
+                    .when(pointed, |d| d.w(ButtonSize::Small.height() + space::S1))
+                    .child(
+                        Button::icon_only(SharedString::from(format!("activity-stop-{stop}")), IconName::Stop, "Stop session").ghost().quiet()
+                        .size(ButtonSize::Small).disabled(bars.stopping_all || bars.stopping.contains(&stop))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.activity.update(cx, |bars, cx| bars.stop_session(&stop, cx)).ok();
+                        })),
+                    )
+            }))
             .into_any_element()
     }
 
@@ -2643,7 +2562,7 @@ impl ActivityCard {
             let wake_label = bars.wake_label();
             // (Any conversation's, a bot's or not: shown once its box lists one, or says one is due.)
             let wake = self.wake_schedule.clone().filter(|schedule| wake_label.is_some() || schedule.read(cx).has_any()).map(|schedule| {
-                let counts = schedule.read(cx).summary_counts();
+                let counts = schedule.read(cx).total().map(|total| total.to_string());
                 let header_right = wake_label
                     .as_ref()
                     .filter(|l| l.starts_with("Waking") || l.contains("paused") || l.contains("due"))
@@ -2937,6 +2856,12 @@ fn slot(icon: impl IntoElement) -> gpui::Div {
 }
 
 fn popover_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
+    let hover = cx.theme().colors.hover;
+    unlit_row(row, cx).hover(move |d| d.bg(hover))
+}
+
+/// A row of the card without a hover of its own: what holds it has one.
+fn unlit_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
     let c = &cx.theme().colors;
     row.into_div(cx)
         .flex_none()
@@ -2945,7 +2870,6 @@ fn popover_row(row: TextRow, cx: &App) -> gpui::Stateful<gpui::Div> {
         .rounded(radius::NAV)
         .tab_index(0)
         .cursor_pointer()
-        .hover(|d| d.bg(c.hover))
         .focus_visible(|d| d.bg(c.hover).border_1().border_color(c.accent))
 }
 

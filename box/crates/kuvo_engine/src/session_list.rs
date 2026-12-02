@@ -230,6 +230,11 @@ impl<'a> ListedRow<'a> {
         self.0.work.as_ref()
     }
 
+    /// The provider or coding agent its model is from, where it has one.
+    pub fn provider(&self) -> Option<&'a str> {
+        self.0.provider.as_deref()
+    }
+
     /// The row as the list keeps it on disk (`{facts, seq, place, work, turn, askingMessage}`).
     pub fn record(&self) -> Value {
         serde_json::to_value(self.0).unwrap_or_default()
@@ -975,6 +980,9 @@ struct Listed {
     /// A bot's work's or a subagent's work fields (`work::listed_work`), beside its facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work: Option<Value>,
+    /// The provider its model is from (`Facts::provider`), beside its facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
     /// Whether its own turn runs (`Facts::turn`), beside its facts: none in a list an earlier
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1015,6 +1023,10 @@ struct Facts {
     /// Kept beside the facts in the list (`Listed::work`), never among them.
     #[serde(skip)]
     work: Option<Value>,
+    /// The provider or coding agent its model is from (`claude-code`, `openai`…), kept beside the
+    /// facts too (`Listed::provider`): Activity's rows show its mark from the list itself.
+    #[serde(skip)]
+    provider: Option<String>,
     /// Its own turn runs: `running` says it's at work, which it also is while only what it
     /// left running goes (Background work). Kept beside the facts too (`Listed::turn`). (Compared
     /// with the rest: a turn ending while that goes on lists the row again, its words the same,
@@ -1330,6 +1342,7 @@ impl Snapshot {
                 id,
                 Arc::new(Listed {
                     work: facts.work.clone(),
+                    provider: facts.provider.clone(),
                     turn: Some(facts.turn),
                     asking_message: facts.asking_message.clone(),
                     waiting_for_ask_news: facts.waiting_for_ask_news,
@@ -1522,6 +1535,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
     for row in saved.sessions.values_mut() {
         let row = Arc::make_mut(row);
         row.facts.work.clone_from(&row.work);
+        row.facts.provider.clone_from(&row.provider);
         row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
         row.facts.asking_message.clone_from(&row.asking_message);
         row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
@@ -1840,6 +1854,8 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .unwrap_or_default(),
         extra: BTreeMap::new(),
         work: work::listed_work(session),
+        provider: session.extra.get("model").and_then(|model| model.get("providerID")).and_then(Value::as_str)
+            .map(str::trim).filter(|provider| !provider.is_empty()).map(str::to_owned),
         turn,
         asking_message: None,
         waiting_for_ask_news: false,

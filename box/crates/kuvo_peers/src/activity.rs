@@ -42,6 +42,9 @@ pub(crate) struct Fact {
     subagent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asking: Option<Asking>,
+    /// The provider or coding agent its model is from (`claude-code`, `openai`…), for its mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -171,6 +174,9 @@ fn read_fact(row: Value) -> Option<Fact> {
             .collect(),
         asking: (state == State::Asking).then(|| id(&row["asking"]["messageID"], "msg_")).flatten().map(|message_id| Asking { message_id }),
         subagent: (row.get("subagent").and_then(Value::as_bool) == Some(true)).then_some(true),
+        provider: row.get("provider").and_then(Value::as_str).filter(|provider| {
+            (1..=64).contains(&provider.len()) && provider.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        }).map(str::to_owned),
     })
 }
 
@@ -226,6 +232,7 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
             }
             let subagent = (facts.kind == Kind::Subagent).then_some(true);
             Some(Fact {
+                provider: row.provider.clone(),
                 session: session.clone(),
                 line,
                 bot,
@@ -283,6 +290,10 @@ pub struct ActivitySession {
     pub last_seen: Option<Millis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asking: Option<Asking>,
+    /// The provider or coding agent its model is from, as its computer says (none from an older
+    /// one): its row's mark, drawn as the row first shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// What a view's `activity` was read from (`View::activity_read`): the copies themselves, held
@@ -443,6 +454,7 @@ impl View {
                 subagent: fact.subagent,
                 last_seen,
                 asking: fact.asking.clone(),
+                provider: fact.provider.clone(),
             };
             if last_seen.is_some() {
                 result.last_seen_sessions.push(row);
@@ -455,5 +467,38 @@ impl View {
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A session at work here says what its model is from, from the list as it's kept, so its
+    /// Activity row draws its mark as it first shows (#5380: a face, then a second read, then the
+    /// mark); one from an older list says none.
+    #[test]
+    fn a_session_at_work_carries_its_provider_into_activity() {
+        let row = |provider: Option<&str>| {
+            let mut row = json!({ "facts": { "kind": "chat", "directory": "/w", "created": 1, "updated": 2, "title": "Check the forms", "running": true } });
+            if let Some(provider) = provider {
+                row["provider"] = json!(provider);
+            }
+            std::sync::Arc::new(serde_json::from_value::<crate::lists::LocalSession>(row).unwrap())
+        };
+        let mut list = crate::lists::LocalList::default();
+        list.sessions.insert("ses_claude".into(), row(Some("claude-code")));
+        list.sessions.insert("ses_older".into(), row(None));
+        let facts = local(&Local { list: Some(list), ..Local::default() });
+        let said: Vec<Value> = facts.iter().map(|fact| serde_json::to_value(fact).unwrap()).collect();
+        assert_eq!(said.iter().map(|fact| (fact["session"].clone(), fact.get("provider").cloned())).collect::<Vec<_>>(), [
+            (json!("ses_claude"), Some(json!("claude-code"))),
+            (json!("ses_older"), None),
+        ]);
+        // What another computer tells of its own rows is read the same way, an odd word left out.
+        let told = |provider: Value| read_fact(json!({ "session": "ses_there", "state": "working", "title": "Run the tests", "provider": provider })).unwrap();
+        assert_eq!(told(json!("codex-cli")).provider.as_deref(), Some("codex-cli"));
+        assert_eq!(told(json!("not a provider!")).provider, None);
     }
 }

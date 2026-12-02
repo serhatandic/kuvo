@@ -155,6 +155,52 @@ fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
     )
 }
 
+/// How long a command runs before a conversation's list shows it, and how long the list keeps it
+/// after it ends (ms): one that ends in moments never shows, so the list doesn't flicker.
+const SETTLE: u64 = 1_000;
+
+/// The commands one reader of a conversation's list has been shown: each listed once it has run
+/// for [`SETTLE`], and kept for as long again after it ends. A single read has seen none before,
+/// so it lists only those that have run long enough.
+#[derive(Default)]
+struct Settled {
+    /// Each command shown, by id: its row, and when it was first seen ended.
+    shown: BTreeMap<String, (Value, Option<u64>)>,
+}
+
+impl Settled {
+    /// The commands to list at `now` of those running (`running`, as [`read_session`] gives them),
+    /// in the order they started, and when that list next changes by itself (ms since 1970).
+    fn settle(&mut self, running: Vec<Value>, now: u64) -> (Vec<Value>, Option<u64>) {
+        let mut due: Option<u64> = None;
+        let mut soonest = |at: u64| due = Some(due.map_or(at, |due| due.min(at)));
+        let mut seen = std::collections::BTreeSet::new();
+        for row in running {
+            let Some(id) = row["id"].as_str().map(str::to_owned) else { continue };
+            seen.insert(id.clone());
+            let ready = row["started"].as_u64().unwrap_or_default().saturating_add(SETTLE);
+            if now >= ready || self.shown.contains_key(&id) {
+                self.shown.insert(id, (row, None));
+            } else {
+                soonest(ready);
+            }
+        }
+        self.shown.retain(|id, (_, ended)| {
+            if seen.contains(id) {
+                return true;
+            }
+            let gone = *ended.get_or_insert(now) + SETTLE;
+            if now < gone {
+                soonest(gone);
+            }
+            now < gone
+        });
+        let mut listed: Vec<Value> = self.shown.values().map(|(row, _)| row.clone()).collect();
+        listed.sort_by_key(|row| row["started"].as_u64());
+        (listed, due)
+    }
+}
+
 /// What the session lists say of the sessions a session's bars name: each subagent's title and
 /// whether it waits on you, and what's at work under the session (its bot's, when it's one).
 #[derive(Clone)]
@@ -165,8 +211,10 @@ pub(in crate::serve) struct Listed {
 }
 
 impl Listed {
-    fn session(&self, file: &Path, session: &str) -> Value {
-        let (commands, subagents) = read_session(file, session);
+    /// What runs for `session` at `now`, as `settled` has shown it, and when that changes by itself.
+    fn session(&self, file: &Path, session: &str, settled: &mut Settled, now: u64) -> (Value, Option<u64>) {
+        let (running, subagents) = read_session(file, session);
+        let (commands, due) = settled.settle(running, now);
         let list = self.sessions.catalog();
         let bot = list.row(session).and_then(|row| row.text("bot")).filter(|bot| {
             kuvo_work::bots::here::BotHere::read(&self.bots, bot)
@@ -189,7 +237,7 @@ impl Listed {
                 row
             })
             .collect();
-        json!({ "commands": commands, "activity": activity, "subagents": subagents })
+        (json!({ "commands": commands, "activity": activity, "subagents": subagents }), due)
     }
 }
 
@@ -370,9 +418,8 @@ pub(in crate::serve) fn register(
         let (file, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            Ok(RouteReply::json::<200>(typed(
-                listed.session(&file, &session),
-            )?))
+            let (value, _) = listed.session(&file, &session, &mut Settled::default(), now());
+            Ok(RouteReply::json::<200>(typed(value)?))
         }
     });
     let (here, agents, event_lists) = (file.clone(), background.clone(), listed.clone());
@@ -380,9 +427,10 @@ pub(in crate::serve) fn register(
         let (file, agents, listed) = (here.clone(), agents.clone(), event_lists.clone());
         async move {
             let session = decoded(call.param("session"));
+            let mut settled = Settled::default();
             let lines = followed(
                 &agents, file.clone(), Some(listed.clone()), true,
-                move || Ok((listed.session(&file, &session), None)),
+                move || Ok(listed.session(&file, &session, &mut settled, now())),
                 call.cancel.clone(),
             );
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
@@ -474,6 +522,41 @@ mod tests {
         );
         assert_eq!(end_of("ling\nFinished\n", true), "Finished");
         assert_eq!(end_of("\u{FFFD}half a line", true), "half a line");
+    }
+
+    /// A conversation's list shows a command once it has run for a second and keeps it a second
+    /// after it ends; one that ends in moments never shows, so the activity card doesn't flicker.
+    #[test]
+    fn a_command_shows_after_a_second_and_stays_a_second_after_it_ends() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("background.json");
+        let write = |commands: Value| {
+            std::fs::write(&file, json!({ "engine": { "sessions": { "ses_a": { "commands": commands } } } }).to_string()).unwrap();
+        };
+        let listed = |settled: &mut Settled, now: u64| {
+            let (commands, due) = settled.settle(read_session(&file, "ses_a").0, now);
+            (commands.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), due)
+        };
+        let t = 1_000_000;
+        let mut settled = Settled::default();
+
+        // Two start: neither is listed yet; the list says when the first is due.
+        write(json!([{ "id": "ls", "command": "ls", "started": t }, { "id": "dev", "command": "npm run dev", "started": t + 200 }]));
+        assert_eq!(listed(&mut settled, t + 50), (vec![], Some(t + SETTLE)));
+        // `ls` ends at once and never shows.
+        write(json!([{ "id": "dev", "command": "npm run dev", "started": t + 200 }]));
+        assert_eq!(listed(&mut settled, t + 300), (vec![], Some(t + 200 + SETTLE)));
+        // `dev` has run a second: listed, nothing more due.
+        assert_eq!(listed(&mut settled, t + 1_300), (vec!["dev".to_owned()], None));
+        // It ends: kept a second more, then gone.
+        write(json!([]));
+        assert_eq!(listed(&mut settled, t + 2_000), (vec!["dev".to_owned()], Some(t + 2_000 + SETTLE)));
+        assert_eq!(listed(&mut settled, t + 2_500), (vec!["dev".to_owned()], Some(t + 2_000 + SETTLE)));
+        assert_eq!(listed(&mut settled, t + 3_000), (vec![], None));
+
+        // A single read lists only what has run a second.
+        write(json!([{ "id": "old", "command": "make", "started": t }, { "id": "new", "command": "ls", "started": t + 4_900 }]));
+        assert_eq!(listed(&mut Settled::default(), t + 5_000), (vec!["old".to_owned()], Some(t + 4_900 + SETTLE)));
     }
 
     #[test]
