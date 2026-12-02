@@ -1269,6 +1269,21 @@ impl Snapshots {
                 .chain(there.iter().copied().filter(|path| !rules(path))),
         )
         .await?;
+        // The journal's acceptance must not outrun the external checkout:
+        // seal restored regular files and the namespace of removed paths and
+        // links, without following their targets.
+        let restored: Vec<_> = wanted.iter().filter_map(|path| repo.path(path)).collect();
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            for path in restored {
+                match std::fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() => kuvo_store::files::seal_file(&path)?,
+                    Ok(_) => kuvo_store::files::sync_parent(&path)?,
+                    Err(error) if error.kind() == ErrorKind::NotFound => kuvo_store::files::seal_state(&path)?,
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(())
+        }).await??;
         // File restoration succeeded. The cache mark is auxiliary and should
         // not turn a successful Undo into an error if the disk fills here.
         if let Err(error) = self.remember_index(&repo, crate::turn_projection::now(), false).await {

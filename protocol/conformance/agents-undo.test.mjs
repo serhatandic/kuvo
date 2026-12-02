@@ -968,6 +968,19 @@ exec "$EDIT_REAL_GIT" "$@"
     assert.equal(turns.length, 2);
     assert.notEqual(turns[0].params.threadId, turns[1].params.threadId);
     assert.ok(!JSON.stringify(turns[1].params.input).includes("Original"));
+    if (afterCut) {
+      // Simulate a torn retirement after a confirmed edit: its durable
+      // settlement marker reappears after a power cut, not the rollback.
+      await codex.crash();
+      const journal = path.join(record, "edit-resend-v1.json");
+      fs.writeFileSync(journal, JSON.stringify({committed:true}));
+      await codex.start();
+      await until(() => !fs.existsSync(journal), "The settled edit must not roll back or block the conversation.", 12000);
+      assert.deepEqual(await codex.rows(id), final);
+      assert.equal(fs.readFileSync(file, "utf8"), "before\n");
+      assert.equal((await ask("POST", "/edit-resend", replacement)).status, 200);
+      assert.equal(codex.sent("turn/start").length, 2, "Retrying a confirmed edit must not send it twice.");
+    }
   } finally {
     fs.writeFileSync(release, "");
     await codex.close();
