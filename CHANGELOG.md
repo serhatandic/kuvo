@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Marketplace checks a command even when its suggested name is taken, supplies the filtered counts and Add Integration action, and shows only the safe web address of custom links.
+- Add Integration shows where a command runs even when its name is taken, and says so under the name; your own links show their web address in the list.
 
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.

@@ -1107,6 +1107,23 @@ impl StandIn {
         self.state().marketplace.sample(sample);
     }
 
+    /// The Marketplace as the first box with one Integrations list answers it (#5311): Add Custom
+    /// advertised, a taken name refused before what's typed is said, no filtered line or address.
+    pub fn marketplace_first_integrations(&self) {
+        self.state().marketplace.first_integrations = true;
+    }
+
+    /// The Marketplace advertises Add Integration in these words: its button, the sheet's title,
+    /// the field's and the sheet's button.
+    pub fn marketplace_add_words(&self, words: [&str; 4]) {
+        self.state().marketplace.add_words = Some(words.map(str::to_owned));
+    }
+
+    /// The Marketplace says its filtered line in these words.
+    pub fn marketplace_filtered_words(&self, words: &str) {
+        self.state().marketplace.filtered_words = Some(words.to_owned());
+    }
+
     /// From now on, Insights answers with `sample` (a month of work, a first week, nothing, or a failure).
     pub fn set_insights(&self, sample: insights::Sample) {
         self.state().areas.insights = Some(sample);
