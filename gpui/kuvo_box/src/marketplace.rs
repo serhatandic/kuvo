@@ -15,6 +15,10 @@ use crate::BoxClient;
 
 const ROOT: &str = "kuvo/marketplace";
 
+/// The box lists catalog integrations, links and every computer's local commands as one
+/// Integrations list (`added`, `kind`, `computer`), filters it by `added`, and adds from one field.
+pub const INTEGRATIONS: &str = "marketplace.integrations";
+
 /// What the Marketplace shows now: its computers and its three areas (Apps, Agents, Skills).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Market {
@@ -25,6 +29,9 @@ pub struct Market {
     pub search_placeholder: String,
     #[serde(default)]
     pub areas: Vec<MarketArea>,
+    /// Whether the box said [`INTEGRATIONS`]: one list with filters, not categories and Your Servers.
+    #[serde(skip)]
+    pub integrations: bool,
 }
 
 impl Market {
@@ -41,6 +48,9 @@ pub struct MarketComputer {
     pub here: bool,
     #[serde(default)]
     pub available: bool,
+    /// Whether a local integration can be added there (an older box can't).
+    #[serde(default)]
+    pub integrations: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -147,9 +157,24 @@ pub struct MarketItem {
     pub location: Option<String>,
     #[serde(default)]
     pub source: Option<Value>,
+    /// An integration: `web` (a link, for every computer) or `local` (a command on one computer).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// An integration added to the setup (connected, or one of your own).
+    #[serde(default)]
+    pub added: bool,
+    /// A local integration's computer (its key, and its name to show).
+    #[serde(default)]
+    pub computer: Option<String>,
+    #[serde(default, rename = "computerName")]
+    pub computer_name: Option<String>,
 }
 
 impl MarketItem {
+    pub fn is_local(&self) -> bool {
+        self.kind.as_deref() == Some("local")
+    }
+
     pub fn is_yours(&self) -> bool {
         self.origin.as_deref().is_some_and(|origin| origin != "catalog")
     }
@@ -169,6 +194,9 @@ pub struct MarketAction {
     /// Asked first, in these words.
     #[serde(default)]
     pub confirm: Option<Confirm>,
+    /// A filter's count (Added).
+    #[serde(default)]
+    pub count: Option<usize>,
 }
 
 impl MarketAction {
@@ -267,6 +295,38 @@ pub struct Places {
 pub struct Place {
     pub id: String,
     pub title: String,
+}
+
+/// Your own integration as typed: a link or a command, its name, where a command runs, and the
+/// advanced settings (headers for a link, variables for a command, Code Mode).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddIntegration {
+    pub input: String,
+    pub title: String,
+    pub computer: Option<String>,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub environment: std::collections::BTreeMap<String, String>,
+    pub codemode: bool,
+}
+
+/// What the box made of a link or a command: its kind (`web`, `local`), the name it suggests, where
+/// it runs; once added, its id and a sign-in to open where it asks for one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct IntegrationAdded {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub computer: Option<String>,
+    #[serde(default, rename = "computerName")]
+    pub computer_name: Option<String>,
+    #[serde(default, rename = "signIn")]
+    pub sign_in: Option<SignIn>,
+    #[serde(default, rename = "signInError")]
+    pub sign_in_error: Option<String>,
 }
 
 /// An app's details: its card, and what connecting asks.
@@ -455,12 +515,14 @@ pub struct Available {
     pub revision: String,
 }
 
-/// What the Marketplace is asked for: search words, a category, and Kuvo's or yours.
+/// What the Marketplace is asked for: search words, a category, Kuvo's or yours, and only what's
+/// added (Integrations).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MarketQuery {
     pub words: String,
     pub category: Option<String>,
     pub origin: Option<String>,
+    pub added: bool,
 }
 
 impl MarketQuery {
@@ -476,6 +538,9 @@ impl MarketQuery {
         if let Some(origin) = &self.origin {
             parts.push(format!("origin={}", segment(origin)));
         }
+        if self.added {
+            parts.push("added=true".to_owned());
+        }
         if parts.is_empty() { ROOT.to_owned() } else { format!("{ROOT}?{}", parts.join("&")) }
     }
 }
@@ -483,7 +548,31 @@ impl MarketQuery {
 impl BoxClient {
     /// The Marketplace as it is now, narrowed as asked (the box decides what matches).
     pub fn marketplace(&self, query: &MarketQuery) -> Result<Market> {
-        self.get(&query.route())
+        let mut market: Market = self.get(&query.route())?;
+        market.integrations = self.advertised(INTEGRATIONS);
+        Ok(market)
+    }
+
+    /// Your own integration from one field, a link or a command (`check`: what the box makes of it,
+    /// nothing added).
+    pub fn add_integration(&self, add: &AddIntegration, check: bool) -> Result<IntegrationAdded> {
+        let mut body = json!({ "input": add.input, "check": check });
+        if !add.title.trim().is_empty() {
+            body["title"] = json!(add.title.trim());
+        }
+        if let Some(computer) = &add.computer {
+            body["computer"] = json!(computer);
+        }
+        if !add.headers.is_empty() {
+            body["headers"] = json!(add.headers);
+        }
+        if !add.environment.is_empty() {
+            body["environment"] = json!(add.environment);
+        }
+        if add.codemode {
+            body["codemode"] = json!(true);
+        }
+        self.value(&Request::post(format!("{ROOT}/apps/custom"), body))
     }
 
     /// An app's logo (PNG).
@@ -625,5 +714,13 @@ mod tests {
         assert!(matches!(sign_in, Connected::SignIn(SignIn { ref attempt, .. }) if attempt == "a1"));
         let done: Connected = serde_json::from_value(json!({ "connection": "ready", "problems": [] })).unwrap();
         assert_eq!(done, Connected::Done { connection: Some("ready".into()) });
+    }
+
+    #[test]
+    fn integrations_are_asked_for_by_category_and_added() {
+        let query = MarketQuery { category: Some("Code".into()), added: true, ..MarketQuery::default() };
+        assert_eq!(query.route(), "kuvo/marketplace?category=Code&added=true");
+        let local: MarketItem = serde_json::from_value(json!({ "id": "local:mini:files", "title": "files", "kind": "local", "added": true, "computer": "mini", "computerName": "mini-local" })).unwrap();
+        assert!(local.is_local() && local.added && local.computer_name.as_deref() == Some("mini-local"));
     }
 }

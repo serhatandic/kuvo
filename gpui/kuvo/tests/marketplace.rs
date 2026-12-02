@@ -18,11 +18,24 @@ use serde_json::json;
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, sample: Sample) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    open_box(cx, sample, false)
+}
+
+/// A box from before one Integrations list (`marketplace.integrations`): categories in the sidebar,
+/// Apps › Your Servers and Add Custom.
+fn open_older(cx: &mut TestAppContext, sample: Sample) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    open_box(cx, sample, true)
+}
+
+fn open_box(cx: &mut TestAppContext, sample: Sample, older: bool) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
+    if older {
+        stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
+    }
     stand_in.marketplace_sample(sample);
     let client = BoxClient::new(stand_in.clone());
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
@@ -67,7 +80,7 @@ fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<S
 fn apps_show_each_apps_own_logo_as_the_box_serves_it(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open(cx, Sample::InUse);
     click(cx, "rail-marketplace");
-    assert_eq!(title(&workspace, cx), (Some("Apps".into()), Some("Marketplace".into())));
+    assert_eq!(title(&workspace, cx), (Some("Integrations".into()), Some("Marketplace".into())));
     // Each catalog app's own mark, read from the box's logo route, drawn as a picture.
     for app in ["github", "linear", "notion", "sentry"] {
         assert!(shown(cx, &format!("market-item-{app}")), "{app} is listed");
@@ -187,7 +200,7 @@ fn new_bot_points_to_the_marketplaces_agents(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_picked_category_shows_its_whole_edge_and_shadow(cx: &mut TestAppContext) {
-    let (_, _, cx) = open(cx, Sample::InUse);
+    let (_, _, cx) = open_older(cx, Sample::InUse);
     click(cx, "rail-marketplace");
     click(cx, "market-section-skills");
     let list = bounds(cx, "market-categories").expect("the categories");
@@ -218,7 +231,7 @@ fn form_words(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> Vec<(S
 
 #[gpui::test]
 fn a_flow_sections_things_show_how_each_stands_in_the_boxs_words(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     let view = servers(&workspace, cx);
     assert_eq!(title(&workspace, cx), (Some("Apps".into()), Some("Marketplace".into())));
@@ -244,7 +257,7 @@ fn a_flow_sections_things_show_how_each_stands_in_the_boxs_words(cx: &mut TestAp
 
 #[gpui::test]
 fn add_servers_form_says_the_boxs_words_as_its_typed_and_adds_one(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     let view = servers(&workspace, cx);
     click(cx, "row-servers-add-add-server");
@@ -297,7 +310,7 @@ fn covers_the_window(cx: &mut VisualTestContext, backdrop: &str, card: &str) {
 /// The user's: Add Server opened in a small window, then the window made large (and small again).
 #[gpui::test]
 fn add_server_covers_the_window_and_stays_centred_as_the_window_grows_and_shrinks(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     cx.simulate_resize(size(px(900.), px(720.)));
     cx.run_until_parked();
@@ -317,7 +330,7 @@ fn add_server_covers_the_window_and_stays_centred_as_the_window_grows_and_shrink
 
 #[gpui::test]
 fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     servers(&workspace, cx);
     click(cx, "row-server-linear-sign-in");
@@ -341,7 +354,7 @@ fn a_sign_in_the_box_leads_opens_its_page_here_and_shows_how_its_going(cx: &mut 
 /// app that added it opens the page (#5310: it opened nothing).
 #[gpui::test]
 fn adding_a_server_that_asks_for_a_sign_in_opens_its_sign_in_page(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     servers(&workspace, cx);
     click(cx, "row-servers-add-add-server");
@@ -387,7 +400,7 @@ fn another_computers_sign_in_takes_the_address_its_page_ended_on(cx: &mut TestAp
 
 #[gpui::test]
 fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     let view = servers(&workspace, cx);
     click(cx, "row-server-files-menu");
@@ -408,7 +421,7 @@ fn a_form_whose_thing_changed_meanwhile_stays_open_with_what_was_typed(cx: &mut 
 /// (#5210).
 #[gpui::test]
 fn settings_agents_tab_points_to_your_servers(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     click(cx, "rail-settings");
     click(cx, "settings-computer-here");
@@ -422,7 +435,7 @@ fn settings_agents_tab_points_to_your_servers(cx: &mut TestAppContext) {
 /// Another computer's Agents tab points to that computer's servers, not the window's (#5210).
 #[gpui::test]
 fn another_computers_agents_tab_points_to_its_own_servers(cx: &mut TestAppContext) {
-    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
     stand_in.show_mcp();
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     devbox.show_mcp();
@@ -439,4 +452,282 @@ fn another_computers_agents_tab_points_to_its_own_servers(cx: &mut TestAppContex
     market.update(cx, |market, cx| market.show_servers(cx));
     cx.run_until_parked();
     assert_eq!(market.read_with(cx, |market, _| market.servers_computer().map(str::to_owned)), None);
+}
+
+// MARK: Integrations (#5311): one list of the catalog's, your links and every computer's commands,
+// narrowed by filter chips over it, and added from one field.
+
+/// The Marketplace as it reads now: the category picked, and whether only what's added shows.
+fn filters(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
+    workspace.read_with(cx, |workspace, cx| {
+        let market = workspace.marketplace().read(cx);
+        (market.category().map(str::to_owned), market.added_only())
+    })
+}
+
+/// The last list asked for, with what narrowed it.
+fn last_read(stand_in: &StandIn) -> String {
+    stand_in.seen_at("GET", "kuvo/marketplace").last().map(|seen| seen.path.clone()).unwrap_or_default()
+}
+
+#[gpui::test]
+fn the_sidebar_has_only_the_three_areas_and_categories_are_chips_over_the_list(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    // Areas in the sidebar; no categories there, and no Your Servers.
+    for area in ["apps", "agents", "skills"] {
+        assert!(shown(cx, &format!("market-section-{area}")), "{area}");
+    }
+    assert!(!shown(cx, "market-categories") && !shown(cx, "market-servers") && !shown(cx, "market-category-all"));
+    // All, Added, then the categories, as chips under Search.
+    let search = bounds(cx, "market-search").expect("Search");
+    let chips = bounds(cx, "market-chips").expect("the chips");
+    assert!(chips.top() >= search.bottom(), "the chips sit under Search");
+    for chip in ["all", "added", "code", "work", "data"] {
+        assert!(shown(cx, &format!("market-chip-{chip}")), "{chip}");
+    }
+    assert!(!shown(cx, "market-filtered"), "nothing narrowed yet");
+    // A category: only its integrations, with how many and the way back.
+    click(cx, "market-chip-code");
+    assert_eq!(filters(&workspace, cx), (Some("Code".into()), false));
+    assert_eq!(last_read(&stand_in), "kuvo/marketplace?category=Code");
+    assert!(shown(cx, "market-item-github") && shown(cx, "market-item-sentry") && !shown(cx, "market-item-notion"));
+    assert!(shown(cx, "market-filtered") && shown(cx, "market-clear-filter"));
+    // One category at a time: another takes its place.
+    click(cx, "market-chip-work");
+    assert_eq!(filters(&workspace, cx), (Some("Work".into()), false));
+    assert!(shown(cx, "market-item-notion") && !shown(cx, "market-item-github"));
+    // Added, on as well as the category.
+    click(cx, "market-chip-added");
+    assert_eq!(filters(&workspace, cx), (Some("Work".into()), true));
+    assert_eq!(last_read(&stand_in), "kuvo/marketplace?category=Work&added=true");
+    assert!(shown(cx, "market-item-notion") && !shown(cx, "market-item-atlassian"), "only what's added");
+    // Clear Filter: all of them again.
+    click(cx, "market-clear-filter");
+    assert_eq!(filters(&workspace, cx), (None, false));
+    assert_eq!(last_read(&stand_in), "kuvo/marketplace");
+    assert!(shown(cx, "market-item-github") && shown(cx, "market-item-notion") && !shown(cx, "market-filtered"));
+}
+
+#[gpui::test]
+fn integrations_you_added_are_in_the_one_list_with_their_computer(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    // Your link and each computer's command among the catalog's, in no group of their own.
+    for item in ["github", "notion", "internal-deploy", "local:here-key:filesystem", "local:mini-key:postgres"] {
+        assert!(shown(cx, &format!("market-item-{item}")), "{item}");
+    }
+    assert!(!shown(cx, "market-group-yours") && !shown(cx, "market-group-code"), "one list, not groups");
+    assert!(shown(cx, "market-status-local:mini-key:postgres"), "its live status");
+    // Added: the catalog's added, and yours, nothing else.
+    click(cx, "market-chip-added");
+    assert_eq!(last_read(&stand_in), "kuvo/marketplace?added=true");
+    for item in ["notion", "internal-deploy", "local:here-key:filesystem", "local:mini-key:postgres"] {
+        assert!(shown(cx, &format!("market-item-{item}")), "{item} is added");
+    }
+    assert!(!shown(cx, "market-item-atlassian") && !shown(cx, "market-item-stripe"));
+    // Searched: the box narrows it.
+    click(cx, "market-chip-all");
+    click(cx, "market-search");
+    cx.simulate_input("post");
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(last_read(&stand_in), "kuvo/marketplace?q=post");
+    assert!(shown(cx, "market-item-local:mini-key:postgres") && !shown(cx, "market-item-github"));
+}
+
+#[gpui::test]
+fn a_link_is_read_as_one_for_every_computer_named_and_added(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    assert!(shown(cx, "market-add-sheet"));
+    assert!(!shown(cx, "market-add-web") && !shown(cx, "market-add-local"), "nothing typed, nothing said");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.example.com/mcp");
+    // The box reads it, adding nothing: a link, on the web for every computer, its name suggested.
+    let checks = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert!(checks.iter().all(|body| body["check"] == json!(true)), "only checked so far");
+    assert_eq!(checks.last().map(|body| body["input"].clone()), Some(json!("https://mcp.example.com/mcp")));
+    assert!(shown(cx, "market-add-web") && !shown(cx, "market-add-local") && !shown(cx, "market-add-computer"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["input"].clone(), added["title"].clone(), added["check"].clone()), (json!("https://mcp.example.com/mcp"), json!("mcp.example.com"), json!(false)));
+    // Done: in the list, with the others.
+    assert!(!shown(cx, "market-add-sheet"));
+    assert!(shown(cx, "market-item-mcp-example-com") && shown(cx, "market-item-github"));
+}
+
+#[gpui::test]
+fn a_link_that_asks_for_a_sign_in_opens_it_as_its_added(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.signin.example.com/mcp");
+    click(cx, "market-add-submit");
+    assert!(cx.opened_url().is_some_and(|url| url.starts_with("https://auth.example.com/")));
+    assert!(shown(cx, "market-app-sheet") && shown(cx, "market-signing-in"));
+}
+
+#[gpui::test]
+fn a_command_runs_on_the_computer_picked(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("uvx mcp-server-git --repository .");
+    // A command: it asks where it runs, this computer first; its name from the command.
+    assert!(shown(cx, "market-add-local") && shown(cx, "market-add-computer") && !shown(cx, "market-add-web"));
+    let checks = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert_eq!(checks.last().map(|body| body["computer"].clone()), Some(json!("here-key")), "this computer, unless another is picked");
+    // On the other computer: asked again there.
+    click(cx, "market-add-computer");
+    click(cx, "menu-item-Studio Mini");
+    let checks = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert_eq!(checks.last().map(|body| (body["computer"].clone(), body["check"].clone())), Some((json!("mini-key"), json!(true))));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["input"].clone(), added["title"].clone(), added["computer"].clone(), added["check"].clone()), (json!("uvx mcp-server-git --repository ."), json!("mcp-server-git"), json!("mini-key"), json!(false)));
+    assert!(!shown(cx, "market-add-sheet"));
+    assert!(shown(cx, "market-item-local:mini-key:mcp-server-git"));
+}
+
+#[gpui::test]
+fn a_name_typed_over_the_suggestion_stays_as_typed(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-name");
+    cx.simulate_input("Files");
+    click(cx, "market-add-input");
+    cx.simulate_input("npx -y @scope/files-server ~/Docs");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert_eq!(sent.last().map(|body| body["title"].clone()), Some(json!("Files")));
+    assert!(shown(cx, "market-item-local:here-key:Files"));
+}
+
+#[gpui::test]
+fn removing_a_command_removes_it_from_its_computer(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-item-local:mini-key:postgres");
+    assert!(shown(cx, "market-app-sheet"));
+    click(cx, "market-app-remove");
+    assert_eq!(stand_in.seen_at("DELETE", "kuvo/marketplace/apps/local%3Amini-key%3Apostgres").len(), 1, "by its computer and name, as one part");
+    assert!(!shown(cx, "market-app-sheet") && !shown(cx, "market-item-local:mini-key:postgres"));
+}
+
+#[gpui::test]
+fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    assert!(!shown(cx, "market-categories"));
+    assert!(shown(cx, "market-chip-all") && shown(cx, "market-chip-your-skills") && !shown(cx, "market-chip-added"));
+    assert!(!shown(cx, "market-filter-kuvo") && !shown(cx, "market-filter-yours"), "no Kuvo or Yours of its own");
+    click(cx, "market-chip-your-skills");
+    assert_eq!(filters(&workspace, cx), (Some("Your skills".into()), false));
+    assert!(shown(cx, "market-item-pr-checklist") && shown(cx, "market-filtered"));
+    click(cx, "market-section-agents");
+    assert!(shown(cx, "market-chip-all") && shown(cx, "market-chip-code"));
+    assert_eq!(title(&workspace, cx), (Some("Agents".into()), Some("Marketplace".into())));
+}
+
+/// From a computer's Settings: Integrations, the added ones (every computer's own among them).
+#[gpui::test]
+fn settings_points_to_the_added_integrations(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-settings");
+    click(cx, "settings-computer-here");
+    click(cx, "settings-tab-agents");
+    click(cx, "row-marketplace-apps-open-marketplace");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+    assert_eq!(title(&workspace, cx), (Some("Integrations".into()), Some("Marketplace".into())));
+    assert_eq!(filters(&workspace, cx), (None, true));
+    assert!(shown(cx, "market-item-local:here-key:filesystem") && !shown(cx, "market-servers"));
+}
+
+/// An older box keeps today's Marketplace: categories in the sidebar, Your Servers and Add Custom.
+#[gpui::test]
+fn an_older_box_keeps_its_categories_your_servers_and_add_custom(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_older(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    assert_eq!(title(&workspace, cx), (Some("Apps".into()), Some("Marketplace".into())));
+    assert!(shown(cx, "market-categories") && shown(cx, "market-category-all") && shown(cx, "market-servers"));
+    assert!(shown(cx, "market-action-custom") && shown(cx, "market-filter-yours"));
+    assert!(!shown(cx, "market-chips") && !shown(cx, "market-add-integration"));
+    assert!(shown(cx, "market-group-yours"), "its own group, as it says");
+    click(cx, "market-action-custom");
+    assert!(shown(cx, "market-form-sheet"));
+    assert!(!last_read(&stand_in).contains("added"));
+}
+
+/// The name the box suggests is taken on this computer: it says so, a name of your own is asked
+/// about in turn, and then where it runs can be picked.
+#[gpui::test]
+fn a_command_whose_name_is_taken_can_be_named_and_put_on_another_computer(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("npx -y @modelcontextprotocol/server-filesystem ~/Projects");
+    assert!(shown(cx, "market-add-check-problem"), "filesystem is on this computer already");
+    click(cx, "market-add-name");
+    cx.simulate_input("projects");
+    let checks = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    assert_eq!(checks.last().map(|body| (body["title"].clone(), body["check"].clone())), Some((json!("projects"), json!(true))));
+    assert!(!shown(cx, "market-add-check-problem") && shown(cx, "market-add-computer"));
+    click(cx, "market-add-computer");
+    click(cx, "menu-item-Studio Mini");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["title"].clone(), added["computer"].clone(), added["check"].clone()), (json!("projects"), json!("mini-key"), json!(false)));
+    assert!(shown(cx, "market-item-local:mini-key:projects"));
+}
+
+/// Advanced: a header the box turns down stays to be fixed, and goes with the link once it's right.
+#[gpui::test]
+fn headers_stay_through_a_refused_check_and_go_with_the_link(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.example.com/mcp");
+    click(cx, "market-add-advanced");
+    click(cx, "market-add-pair-add");
+    cx.simulate_input("Authorization");
+    click(cx, "market-add-pair-value-0");
+    cx.simulate_input("Bearer abc");
+    // A check now: the header refused, still there to fix.
+    click(cx, "market-add-input");
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("backspace");
+    assert!(shown(cx, "market-add-check-problem") && shown(cx, "market-add-pair-value-0") && shown(cx, "market-add-web"));
+    click(cx, "market-add-pair-value-0");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.simulate_input("Bearer {env:MCP_KEY}");
+    click(cx, "market-add-codemode");
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["headers"].clone(), added["codemode"].clone(), added["check"].clone()), (json!({ "Authorization": "Bearer {env:MCP_KEY}" }), json!(true), json!(false)));
+    assert!(shown(cx, "market-item-mcp-example-com"));
+}
+
+/// Added, but its sign-in couldn't start: added all the same, and the box's words say why.
+#[gpui::test]
+fn a_sign_in_that_cant_start_says_why_and_the_link_stays_added(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.signin-broken.example.com/mcp");
+    click(cx, "market-add-submit");
+    assert!(!shown(cx, "market-add-sheet") && cx.opened_url().is_none());
+    assert!(shown(cx, "market-problem") && shown(cx, "market-item-mcp-signin-broken-example-com"));
 }
