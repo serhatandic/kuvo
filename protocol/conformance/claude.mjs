@@ -127,18 +127,23 @@ export function seedSession(home, id, { directory = home, model = "opus", permis
   }));
 }
 
-// Two Rust releases of the same binary in a scratch home, and the keeper command that picks one.
+// Two Rust releases in a scratch home, and the keeper command that picks one.
+// The release-continuity cases can run against an actual earlier executable, not
+// only two installations of the current build.
 export function twoReleases(binary, home, env, relay) {
   const old = "versions/0.8.0-beta.1-123456789abc/bin";
   const next = "versions/0.8.0-beta.2-123456789abc/bin";
-  for (const [folder, version] of [[old, "0.8.0-beta.1"], [next, "0.8.0-beta.2"]]) {
+  const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
+    ? boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) : binary;
+  assert.equal(predecessor.typescript, false, "Holder continuity is Rust-to-Rust.");
+  for (const [folder, version, program] of [[old, "0.8.0-beta.1", predecessor], [next, "0.8.0-beta.2", binary]]) {
     const installed = path.join(home, folder, path.basename(binary.file));
     write(path.join(home, folder, "..", "box.json"), JSON.stringify({ kuvo: "box/1", launch: "rust", version }));
     fs.mkdirSync(path.dirname(installed), { recursive: true });
-    try { fs.linkSync(binary.file, installed); }
-    catch { fs.copyFileSync(binary.file, installed); }
+    try { fs.linkSync(program.file, installed); }
+    catch { fs.copyFileSync(program.file, installed); }
     if (process.platform === "win32") {
-      const dll = path.join(path.dirname(binary.file), "libunwind.dll");
+      const dll = path.join(path.dirname(program.file), "libunwind.dll");
       if (fs.existsSync(dll)) fs.copyFileSync(dll, path.join(path.dirname(installed), "libunwind.dll"));
     }
   }
