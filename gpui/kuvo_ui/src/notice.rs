@@ -288,7 +288,7 @@ impl RenderOnce for NoticeSlot {
         let mut notices = self.notices;
         notices.sort_by_key(|said| rank(said.tone));
         if self.line {
-            return line(root, notices, cx).into_any_element();
+            return line(root, notices, window, cx).into_any_element();
         }
         let open_state = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
         let open = *open_state.read(cx) && notices.len() > 1;
@@ -331,44 +331,52 @@ impl RenderOnce for NoticeSlot {
     }
 }
 
-/// [`NoticeSlot::line`]: `notices`, the most serious first, in one line.
-fn line(root: SharedString, notices: Vec<Said>, cx: &App) -> gpui::Div {
+/// [`NoticeSlot::line`]: `notices`, the most serious first, in one line: one of them, its words in
+/// full as you point at them, and "+N", which shows the next in its place (each with its action)
+/// and says the others as you point at it. Only the words give way as the row narrows.
+fn line(root: SharedString, notices: Vec<Said>, window: &mut Window, cx: &mut App) -> gpui::Div {
     let c = cx.theme().colors.clone();
-    let rest: Vec<String> = notices.iter().skip(1).map(|said| said.words.to_string()).collect();
+    let at_state = window.use_keyed_state(SharedString::from(format!("{root}-at")), cx, |_, _| 0usize);
+    let at = *at_state.read(cx) % notices.len().max(1);
+    let others: Vec<String> = notices.iter().enumerate().filter(|(ix, _)| *ix != at).map(|(_, said)| said.words.to_string()).collect();
     let fold_selector = SharedString::from(format!("{root}-more"));
-    let first = notices.into_iter().next();
+    let shown = notices.into_iter().nth(at);
     div()
         .debug_selector(move || root.to_string())
         .min_w_0()
         .flex()
         .items_center()
         .gap(space::S1_5)
-        .children(first.map(|said| {
-            let (id, tone) = (said.id.clone(), said.tone);
+        .children(shown.map(|said| {
+            let (id, tone, words) = (said.id.clone(), said.tone, said.words.clone());
             let icon_selector = SharedString::from(format!("{id}-icon"));
             // (Its action is its own, in it: after its words, which give way first.)
             div()
+                .id(SharedString::from(format!("{id}-line")))
                 .debug_selector(move || id.to_string())
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap(space::S1_5)
+                .tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx))
                 .child(div().debug_selector(move || icon_selector.to_string()).flex_none().child(Icon::new(tone.icon()).size(IconSize::Nav).color(tone.color(cx))))
                 .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(said.words))
                 .children(said.trailing.map(|trailing| div().flex_none().child(trailing)))
         }))
-        .children((!rest.is_empty()).then(|| {
-            let (selector, words) = (fold_selector.clone(), rest.join("\n"));
-            div()
-                .id(fold_selector)
-                .debug_selector(move || selector.to_string())
-                .flex_none()
-                .px(space::S1)
-                .rounded(radius::SMALL)
-                .text_ui(TypeSize::Caption)
-                .text_color(c.text_faint)
-                .child(format!("+{}", rest.len()))
-                .tooltip(move |_, cx| crate::menu::Tooltip::new(words.clone()).build(cx))
+        .children((!others.is_empty()).then(|| {
+            let selector = fold_selector.clone();
+            let count = others.len();
+            div().debug_selector(move || selector.to_string()).flex_none().child(
+                Button::new(fold_selector, format!("+{count}"))
+                    .ghost()
+                    .quiet()
+                    .size(ButtonSize::Small)
+                    .tooltip(others.join("\n"))
+                    .on_click(move |_, _, cx| at_state.update(cx, |at, cx| {
+                        *at += 1;
+                        cx.notify();
+                    })),
+            )
         }))
 }
 

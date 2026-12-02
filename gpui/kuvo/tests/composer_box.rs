@@ -331,7 +331,13 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(shown(cx, &format!("tooltip-{away}")), "the other, said as you point at +1");
-    assert_eq!(at(cx, "conversation-notices").bottom(), slot.bottom(), "and the row doesn't grow");
+    let (now, line) = (at(cx, "composer-row"), at(cx, "conversation-notices"));
+    assert_eq!(now, row, "and the row doesn't grow or move");
+    assert!(line.top() >= now.top() && line.bottom() <= now.bottom(), "the notice and its +1 inside it");
+    // +1 shows the other in its place, its words in full as you point at them.
+    click(cx, "conversation-notices-more");
+    assert!(shown(cx, "composer-quiet") && !shown(cx, "composer-note"), "the other, in its place");
+    assert_eq!(at(cx, "composer-row"), row);
 
     // Typing lets the warning go; its computer not answering is still said.
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
