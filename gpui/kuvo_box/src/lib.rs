@@ -13,6 +13,7 @@
 pub mod accounts;
 pub mod approval;
 pub mod areas;
+pub mod attachments;
 pub mod asks;
 pub mod artifacts;
 pub mod background;

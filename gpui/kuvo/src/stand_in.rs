@@ -118,6 +118,8 @@ struct State {
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// It's from before attachments' previews (no `file.preview`): it names and previews nothing.
+    before_previews: bool,
     /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
     news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
@@ -876,6 +878,11 @@ impl StandIn {
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
     pub fn retry_refused(&self, words: &str) {
         self.state().areas.retry_refused = Some(words.to_owned());
+    }
+
+    /// It's from before attachments' previews (no `file.preview`).
+    pub fn from_before_previews(&self) {
+        self.state().before_previews = true;
     }
 
     /// It's from before it took the release its app carries itself (no `computers.update.here`).
@@ -2427,6 +2434,48 @@ fn answer(status: u16, body: Value) -> Result<Response> {
     Ok(Response { status, content_type: Some("application/json".into()), body: body.to_string().into_bytes() })
 }
 
+/// An attachment's tile, as a box with `file.preview` says it (`kuvo/file/info?preview=1`): its
+/// kind and the words under its name by its extension, a text's first lines, a sheet's cells, a
+/// picture's preview address, and the name it's written as past `taken`.
+fn tile_said(file: &str, bytes: &[u8], taken: &[String]) -> Value {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let extension = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map(|(_, extension)| extension.to_ascii_lowercase()).unwrap_or_default();
+    let (kind, mime) = kuvo_box::shown_files::guess_type(file);
+    let (kind, label, language): (&str, String, Option<&str>) = match extension.as_str() {
+        "png" | "gif" | "bmp" | "svg" | "heic" => ("picture", extension.to_uppercase(), None),
+        "jpg" | "jpeg" => ("picture", "JPEG".into(), None),
+        "webp" => ("picture", "WebP".into(), None),
+        "pdf" => ("pdf", "PDF".into(), None),
+        "md" => ("markdown", "Markdown".into(), None),
+        "csv" | "tsv" | "xlsx" => ("sheet", "Sheet".into(), None),
+        "zip" | "dmg" | "tar" | "gz" => ("archive", extension.to_uppercase(), None),
+        "rs" => ("code", "Rust".into(), Some("rust")),
+        "ts" | "tsx" => ("code", "TypeScript".into(), Some("typescript")),
+        "py" => ("code", "Python".into(), Some("python")),
+        "json" => ("code", "JSON".into(), Some("json")),
+        "log" => ("text", "Log".into(), None),
+        _ if kind == kuvo_box::shown_files::FileKind::Text || extension == "txt" => ("text", "Text".into(), None),
+        "" => ("other", "File".into(), None),
+        _ => ("other", extension.to_uppercase(), None),
+    };
+    let text = std::str::from_utf8(&bytes[..bytes.len().min(64 * 1024)]).ok();
+    let lines = matches!(kind, "text" | "code" | "markdown").then_some(text).flatten()
+        .map(|text| text.lines().take(8).map(|line| line.replace('\t', "    ").chars().take(80).collect::<String>()).collect::<Vec<_>>());
+    let cells = (kind == "sheet" && extension != "xlsx").then_some(text).flatten()
+        .map(|text| text.lines().take(4).map(|row| row.split([',', '\t']).take(4).map(|cell| cell.trim_matches('"').chars().take(24).collect::<String>()).collect::<Vec<_>>()).collect::<Vec<_>>());
+    let picture = (kind == "picture").then(|| format!("kuvo/file/preview?uri={}&w=176&h=120", kuvo_box::paths::query_value(&kuvo_box::pictures::file_uri(file))));
+    let pages = (kind == "pdf").then(|| { let text = String::from_utf8_lossy(bytes); text.match_indices("/Type /Page").filter(|(at, found)| !text[at + found.len()..].starts_with('s')).count().max(1) });
+    let mut preview = serde_json::Map::new();
+    if let Some(picture) = picture { preview.insert("picture".into(), json!(picture)); }
+    if let Some(lines) = lines { preview.insert("lines".into(), json!(lines)); }
+    if let Some(language) = language { preview.insert("language".into(), json!(language)); }
+    if let Some(cells) = cells { preview.insert("cells".into(), json!(cells)); }
+    let mut said = json!({ "exists": true, "name": name, "size": bytes.len(), "kind": kind, "mime": mime, "kindLabel": label, "reference": kuvo_box::attachments::reference_without_box(name, taken) });
+    if !preview.is_empty() { said["preview"] = Value::Object(preview); }
+    if let Some(pages) = pages { said["pages"] = json!(pages); }
+    said
+}
+
 fn query<'a>(path: &'a str, name: &str) -> Option<&'a str> {
     path.split_once('?')?.1.split('&').find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
 }
@@ -2612,6 +2661,21 @@ impl StandIn {
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
+        }
+        // An attachment's tile, as a box with `file.preview` says it (read from this computer's
+        // disk where the stand-in keeps no such file), and its preview's picture.
+        if method == "GET" && (route == "kuvo/file/preview" || (route == "kuvo/file/info" && query(path, "preview") == Some("1"))) {
+            let uri = query(path, "uri").map(decoded).unwrap_or_default();
+            let Some(file) = uri.strip_prefix("file://").map(decoded) else { return answer(400, json!({ "message": "That isn’t a file:// address." })) };
+            let bytes = state.files.get(&file).cloned().or_else(|| std::fs::read(&file).ok());
+            let taken: Vec<String> = path.split_once('?').map(|(_, query)| query.split('&').filter_map(|pair| pair.strip_prefix("taken=")).map(decoded).collect()).unwrap_or_default();
+            return match bytes {
+                Some(bytes) if route == "kuvo/file/info" => answer(200, tile_said(&file, &bytes, &taken)),
+                Some(bytes) if kuvo_box::shown_files::guess_type(&file).0 == kuvo_box::shown_files::FileKind::Picture => Ok(Response { status: 200, content_type: Some(kuvo_box::shown_files::guess_type(&file).1.into()), body: bytes }),
+                Some(_) => answer(415, json!({ "message": "This file has no preview." })),
+                None if route == "kuvo/file/info" => answer(200, json!({ "exists": false, "name": file.rsplit('/').next().unwrap_or(&file), "size": null, "kind": null, "mime": null })),
+                None => answer(404, json!({ "message": "That file isn’t there anymore.", "reason": "fileNotFound" })),
+            };
         }
         // A file on its computer, by its address (`kuvo/file` and `kuvo/file/info`).
         if (method, route) == ("GET", "kuvo/file") || route == "kuvo/file/info" {
@@ -2912,6 +2976,7 @@ impl StandIn {
                 ]);
                 features.extend(state.queue.features());
                 if !state.before_update_here { features.push("computers.update.here"); }
+                if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
