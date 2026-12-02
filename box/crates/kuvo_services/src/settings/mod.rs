@@ -712,7 +712,16 @@ pub fn register(
                         previous = Some(page);
                         yield line;
                     }
+                    // (Other computers' standing goes by the clock: the view isn't told again for it.)
+                    let due = peer.as_ref().and_then(|peers| {
+                        let now = peers.now();
+                        peers.view().next_shown_change(now).map(|at| Duration::from_millis(at.saturating_sub(now).max(1) as u64))
+                    });
                     tokio::select! {
+                        () = async { match due {
+                            Some(due) => kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::SettingsFollow, due).await,
+                            None => std::future::pending().await,
+                        } } => {},
                         _ = ctx.cancel.cancelled() => break,
                         result = changed.changed() => if result.is_err() { break; },
                         _ = files.changed() => {},

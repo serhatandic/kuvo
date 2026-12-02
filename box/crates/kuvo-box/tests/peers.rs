@@ -2125,6 +2125,21 @@ mod work {
         }
     }
 
+    /// Waits until `ready` holds, looking again each time `file` changes: what the work task
+    /// keeps (receipts, rows from another computer) isn't in the peers' view, which is told
+    /// again only when it changes (#5276).
+    async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bool) {
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![file]);
+        while !ready().await {
+            files.changed().await;
+        }
+    }
+
+    fn rows_file(home: &Path, from: u8) -> std::path::PathBuf {
+        home.join("run/work/elsewhere").join(format!("{}.json", encode(&key(from))))
+    }
+
     async fn work_observer(url: &str, id: u8, peer: u8) -> Relay {
         let mut observer = Relay::start(Config {
             url: url.into(),
@@ -2231,9 +2246,10 @@ mod work {
             assert_eq!(repeated["id"], first["id"]);
             assert_eq!(repeated["at"], NOW + 61_000);
             send_work_mail(&a, 2, ack).await;
-            while read(b.path(), "run/work/pushed.json")[&a_key]["done"] != true {
-                reader.changed().await.unwrap();
-            }
+            until_file(b.path().join("run/work/pushed.json"), async || {
+                read(b.path(), "run/work/pushed.json")[&a_key]["done"] == true
+            })
+            .await;
 
             now.store(NOW + 62_000, Ordering::Relaxed);
             work.publish(snapshot("Within the spacing window", true))
@@ -2794,16 +2810,16 @@ mod work {
             .unwrap();
             b_work.publish(snapshot).await.unwrap();
 
-            let mut reader = a_box.reader();
-            loop {
+            let reader = a_box.reader();
+            until_file(rows_file(a.path(), 2), async || {
                 let rows = work_rows::for_lead(&reader, LEAD).await.unwrap();
                 if let [told] = rows.as_slice() {
                     assert_eq!(told.rows[0].session, BILLING);
                     assert_eq!(told.at, NOW);
-                    break;
                 }
-                reader.changed().await.unwrap();
-            }
+                rows.len() == 1
+            })
+            .await;
 
             let destination = peers.lock().await[&member(2).address.unwrap()].clone();
             drop(b_box);
@@ -2894,9 +2910,10 @@ mod work {
 
             // The returned engine's full empty snapshot must clear the old list.
             fresh_work.publish(Default::default()).await.unwrap();
-            while !work_rows::for_lead(&reader, LEAD).await.unwrap().is_empty() {
-                reader.changed().await.unwrap();
-            }
+            until_file(rows_file(a.path(), 2), async || {
+                work_rows::for_lead(&reader, LEAD).await.unwrap().is_empty()
+            })
+            .await;
             let origins = read(a.path(), "run/work/homes.json");
             assert_eq!(origins[BILLING]["key"], encode(&key(2)));
             assert_eq!(origins[BILLING]["at"], NOW);
@@ -2924,15 +2941,16 @@ mod work {
                 ]}
             }});
             relay.sender.mail(member(1).host().unwrap(), Envelope(fresh.as_object().unwrap().clone())).await.unwrap();
-            loop {
-                if let [copy] = work_rows::for_lead(&reader, LEAD).await.unwrap().as_slice() {
+            until_file(rows_file(a.path(), 2), async || {
+                let rows = work_rows::for_lead(&reader, LEAD).await.unwrap();
+                if let [copy] = rows.as_slice() {
                     assert_eq!(copy.rows.len(), 1);
                     assert_eq!(copy.rows[0].session, OTHER);
                     assert_eq!(copy.rows[0].title, "Two lines here");
-                    break;
                 }
-                reader.changed().await.unwrap();
-            }
+                rows.len() == 1
+            })
+            .await;
         })
         .await
         .unwrap();

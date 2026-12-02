@@ -66,6 +66,7 @@ timers! {
     PeerMoveExpiry => "peers.move-expiry",
     PeerMoveAnnounce => "peers.move-announce",
     PeerWaiting => "peers.waiting",
+    PeersFollow => "peers.follow",
     RelayReconnect => "relay.reconnect",
     RelayHeartbeat => "relay.heartbeat",
     LettersRetry => "letters.retry",

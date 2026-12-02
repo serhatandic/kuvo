@@ -339,6 +339,19 @@ impl View {
         }).min()
     }
 
+    /// The next instant what's shown of the other computers can change with nothing heard: a
+    /// standing, a conversation's activity, or a Connect that's over. The view is told again only
+    /// when it changes, so a follower that shows any of these wakes for this too.
+    pub fn next_shown_change(&self, now: Millis) -> Option<Millis> {
+        let connecting = self.reaching.values()
+            .map(|at| at.saturating_add(crate::manage::TRY_FOR))
+            .filter(|at| *at > now);
+        self.next_standing_change(now).into_iter()
+            .chain(self.next_activity_change(now))
+            .chain(connecting)
+            .min()
+    }
+
     pub fn owner_of(&self, scope: RecordScope, id: &str, now: Millis) -> Option<Owner> {
         let mut ownership = self.local.ownership.clone();
         if scope == RecordScope::Session && self.local.holds(id) {
