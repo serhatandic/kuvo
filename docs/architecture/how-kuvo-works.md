@@ -99,3 +99,32 @@ current-model setup creation have landed. Letters still have their own peer loca
 Sparkle updates the installed desktop client. The fleet update runs on the boxes.
 
 See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
+
+### Chrome Stable updates (Rust box)
+
+The browser installer checks the Chrome for Testing [Stable availability list](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
+at startup and daily, with a shorter retry after failure. A first-use Mac checks
+the list but doesn't fetch Chrome until it is needed. The repository pin is the
+minimum and remains the initial-install and fallback source.
+
+Google's list publishes versions and URLs, not cryptographic release digests.
+The installer requires the exact HTTPS Google Cloud Storage URL constructed
+from the four-part Stable version and the computer's platform, with no redirects.
+The storage object's [published checksums](https://cloud.google.com/storage/docs/xml-api/reference-headers#x-goog-hash)
+are verified (CRC32C, and MD5 when supplied), along with its length, a bounded
+archive, its expected top-level directory and executable, and in-tree links.
+These storage checksums detect corruption, not publisher forgery: HTTPS
+authenticates the source, and on Mac the real Google application must also pass
+strict, deep code-signature verification against Google's Apple team identity.
+Extraction keeps the existing no-quarantine handling: no quarantine attributes
+are removed and no system security checks are disabled. Pinned downloads retain
+their repository SHA-256 checks.
+
+The installer prepares the candidate in a separate version directory. The browser
+manager retires the old process once its last browsing lease ends, then tries the
+candidate on the next launch, preserving a copy of the existing profile. Chrome must answer DevTools with the exact advertised version
+and initialize normally before the current build is published. A failed start
+restores the profile, keeps the previous build selected and retries that build.
+A crash during trial leaves the profile backup for recovery. Once the switch
+succeeds, older unused builds are pruned; the previous build remains. The
+browser status includes the selected version and the last completed check time.

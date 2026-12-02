@@ -2,6 +2,7 @@
 //! setup runs at startup; Chrome itself starts on a browsing request.
 mod archive;
 mod download;
+mod stable;
 
 use download::{Expected, download};
 use futures_util::{StreamExt, stream};
@@ -187,6 +188,24 @@ struct Status {
     progress: Option<f64>,
     message: Option<String>,
     retry_at: Option<i64>,
+    last_checked: Option<i64>,
+}
+impl Status {
+    fn refresh(&mut self, folder: &Path) {
+        self.installed = in_use(folder).map(|(_, v)| v);
+        self.last_checked = stable::last_checked(folder);
+        if self.state == Step::Failed
+            && self
+                .installed
+                .as_ref()
+                .zip(self.chromium.as_ref())
+                .is_some_and(|(installed, pin)| at_least(installed, pin))
+        {
+            self.state = Step::Ready;
+            self.message = None;
+            self.retry_at = None;
+        }
+    }
 }
 use kuvo_store::now_ms as now;
 fn at_least(a: &str, b: &str) -> bool {
@@ -258,6 +277,8 @@ struct Setup {
     downloads: bool,
     source: Option<String>,
     client: reqwest::Client,
+    install_turn: tokio::sync::Mutex<()>,
+    staged: Arc<tokio::sync::Notify>,
 }
 impl Setup {
     fn new(home: PathBuf, mac: bool) -> io::Result<Self> {
@@ -280,6 +301,8 @@ impl Setup {
             downloads,
             source,
             client,
+            install_turn: tokio::sync::Mutex::new(()),
+            staged: Arc::new(tokio::sync::Notify::new()),
         })
     }
     fn record(&self) -> Record {
@@ -297,6 +320,7 @@ impl Setup {
             progress: None,
             message: None,
             retry_at: None,
+            last_checked: stable::last_checked(&self.folder),
         };
         let pin = match &self.pin {
             Ok(pin) => pin,
@@ -418,11 +442,13 @@ pub(super) struct Installer {
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<Status>,
     prepare_on_use: bool,
+    staged: Arc<tokio::sync::Notify>,
 }
 pub struct InstallTask {
     handle: Installer,
     stop: CancellationToken,
     task: Option<JoinHandle<()>>,
+    stable_task: Option<JoinHandle<()>>,
 }
 impl InstallTask {
     pub fn start(home: PathBuf, mac: bool) -> io::Result<Self> {
@@ -432,6 +458,8 @@ impl InstallTask {
         let (updates, status) = watch::channel(setup.status(&record, false));
         let (requests, inbox) = mpsc::channel(8);
         let stop = CancellationToken::new();
+        let stable_task = tokio::spawn(stable::follow(setup.clone(), status.clone(), stop.clone()));
+        let staged = setup.staged.clone();
         let task = tokio::spawn(actor(setup, record, updates, inbox, stop.clone()));
         Ok(Self {
             handle: Installer {
@@ -439,9 +467,11 @@ impl InstallTask {
                 requests,
                 status,
                 prepare_on_use,
+                staged,
             },
             stop,
             task: Some(task),
+            stable_task: Some(stable_task),
         })
     }
     pub fn browser_task(
@@ -453,7 +483,8 @@ impl InstallTask {
     pub fn register(&self, routes: &mut Registry) {
         let read = self.handle.clone();
         routes.register::<get::Spec, _, _>(Access::Any, move |_| {
-            let status = read.status.borrow().clone();
+            let mut status = read.status.borrow().clone();
+            status.refresh(&read.home.join("browser"));
             async move { Ok(RouteReply::json_as_kept::<200>(json!(status))) }
         });
         let start = self.handle.clone();
@@ -461,18 +492,22 @@ impl InstallTask {
             let start = start.clone();
             let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
             async move {
-                let status = start
+                let mut status = start
                     .ask(Ask {
                         now: body["now"] == true,
                         repair: body["repair"] == true,
                     })
                     .await;
+                status.refresh(&start.home.join("browser"));
                 Ok(RouteReply::json_as_kept::<202>(json!(status)))
             }
         });
     }
     pub async fn stop(mut self) {
         self.stop.cancel();
+        if let Some(task) = self.stable_task.take() {
+            let _ = task.await;
+        }
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -488,7 +523,6 @@ impl Installer {
     /// prepared while an older build is running, but not replace its files
     /// between resolving the current link and spawning the process.
     pub(super) async fn starting(&self) -> io::Result<(PathBuf, OwnedLock)> {
-        self.ensure().await?;
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || {
             let guard = build_lock(&home)?;
@@ -499,7 +533,27 @@ impl Installer {
         .await
         .map_err(io::Error::other)?
     }
-    async fn ensure(&self) -> io::Result<()> {
+    pub(super) fn trial(&self, current: &Path) -> Option<(PathBuf, String)> {
+        stable::candidate(
+            &self.home.join("browser"),
+            current,
+            &Pin::read(real_home(&self.home)).ok()?,
+        )
+    }
+    pub(super) fn has_trial(&self) -> bool {
+        in_use(&self.home.join("browser"))
+            .is_some_and(|(current, _)| self.trial(&current).is_some())
+    }
+    pub(super) async fn staged(&self) {
+        self.staged.notified().await;
+    }
+    pub(super) fn accept_trial(&self, build: &Path, previous: &Path) -> io::Result<()> {
+        stable::accept(&self.home.join("browser"), build, previous)
+    }
+    pub(super) fn reject_trial(&self, build: &Path) {
+        stable::reject(&self.home.join("browser"), build);
+    }
+    pub(super) async fn ensure(&self) -> io::Result<()> {
         let folder = self.home.join("browser");
         if in_use(&folder).is_some() {
             // Keep the existing browser available while preparing the new pin.
@@ -667,6 +721,11 @@ async fn install(
         .pin
         .as_ref()
         .map_err(|why| io::Error::other(why.clone()))?;
+    let _turn = setup.install_turn.lock().await;
+    if !repair && in_use(&setup.folder).is_some_and(|(_, version)| at_least(&version, &pin.version))
+    {
+        return Ok(());
+    }
     let _lock = OwnedLock::acquire(
         &setup.home.join("run/.browser-installing"),
         Duration::from_secs(1),
@@ -761,7 +820,9 @@ async fn install(
         pin.system,
     );
     tokio::task::spawn_blocking(move || {
-        put_build(&folder, &id, &version, system, &chrome, downloaded, repair)
+        put_build(
+            &folder, &id, &version, system, &chrome, downloaded, repair, None,
+        )
     })
     .await
     .map_err(io::Error::other)??;
@@ -775,7 +836,8 @@ fn put_build(
     system: BrowserSystem,
     chrome: &Path,
     packages: Vec<(usize, PathBuf)>,
-    _repair: bool,
+    repair: bool,
+    stable_platform: Option<&str>,
 ) -> io::Result<()> {
     let stage = tempfile::Builder::new()
         .prefix(".box-staging-")
@@ -804,7 +866,10 @@ fn put_build(
         .filter_map(Result::ok)
         .find(|entry| {
             entry.file_type().is_ok_and(|ty| ty.is_dir())
-                && entry.file_name().to_string_lossy().starts_with("chrome-")
+                && stable_platform.map_or_else(
+                    || entry.file_name().to_string_lossy().starts_with("chrome-"),
+                    |platform| entry.file_name() == format!("chrome-{platform}").as_str(),
+                )
         })
         .ok_or_else(|| {
             io::Error::new(
@@ -812,6 +877,12 @@ fn put_build(
                 "The browser's download has no browser in it.",
             )
         })?;
+    if stable_platform.is_some() && fs::read_dir(&unpacked)?.count() != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Unexpected Chrome archive layout.",
+        ));
+    }
     for entry in fs::read_dir(top.path())? {
         let entry = entry?;
         let to = bundle.join(entry.file_name());
@@ -826,14 +897,31 @@ fn put_build(
         }
         fs::rename(entry.path(), to)?;
     }
+    if stable_platform.is_some() {
+        let expected = match system {
+            BrowserSystem::Mac => bundle
+                .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+            BrowserSystem::Linux => bundle.join("chrome"),
+            BrowserSystem::Windows => bundle.join("chrome.exe"),
+        };
+        if !fs::symlink_metadata(&expected).is_ok_and(|m| m.is_file()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected Chrome archive layout.",
+            ));
+        }
+    }
     if system == BrowserSystem::Mac {
-        fs::write(bundle.join("chrome"), MAC_LAUNCHER)?;
+        files::write_new(&bundle.join("chrome"), MAC_LAUNCHER.as_bytes())?;
         kuvo_os::files::set_mode_at(&bundle.join("chrome"), 0o755)?;
     }
-    fs::write(bundle.join("chromium-version"), format!("{version}\n"))?;
-    fs::write(
-        bundle.join("kuvo-version"),
-        format!("{}\n", env!("CARGO_PKG_VERSION")),
+    files::write_new(
+        &bundle.join("chromium-version"),
+        format!("{version}\n").as_bytes(),
+    )?;
+    files::write_new(
+        &bundle.join("kuvo-version"),
+        format!("{}\n", env!("CARGO_PKG_VERSION")).as_bytes(),
     )?;
     if !has_browser(&bundle)
         || (system == BrowserSystem::Mac
@@ -847,15 +935,86 @@ fn put_build(
         ));
     }
     archive::links_inside(&bundle)?;
+    if stable_platform.is_some() {
+        if system == BrowserSystem::Mac
+            && kuvo_os::platform::ON_MAC
+            && real_home(folder.parent().unwrap_or(folder))
+        {
+            let app = bundle.join("Google Chrome for Testing.app");
+            let verified = std::process::Command::new("/usr/bin/codesign")
+                .args([
+                    "--verify",
+                    "--deep",
+                    "--strict",
+                    "-R",
+                    "anchor apple generic and certificate leaf[subject.OU] = \"EQHXZ8M8AV\"",
+                ])
+                .arg(app)
+                .status()?;
+            if !verified.success() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Chrome's Google signature did not verify.",
+                ));
+            }
+        }
+    }
     let home = folder
         .parent()
         .ok_or_else(|| io::Error::other("No browser home."))?;
+    if stable_platform.is_some() {
+        files::sync_tree(&bundle, folder)?;
+    }
     let _publishing = build_lock(home)?;
+    if stable_platform.is_none() && folder.join(".stable-profile-backup").exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "The previous browser trial needs to recover its profile.",
+        ));
+    }
+    if stable_platform.is_none()
+        && let Some((current, installed)) = in_use(folder)
+        && installed != version
+        && at_least(&installed, version)
+    {
+        // The background Stable trial may win the race with a pinned install.
+        // An explicit repair can still choose the fallback when Chrome is stopped.
+        if !repair {
+            return Ok(());
+        }
+        if running(&current) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Chrome is currently in use.",
+            ));
+        }
+        let _ = files::remove_file_synced(&folder.join("stable-candidate"));
+    }
     let target = folder.join(id);
     if !(target.is_dir() && has_browser(&target) && running(&target)) {
         files::remove_tree_synced(&target)?;
         fs::rename(&bundle, &target)?;
     }
+    if stable_platform.is_some() {
+        files::write_atomic(&folder.join("stable-candidate"), id.as_bytes())?;
+        stable::prune(folder, &target);
+        return Ok(());
+    }
+    publish(folder, id)?;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_name() != id
+            && entry.file_type()?.is_dir()
+            && has_browser(&entry.path())
+            && !entry.file_name().to_string_lossy().contains("-stable-")
+            && !running(&entry.path())
+        {
+            files::remove_tree_synced(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+fn publish(folder: &Path, id: &str) -> io::Result<()> {
     if kuvo_os::platform::ON_WINDOWS {
         files::write_atomic(&folder.join("current"), id.as_bytes())?;
     } else {
@@ -870,16 +1029,6 @@ fn put_build(
             files::remove_tree_synced(&current)?;
         }
         fs::rename(&link, &current)?;
-    }
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if entry.file_name() != id
-            && entry.file_type()?.is_dir()
-            && has_browser(&entry.path())
-            && !running(&entry.path())
-        {
-            files::remove_tree_synced(&entry.path())?;
-        }
     }
     Ok(())
 }
