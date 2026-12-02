@@ -22,6 +22,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace lists catalog integrations, added web integrations and local commands together, with an Added filter and the computer each command runs on. A link or command can be pasted to add an integration.
 
 - When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
+- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality, computer and folder sit in one row, each with a default, and suggestions below fill everything in with one click.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.
