@@ -254,9 +254,12 @@ pub fn sent_message(title: Option<&str>, state: &Value, sent: Option<&kuvo_box::
     let input = state.get("input").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
     let busy = matches!(status, "running" | "streaming" | "pending");
+    // (Heard failing, before it's read again with what its box says of it: nothing said yet,
+    // never the tool's own reply.)
+    let awaits = state.get(kuvo_box::messages::AWAITS_RESULT) == Some(&Value::Bool(true));
     let failed = match sent {
         Some(sent) => sent.outcome != SendOutcome::Sent,
-        None => status == "failed" || status == "error",
+        None => (status == "failed" || status == "error") && !awaits,
     };
     let to = sent.map(|sent| sent.target.clone()).filter(|target| !target.trim().is_empty())
         .or_else(|| resolve_recipient(title, state, input)).unwrap_or_else(|| "an agent".to_owned());
@@ -266,7 +269,7 @@ pub fn sent_message(title: Option<&str>, state: &Value, sent: Option<&kuvo_box::
         Some(sent) => failed.then(|| sent.words.clone()),
         None => failed.then(|| tool_error(state)).flatten(),
     };
-    let reply = if busy || failed {
+    let reply = if busy || failed || awaits {
         None
     } else {
         extract_waited_reply(state, input, &to)
@@ -1702,5 +1705,11 @@ mod tests {
         assert_eq!(msg.session.as_deref(), Some("ses_build"));
         assert_eq!(msg.error.as_deref(), Some("Build runner can't be reached now. Try again later."));
         assert_eq!(msg.reply, None);
+        // Heard failing live, before it's read again with its box's result: nothing said of it,
+        // never the tool's raw reply (#5050).
+        let mut heard = failed.clone();
+        heard[kuvo_box::messages::AWAITS_RESULT] = json!(true);
+        heard["error"] = json!("Say what to write (text).\n\nInput schema: {\"type\":\"object\"}");
+        assert_eq!(sent_message(Some("Sent a message"), &heard, None).error, None);
     }
 }

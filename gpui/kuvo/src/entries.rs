@@ -252,7 +252,7 @@ fn agent_rows(step: Rc<Step>, revision: u64, group: &mut Option<usize>, rows: &m
 /// bot (`send_message`), or a session started with a task or a session's question answered, once
 /// its box names the session.
 fn sends(content: &Content) -> bool {
-    matches!(content, Content::Tool { name, started, answered, .. } if crate::tool_step::is_send_message(name) && refused(content).is_none() || started.is_some() || answered.is_some())
+    matches!(content, Content::Tool { name, started, answered, sent, .. } if (crate::tool_step::is_send_message(name) || sent.is_some()) && refused(content).is_none() || started.is_some() || answered.is_some())
 }
 
 /// A message the agent tried to send that its box refused, nothing sent (the call was wrong), as
@@ -261,6 +261,17 @@ fn refused(content: &Content) -> Option<&kuvo_box::messages::SendResult> {
     match content {
         Content::Tool { sent: Some(sent), .. } if sent.outcome == kuvo_box::messages::SendOutcome::Refused => Some(sent),
         _ => None,
+    }
+}
+
+/// Whether a tool step failed: one whose box says how its send went, only where it wasn't
+/// delivered (refused, nothing was sent; sent, its step's error is only that delivery couldn't be
+/// confirmed); any other as its status says.
+fn step_failed(content: &Content) -> bool {
+    match content {
+        Content::Tool { sent: Some(sent), .. } => sent.outcome == kuvo_box::messages::SendOutcome::Failed,
+        Content::Tool { state, .. } => call_status(state).1,
+        _ => false,
     }
 }
 
@@ -1263,7 +1274,7 @@ fn content_blocks(step: &Step, n: usize, at: u32, open: &HashSet<Fold>, toggle: 
             let (busy, failed) = call_status(state);
             // (A message refused before anything was sent is no failure: one quiet line, who it
             // was for and the box's words, and nothing to open, never the tool's own reply.)
-            let failed = failed && refused.is_none();
+            let failed = failed && step_failed(&step.content[n]);
             let mut pres = call_presentation(name, title.as_deref(), doing.as_deref(), state, busy, step.time.created, now);
             if let Some(refused) = refused {
                 pres.label = format!("To {} · {}", refused.target, refused.words).into();
@@ -1422,7 +1433,7 @@ fn shown_in_group(key: &str, items: &[(Rc<Step>, usize)], at: usize, open: &Hash
     let (step, n) = &items[at];
     match &step.content[*n] {
         // (A message refused before anything was sent didn't fail: it's no warning, folded.)
-        content @ Content::Tool { state, .. } => call_status(state).1 && refused(content).is_none() || (waiting && waiting_at(items) == Some(at)),
+        content @ Content::Tool { .. } => step_failed(content) || (waiting && waiting_at(items) == Some(at)),
         _ => false,
     }
 }
@@ -1437,7 +1448,7 @@ fn waiting_at(items: &[(Rc<Step>, usize)]) -> Option<usize> {
 fn folds(items: &[(Rc<Step>, usize)]) -> bool {
     items
         .iter()
-        .filter(|(step, n)| matches!(step.content[*n], Content::Tool { .. }) && !is_completed_show_file(&step.content[*n]))
+        .filter(|(step, n)| matches!(step.content[*n], Content::Tool { .. }) && !is_completed_show_file(&step.content[*n]) && refused(&step.content[*n]).is_none())
         .count()
         > 1
 }
@@ -1455,7 +1466,8 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
     let non_shown_tools = items
         .iter()
         .enumerate()
-        .filter(|(at, (step, n))| rendered_files[*at].is_none() && matches!(step.content[*n], Content::Tool { .. }))
+        // (A message refused before anything was sent is one quiet line of its own: never summed up.)
+        .filter(|(at, (step, n))| rendered_files[*at].is_none() && matches!(step.content[*n], Content::Tool { .. }) && refused(&step.content[*n]).is_none())
         .count();
     if non_shown_tools <= 1 {
         let mut blocks: Vec<AnyElement> = Vec::new();
@@ -1486,15 +1498,12 @@ fn steps(key: &str, items: &[(Rc<Step>, usize)], open: &HashSet<Fold>, toggle: i
         }
     }
     // (Summed up without a message refused before anything was sent: it did nothing.)
-    let mut calls: Vec<Call> = items
+    let calls: Vec<Call> = items
         .iter()
         .enumerate()
         .filter(|(at, (step, n))| rendered_files[*at].is_none() && refused(&step.content[*n]).is_none())
         .filter_map(|(_, (step, n))| call(&step.content[*n], step.time.created))
         .collect();
-    if calls.is_empty() {
-        calls = items.iter().enumerate().filter(|(at, _)| rendered_files[*at].is_none()).filter_map(|(_, (step, n))| call(&step.content[*n], step.time.created)).collect();
-    }
     // (While it waits on you, that step shows under the line, and the line sums up the rest.)
     let under_way = calls.iter().rev().find(|call| call_status(call.state).0).filter(|_| waits_at.is_none());
     let thinking = items.iter().any(|(step, n)| matches!(step.content[*n], Content::Reasoning { done: false, .. }));

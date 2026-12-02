@@ -32,6 +32,7 @@ fn stage() -> StandIn {
     stand_in.add_message("ses_dark", json!({ "type": "user", "id": "u1", "time": { "created": NOW - 60_000.0 }, "text": "Tell the Rust box to ship." }));
     stand_in.add_message("ses_dark", assistant("a_try", NOW - 59_000.0, json!([
         { "type": "tool", "id": "t0", "name": "read", "state": { "status": "completed", "input": { "filePath": "/p/plan.md" }, "content": [{ "type": "text", "text": "plan" }] } },
+        { "type": "tool", "id": "t0b", "name": "shell", "state": { "status": "completed", "input": { "command": "git status" }, "content": [{ "type": "text", "text": "clean" }] } },
         send("t1", "refused", "Rust box 4.8", "It had no text.", json!({ "to": "Rust box 4.8", "message": "Ship it." })),
         { "type": "tool", "id": "t2", "name": "kuvo-browser_send_message", "title": "Sent a message", "sendResult": { "outcome": "sent", "target": "Rust box 4.8", "words": "Sent." },
           "state": { "status": "completed", "input": { "to": "Rust box 4.8", "text": "Ship it." }, "content": [{ "type": "text", "text": "Sent to Rust box 4.8." }] } },
@@ -39,7 +40,11 @@ fn stage() -> StandIn {
     stand_in.add_message("ses_dark", assistant("a_fail", NOW - 40_000.0, json!([
         send("t3", "failed", "Build runner", "It wasn't delivered.", json!({ "to": "ses_build", "text": "Run the notarized build." })),
     ])));
-    stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "i1", "time": { "created": NOW - 39_000.0 }, "outcome": "succeeded" }));
+    stand_in.add_message("ses_dark", assistant("a_twice", NOW - 30_000.0, json!([
+        send("t4", "refused", "Rust box 4.8", "It had no text.", json!({ "to": "Rust box 4.8", "message": "Ship it." })),
+        send("t5", "refused", "Rust box 4.8", "It had no text.", json!({ "to": "Rust box 4.8", "body": "Ship it." })),
+    ])));
+    stand_in.add_message("ses_dark", json!({ "type": "idle", "id": "i1", "time": { "created": NOW - 29_000.0 }, "outcome": "succeeded" }));
     stand_in
 }
 
@@ -76,21 +81,25 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, stage());
     // The refused one: no message line and no warning; folded among its steps, not shown.
-    assert!(bounds(cx, "letter-a_try-0").is_none(), "no message line for what wasn't sent");
+    assert!(bounds(cx, "letter-a_try#2-0").is_none(), "no message line for what wasn't sent");
     assert!(bounds(cx, "group-a_try").is_some(), "its steps folded to their line");
-    assert!(bounds(cx, "tool-a_try:1").is_none(), "no warning while folded");
+    assert!(bounds(cx, "tool-a_try:2").is_none(), "no warning while folded");
     // The retry that got through: its line, no warning.
-    assert!(bounds(cx, "letter-a_try#2-0").is_some());
-    assert!(bounds(cx, "letter-a_try#2-0-error-icon").is_none());
+    assert!(bounds(cx, "letter-a_try#3-0").is_some());
+    assert!(bounds(cx, "letter-a_try#3-0-error-icon").is_none());
     // Shown whole: the refused one is one step line, with nothing under it or to open.
     click(cx, "group-a_try");
-    let line = bounds(cx, "tool-a_try:1").expect("the refused send, among its steps");
+    let line = bounds(cx, "tool-a_try:2").expect("the refused send, among its steps");
     let read = bounds(cx, "tool-a_try:0").expect("the step before it");
     assert_eq!(line.size.height, read.size.height, "one line, as a step");
     let whole = bounds(cx, "entry-a_try").expect("its steps").size.height;
-    click(cx, "tool-a_try:1");
+    click(cx, "tool-a_try:2");
     assert!(bounds(cx, "step-error").is_none(), "no error under it: never the tool's raw reply");
     assert_eq!(bounds(cx, "entry-a_try").unwrap().size.height, whole, "nothing opens under it");
     // Sent and not delivered: red "Not delivered", the only one.
     assert!(bounds(cx, "letter-a_fail-0-error-icon").is_some(), "Not delivered");
+    // Two refused in a row, nothing else: each its quiet line, never summed up as sent.
+    assert!(bounds(cx, "group-a_twice").is_none(), "not folded to a line that says they were sent");
+    assert!(bounds(cx, "tool-a_twice:0").is_some() && bounds(cx, "tool-a_twice:1").is_some());
+    assert!(bounds(cx, "letter-a_twice-0").is_none() && bounds(cx, "letter-a_twice#1-0").is_none());
 }
