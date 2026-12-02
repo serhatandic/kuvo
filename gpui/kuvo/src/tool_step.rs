@@ -245,16 +245,27 @@ pub fn answered_session(answered: &kuvo_box::messages::StartedSession, state: &V
     SentMessage { to: answered.title.clone(), session: Some(answered.session.clone()), text, busy: false, error: None, reply: None }
 }
 
-/// Extracts a standalone `send_message` card (and optional waited reply) from a tool step.
-pub fn sent_message(title: Option<&str>, state: &Value) -> SentMessage {
+/// Extracts a standalone `send_message` card (and optional waited reply) from a tool step. `sent`:
+/// how it went, as its box says it (`sendResult`): then it failed only where the box says it
+/// wasn't delivered, in the box's words, never the tool's own reply (a box before it said so: as
+/// the step's status and its error).
+pub fn sent_message(title: Option<&str>, state: &Value, sent: Option<&kuvo_box::messages::SendResult>) -> SentMessage {
+    use kuvo_box::messages::SendOutcome;
     let input = state.get("input").unwrap_or(&Value::Null);
     let status = state.get("status").and_then(Value::as_str).unwrap_or("");
     let busy = matches!(status, "running" | "streaming" | "pending");
-    let failed = status == "failed" || status == "error";
-    let to = resolve_recipient(title, state, input).unwrap_or_else(|| "an agent".to_owned());
+    let failed = match sent {
+        Some(sent) => sent.outcome != SendOutcome::Sent,
+        None => status == "failed" || status == "error",
+    };
+    let to = sent.map(|sent| sent.target.clone()).filter(|target| !target.trim().is_empty())
+        .or_else(|| resolve_recipient(title, state, input)).unwrap_or_else(|| "an agent".to_owned());
     let session = resolve_recipient_session(state, input);
     let text = first_text_field(input, &["text", "message", "body", "content"]).unwrap_or_default();
-    let error = failed.then(|| tool_error(state)).flatten();
+    let error = match sent {
+        Some(sent) => failed.then(|| sent.words.clone()),
+        None => failed.then(|| tool_error(state)).flatten(),
+    };
     let reply = if busy || failed {
         None
     } else {
@@ -1637,10 +1648,10 @@ mod tests {
             format!("Delivered to {name}."),
         ] {
             let state = json!({ "status": "completed", "input": { "to": "ses_rb72", "text": "Ready?" }, "content": [{ "type": "text", "text": said }] });
-            assert_eq!(sent_message(Some("Sent a message"), &state).to, name, "{said}");
+            assert_eq!(sent_message(Some("Sent a message"), &state, None).to, name, "{said}");
         }
         let failed = json!({ "status": "error", "input": { "to": "ses_rb72", "text": "Ready?" }, "error": format!("It didn't reach {name}.") });
-        assert_eq!(sent_message(Some("Sent a message"), &failed).to, name);
+        assert_eq!(sent_message(Some("Sent a message"), &failed, None).to, name);
     }
 
     #[test]
@@ -1651,7 +1662,7 @@ mod tests {
             "input": { "to": "ses_mira", "wait": false, "text": "Flow view is wired and all tests pass." },
             "content": [{ "type": "text", "text": "Sent to Mira. Its answer, if it writes one, comes to you as a message." }]
         });
-        let msg = sent_message(Some("Sent a message"), &plain);
+        let msg = sent_message(Some("Sent a message"), &plain, None);
         assert_eq!(msg.to, "Mira");
         assert_eq!(msg.session.as_deref(), Some("ses_mira"));
         assert_eq!(msg.text, "Flow view is wired and all tests pass.");
@@ -1665,7 +1676,7 @@ mod tests {
             "input": { "to": "&Release helper (ses_rel)", "wait": true, "text": "Is beta.35 green on CI?" },
             "content": [{ "type": "text", "text": "Release helper answered:\n\nGreen on macOS and Linux. Ready to tag." }]
         });
-        let msg = sent_message(Some("Sent a message"), &waited);
+        let msg = sent_message(Some("Sent a message"), &waited, None);
         assert_eq!(msg.to, "Release helper");
         assert_eq!(msg.session.as_deref(), Some("ses_rel"));
         assert_eq!(msg.reply, Some(("Release helper".into(), "Green on macOS and Linux. Ready to tag.".into())));
@@ -1676,7 +1687,7 @@ mod tests {
             "input": { "to": "ses_rel", "wait": true, "text": "Still waiting?" },
             "content": [{ "type": "text", "text": "Release helper hasn't answered yet. It may still write back with send_message." }]
         });
-        let msg = sent_message(Some("Sent a message"), &timed_out);
+        let msg = sent_message(Some("Sent a message"), &timed_out, None);
         assert_eq!(msg.to, "Release helper");
         assert_eq!(msg.reply, None);
 
@@ -1686,7 +1697,7 @@ mod tests {
             "input": { "to": "ses_build", "wait": false, "text": "Kick off the notarized build." },
             "error": "Error: Build runner can't be reached now. Try again later."
         });
-        let msg = sent_message(Some("Sent a message"), &failed);
+        let msg = sent_message(Some("Sent a message"), &failed, None);
         assert_eq!(msg.to, "Build runner");
         assert_eq!(msg.session.as_deref(), Some("ses_build"));
         assert_eq!(msg.error.as_deref(), Some("Build runner can't be reached now. Try again later."));
