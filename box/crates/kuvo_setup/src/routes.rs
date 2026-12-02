@@ -54,7 +54,12 @@ impl SetupHandle {
         routes.register::<post_kuvo_setup_welcomed::Spec, _, _>(Access::Any, move |call| {
             let setup = setup.clone();
             async move {
-                let given: Welcome = read(&call.request.body)?;
+                let given: Welcome = read(&call.request.body).map_err(|_| {
+                    Refusal::new(
+                        StatusCode::BAD_REQUEST,
+                        "Say whether the first run is done, as welcomed (true or false).",
+                    )
+                })?;
                 respond(setup.request(Command::Welcome(given.welcomed)).await?)
             }
         });
@@ -112,13 +117,17 @@ impl SetupHandle {
             move |call| {
                 let setup = setup.clone();
                 async move {
-                    let given: Handover = read(&call.request.body)?;
-                    if kuvo_wire::keys::decode_exact::<32>(&given.primary).is_none() {
-                        return Err(Refusal::new(
-                            StatusCode::BAD_REQUEST,
-                            "Choose a computer by its key as the main computer.",
-                        ));
-                    }
+                    let given = read::<Handover>(&call.request.body)
+                        .ok()
+                        .filter(|given| {
+                            kuvo_wire::keys::decode_exact::<32>(&given.primary).is_some()
+                        })
+                        .ok_or_else(|| {
+                            Refusal::new(
+                                StatusCode::BAD_REQUEST,
+                                "Choose a computer by its key as the main computer.",
+                            )
+                        })?;
                     let submitter = match &call.request.caller {
                         Caller::Local(Transport::Ssh { .. }) => Submitter::Computer,
                         caller => submitter(caller)?,
