@@ -23,6 +23,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Agents on a Mac can download and use the built-in browser without opening the desktop app.
 
 - The Library keeps its own copies of images so removing the original files need not break them.
+- Marketplace › Integrations lists every integration in one list: the catalog’s, links you added and commands you added on each of your computers, with their status. Filter chips under Search pick a category or only what’s added, and Add Integration takes a link or a command in one field, suggests a name and asks which computer a command runs on.
 
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
 
