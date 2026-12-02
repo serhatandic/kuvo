@@ -3912,7 +3912,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         ("todo", "todo"), ("backlog", "backlog"), ("waiting", "waiting"),
         ("hidden", "todo"), ("disabled", "todo"), ("done", "done"),
         ("review", "in-review"), ("needs_you", "needs-you"), ("canceled", "canceled"),
-        ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("success", "todo"),
+        ("agent_moved", "todo"), ("opt_out", "todo"), ("shared", "todo"), ("manual_review", "todo"), ("legacy_review", "in-review"), ("trimmed_review", "in-review"), ("success", "todo"),
     ];
     let helper = "ses_queuehelper";
     write(&home, &format!("agents/sessions/{helper}/session.json"), json!({
@@ -3930,9 +3930,20 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         let stamp = json!({"at":1,"by":{"user":true}});
         let mut links = vec![json!({"session":session,"since":1})];
         if *name == "shared" { links.push(json!({"session":helper,"since":1})); }
-        items.push(json!({"id":format!("wqi_{i:020}"),"number":i+1,"owner":owner,"title":name,
+        let mut row = json!({"id":format!("wqi_{i:020}"),"number":i+1,"owner":owner,"title":name,
             "status":status,"order":i,"sessions":links,
-            "created":stamp,"updated":stamp,"events":[],"notes":[]}));
+            "created":stamp,"updated":stamp,"events":[],"notes":[]});
+        if matches!(*name, "legacy_review" | "trimmed_review") {
+            let actor = json!({"session":session,"name":format!("Queue {name}")});
+            row["notes"] = json!([{"at":2,"by":actor,"text":format!("Session \"Queue {name}\" ended its turn.")}]);
+            if *name == "legacy_review" {
+                row["events"] = json!([{"at":2,"by":actor,"kind":"moved","from":"in-progress","to":"in-review"}]);
+            } else {
+                row["reviewedAutomatically"] = json!({"at":2,"session":session});
+                row["sessions"][0]["endNoted"] = true.into();
+            }
+        }
+        items.push(row);
     }
     write(&home, "run/work-queue/model.json", json!({"model":2,"at":1}));
     write(&home, "run/work-queue/queues/usr_you.json", json!({"owner":owner,"items":items,"formatVersion":1}));
@@ -3958,7 +3969,7 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
         let prompt = if name == "opt_out" { "Do not use the Work Queue." } else if name == "success" { "finish" } else { "wait for interrupt" };
         let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_queue_{name}"),"text":prompt})), true).await;
         assert_eq!(code, 200, "{reply}");
-        let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared");
+        let moves = matches!(name, "todo" | "backlog" | "waiting" | "agent_moved" | "shared" | "manual_review" | "legacy_review" | "trimmed_review");
         if !matches!(name, "success" | "opt_out") {
             time::timeout(Duration::from_secs(8), async {
                 loop {
@@ -3999,11 +4010,12 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
                 tokio::task::yield_now().await;
             }
-            if matches!(name, "todo" | "backlog" | "waiting" | "success") {
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review" | "legacy_review" | "trimmed_review") {
                 loop {
                     let item = read_item().await;
                     if item["status"] == "in-review" {
                         assert_eq!(item["notes"][0]["text"], format!("Session \"Queue {name}\" ended its turn."));
+                        assert_eq!(item["notes"].as_array().unwrap().len(), 1);
                         break;
                     }
                     tokio::task::yield_now().await;
@@ -4019,21 +4031,60 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 assert_eq!(after["notes"], before["notes"]);
             }
         }).await.unwrap_or_else(|_| panic!("The linked item {name} did not reflect its ended turn"));
-        if name == "agent_moved" {
-            // A later unrelated turn doesn't undo the agent's move to Waiting.
-            time::timeout(Duration::from_secs(8), async {
-                loop {
-                    let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_again","text":"finish"})), true).await;
-                    assert!(matches!(code, 200 | 409), "{reply}");
-                    if code == 200 { break; }
-                    tokio::task::yield_now().await;
-                }
-                loop {
-                    let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
-                    if response["data"].as_array().unwrap().iter().filter(|row| row["type"] == "idle").count() == 2 { break; }
-                    tokio::task::yield_now().await;
-                }
-            }).await.expect("The later turn finished");
+        if name == "manual_review" {
+            for status in ["todo", "in-review"] {
+                assert_eq!(request(&record, "PATCH", &item, Some(json!({"status":status})), true).await.0, 200);
+            }
+        }
+        if matches!(name, "todo" | "agent_moved" | "manual_review" | "done" | "canceled" | "needs_you") {
+            for turn in 2..=3 {
+                let before = read_item().await;
+                let moves = matches!(name, "todo" | "agent_moved");
+                time::timeout(Duration::from_secs(8), async {
+                    loop {
+                        let (code, reply) = request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":format!("msg_{name}_{turn}"),"text":"wait for interrupt"})), true).await;
+                        assert!(matches!(code, 200 | 409), "{reply}");
+                        if code == 200 { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    loop {
+                        let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                        let rows = response["data"].as_array().unwrap();
+                        if rows.iter().filter(|row| row["content"][0]["text"] == "Fixture received wait for interrupt").count() == turn { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    if moves {
+                        loop {
+                            if read_item().await["status"] == "in-progress" { break; }
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    if !moves {
+                        assert_eq!(read_item().await["status"], before["status"]);
+                    }
+                    assert_eq!(request(&record, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+                    loop {
+                        let (_, response) = request(&record, "GET", &format!("{route}/message?order=asc"), None, true).await;
+                        if response["data"].as_array().unwrap().iter().filter(|row| row["type"] == "idle").count() == turn { break; }
+                        tokio::task::yield_now().await;
+                    }
+                    if moves {
+                        loop {
+                            let after = read_item().await;
+                            if after["status"] == "in-review" {
+                                assert_eq!(after["notes"].as_array().unwrap().len(), 1);
+                                break;
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    } else {
+                        let after = read_item().await;
+                        for field in ["status", "updated", "notes", "events"] {
+                            assert_eq!(after[field], before[field], "{name}: {field}");
+                        }
+                    }
+                }).await.unwrap_or_else(|_| panic!("Turn {turn} of {name} didn't finish with the expected status"));
+            }
         }
     }
     // The last success above drains the earlier idle events. The shared item
@@ -4054,10 +4105,33 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
             tokio::task::yield_now().await;
         }
     }).await.expect("The last linked session stopped working");
+    let route = "kuvo/agents/api/session/ses_queueshared";
+    assert_eq!(request(&record, "POST", &format!("{route}/prompt"), Some(json!({"id":"msg_shared_again","text":"wait for interrupt"})), true).await.0, 200);
+    time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-progress" { break; }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(request(&record, "POST", &format!("{route}/interrupt"), None, true).await.0, 200);
+        loop {
+            let (_, reply) = request(&record, "GET", &item, None, true).await;
+            if reply["item"]["status"] == "in-review" {
+                assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 2);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("Either linked session can resume an automatically reviewed item");
+    let manual = cases.iter().position(|(name, _)| *name == "manual_review").unwrap();
+    let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{manual:020}"), None, true).await;
+    assert_eq!(reply["item"]["status"], "in-review");
+    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["item"]["updated"]["by"], json!({"user":true}));
     let moved = cases.iter().position(|(name, _)| *name == "agent_moved").unwrap();
     let (_, reply) = request(&record, "GET", &format!("kuvo/work-queue/items/wqi_{moved:020}"), None, true).await;
-    assert_eq!(reply["item"]["status"], "waiting");
-    assert_eq!(reply["item"]["notes"], json!([]));
+    assert_eq!(reply["item"]["status"], "in-review");
+    assert_eq!(reply["item"]["notes"].as_array().unwrap().len(), 1);
     for (i, (name, original)) in cases.iter().enumerate() {
         if matches!(*name, "hidden" | "disabled" | "done" | "review" | "needs_you" | "canceled" | "opt_out") {
             let path = format!("kuvo/work-queue/items/wqi_{i:020}");

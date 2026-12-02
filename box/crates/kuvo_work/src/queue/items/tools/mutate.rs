@@ -152,6 +152,12 @@ impl Writer {
                     return Ok(said("The item's status or link has already changed."));
                 }
             }
+            let mut args = args;
+            if args["_kuvoLifecycle"] == "ended"
+                && super::super::session_links::has_end_note(item, &caller.root)
+            {
+                args.as_object_mut().expect("queue update").remove("note");
+            }
             writer.admit(&item.owner)?;
             if item.removed.is_some() {
                 return Err(deleted(item));
@@ -168,6 +174,8 @@ impl Writer {
                 fields(row, &args, now, &actor)?;
                 if args["_kuvoLifecycle"] == "started" {
                     super::super::session_links::mark_first_turn(row, &caller.root);
+                } else if args["_kuvoLifecycle"] == "ended" {
+                    super::super::session_links::mark_end_noted(row, &caller.root);
                 }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {

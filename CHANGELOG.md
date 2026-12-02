@@ -11,7 +11,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Editing a sent message resolves newly typed agent names, keeps pasted text and attachment types, and allows an attachment without words. A conversation on an unreachable computer no longer offers Edit, and marking a bot seen includes the answer that just finished.
 
-- Linked Work Queue items move to In progress when their sessions start working, and to In review with a session note when they finish or stop, unless the item already has a different status. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
+- Linked Work Queue items move back to In progress on each new working turn, and to In review when the turn ends, with just one end-of-turn note per linked session. Items you have moved to In review yourself, or that are Needs you, Done or Canceled, stay put. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
 - A move to a computer that is still starting waits briefly or asks you to try again, rather than saying it needs a newer Kuvo Code.
 
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100.
