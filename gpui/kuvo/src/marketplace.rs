@@ -150,6 +150,13 @@ struct AddSheet {
     /// not, so where it runs and what's under Advanced stay to be fixed.
     kind: Option<String>,
     check_problem: Option<String>,
+    /// The name checked is taken there already: said under the name, the rest still shown.
+    name_taken: bool,
+    /// Whether the name suggested is taken, as the last check without a name of your own said for
+    /// what's typed and where (none: not asked since either changed).
+    suggested_taken: Option<bool>,
+    /// The sheet's words, as the box advertised its Add Integration (an older box: the app's own).
+    words: AddWords,
     /// Where a command runs (a computer's key): this one until another is picked.
     computer: Option<String>,
     advanced: bool,
@@ -168,6 +175,40 @@ impl AddSheet {
     }
 }
 
+/// Add Integration's title, its field's label and its button.
+#[derive(Clone)]
+struct AddWords {
+    title: String,
+    label: String,
+    submit: String,
+}
+
+impl Default for AddWords {
+    fn default() -> Self {
+        AddWords { title: "Add Integration".into(), label: "Link or command".into(), submit: "Add".into() }
+    }
+}
+
+impl AddWords {
+    /// In the advertised action's words, where it says them.
+    fn from(action: Option<&MarketAction>) -> Self {
+        let mut words = AddWords::default();
+        if let Some(form) = action.and_then(|action| action.form.as_ref()) {
+            let said = |said: &str, own: &mut String| {
+                if !said.trim().is_empty() {
+                    *own = said.to_owned();
+                }
+            };
+            said(&form.title, &mut words.title);
+            said(&form.submit, &mut words.submit);
+            if let Some(field) = form.fields.first() {
+                said(&field.title, &mut words.label);
+            }
+        }
+        words
+    }
+}
+
 enum Sheet {
     Add(AddSheet),
     App(AppSheet),
@@ -175,6 +216,18 @@ enum Sheet {
     Agent(AgentSheet),
     Preview(PreviewSheet),
     Skill(SkillSheet),
+}
+
+/// A row's lines under its name: a link of your own says where it is (in place of words of its
+/// own), and a local integration its computer.
+fn row_lines(item: &MarketItem) -> (String, Option<String>) {
+    let on = item.is_local().then(|| item.computer_name.clone()).flatten().filter(|name| !name.is_empty()).map(|name| format!("On {name}"));
+    let summary = item.address.clone().filter(|address| !address.is_empty()).unwrap_or_else(|| item.summary.clone());
+    match on {
+        Some(on) if summary.is_empty() => (on, None),
+        Some(on) => (summary, Some(on)),
+        None => (summary, item.detail.clone().or_else(|| item.location.clone())),
+    }
 }
 
 /// The catalog's widest; two columns down to this width, one below it.
@@ -376,6 +429,26 @@ impl MarketplaceView {
     /// The category picked, if one is.
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref()
+    }
+
+    /// Add Integration's button, in the box's words where it advertises it.
+    pub fn add_button_title(&self) -> String {
+        self.area().and_then(MarketArea::add_integration).map(|action| action.title.clone()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| AddWords::default().title)
+    }
+
+    fn add_words(&self) -> AddWords {
+        AddWords::from(self.area().and_then(MarketArea::add_integration))
+    }
+
+    /// The open Add Integration sheet's title, field label and button.
+    pub fn add_sheet_words(&self) -> Option<(String, String, String)> {
+        let Some(Sheet::Add(sheet)) = &self.sheet else { return None };
+        Some((sheet.words.title.clone(), sheet.words.label.clone(), sheet.words.submit.clone()))
+    }
+
+    /// A listed item's lines under its name, as its row shows them.
+    pub fn item_lines(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.area()?.items.iter().find(|item| item.id == id).map(row_lines)
     }
 
     pub fn section(&self) -> Section {
@@ -644,7 +717,12 @@ impl MarketplaceView {
         let input = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true).placeholder("https://… or npx …"));
         let name = cx.new(|cx| TextField::new(cx).bare().submits_on_enter(true));
         let typed = cx.subscribe_in(&input, window, |this, _, event: &TextFieldEvent, window, cx| match event {
-            TextFieldEvent::Changed => this.check_soon(cx),
+            TextFieldEvent::Changed => {
+                if let Some(Sheet::Add(sheet)) = &mut this.sheet {
+                    sheet.suggested_taken = None;
+                }
+                this.check_soon(cx);
+            }
             TextFieldEvent::Submit(_) => this.add_integration(window, cx),
             TextFieldEvent::Cancel => {}
         });
@@ -652,7 +730,18 @@ impl MarketplaceView {
             // (A name of your own is asked about too: it may be taken on that computer.)
             TextFieldEvent::Changed => {
                 let typed = field.read(cx).text().trim().to_owned();
-                if matches!(&this.sheet, Some(Sheet::Add(sheet)) if typed != sheet.suggested) {
+                let Some(Sheet::Add(sheet)) = &mut this.sheet else { return };
+                if typed != sheet.suggested {
+                    this.check_soon(cx);
+                } else if let Some(taken) = sheet.suggested_taken {
+                    // (Back to the name suggested: whether it's taken, as the box said for it; a
+                    // check on its way for a name typed before is let go.)
+                    sheet.name_taken = taken;
+                    sheet.asked += 1;
+                    sheet.checking = None;
+                    cx.notify();
+                } else {
+                    // (Not asked about where it would go now.)
                     this.check_soon(cx);
                 }
             }
@@ -661,12 +750,16 @@ impl MarketplaceView {
         })
         .detach();
         let computer = self.computers().into_iter().find(|computer| computer.here).map(|computer| computer.key);
+        let words = self.add_words();
         self.sheet = Some(Sheet::Add(AddSheet {
             input: input.clone(),
             name,
             suggested: String::new(),
             kind: None,
             check_problem: None,
+            name_taken: false,
+            suggested_taken: None,
+            words,
             computer,
             advanced: false,
             pairs: Vec::new(),
@@ -721,6 +814,7 @@ impl MarketplaceView {
             if let Some(Sheet::Add(sheet)) = &mut self.sheet {
                 sheet.kind = None;
                 sheet.check_problem = None;
+                sheet.name_taken = false;
             }
             cx.notify();
             return;
@@ -754,8 +848,15 @@ impl MarketplaceView {
                         }
                         sheet.kind = Some(checked.kind);
                         sheet.check_problem = None;
+                        sheet.name_taken = checked.name_taken;
+                        if !named {
+                            sheet.suggested_taken = Some(checked.name_taken);
+                        }
                     }
-                    Err(error) => sheet.check_problem = Some(kuvo_box::accounts::said(&error)),
+                    Err(error) => {
+                        sheet.check_problem = Some(kuvo_box::accounts::said(&error));
+                        sheet.name_taken = false;
+                    }
                 }
                 cx.notify();
             })
@@ -773,6 +874,7 @@ impl MarketplaceView {
             return;
         }
         sheet.computer = Some(key);
+        sheet.suggested_taken = None;
         sheet.asked += 1;
         let asked = sheet.asked;
         self.check(asked, cx);
@@ -794,7 +896,8 @@ impl MarketplaceView {
     /// Adds what's typed: a link for every computer (its sign-in opened where it asks for one), or a
     /// command on the computer picked.
     fn add_integration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.working {
+        // (Not under a name the box said is taken: Enter waits as Add does.)
+        if self.working || matches!(&self.sheet, Some(Sheet::Add(sheet)) if sheet.name_taken) {
             return;
         }
         let Some(add) = self.add_request(cx) else { return };
@@ -1433,11 +1536,14 @@ impl MarketplaceView {
             .into_any_element()
     }
 
-    /// The area's buttons, as the box says them (Integrations: Add Integration, from one field).
+    /// The area's buttons, as the box says them (Integrations: Add Integration, from one field: the
+    /// box's own where it advertises it, the app's where an older box advertises Add Custom; never
+    /// both).
     fn action_buttons(&self, actions: Vec<MarketAction>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.section == Section::Apps && self.integrations() {
+            let title = self.add_button_title();
             return vec![
-                Button::new("market-add-integration", "Add Integration")
+                Button::new("market-add-integration", title)
                     .primary()
                     .icon(IconName::Plus)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_add(window, cx)))
@@ -1695,12 +1801,8 @@ impl MarketplaceView {
         let chips = self.integrations();
         let yours = !chips && section != Section::Agents && item.is_yours() && item.origin.as_deref() != Some("found") && !item.category.starts_with("Your");
         // A local integration says its computer, in place of the words it hasn't.
-        let on = item.is_local().then(|| item.computer_name.clone()).flatten().filter(|name| !name.is_empty()).map(|name| format!("On {name}"));
-        let (summary, detail) = match on {
-            Some(on) if item.summary.is_empty() => (on, None),
-            Some(on) => (item.summary.clone(), Some(on)),
-            None => (item.summary.clone(), item.detail.clone().or_else(|| item.location.clone())),
-        };
+        let address = item.address.clone().filter(|address| !address.is_empty());
+        let (summary, detail) = row_lines(item);
         let pressable = !(section == Section::Skills && item.origin.as_deref() == Some("found") && item.actions.is_empty());
         let clicked = item.clone();
         div()
@@ -1734,7 +1836,17 @@ impl MarketplaceView {
                             .child(div().min_w_0().truncate().text_role(TextRole::RowTitle).text_color(c.text).child(item.title.clone()))
                             .when(yours, |d| d.child(div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child("· Yours"))),
                     )
-                    .when(!summary.is_empty(), |d| d.child(div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted).child(summary)))
+                    .when(!summary.is_empty(), |d| {
+                        let line = div().truncate().text_role(TextRole::RowDetail).text_color(c.text_muted);
+                        let line = match &address {
+                            Some(_) => {
+                                let id = item.id.clone();
+                                line.debug_selector(move || format!("market-address-{id}"))
+                            }
+                            None => line,
+                        };
+                        d.child(line.child(summary))
+                    })
                     .children(detail.map(|detail| div().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail))),
             )
             .child(trailing)
@@ -1810,7 +1922,7 @@ impl MarketplaceView {
         let chips = self.integrations();
         if chips {
             // One list, narrowed by the chips over it: what's shown, and the way back to all.
-            let line = (self.category.is_some() || self.added).then(|| self.filtered_line(area.items.len(), cx));
+            let line = (self.category.is_some() || self.added).then(|| self.filtered_line(&area, cx));
             let list = if area.items.is_empty() {
                 div().debug_selector(|| "market-empty".into()).py(space::S6).text_ui(TypeSize::Small).text_color(c.text_muted).child(area.empty.clone()).into_any_element()
             } else {
@@ -1907,9 +2019,8 @@ impl MarketplaceView {
         out
     }
 
-    /// "3 integrations in Code", "7 added integrations", with Clear Filter.
-    fn filtered_line(&self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let c = cx.theme().colors.clone();
+    /// The app's own words for what a filter shows, for a box that doesn't say them.
+    fn own_filtered_line(&self, count: usize) -> String {
         let noun = match (self.section, count == 1) {
             (Section::Apps, true) => "integration",
             (Section::Apps, false) => "integrations",
@@ -1919,10 +2030,27 @@ impl MarketplaceView {
             (Section::Skills, false) => "skills",
         };
         let added = if self.added { "added " } else { "" };
-        let words = match &self.category {
+        match &self.category {
             Some(category) => format!("{count} {added}{noun} in {category}"),
             None => format!("{count} {added}{noun}"),
-        };
+        }
+    }
+
+    /// "3 integrations in Code", "7 added integrations", with Clear Filter: in the box's words, or
+    /// the app's where an older box doesn't say them.
+    fn filtered_words(&self, area: &MarketArea) -> String {
+        area.filtered_line.clone().filter(|line| !line.trim().is_empty()).unwrap_or_else(|| self.own_filtered_line(area.filtered_count.unwrap_or(area.items.len())))
+    }
+
+    /// What the filtered line says now, where a filter is on.
+    pub fn filtered_line_words(&self) -> Option<String> {
+        let area = self.area().filter(|_| self.integrations() && (self.category.is_some() || self.added))?;
+        Some(self.filtered_words(area))
+    }
+
+    fn filtered_line(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let words = self.filtered_words(area);
         div()
             .debug_selector(|| "market-filtered".into())
             .flex()
@@ -2172,11 +2300,13 @@ impl MarketplaceView {
         let c = cx.theme().colors.clone();
         let (input, name, kind, problem, advanced, pairs, codemode) =
             (sheet.input.clone(), sheet.name.clone(), sheet.kind().map(str::to_owned), sheet.check_problem.clone(), sheet.advanced, sheet.pairs.clone(), sheet.codemode);
+        let (words, name_taken) = (sheet.words.clone(), sheet.name_taken);
         let picked = sheet.computer.clone().or_else(|| self.computers().into_iter().find(|each| each.here).map(|each| each.key));
         let typed = !input.read(cx).text().trim().is_empty();
         let small_icon = |icon: IconName| Icon::new(icon).size(IconSize::XSmall).color(c.text_faint);
         let note = |words: String| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(words);
         // Where it goes, as the box read it.
+        let mut on_computer: Option<String> = None;
         let detected: Option<AnyElement> = match kind.as_deref() {
             Some("web") => Some(
                 div().debug_selector(|| "market-add-web".into()).pt(px(2.)).flex().items_center().gap(space::S1_5).child(small_icon(IconName::Globe)).child(note("On the web, for all your computers.".into())).into_any_element(),
@@ -2184,6 +2314,7 @@ impl MarketplaceView {
             Some("local") => {
                 let computers = self.computers();
                 let shown = computers.iter().find(|each| Some(&each.key) == picked.as_ref()).map(|each| each.name.clone()).unwrap_or_default();
+                on_computer = Some(shown.clone());
                 let trigger = div()
                     .id("market-add-computer")
                     .debug_selector(|| "market-add-computer".into())
@@ -2234,17 +2365,26 @@ impl MarketplaceView {
             _ => None,
         };
         let problem = problem.filter(|_| typed).map(|why| div().debug_selector(|| "market-add-check-problem".into()).pt(px(2.)).text_ui(TypeSize::Caption).text_color(c.text_faint).child(why).into_any_element());
+        // The name's taken there already: said quietly under it, to be changed (or, for a command,
+        // put on another computer).
+        let taken = (name_taken && typed).then(|| {
+            let why = match on_computer.filter(|name| !name.is_empty()) {
+                Some(computer) => format!("{computer} already has an integration with this name."),
+                None => "An integration already has this name.".to_owned(),
+            };
+            div().debug_selector(|| "market-add-name-taken".into()).pt(px(2.)).text_ui(TypeSize::Caption).text_color(c.text_muted).child(why).into_any_element()
+        });
         let mut body = vec![
             div()
                 .flex()
                 .flex_col()
                 .gap(space::S1)
-                .child(self.label("Link or command".into(), cx))
+                .child(self.label(words.label.clone(), cx))
                 .child(self.input("market-add-input".into(), &input, true, cx))
                 .children(detected)
                 .children(problem)
                 .into_any_element(),
-            div().flex().flex_col().gap(space::S1).child(self.label("Name".into(), cx)).child(self.input("market-add-name".into(), &name, false, cx)).into_any_element(),
+            div().flex().flex_col().gap(space::S1).child(self.label("Name".into(), cx)).child(self.input("market-add-name".into(), &name, false, cx)).children(taken).into_any_element(),
         ];
         // Advanced: headers for a link, variables for a command, and Code Mode.
         let toggle = div()
@@ -2342,9 +2482,14 @@ impl MarketplaceView {
         body.push(folded.into_any_element());
         let buttons = vec![
             self.cancel(cx),
-            Button::new("market-add-submit", "Add").primary().loading(self.working).disabled(!typed || self.working).on_click(cx.listener(|this, _, window, cx| this.add_integration(window, cx))).into_any_element(),
+            Button::new("market-add-submit", words.submit.clone())
+                .primary()
+                .loading(self.working)
+                .disabled(!typed || name_taken || self.working)
+                .on_click(cx.listener(|this, _, window, cx| this.add_integration(window, cx)))
+                .into_any_element(),
         ];
-        Some(self.frame("market-add-sheet", 560., "Add Integration".into(), body, buttons, None, cx))
+        Some(self.frame("market-add-sheet", 560., words.title.into(), body, buttons, None, cx))
     }
 
     fn app_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2846,9 +2991,13 @@ impl MarketplaceView {
             "market-connect-oauth" => self.open_app("linear", None, window, cx),
             "market-add-agent" => self.open_agent("bug-triager", window, cx),
             "market-preview" => self.preview_from("https://github.com/acme/agent-skills/tree/main/pr-checklist".into(), window, cx),
-            "market-add-link" | "market-add-command" => {
+            "market-add-link" | "market-add-command" | "market-add-taken" => {
                 self.open_add(window, cx);
-                let typed = if slug == "market-add-link" { "https://mcp.cloudflare.com/mcp" } else { "npx -y @modelcontextprotocol/server-memory" };
+                let typed = match slug {
+                    "market-add-link" => "https://mcp.cloudflare.com/mcp",
+                    "market-add-taken" => "npx -y @modelcontextprotocol/server-filesystem ~/Projects",
+                    _ => "npx -y @modelcontextprotocol/server-memory",
+                };
                 self.type_add(typed, cx);
             }
             "market-custom" | "market-new-skill" => {

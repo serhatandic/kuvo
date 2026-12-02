@@ -27,6 +27,8 @@ use serde_json::{Map, Value, json};
 
 async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|v| Bytes::from(serde_json::to_vec(&v).unwrap())).unwrap_or_default();
+    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom"));
+    let route_method = method.clone();
     let req = DispatchRequest {
         method,
         path: path.into(),
@@ -38,6 +40,10 @@ async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Opti
     use http_body_util::BodyExt;
     let raw = reply.body.collect().await.unwrap().to_bytes();
     let val = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    if check_shape && reply.status.as_u16() == 200 {
+        let shape = kuvo_protocol::route(route_method.as_str(), path).unwrap().answer(200).unwrap();
+        kuvo_protocol::check_shape(shape, Some(&val)).unwrap();
+    }
     (reply.status.as_u16(), val)
 }
 
@@ -180,6 +186,13 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     }))).await;
     assert_eq!(cust_st, 200);
     assert_eq!(cust["id"], "docs-mcp");
+    // Legacy callers can repeat their old title/url/auth request.
+    let (status, repeated) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "title":"Docs MCP", "url":"https://docs.example.com/mcp", "auth":"open"
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(repeated["id"], "docs-mcp");
+    assert_eq!(repeated["installed"], true);
     let cfg: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/kuvo-settings-v1.json")).unwrap()).unwrap();
     assert_eq!(cfg["mcp"]["servers"]["marketplace-docs-mcp"]["url"], "https://docs.example.com/mcp");
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/docs-mcp", None).await.0, 200);
@@ -380,6 +393,10 @@ async fn marketplace_integrations_unifies_catalog_custom_and_local_rows() {
     let area = &all["areas"][0];
     assert_eq!(area["id"], "apps");
     assert_eq!(area["title"], "Integrations");
+    assert_eq!(area["actions"][0]["id"], "custom");
+    assert_eq!(area["actions"][0]["title"], "Add Integration");
+    assert_eq!(area["actions"][0]["form"]["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(area["actions"][0]["form"]["fields"][0]["id"], "input");
     assert_eq!(area["count"], 12);
     assert!(!area["categories"].as_array().unwrap().iter().any(|c| c["title"] == "Yours" || c["title"] == ""));
     assert_eq!(area["filters"], json!([{ "id": "added", "title": "Added", "count": 2 }]));
@@ -390,6 +407,23 @@ async fn marketplace_integrations_unifies_catalog_custom_and_local_rows() {
     assert_eq!(custom["added"], true);
     assert_eq!(custom["category"], "");
     assert_eq!(custom["connection"], "ready");
+    assert_eq!(custom["address"], "https://fixture.invalid");
+    // Legacy title/url/auth already saved the custom app above.
+    let (status, check) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://fixture.invalid/other", "title":"Fixture web", "check":true
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(check["kind"], "web");
+    assert_eq!(check["nameTaken"], true);
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://fixture.invalid/other", "title":"Fixture web"
+    }))).await.0, 409);
+    let (status, check) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://fixture.invalid/mcp", "title":"GitHub", "check":true
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(check["kind"], "web");
+    assert_eq!(check["nameTaken"], true);
     let local = rows.iter().find(|r| r["server"] == "github").unwrap();
     assert_eq!(local["id"], "local:here:github");
     assert_eq!(local["computer"], "here");
@@ -398,10 +432,35 @@ async fn marketplace_integrations_unifies_catalog_custom_and_local_rows() {
     assert_eq!(local["added"], true);
     assert_eq!(local["connection"], "off");
     assert_eq!(local["category"], "");
+    // A manually configured remote link can carry secrets in every URL component.
+    assert!(matches!(mp.service.config.change_settings(&json!([{
+        "path":["mcp","servers","private-link"], "value":{"type":"remote",
+        "url":"https://fixture-user:fixture-password@private.invalid/fixture-path?key=fixture-query#fixture-fragment",
+        "headers":{"X-Key":"fixture-header"}, "disabled":true}, "was":null
+    }])), kuvo_services::config::SettingsChanged::Ok(_)));
+    let (_, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    let remote = listed["areas"][0]["items"].as_array().unwrap().iter().find(|r| r["server"] == "private-link").unwrap();
+    assert_eq!(remote["address"], "https://private.invalid");
+    for secret in ["fixture-user", "fixture-password", "fixture-path", "fixture-query", "fixture-fragment", "fixture-header"] {
+        assert!(!remote.to_string().contains(secret));
+    }
+    assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3Aprivate-link", None).await.0, 200);
     let (_, filtered) = dispatch_json(&disp, Method::GET, "kuvo/marketplace?added=true", None).await;
     assert_eq!(filtered["areas"][0]["items"].as_array().unwrap().len(), 2);
+    assert_eq!(filtered["areas"][0]["filteredLine"], "2 added integrations");
+    assert_eq!(filtered["areas"][0]["filteredCount"], 2);
+    assert!(filtered["areas"][0]["categories"].as_array().unwrap().iter().all(|c| c["count"] == 0));
     let (_, filtered) = dispatch_json(&disp, Method::GET, "kuvo/marketplace?category=Code", None).await;
     assert!(filtered["areas"][0]["items"].as_array().unwrap().iter().all(|r| r["category"] == "Code"));
+    let count = filtered["areas"][0]["items"].as_array().unwrap().len();
+    assert_eq!(filtered["areas"][0]["filteredLine"], format!("{count} integrations in Code"));
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/github/add", None).await.0, 200);
+    let (_, filtered) = dispatch_json(&disp, Method::GET, "kuvo/marketplace?added=true&category=Code", None).await;
+    let area = &filtered["areas"][0];
+    assert_eq!(area["filteredLine"], "1 added integration in Code");
+    assert_eq!(area["filteredCount"], 1);
+    assert_eq!(area["items"][0]["id"], "github");
+    assert_eq!(area["categories"].as_array().unwrap().iter().find(|c| c["title"] == "Code").unwrap()["count"], 1);
     mp.stop().await;
     skills.stop();
     drop(vault);
@@ -421,8 +480,23 @@ async fn one_field_integration_check_add_and_remove() {
     assert_eq!(checked["title"], "filesystem");
     assert_eq!(checked["computer"], "here");
     assert_eq!(checked["id"], "local:here:filesystem");
+    assert_eq!(checked["nameTaken"], false);
+    let (status, reserved) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"kuvo-browser", "check":true
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(reserved["kind"], "local");
+    assert_eq!(reserved["nameTaken"], true);
     let settings = ConfigPaths::for_home(&tmp.path().join("box"), false);
     assert!(matches!(settings.read_settings(), SettingsRead::Ok(m) if m.get("mcp").is_none()));
+    let (_, browse) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;
+    let field = browse["areas"][0]["actions"][0]["form"]["fields"][0]["id"].as_str().unwrap();
+    let mut values = Map::new();
+    values.insert(field.into(), json!("fixture-command"));
+    let (status, added) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(Value::Object(values))).await;
+    assert_eq!(status, 200);
+    assert_eq!(added["id"], "local:here:fixture-command");
+    assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3Afixture-command", None).await.0, 200);
 
     let (status, added) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
         "input":"marker-command \"a folder\"", "title":"Files_test", "computer":"here",
@@ -438,6 +512,13 @@ async fn one_field_integration_check_add_and_remove() {
         "input":"other-command", "title":"Files_test", "computer":"here"
     }))).await;
     assert_eq!(status, 409);
+    let (status, checked) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"other-command", "title":"Files_test", "computer":"here", "check":true
+    }))).await;
+    assert_eq!(status, 200);
+    assert_eq!(checked["kind"], "local");
+    assert_eq!(checked["title"], "Files_test");
+    assert_eq!(checked["nameTaken"], true);
     let (status, _) = dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/local%3Ahere%3AFiles_test", None).await;
     assert_eq!(status, 200);
     let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
@@ -498,6 +579,10 @@ async fn one_field_integration_check_add_and_remove() {
     }))).await;
     assert_eq!(status, 200, "{added}");
     assert_eq!(added["kind"], "web");
+    assert_eq!(dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
+        "input":"https://docs.example.com/mcp", "title":"Fixture Docs",
+        "headers":{"authorization":"Bearer {env:FIXTURE_DOC_KEY}","X-Foo":"bar"}, "codemode":true
+    }))).await.0, 409);
     assert!(added.get("signIn").is_none());
     assert!(added.get("signInError").is_none());
     let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
