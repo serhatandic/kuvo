@@ -666,11 +666,13 @@ fn an_older_box_keeps_its_categories_your_servers_and_add_custom(cx: &mut TestAp
     assert!(!last_read(&stand_in).contains("added"));
 }
 
-/// The name the box suggests is taken on this computer: it says so, a name of your own is asked
-/// about in turn, and then where it runs can be picked.
+/// The name the box suggests is taken on this computer, on the first box with one list (which
+/// refuses the check): it says so, a name of your own is asked about in turn, and then where it runs
+/// can be picked.
 #[gpui::test]
 fn a_command_whose_name_is_taken_can_be_named_and_put_on_another_computer(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_first_integrations();
     click(cx, "rail-marketplace");
     click(cx, "market-add-integration");
     click(cx, "market-add-input");
@@ -730,4 +732,121 @@ fn a_sign_in_that_cant_start_says_why_and_the_link_stays_added(cx: &mut TestAppC
     click(cx, "market-add-submit");
     assert!(!shown(cx, "market-add-sheet") && cx.opened_url().is_none());
     assert!(shown(cx, "market-problem") && shown(cx, "market-item-mcp-signin-broken-example-com"));
+}
+
+// MARK: What the box says since #5372 (#5375): its own Add Integration, a taken name beside where a
+// command runs, the filtered line, and where a link of your own is.
+
+/// The one Add Integration button: the box's where it advertises it, the app's own where the first
+/// box with one list advertises Add Custom; never both, and never Add Custom's form.
+fn one_add_integration_button(cx: &mut TestAppContext, first: bool) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    if first {
+        stand_in.marketplace_first_integrations();
+    }
+    click(cx, "rail-marketplace");
+    assert!(shown(cx, "market-add-integration"));
+    assert!(!shown(cx, "market-action-custom"), "no second button");
+    click(cx, "market-add-integration");
+    assert!(shown(cx, "market-add-sheet") && shown(cx, "market-add-input") && !shown(cx, "market-form-sheet"));
+}
+
+#[gpui::test]
+fn add_integration_is_the_boxs_one_button(cx: &mut TestAppContext) {
+    one_add_integration_button(cx, false);
+}
+
+/// The box's Add Integration in the box's words (as a box in another language says them).
+#[gpui::test]
+fn add_integration_says_the_boxs_words(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    stand_in.marketplace_add_words(["Integration hinzufügen", "Neue Integration", "Link oder Befehl", "Hinzufügen"]);
+    click(cx, "rail-marketplace");
+    let button = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).add_button_title());
+    assert_eq!(button, "Integration hinzufügen");
+    click(cx, "market-add-integration");
+    let words = workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).add_sheet_words());
+    assert_eq!(words, Some(("Neue Integration".into(), "Link oder Befehl".into(), "Hinzufügen".into())));
+    assert!(!shown(cx, "market-action-custom"));
+}
+
+#[gpui::test]
+fn add_integration_is_the_apps_one_button_on_the_first_box_with_one_list(cx: &mut TestAppContext) {
+    one_add_integration_button(cx, true);
+}
+
+/// The box says the command is one, and that its name is taken on this computer: where it runs
+/// shows all the same, the name's conflict quietly under it, and Add waits for another name or
+/// another computer.
+#[gpui::test]
+fn a_taken_name_still_says_where_a_command_runs(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("npx -y @modelcontextprotocol/server-filesystem ~/Projects");
+    assert!(shown(cx, "market-add-local") && shown(cx, "market-add-computer"), "Runs on, though the name is taken");
+    assert!(shown(cx, "market-add-name-taken") && !shown(cx, "market-add-check-problem"));
+    click(cx, "market-add-submit");
+    click(cx, "market-add-name");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom").iter().all(|body| body["check"] == json!(true)), "nothing added under a taken name, by click or Enter");
+    // A free name of your own, then back to the one suggested: taken again, as the box said.
+    cx.simulate_input("-2");
+    assert!(!shown(cx, "market-add-name-taken"));
+    cx.simulate_keystrokes("backspace backspace");
+    cx.run_until_parked();
+    assert!(shown(cx, "market-add-name-taken"));
+    // On the other computer the name is free.
+    click(cx, "market-add-computer");
+    click(cx, "menu-item-Studio Mini");
+    assert!(!shown(cx, "market-add-name-taken"));
+    click(cx, "market-add-submit");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/custom");
+    let added = sent.last().expect("added");
+    assert_eq!((added["title"].clone(), added["computer"].clone(), added["check"].clone()), (json!("filesystem"), json!("mini-key"), json!(false)));
+    assert!(shown(cx, "market-item-local:mini-key:filesystem"));
+}
+
+/// The filtered line in the box's words; the app's own where the box doesn't say them.
+#[gpui::test]
+fn the_filtered_line_is_the_boxs(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let words = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).filtered_line_words());
+    click(cx, "rail-marketplace");
+    assert_eq!(words(&workspace, cx), None);
+    click(cx, "market-chip-work");
+    click(cx, "market-chip-added");
+    assert_eq!(words(&workspace, cx).as_deref(), Some("2 added integrations in Work"));
+    stand_in.marketplace_filtered_words("Eine hinzugefügte Integration in Work");
+    click(cx, "market-chip-added");
+    click(cx, "market-chip-added");
+    assert_eq!(words(&workspace, cx).as_deref(), Some("Eine hinzugefügte Integration in Work"), "as the box says it");
+    assert!(shown(cx, "market-filtered"));
+    // The first box with one list doesn't say: the app's own words.
+    stand_in.marketplace_first_integrations();
+    click(cx, "market-chip-added");
+    assert_eq!(words(&workspace, cx).map(|words| words.ends_with("integrations in Work")), Some(true));
+}
+
+/// A link of your own says where it is (its address's origin), in place of "Custom MCP server.".
+#[gpui::test]
+fn a_link_of_your_own_says_its_address(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open(cx, Sample::InUse);
+    let lines = |id: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.marketplace().read(cx).item_lines(id));
+    click(cx, "rail-marketplace");
+    click(cx, "market-add-integration");
+    click(cx, "market-add-input");
+    cx.simulate_input("https://mcp.example.com/v1/mcp?team=fixture");
+    click(cx, "market-add-submit");
+    assert_eq!(lines("mcp-example-com", &workspace, cx), Some(("https://mcp.example.com".into(), None)));
+    assert_eq!(lines("internal-deploy", &workspace, cx), Some(("https://deploy.example.com".into(), None)));
+    assert!(shown(cx, "market-address-mcp-example-com") && shown(cx, "market-address-internal-deploy"));
+    assert!(!shown(cx, "market-address-github"), "the catalog's keep their words");
+    // A box that doesn't say where: its own words, as before.
+    stand_in.marketplace_first_integrations();
+    click(cx, "market-chip-added");
+    assert_eq!(lines("mcp-example-com", &workspace, cx), Some(("Custom MCP server.".into(), None)));
+    assert!(!shown(cx, "market-address-mcp-example-com"));
 }

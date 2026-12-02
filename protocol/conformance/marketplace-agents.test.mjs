@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { offShape } from "./match.mjs";
 
 const words = new URL("../../box/src/shared/bot-words.json", import.meta.url);
 
@@ -166,6 +167,11 @@ test("Integrations lists commands from both computers and removes only the chose
   for (const { home } of [studio, lab]) {
     write(path.join(home, "box", "opencode.json"), JSON.stringify(seed));
   }
+  write(path.join(studio.home, "box", "opencode.json"), JSON.stringify({ mcp: { servers: {
+    ...seed.mcp.servers,
+    "private-link": { type: "remote", url: "https://fixture-user:fixture-password@private.invalid/fixture-path?key=fixture-query#fixture-fragment",
+      headers: { "X-Key": "fixture-header" }, disabled: true },
+  } } }));
   const primary = studio.connect(await studio.start().ready());
   const setup = (await primary("GET", "kuvo/setup")).json;
   const invite = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -182,7 +188,7 @@ test("Integrations lists commands from both computers and removes only the chose
     const listed = await member("GET", browse, undefined, app);
     assert.equal(listed.status, 200, listed.text);
     const apps = listed.json.areas.find(a => a.id === "apps");
-    return apps.items.filter(i => i.server === "github").length === 2 && apps;
+    return apps.items.filter(i => i.server === "github").length === 2 && apps.items.some(i => i.server === "private-link") && apps;
   }, "Lab did not gather Studio's local integration.", 30000);
   const rows = area.items.filter(i => i.server === "github");
   const expected = [
@@ -192,9 +198,19 @@ test("Integrations lists commands from both computers and removes only the chose
   assert.deepEqual(rows.map(r => [r.id, r.computer, r.computerName, r.connection, r.added]).sort(), expected);
   assert.equal(area.items.find(i => i.id === "github").kind, "web");
   assert.equal(area.items.find(i => i.id === "github").added, false);
+  const privateLink = area.items.find(i => i.server === "private-link");
+  assert.equal(privateLink.computer, studioKey);
+  assert.equal(privateLink.address, "https://private.invalid");
+  for (const secret of ["fixture-user", "fixture-password", "fixture-path", "fixture-query", "fixture-fragment", "fixture-header"]) {
+    assert.ok(!JSON.stringify(privateLink).includes(secret));
+  }
+  const removedLink = await member("DELETE", `${browse}/apps/${encodeURIComponent(privateLink.id)}`, undefined, app);
+  assert.equal(removedLink.status, 200, removedLink.text);
   const filtered = await member("GET", browse + "?added=true", undefined, app);
   assert.equal(filtered.status, 200, filtered.text);
   assert.deepEqual(filtered.json.areas[0].items.map(r => r.id).sort(), rows.map(r => r.id).sort());
+  assert.equal(filtered.json.areas[0].filteredLine, "2 added integrations");
+  assert.equal(offShape("GET", browse, filtered), null);
   const removed = await member("DELETE", `${browse}/apps/${encodeURIComponent(`local:${studioKey}:github`)}`, undefined, app);
   assert.equal(removed.status, 200, removed.text);
   const after = await member("GET", browse + "?added=true", undefined, app);
@@ -204,6 +220,14 @@ test("Integrations lists commands from both computers and removes only the chose
   assert.equal(added.status, 200, added.text);
   assert.equal(added.json.id, `local:${studioKey}:Remote-Tool`);
   assert.equal(added.json.computer, studioKey);
+  assert.equal(offShape("POST", `${browse}/apps/custom`, added), null);
+  const checked = await member("POST", `${browse}/apps/custom`, { input: "other-tool", title: "Remote Tool", computer: studioKey, check: true }, app);
+  assert.equal(checked.status, 200, checked.text);
+  assert.equal(checked.json.kind, "local");
+  assert.equal(checked.json.title, "Remote Tool");
+  assert.equal(checked.json.nameTaken, true);
+  assert.equal(checked.json.computer, studioKey);
+  assert.equal(offShape("POST", `${browse}/apps/custom`, checked), null);
   const onLab = await member("GET", browse, undefined, app);
   assert.equal(onLab.status, 200, onLab.text);
   const remoteRows = onLab.json.areas[0].items.filter(r => r.server === "Remote-Tool");
