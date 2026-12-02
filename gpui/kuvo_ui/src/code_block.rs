@@ -253,11 +253,12 @@ pub struct CodeBlock {
     unit: Option<(SelectionState, UnitId)>,
     /// Drawn flush with the view it fills (a file's tab): no card, header or border.
     flush: bool,
+    wrap: bool,
 }
 
 impl CodeBlock {
     pub fn new(id: impl Into<ElementId>, code: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), code: code.into(), language: None, line_numbers: false, compact: false, shown_copied: false, unit: None, flush: false }
+        Self { id: id.into(), code: code.into(), language: None, line_numbers: false, compact: false, shown_copied: false, unit: None, flush: false, wrap: false }
     }
 
     pub fn language(mut self, language: impl Into<SharedString>) -> Self {
@@ -280,6 +281,12 @@ impl CodeBlock {
     pub fn flush(mut self) -> Self {
         self.flush = true;
         self.compact = true;
+        self
+    }
+
+    /// In a document preview, wrap long lines; numbered source retains one row per line.
+    pub fn wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
         self
     }
 
@@ -368,6 +375,7 @@ impl RenderOnce for CodeBlock {
         });
 
         let flush = self.flush;
+        let wrap = self.wrap && !self.line_numbers;
         div()
             .flex()
             .flex_col()
@@ -382,17 +390,17 @@ impl RenderOnce for CodeBlock {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .overflow_x_scroll()
+                    .when(!wrap, |d| d.overflow_x_scroll().whitespace_nowrap())
                     .text_mono(TypeSize::Body)
-                    .whitespace_nowrap()
                     .child(
                         div()
                             .flex()
-                            .flex_none()
+                            .when(wrap, |d| d.w_full().min_w_0())
+                            .when(!wrap, |d| d.flex_none())
                             .px(space::S4)
                             .py(space::S3)
                             .children(gutter)
-                            .child(div().flex_none().child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit))),
+                            .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit))),
                     ),
             )
     }

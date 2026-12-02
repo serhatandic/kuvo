@@ -425,17 +425,15 @@ fn files_open_a_folder_at_a_time_and_one_that_cant_be_read_says_why(cx: &mut Tes
     assert!(bounds(cx, "file-tree").is_none() && bounds(cx, "file-viewer").is_some());
     click(cx, "file-tree-toggle");
 
-    // One the box says isn't text (a picture) says so in the viewer's place; the box is asked for
-    // the file as a viewer shows it, never for its bytes to look through.
+    // A picture is read from the owning computer and drawn in the file tab.
+    stand_in.put_file(&format!("{root}/public/favicon.png"), preview_png());
     click(cx, &format!("tree-{root}/public"));
     click(cx, &format!("tree-{root}/public/favicon.png"));
     let file = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).file()).unwrap();
     assert!(matches!(file.read_with(cx, |file, _| file.read().clone()), Load::Ready(Shown::Unshown(_))));
     assert!(bounds(cx, "files-open-image").is_some());
-    assert!(stand_in.seen_at("GET", "kuvo/file").is_empty());
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let path = URL_SAFE_NO_PAD.encode(format!("{root}/public/favicon.png"));
-    assert!(stand_in.seen_at("GET", "kuvo/file/text").iter().any(|seen| seen.path.starts_with(&format!("kuvo/file/text?path64={path}&max="))));
+    assert!(bounds(cx, "file-picture").is_some());
+    assert!(stand_in.seen_at("GET", "kuvo/file").iter().any(|seen| seen.path.contains("favicon.png")));
 }
 
 #[gpui::test]
@@ -1016,4 +1014,161 @@ fn a_machines_browser_opens_as_a_tab_named_after_its_page(cx: &mut TestAppContex
     let title = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).browser().unwrap().read(cx).title());
     assert_eq!(title.as_ref(), "localhost:3000", "its tab is named as the page is");
     assert!(bounds(cx, &format!("panel-tab-{tab}")).is_some());
+}
+
+#[gpui::test]
+fn markdown_files_open_rendered_with_tables_pictures_code_and_a_remembered_source_switch(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let root = website();
+    let path = format!("{root}/guide.md");
+    stand_in.put_file(&path, b"# Guide\n\n| Name | Count |\n|---|---|\n| Apples | 3 |\n\n![Plot](plot.png)\n\n```rust\nfn main() {}\n```\n".to_vec());
+    stand_in.put_file(&format!("{root}/plot.png"), preview_png());
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&path, window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown").is_some(), "Markdown opens rendered");
+    assert!(bounds(cx, "file-markdown-table").is_some());
+    assert!(bounds(cx, "file-markdown-picture").is_some());
+    assert!(bounds(cx, "file-markdown-code").is_some());
+    assert!(!stand_in.seen_at("GET", "kuvo/file").is_empty(), "relative image read from its computer");
+    click(cx, "file-source");
+    assert!(bounds(cx, "file-source-view").is_some());
+    assert!(bounds(cx, "file-markdown").is_none());
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&format!("{root}/README.md"), window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-source-view").is_some(), "choice follows the file kind");
+    click(cx, "file-rendered");
+    assert!(bounds(cx, "file-markdown").is_some());
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&path, window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown-table").is_some(), "returning to the first tab uses the new choice");
+}
+
+fn preview_png() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    png.into_inner()
+}
+
+#[gpui::test]
+fn files_show_tables_pictures_limits_and_unknown_kinds(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let root = website();
+    for (name, bytes) in [
+        ("data.csv", b"Fruit,Count\n\"Apples, green\",3\nPears,7\n".to_vec()),
+        ("data.tsv", b"Fruit\tCount\nApples\t3\n".to_vec()),
+        ("meta.json", br#"{"a":1,"b":2}"#.to_vec()),
+        ("page.pdf", b"%PDF-1.4".to_vec()),
+        ("big.md", "# Heading\n\n".repeat(2000).into_bytes()),
+        ("too-big.txt", vec![b'a'; 2 * 1024 * 1024 + 1]),
+        ("plot.png", preview_png()),
+        ("raw.bin", vec![0, 1, 2, 3]),
+    ] {
+        stand_in.put_file(&format!("{root}/{name}"), bytes);
+    }
+    let (workspace, cx) = open(cx, stand_in, "ses_signup");
+    for (name, selector) in [
+        ("data.csv", "file-table-table"),
+        ("data.tsv", "file-table-table"),
+        ("meta.json", "file-json"),
+        ("page.pdf", "file-pdf-open"),
+        ("big.md", "file-capped"),
+        ("too-big.txt", "file-capped"),
+        ("plot.png", "file-picture"),
+        ("raw.bin", "file-unknown"),
+    ] {
+        workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&format!("{root}/{name}"), window, cx));
+        cx.run_until_parked();
+        assert!(bounds(cx, selector).is_some(), "{name} shows {selector}");
+    }
+}
+
+#[gpui::test]
+fn the_open_file_refreshes_after_a_disk_change_and_stops_reading_when_hidden(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::yours::init(None, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let path = format!("{}/refresh.md", website());
+    stand_in.put_file(&path, b"# Changes\n".to_vec());
+    let client = BoxClient::new(stand_in.clone());
+    let asked = path.clone();
+    let window = cx.add_window(move |_, cx| {
+        let tree = cx.new(|cx| kuvo::panel::FilesView::new(client.clone(), true, cx));
+        let mut view = kuvo::panel::FileView::new(client, true, asked, tree, cx);
+        view.set_place(None, true, cx);
+        view
+    });
+    let view = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown").is_some());
+    assert!(bounds(cx, "file-markdown-table").is_none());
+    stand_in.put_file(&path, b"| Before | After |\n|---|---|\n| One | Two |\n".to_vec());
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown-table").is_some(), "the new document is drawn without reopening");
+    view.update(cx, |view, cx| view.set_place(None, false, cx));
+    let reads = stand_in.seen_at("GET", "kuvo/file/text").len();
+    cx.executor().advance_clock(std::time::Duration::from_secs(15));
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("GET", "kuvo/file/text").len(), reads, "hidden tabs don't keep reading");
+}
+
+#[gpui::test]
+fn an_illustration_that_arrives_after_the_document_appears_without_changing_the_document(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::yours::init(None, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let root = website();
+    let path = format!("{root}/late.md");
+    stand_in.put_file(&path, b"# Chart\n\n![Plot](late.png)\n".to_vec());
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |_, cx| {
+        let tree = cx.new(|cx| kuvo::panel::FilesView::new(client.clone(), true, cx));
+        let mut view = kuvo::panel::FileView::new(client, true, path, tree, cx);
+        view.set_place(None, true, cx);
+        view
+    });
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown").is_some());
+    assert!(bounds(cx, "file-markdown-picture").is_none());
+    stand_in.put_file(&format!("{root}/late.png"), preview_png());
+    cx.executor().advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-markdown-picture").is_some());
+    click(cx, "file-source");
+    let reads = stand_in.seen_at("GET", "kuvo/file").len();
+    cx.executor().advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(stand_in.seen_at("GET", "kuvo/file").len(), reads, "no illustration reads while looking at Source");
+    click(cx, "file-rendered");
+    assert!(bounds(cx, "file-markdown-picture").is_some());
+}
+
+#[gpui::test]
+fn a_wide_table_reports_its_preview_limit_but_not_when_full_source_is_visible(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let root = website();
+    let path = format!("{root}/wide.csv");
+    let row = (0..35).map(|i| format!("Column {i}")).collect::<Vec<_>>().join(",");
+    stand_in.put_file(&path, format!("{row}\n{row}\n").into_bytes());
+    let (workspace, cx) = open(cx, stand_in, "ses_signup");
+    workspace.update_in(cx, |workspace, window, cx| workspace.preview_file(&path, window, cx));
+    cx.run_until_parked();
+    assert!(bounds(cx, "file-table-table").is_some());
+    assert!(bounds(cx, "file-capped").is_some());
+    click(cx, "file-source");
+    assert!(bounds(cx, "file-source-view").is_some());
+    assert!(bounds(cx, "file-capped").is_none(), "the source itself fits");
+    click(cx, "file-rendered");
+    assert!(bounds(cx, "file-capped").is_some());
 }

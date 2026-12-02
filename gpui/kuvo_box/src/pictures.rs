@@ -75,8 +75,20 @@ pub fn is_picture_path(path: &str) -> bool {
 
 /// A file's `file://` address, each part of its path escaped.
 pub fn file_uri(path: &str) -> String {
-    let encoded: Vec<String> = path.split('/').map(paths::segment).collect();
-    format!("file://{}", encoded.join("/"))
+    let encode = |path: &str| path.split('/').map(paths::segment).collect::<Vec<_>>().join("/");
+    // The path belongs to the file's computer, not necessarily the platform of this client.
+    let bytes = path.as_bytes();
+    if matches!(bytes, [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()) {
+        let path = path.replace('\\', "/");
+        return format!("file:///{}:{}", &path[..1], encode(&path[2..]));
+    }
+    if let Some(unc) = path.strip_prefix("\\\\") {
+        let unc = unc.replace('\\', "/");
+        if let Some((host, rest)) = unc.split_once('/') {
+            return format!("file://{host}/{}", encode(rest));
+        }
+    }
+    format!("file://{}", encode(path))
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -277,5 +289,18 @@ mod tests {
     fn inline_pictures_decode() {
         assert_eq!(inline_bytes("data:image/png;base64,AAEC"), Some(vec![0, 1, 2]));
         assert_eq!(inline_bytes("AAEC"), Some(vec![0, 1, 2]));
+    }
+}
+
+#[cfg(test)]
+mod file_address_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_address_uses_the_owners_path_style_not_the_clients() {
+        assert_eq!(file_uri("/home/sam/my photo.png"), "file:///home/sam/my%20photo.png");
+        assert_eq!(file_uri(r"C:\Users\sam\my photo.png"), "file:///C:/Users/sam/my%20photo.png");
+        assert_eq!(file_uri("D:/notes/a#b.png"), "file:///D:/notes/a%23b.png");
+        assert_eq!(file_uri(r"\\server\share\my photo.png"), "file://server/share/my%20photo.png");
     }
 }

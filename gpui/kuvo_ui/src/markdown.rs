@@ -5,11 +5,11 @@
 //! that's still streaming can simply be drawn again with more text: an unfinished `**` or
 //! fence shows as written until it closes.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StrikethroughStyle, Styled, TextRun, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -92,6 +92,16 @@ pub fn parse(source: &str) -> Vec<Block> {
 }
 
 fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
+    parse_with_limit(source, internal, usize::MAX).0
+}
+
+/// Parse a preview without creating an arbitrarily deep block tree. If the nesting
+/// limit is reached, keep the completed root blocks and tell the caller it was capped.
+pub fn parse_bounded(source: &str, nesting_limit: usize) -> (Vec<Block>, bool) {
+    parse_with_limit(source, |_| false, nesting_limit)
+}
+
+fn parse_with_limit(source: &str, internal: impl Fn(&str) -> bool, nesting_limit: usize) -> (Vec<Block>, bool) {
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     let mut stack = vec![Container::Root(Vec::new())];
     let mut inline: Option<(InlineKind, Inline)> = None;
@@ -114,7 +124,12 @@ fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
         }
     }
 
+    let mut capped = false;
     for event in Parser::new_ext(source, options) {
+        if stack.len() > nesting_limit {
+            capped = true;
+            break;
+        }
         // A picture's words are its alt text, not the paragraph's.
         if let Some((_, alt)) = image.as_mut() {
             match &event {
@@ -295,10 +310,11 @@ fn parse_with(source: &str, internal: impl Fn(&str) -> bool) -> Vec<Block> {
         }
     }
     flush(&mut stack, &mut inline);
-    match stack.into_iter().next() {
+    let blocks = match stack.into_iter().next() {
         Some(Container::Root(blocks)) => blocks,
         _ => Vec::new(),
-    }
+    };
+    (blocks, capped)
 }
 
 /// Whether a link may be opened from a message: only the web and mail. A reply (possibly
@@ -313,7 +329,9 @@ pub fn opens(url: &str) -> bool {
 #[derive(IntoElement)]
 pub struct Markdown {
     id: ElementId,
-    blocks: Vec<Block>,
+    blocks: Arc<[Block]>,
+    wrap_code: bool,
+    wide_tables: bool,
     selectable: Option<Selectable>,
     pictures: Option<Pictures>,
     on_link: Option<LinkClick>,
@@ -502,11 +520,28 @@ impl Selectable {
 
 impl Markdown {
     pub fn new(id: impl Into<ElementId>, source: &str) -> Self {
-        Self { id: id.into(), blocks: parse(source), selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+        Self::from_blocks(id, parse(source))
+    }
+
+    /// Draw already parsed blocks (a file preview or a literal table).
+    pub fn from_blocks(id: impl Into<ElementId>, blocks: impl Into<Arc<[Block]>>) -> Self {
+        Self { id: id.into(), blocks: blocks.into(), wrap_code: false, wide_tables: false, selectable: None, pictures: None, on_link: None, item_chip: None, inline_items: None, links_from: crate::links::Place::Conversation }
+    }
+
+    /// Wrap long code lines in narrow document previews; chat keeps its scrolling code cards.
+    pub fn wrap_code(mut self) -> Self {
+        self.wrap_code = true;
+        self
+    }
+
+    /// Document tables can scroll sideways rather than squash their columns.
+    pub fn wide_tables(mut self) -> Self {
+        self.wide_tables = true;
+        self
     }
 
     pub fn item_links(mut self, source: &str, open: LinkClick) -> Self {
-        self.blocks = parse_with(source, |url| url.strip_prefix("kuvo-item:").is_some_and(|key| key.parse::<u64>().is_ok() || key.strip_prefix("wqi_").is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_'))));
+        self.blocks = parse_with(source, |url| url.strip_prefix("kuvo-item:").is_some_and(|key| key.parse::<u64>().is_ok() || key.strip_prefix("wqi_").is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')))).into();
         self.on_link = Some(open);
         self
     }
@@ -545,7 +580,7 @@ impl RenderOnce for Markdown {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let mut path = Vec::new();
-        let draw = Draw { id: &self.id, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
+        let draw = Draw { id: &self.id, wrap_code: self.wrap_code, wide_tables: self.wide_tables, c: &colors, sel: self.selectable.as_ref(), pictures: self.pictures.as_ref(), on_link: self.on_link.as_ref(), item_chip: self.item_chip.as_ref(), inline_items: self.inline_items.as_ref(), links_from: self.links_from, cx };
         blocks(&draw, &mut path, &self.blocks, TextLevel::Normal)
             .text_ui(TypeSize::Body)
             .text_color(colors.text)
@@ -555,6 +590,8 @@ impl RenderOnce for Markdown {
 /// What every block is drawn with.
 struct Draw<'a> {
     id: &'a ElementId,
+    wrap_code: bool,
+    wide_tables: bool,
     c: &'a Colors,
     sel: Option<&'a Selectable>,
     pictures: Option<&'a Pictures>,
@@ -627,6 +664,15 @@ fn collect(blocks: &[Block], path: &mut Vec<u32>, first: Lead, rest: Lead, depth
 
 /// The pictures markdown `source` shows (`![alt](url)`), in order: their addresses.
 pub fn images(source: &str) -> Vec<String> {
+    if source.contains("![") {
+        image_urls(&parse(source))
+    } else {
+        Vec::new()
+    }
+}
+
+/// Picture addresses in an already parsed document.
+pub fn image_urls(blocks: &[Block]) -> Vec<String> {
     fn walk(blocks: &[Block], out: &mut Vec<String>) {
         for block in blocks {
             match block {
@@ -638,9 +684,7 @@ pub fn images(source: &str) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    if source.contains("![") {
-        walk(&parse(source), &mut out);
-    }
+    walk(blocks, &mut out);
     out
 }
 
@@ -712,7 +756,10 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
             .child(div().flex_1().min_w_0().child(blocks(d, path, inner, TextLevel::Quoted)))
             .into_any_element(),
         Block::Code { language, code } => {
-            CodeBlock::new(element_id(id, path), code.clone()).language(language.clone()).selectable(d.unit(path)).into_any_element()
+            div().id(element_id(id, path))
+                .debug_selector({ let key = format!("{id}-code"); move || key })
+                .child(CodeBlock::new(element_id(id, path), code.clone()).language(language.clone()).selectable(d.unit(path)).wrap(d.wrap_code))
+                .into_any_element()
         }
         Block::Rule => div().h(px(1.)).my(space::S1).bg(c.border).into_any_element(),
         Block::Image { url, alt } => match d.pictures {
@@ -736,7 +783,7 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 })
                 .collect();
             let cell = |path: &mut Vec<u32>, col: usize, inline: &Inline, weight: FontWeight| {
-                let mut cell = div().min_w_0().px(space::S3).py(space::S1_5).child(text(d, path, inline, c.text, weight));
+                let mut cell = div().min_w(if d.wide_tables { px(96.) } else { px(0.) }).px(space::S3).py(space::S1_5).child(text(d, path, inline, c.text, weight));
                 let style = cell.style();
                 style.flex_grow = Some(shares.get(col).copied().unwrap_or(6.));
                 style.flex_shrink = Some(1.);
@@ -744,6 +791,8 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 cell
             };
             let mut table = div()
+                .id(element_id(id, path))
+                .debug_selector({ let key = format!("{id}-table"); move || key })
                 .flex()
                 .flex_col()
                 .rounded(radius::NAV)
@@ -771,7 +820,14 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
                 path.pop();
                 table = table.child(line);
             }
-            table.into_any_element()
+            if d.wide_tables {
+                // Equal readable minimum width, then let the existing proportional column
+                // layout distribute any extra room. The chat still fits tables to its column.
+                div().id((element_id(id, path), "scroll")).w_full().min_w_0().overflow_x_scroll()
+                    .child(table.w_full().min_w(px(columns as f32 * 96.))).into_any_element()
+            } else {
+                table.into_any_element()
+            }
         }
     }
 }

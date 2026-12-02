@@ -538,6 +538,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
+    Screen { slug: "panel-file-markdown", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_markdown) },
+    Screen { slug: "panel-file-source", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_source) },
+    Screen { slug: "panel-file-csv", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_csv) },
+    Screen { slug: "panel-file-picture", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_picture) },
+    Screen { slug: "panel-file-unknown", width: 1600., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file_unknown) },
     Screen { slug: "panel-file", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_file) },
     Screen { slug: "panel-changes", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     Screen { slug: "panel-process", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_process) },
@@ -2204,6 +2209,70 @@ fn panel_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     }
 }
 
+fn stage_panel_previews(stand_in: &StandIn) {
+    let root = kuvo::stand_in::git::website();
+    stand_in.put_file(&format!("{root}/guide.md"), b"# Sign-up flow
+
+The new form validates addresses before submitting, and keeps what a visitor typed.
+
+## Checks
+
+- [x] Keep the email address
+- [ ] Add the success state
+
+| Check | Result |
+|---|---|
+| Email | Passed |
+| Confirmation | Pending |
+
+```rust
+fn valid(email: &str) -> bool {
+    email.contains('@')
+}
+```
+
+![Pricing hero](hero.png)
+".to_vec());
+    stand_in.put_file(&format!("{root}/hero.png"), encode_png(pricing_hero_image()));
+    stand_in.put_file(&format!("{root}/results.csv"), b"Check,Passed,Pending
+Email,14,0
+Confirmation,8,2
+Mobile,12,1
+Desktop,16,0
+".to_vec());
+    stand_in.put_file(&format!("{root}/archive.bin"), vec![0, 1, 2, 3]);
+}
+
+fn panel_preview(workspace: &mut Workspace, name: &str, source: bool, window: &mut Window, cx: &mut Context<Workspace>) {
+    let root = kuvo::stand_in::git::website();
+    workspace.preview_file(&format!("{root}/{name}"), window, cx);
+    workspace.start_resize(px(900.), cx);
+    workspace.resize_to(px(640.), window.viewport_size().width, cx);
+    workspace.end_resize(cx);
+    if let Some(file) = workspace.panel().read(cx).file() {
+        file.update(cx, |file, cx| {
+            file.toggle_tree(cx);
+            file.set_source(source, cx);
+        });
+    }
+}
+
+fn panel_file_markdown(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", false, window, cx);
+}
+fn panel_file_source(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "guide.md", true, window, cx);
+}
+fn panel_file_csv(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "results.csv", false, window, cx);
+}
+fn panel_file_picture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "hero.png", false, window, cx);
+}
+fn panel_file_unknown(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    panel_preview(workspace, "archive.bin", false, window, cx);
+}
+
 /// Another computer's browser, live (its page's picture comes after it opens).
 fn panel_browser(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Browser(0), cx);
@@ -3674,6 +3743,9 @@ fn main() -> anyhow::Result<()> {
             // (Folds are the user's, kept for the app's life: each screen starts as a fresh app.)
             cx.update(kuvo::work_bars::forget_folds);
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else { StandIn::at(Replies::Never, NOW) };
+            if screen.slug.starts_with("panel-file-") {
+                stage_panel_previews(&stand_in);
+            }
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
             if screen.slug == "sidebar-long-computer" {
