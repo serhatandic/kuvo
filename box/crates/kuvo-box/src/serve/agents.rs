@@ -456,7 +456,8 @@ fn register_sign_in(agents: ResidentAgents, routes: &mut Registry) {
     routes.register::<cancel_oauth::Spec, _, _>(Access::Any, move |call| {
         let agents = cancel.clone();
         async move {
-            let (provider, name) = agent(&agents, call.param("provider"))?;
+            let provider = provider(call.param("provider"))?;
+            let name = provider.kind.display_name();
             let attempt = call.param("attempt").unwrap_or_default();
             agents
                 .cancel_sign_in(&provider, attempt)

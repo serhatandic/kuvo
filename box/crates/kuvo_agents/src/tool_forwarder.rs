@@ -8,6 +8,7 @@
 //! again with the same `kuvo.operation`, so the tool does it once. A browser
 //! call is not sent again: it may have acted already.
 
+use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
@@ -233,6 +234,11 @@ impl Shared {
         wait: Option<Duration>,
         initialize: Option<bool>,
     ) -> Result<(u16, Option<Value>), reqwest::Error> {
+        let browser_progress = serde_json::from_str::<Value>(&body).is_ok_and(|message| {
+            message["method"] == "tools/call"
+                && message["params"]["name"].as_str().is_some_and(|name| name.starts_with("browser_"))
+                && !message["params"]["_meta"]["progressToken"].is_null()
+        });
         let mut request = self
             .client
             .post(&self.relay.url)
@@ -240,6 +246,9 @@ impl Shared {
             .header("Authorization", &self.relay.key)
             .header("X-Kuvo-Tool-Forwarder", "1")
             .body(body);
+        if browser_progress {
+            request = request.header("Accept", "application/json, text/event-stream");
+        }
         let session = self
             .session
             .lock()
@@ -261,6 +270,25 @@ impl Shared {
         {
             *self.session.lock().expect("the session is never poisoned") =
                 session.to_str().ok().map(str::to_owned);
+        }
+        if response.headers().get("content-type").and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"))
+        {
+            let mut chunks = response.bytes_stream();
+            let mut pending = Vec::new();
+            while let Some(chunk) = chunks.next().await {
+                pending.extend_from_slice(&chunk?);
+                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = pending.drain(..=end).collect();
+                    let Some(data) = line.strip_prefix(b"data: ") else { continue; };
+                    let Ok(value) = serde_json::from_slice::<Value>(data) else { continue; };
+                    if value.get("id").is_some() {
+                        return Ok((status.as_u16(), Some(value)));
+                    }
+                    let _ = self.output.send(value).await;
+                }
+            }
+            return Ok((status.as_u16(), None));
         }
         let answer = response.json::<Value>().await?;
         Ok((status.as_u16(), Some(answer)))

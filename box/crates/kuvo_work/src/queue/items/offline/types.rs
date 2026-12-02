@@ -6,7 +6,6 @@ use kuvo_wire::keys::decode_exact;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(super) const MAX_BYTES: usize = 512 * 1024;
 pub(super) const MAX_PENDING: usize = 200;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -198,15 +197,6 @@ pub(super) struct Envelope {
     pub submitter: Option<Submitter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_only: Option<bool>,
-}
-
-impl Envelope {
-    pub fn valid(&self, sender: &str) -> bool {
-        self.edit.valid()
-            && token(&self.nonce)
-            && (self.edit.operation == op(&self.setup, &self.nonce)
-                || self.edit.operation == legacy_op(&self.setup, sender, &self.nonce))
-    }
 }
 
 pub(super) fn status(receipt: &Value) -> u16 {

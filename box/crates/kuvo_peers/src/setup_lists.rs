@@ -370,15 +370,6 @@ impl ResidentPeers {
         engine: kuvo_engine::Engine,
         ownership: crate::ownership::Handle,
     ) -> io::Result<()> {
-        self.attach_moves_with_queue(engine, ownership, None).await
-    }
-
-    pub async fn attach_moves_with_queue(
-        &mut self,
-        engine: kuvo_engine::Engine,
-        ownership: crate::ownership::Handle,
-        queue: Option<Arc<dyn crate::moves::work_queue::WorkQueueTransfer>>,
-    ) -> io::Result<()> {
         let Some(relay) = self.relay_handle() else {
             return Ok(());
         };
@@ -392,7 +383,6 @@ impl ResidentPeers {
             engine.clone(),
             ownership.clone(),
             self.move_waiting.clone(),
-            queue,
         )?);
         self.letters = Some(crate::letters::start(
             self.reader(),
@@ -971,24 +961,8 @@ impl Resident {
                 let was_quiet = before
                     .and_then(|entry| entry.heard)
                     .is_some_and(|heard| self.view.reach.peer_is_away(&id, Some(heard), now));
-                let announced = payload
-                    .remove("agents")
-                    .and_then(|mut value| {
-                        // A metadata-only startup announcement must not replace the last good
-                        // directory. Older releases ignore this form, which also keeps theirs.
-                        let starting = value.get("list").is_none() && value["features"]
-                            .as_array().is_some_and(|names| names.iter().any(|name| name == view::SESSIONS_STARTING));
-                        if starting {
-                            value["list"] = before.map_or_else(|| json!([]), |entry| json!(entry.list));
-                            if let Some(entry) = before {
-                                value["owns"] = json!(entry.owns);
-                                value["groups"] = json!(entry.groups);
-                                value["moved"] = json!(entry.moved);
-                            }
-                        }
-                        Announcement::received(value, peer, now)
-                    })
-                    .filter(|entry| entry.at > before.map_or(0, |entry| entry.at));
+                let announced = payload.remove("agents")
+                    .and_then(|value| self.view.incoming_announcement(peer, value, now));
                 // A fresh bot name may change our at-work rows for its linked conversations.
                 // Ignore agent order and ordinary session title changes to keep peer mail quiet.
                 fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {
@@ -1244,6 +1218,16 @@ fn take_copy<T: DeserializeOwned + Serialize>(
     kept::write(&copy_path(run, &key, file), &copy)?;
     copies.insert(key, Arc::new(copy));
     Ok(Some(told.at))
+}
+
+/// An explicitly advanced directory publication for testing consumers of its watch stream.
+#[cfg(test)]
+pub(crate) fn controlled_reader(run: PathBuf, roster: Roster, bridge: BridgeAdmission, clock: Millis) -> (Reader, watch::Sender<Arc<View>>) {
+    let mut view = Resident::load(run.clone(), roster, false, None).view;
+    view.bridge = Some(Arc::new(bridge));
+    let (publish, views) = watch::channel(Arc::new(view));
+    let (_, agent_mail) = watch::channel(AgentMail::new());
+    (Reader { views, agent_mail, clock: Arc::new(move || clock), run: Arc::new(run) }, publish)
 }
 
 #[cfg(test)]

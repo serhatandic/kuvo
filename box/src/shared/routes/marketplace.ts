@@ -1,4 +1,4 @@
-import { bool, list, map, number, object, string, type RouteShape } from "../shape";
+import { bool, list, map, number, object, string, oneOf, literal, type RouteShape } from "../shape";
 import { MADE } from "./bots";
 
 const data = map("any");
@@ -7,7 +7,7 @@ const file = object({ path: string, data: string, sha256: string });
 const computer = object({ key: string, name: string, "here?": bool, available: bool, "integrations?": bool });
 const browse = object({
   title: string, computers: list(computer), searchPlaceholder: string,
-  areas: list(object({ id: string, title: string, "line?": string, count: number,
+  areas: list(object({ id: string, title: string, "line?": string, count: number, "filteredLine?": string, "filteredCount?": number,
     categories: list(object({ title: string, count: number })), items: list(data),
     actions: list(action), "filters?": list(action), empty: string, "here?": data })),
 });
@@ -22,6 +22,8 @@ export const MARKETPLACE_ROUTES: RouteShape[] = [
   // Browse: three ordered areas (apps, agents, skills) and computer choices (`q`, `category`, `added=true` for apps; legacy `origin`).
   // Apps rows: `kind: "web" | "local"`, `added`, `category` (empty for custom); local rows also
   // carry `server`, `computer` (key), `computerName`, `transport` and an opaque computer-qualified id.
+  // Custom links carry `address` (HTTP(S) origin only). With a category or Added filter,
+  // `filteredLine` and `filteredCount` describe the results; category counts follow Added.
   // `connection` is the live state on the current computer (web) or owning computer (local).
   // `marketplace.integrations` indicates unified rows; computer.integrations indicates a local
   // integration can be installed there. Older boxes omit these fields.
@@ -29,10 +31,15 @@ export const MARKETPLACE_ROUTES: RouteShape[] = [
   // Reads the public catalog index again; the last good copy stays if it doesn't validate.
   route("POST", "/refresh", { 200: refresh }),
   // Adds your own integration: {input, title?, computer?, headers?: map(string), environment?: map(string), codemode?, check?}.
-  // With check:true, detects kind "web" (explicit HTTPS link) or "local", returns ready, title, id and URL or computer/server without installing.
+  // With check:true, detects kind "web" (explicit HTTPS link) or "local", returns ready, title, id, nameTaken and URL or computer/server without installing.
   // Authorization uses {env:NAME}, optionally preceded by its scheme; no file references in headers.
   // Add returns id, kind and optional signIn / signInError on a web link. Legacy {title,url,id?,summary?,auth?} also works.
-  route("POST", "/apps/custom", { 200: data }),
+  route("POST", "/apps/custom", { 200: oneOf(
+    object({ kind: literal("web"), ready: bool, title: string, id: string, url: string, "nameTaken?": bool }),
+    object({ kind: literal("local"), ready: bool, title: string, id: string, server: string, computer: string, computerName: string, "nameTaken?": bool }),
+    object({ kind: literal("local"), id: string, server: string, computer: string, computerName: string }),
+    object({ id: string, "kind?": literal("web"), "problems?": "any", "receipt?": "any", "installed?": bool, "signIn?": data, "signInError?": string }),
+  ) }),
   // An app's details and its actions' words.
   route("GET", "/apps/:id", { 200: data }),
   route("GET", "/apps/:id/logo", { 200: "bytes" }),

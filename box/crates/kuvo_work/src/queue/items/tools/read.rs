@@ -34,7 +34,7 @@ impl Writer {
             }
             let mut known = labels::shown(&writer.store, writer.setup.queue_setup().as_ref())
                 .map_err(storage_refusal)?;
-            let all = writer.store.seen_items().map_err(storage_refusal)?;
+            let all = writer.store.items().map_err(storage_refusal)?;
             known.extend(
                 told::items_elsewhere(
                     &writer.store,
@@ -86,7 +86,6 @@ impl Writer {
         let reach = page.saturating_mul(LIST_PAGE);
         let query = view::Query::read(&asked)
             .paged(0, statuses.iter().map(|status| ((*status).to_owned(), reach)));
-        let answered = self.reads.pages.ask(&query).await;
         let writer = self.clone();
         tokio::task::spawn_blocking(move || {
             let key = writer
@@ -103,7 +102,6 @@ impl Writer {
                 &Sessions::read(&writer.sessions),
                 writer.setup.queue_setup().as_ref(),
                 &writer.peers.view(),
-                &answered,
             )
             .map_err(storage_refusal)?;
             let names = names(&list["labels"]);

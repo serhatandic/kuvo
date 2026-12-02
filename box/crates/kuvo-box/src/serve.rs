@@ -101,6 +101,7 @@ pub async fn run(
     };
     let (tools, browser_tools) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
+    kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
     let factories = agents::factories(home, &tools, &feed, opencode.clone()).await;
@@ -185,13 +186,8 @@ pub async fn run(
             while setup.changed().await { yield (); }
         })
     });
-    peers
-        .attach_moves_with_queue(
-            engine.clone(),
-            owners.clone(),
-            Some(kuvo_work::queue::move_transfer(home, setup.handle())),
-        )
-        .await?;
+    // (A conversation that moves leaves its Work Queue items where they are: on the main, #5340.)
+    peers.attach_moves(engine.clone(), owners.clone()).await?;
     // Work for leads on your other computers: taken once this box's work is there (below).
     let elsewhere = kuvo_work::work::elsewhere::Elsewhere::new();
     let work_calls = match peers.attach_work(Arc::new(elsewhere.clone())).await {
@@ -352,7 +348,7 @@ pub async fn run(
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
-        agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
+        agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
         agent_turns = Some((runs, accounts.feed().clone()));
         engine
@@ -456,7 +452,7 @@ pub async fn run(
     )
     .await?;
     engine.attach_session_writes(work_queue.session_write_forward());
-    let queue_reads = work_queue.peer_reads();
+    let queue_reads = work_queue.reads();
     let search_engine = engine.clone();
     let read_owner = kuvo_peers::owner_read::Service::new(
         peers.reader(),
@@ -557,10 +553,7 @@ pub async fn run(
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
     kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(
-        home.to_owned(),
-        kind == ComputerKind::Mac,
-    )?;
+    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
     browser_install.register(&mut routes);
     let browser_task = browser_install.browser_task(engine.clone())?;
     let browser = browser_task.browser();

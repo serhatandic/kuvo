@@ -136,7 +136,11 @@ pub fn read_settings_file(file: &Path) -> SettingsRead {
                 "It's a link to a file that isn't there, so Kuvo Code leaves it alone.".into()
             } else {
                 // (The reason by the code Node names it, as the TypeScript box said it.)
-                format!("It couldn't be read, so Kuvo Code leaves it alone ({}).", kuvo_os::files::node_error_code(&err).map_or_else(|| err.to_string(), str::to_owned))
+                match kuvo_os::files::node_error_code(&err) {
+                    Some(code) => format!("It couldn't be read, so Kuvo Code leaves it alone ({code})."),
+                    None if err.kind() == io::ErrorKind::InvalidData => "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)".into(),
+                    None => "It couldn't be read, so Kuvo Code leaves it alone.".into(),
+                }
             });
         }
     };

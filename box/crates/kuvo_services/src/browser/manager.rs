@@ -1291,6 +1291,7 @@ enum Command {
 }
 #[derive(Clone)]
 pub struct Browser {
+    installer: Installer,
     commands: mpsc::UnboundedSender<Command>,
     asks: BrowserAsks,
     events: broadcast::Sender<Value>,
@@ -1310,6 +1311,7 @@ impl BrowserTask {
         let asks = BrowserAsks::new(home.join("run"), events.clone());
         let stop = CancellationToken::new();
         let browser = Browser {
+            installer: installer.clone(),
             commands,
             asks,
             events,
@@ -1357,10 +1359,19 @@ impl Browser {
         answer.await.ok().flatten()
     }
     async fn acquire(&self) -> io::Result<Lease> {
+        self.acquire_with_progress(None).await
+    }
+    async fn acquire_with_progress(
+        &self,
+        progress: Option<(mpsc::UnboundedSender<Value>, Value)>,
+    ) -> io::Result<Lease> {
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(Command::Acquire(reply))
             .map_err(|_| io::Error::other("The browser is closed."))?;
+        if !self.installer.installed() && let Some((sender, token)) = progress {
+            let _ = sender.send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":token,"progress":0,"message":"Getting the browser ready…"}}));
+        }
         answer
             .await
             .map_err(|_| io::Error::other("The browser is closed."))?
@@ -1402,6 +1413,7 @@ async fn manager(
                     if current.is_none(){
                         let prepared=tokio::select!{()=stop.cancelled()=>break,result=installer.ensure()=>result};
                         if let Err(error)=prepared{let _=reply.send(Err(error));continue;}
+                        if reply.is_closed(){continue;}
                         // Once launch starts, finish its trial/rollback before
                         // shutdown can release the lock and the saved profile.
                         let launched=Living::launch(home.clone(),config.clone(),engine.clone(),&installer,browser.asks.clone(),browser.events.clone()).await;

@@ -75,7 +75,6 @@ impl Writer {
         if let Some(previous) = existing.and_then(|row| row.saved.get("restoreReview")) {
             if keep && previous == marker {
                 compaction.finish(self, now)?;
-                self.retell.again();
                 return Ok(());
             }
             return Err(bad("This item was already kept under another review."));
@@ -99,7 +98,6 @@ impl Writer {
         document.items.push(row);
         document.save(&self.store).map_err(storage_refusal)?;
         compaction.finish(self, now)?;
-        self.retell.again();
         Ok(())
     }
 }

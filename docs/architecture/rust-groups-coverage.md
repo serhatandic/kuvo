@@ -119,13 +119,15 @@ in `runner::tests`.
 
 The shared move driver now has a group port beside its chat/bot ports. The
 group actor owns the held record; the move journal owns the copy, checked
-bundle, queue payloads, ownership switch, activation and guarded release.
-A group brings its messages, meeting, Work Queue and forwarded decisions,
-but not its bots' seat conversations.
+bundle, ownership switch, activation and guarded release. A group brings its
+messages, meeting and forwarded decisions, but not its bots' seat
+conversations. Its Work Queue items stay on the main computer, which keeps
+the Work Queue (#5340); a move from an older computer that still carries them
+is refused, so it keeps them until it updates.
 
 The public binary case moves a group with two remote seats and a queue item
-to the seats' computer, checks its transcript/queue, and continues the
-discussion. TypeScript passes this common case (seven group cases passed on the merged tree, plus the separately run signed-out note case). Its continuity subcase is
+to the seats' computer, checks its transcript and that the item is still
+listed there (kept on the main), and continues the discussion. TypeScript passes this common case (seven group cases passed on the merged tree, plus the separately run signed-out note case). Its continuity subcase is
 skipped with reason: TypeScript does not rebase relative `seatBoxes` on
 import. On the first subsequent turn both old seat transcripts were left
 on the destination and two new seat sessions were made, each with only

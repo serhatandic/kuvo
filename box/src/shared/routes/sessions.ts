@@ -595,11 +595,11 @@ export const SESSION_ROUTES: RouteShape[] = [
   // Move a waiting message before or after another (`item`, `anchor`, `before`).
   { route: "POST kuvo/sessions/:id/queue/reorder", feature: "queue.items", answers: { 200: QUEUE_SHOWN, 400: REFUSED, 404: REFUSED, 409: REFUSED, 502: REFUSED, 503: REFUSED, 504: REFUSED } },
   // Unpause the queue; the next message goes now.
-  { route: "POST kuvo/sessions/:id/queue/resume", feature: "queue.items", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/queue/resume", feature: "queue.items", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED, 504: REFUSED } },
   // Send Now: unpause, send this message, and stop the run under way to go on with it.
-  { route: "POST kuvo/sessions/:id/queue/:item/now", feature: "queue.items", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/queue/:item/now", feature: "queue.items", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED, 504: REFUSED } },
   // Steer: unpause and hand this message to the run under way at its next step.
-  { route: "POST kuvo/sessions/:id/queue/:item/steer", feature: "queue.steer", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
+  { route: "POST kuvo/sessions/:id/queue/:item/steer", feature: "queue.steer", answers: { 200: QUEUE, 404: REFUSED, 502: REFUSED, 503: REFUSED, 504: REFUSED } },
   // Add a message to the queue (Undo puts one back with `before`); it waits on the box while paused.
   { route: "POST kuvo/sessions/:id/queue/add", feature: "queue.items", answers: { 200: ADDED, 400: REFUSED, 404: REFUSED, 502: REFUSED, 503: REFUSED } },
   // Edit a waiting message in its place: opened with its words and files and the revision a save

@@ -7,8 +7,22 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
+- The built-in browser downloads in the background on every computer, ready for the first browsing request.
+- The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
+
+- New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100. After the update, each computer's own older items, with their attachments and conversation links, go to the main once and keep their numbers (a computer that's off sends its items when it's back), so the Work Queue is one list on every computer; handing an item to a conversation on another computer, and changing an item kept on another one, work like any other change. A conversation moves between computers without its items, which stay on the main; one with items on a computer that hasn't updated yet moves once that computer has.
+- A Library image whose file was deleted shows a plain tile saying "This file was deleted" instead of a broken picture, and can still be removed; an item's menu says where it came from.
+- Settings › Storage shows the Library's copies of images on the Storage bar, with the most they can take.
+- Signing in to an agent on another computer waits for it to finish in your browser, with Paste the Address Instead if you need it; when it can't finish on its own (another app is using its port), the field opens at once and says why.
+- Marketplace checks a command even when its suggested name is taken, supplies the filtered counts and Add Integration action, and shows only the safe web address of custom links.
+- Add Integration shows where a command runs even when its name is taken, and says so under the name; your own links show their web address in the list.
 
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
+- Changing the main computer distinguishes a slow reply from this computer being disconnected. Unreadable legacy settings files give plain words instead of raw errors.
+
+- Refreshing coding-agent accounts and restarting Kuvo finds coding agents you added to your login shell’s PATH.
+- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time, even if you did not have Settings open. Its page refreshes when those holds clear.
+- Cancelling a sign-in also stops it if the account was removed in the meantime.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
 - An agent sign-in that fails no longer reads as a computer that can't be reached, and says which agent can't take a key.
@@ -28,6 +42,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - The Library keeps its own copies of images so removing the original files need not break them.
 - Marketplace › Integrations lists every integration in one list: the catalog’s, links you added and commands you added on each of your computers, with their status. Filter chips under Search pick a category or only what’s added, and Add Integration takes a link or a command in one field, suggests a name and asks which computer a command runs on.
+- Work queued on a computer returning from an update reaches the other computers as soon as the update is confirmed.
 
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
 
@@ -74,6 +89,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Remove Project's confirm has Also delete the source folder, which moves the project's folder to the Trash as it's removed (on Linux, to Kuvo Code's trash folder); where that can't be done now (an agent still working there, say), it says why.
 - Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, what waits on you is one amber everywhere, and text on highlighted rows, diffs and the terminal adjusts automatically to stay readable against its background.
 - Colour themes: Settings › Appearance picks a theme for light and one for dark, from Kuvo Light and Dark, Paper, Dusk and High Contrast Light and Dark. Pointing at a theme shows the whole app in it at once, and Esc puts back yours. Follow System switches between your two as the system turns light or dark, and your choice is kept on this device.
+- In the Work Queue, each status's count is of the items drawn in it, sub-items under a parent in another status counted with their parent. A sub-item stays where it is when you fold or open a status, and an open sub-item of a Done or Canceled item is listed in its own status, where it's seen.
 - When the app hides the Work Queue on a computer, agents there are told to use it only when asked, including on their next turn in an existing conversation.
 
 - Remove Project archives the sessions in its own folders, keeps the files by default, and offers a separate confirmation to move the source folder to the Trash where it can safely be removed.

@@ -36,7 +36,7 @@ bar) show what a box says and ask it to change things. Computers reach each othe
   [a week's Undo history](undo-snapshots.md).
 - **Bots:** a bot lives on one computer, its home, and moves the way a conversation does (`bots/`).
 - **Wake-ups:** each box fires its own sessions' and bots' wake-ups, with no client connected (`box/src/keeper/kuvo-wake`).
-- **Work Queue:** each item belongs to its queue's owner and is kept by the main, like labels; every other computer keeps a read copy, counted per main term, and makes its writes on the main, holding them while it's away (`box/crates/kuvo_work/src/queue/copies.rs`, `items/main_writes.rs`; #5340). Items kept on a computer from before stay there until the one-time move. Numbers come from the main's ledger, and the relay lease keeps the highest one given out.
+- **Work Queue:** each item belongs to its queue's owner and is kept by the main, like labels; every other computer keeps a read copy, counted per main term, and makes its writes on the main, holding them while it's away (`box/crates/kuvo_work/src/queue/copies.rs`, `items/main_writes.rs`; #5340). A computer that kept items of its own from before sends them to the main once, with their files (`items/moving.rs`), and sets its old files aside where they were; until it has, the others show them from its last summary (`told.rs`). Numbers come from the main's ledger, and the relay lease keeps the highest one given out.
 - **Coding-agent accounts:** an account is one agent pointed at one folder on one box. The first is the agent's own sign-in, and the agent renews it and reports its usage itself (`agent-accounts.md`; `box/src/agents/accounts.ts`).
 - **Usage:** each box reads its own accounts and tells its peers, so every box lists them all. The menu bar shows the limits (`box/src/usage/`; `mac/helper/.../MenuBarItem.swift`).
 - **Insights:** each box keeps a SQLite index and swaps pages of usage metadata with its peers (`box/src/usage/insights*.ts`).
@@ -103,9 +103,12 @@ See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
 ### Chrome Stable updates (Rust box)
 
 The browser installer checks the Chrome for Testing [Stable availability list](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
-at startup and daily, with a shorter retry after failure. A first-use Mac checks
-the list but doesn't fetch Chrome until it is needed. The repository pin is the
-minimum and remains the initial-install and fallback source.
+at startup and daily, with a shorter retry after failure. Every computer prepares the pinned
+browser in the background shortly after startup. Archive transfers yield bandwidth in the
+background; a browsing request joins the same installation, reports progress through MCP,
+and removes the transfer cap. A failed background transfer backs off, or can be retried on
+first use. The repository pin is the minimum and remains the initial-install and fallback
+source.
 
 Google's list publishes versions and URLs, not cryptographic release digests.
 The installer requires the exact HTTPS Google Cloud Storage URL constructed

@@ -122,6 +122,21 @@ fn a_manifest_only_bundle_uses_the_move_json_member_in_gzip_tar() {
 }
 
 #[test]
+fn an_older_computers_work_queue_part_is_read_but_never_written() {
+    use kuvo_peers::moves::{archive, manifest::Manifest};
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("bundle.tgz");
+    let manifest = Manifest::decode(
+        br#"{"kind":"chat","thing":"ses_root","name":"A move","exports":[],"workQueue":{"items":[]}}"#,
+    )
+    .unwrap();
+    assert!(manifest.work_queue.is_some());
+    archive::write_manifest_only(&path, &manifest).unwrap();
+    assert!(archive::read_manifest(&path).unwrap().work_queue.is_none());
+}
+
+#[test]
 fn a_link_cannot_supply_the_move_manifest() {
     use kuvo_peers::moves::archive;
 

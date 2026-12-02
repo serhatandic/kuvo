@@ -421,6 +421,10 @@ impl LibraryView {
     /// A picture in the viewer, with the others in view to go through; anything else in the app
     /// that opens it on this Mac.
     fn open(&mut self, item: &LibraryItem, window: &mut Window, cx: &mut Context<Self>) {
+        // (Its tile already says so: there's nothing to open.)
+        if item.is_deleted() {
+            return;
+        }
         if !item.there {
             self.problem = Some(format!("{} is no longer there to open.", item.name));
             return;
@@ -503,7 +507,7 @@ impl LibraryView {
         {
             return thumb.clone();
         }
-        if !item.thumbnail {
+        if !item.thumbnail || item.is_deleted() {
             self.thumbs.insert(item.id.clone(), (item.at, Thumb::None));
             return Thumb::None;
         }
@@ -530,7 +534,8 @@ impl LibraryView {
         self.menus.entry(id.to_owned()).or_default().clone()
     }
 
-    /// The menu for an item: Open, Show in conversation (where it has one), Remove from Library.
+    /// The menu for an item: where it came from (where the box says), Open (unless its file was
+    /// deleted), Show in conversation (where it has one), Remove from Library.
     fn menu_builder(&self, item: &LibraryItem, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static {
         let view = cx.entity().downgrade();
         let item = item.clone();
@@ -543,7 +548,13 @@ impl LibraryView {
             };
             let (view, item) = (view.clone(), item.clone());
             cx.new(move |cx| {
-                let mut menu = Menu::new(cx).width(px(208.)).entry(MenuEntry::new("Open").icon(IconName::External).on_select(act(&view, Act::Open, &item)));
+                let mut menu = Menu::new(cx).width(px(if item.came_from().is_some() { 260. } else { 208. }));
+                if let Some(from) = item.came_from() {
+                    menu = menu.header(format!("From {from}"));
+                }
+                if !item.is_deleted() {
+                    menu = menu.entry(MenuEntry::new("Open").icon(IconName::External).on_select(act(&view, Act::Open, &item)));
+                }
                 if item.session.is_some() {
                     menu = menu.entry(MenuEntry::new("Show in conversation").icon(IconName::Message).on_select(act(&view, Act::Show, &item)));
                 }
@@ -824,8 +835,12 @@ impl LibraryView {
         }
     }
 
-    /// Its picture, filling a frame whose corners are `corners` round, rounded inside its edge itself.
-    fn picture(&mut self, item: &LibraryItem, corners: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    /// Its picture, filling a frame whose corners are `corners` round, rounded inside its edge itself
+    /// (`tile`: a grid's, big enough for words).
+    fn picture(&mut self, item: &LibraryItem, corners: Pixels, tile: bool, cx: &mut Context<Self>) -> AnyElement {
+        if item.is_deleted() {
+            return deleted_face(item, corners, tile, cx);
+        }
         let thumb_colors = cx.theme().colors.art.thumb;
         let thumb = self.thumb(item, cx);
         let hue = hue_of(&item.id);
@@ -882,8 +897,8 @@ impl LibraryView {
             .overflow_hidden()
             .border_1()
             .border_color(if open { c.accent } else { c.border })
-            .when(!item.there, |d| d.opacity(0.55))
-            .child(self.picture(item, px(9.), cx))
+            .when(!item.there && !item.is_deleted(), |d| d.opacity(0.55))
+            .child(self.picture(item, px(9.), true, cx))
             .child(div().absolute().top(px(8.)).right(px(8.)).when(!open, |d| d.invisible().group_hover(group.clone(), |s| s.visible())).child(more));
         let item_for_click = item.clone();
         let body = div()
@@ -895,7 +910,7 @@ impl LibraryView {
             })
             .relative()
             .w_full()
-            .cursor_pointer()
+            .when(!item.is_deleted(), |d| d.cursor_pointer())
             .flex()
             .flex_col()
             .gap(px(7.))
@@ -937,7 +952,7 @@ impl LibraryView {
             .h(px(LIST_ROW))
             .px(space::S2)
             .rounded(radius::NAV)
-            .cursor_pointer()
+            .when(!item.is_deleted(), |d| d.cursor_pointer())
             .border_b_1()
             .border_color(c.border.opacity(0.65))
             .when(open, |d| d.bg(c.hover))
@@ -945,7 +960,7 @@ impl LibraryView {
             .flex()
             .items_center()
             .gap(space::S3)
-            .when(!item.there, |d| d.opacity(0.55))
+            .when(!item.there && !item.is_deleted(), |d| d.opacity(0.55))
             .on_click(cx.listener(move |this, _, window, cx| this.act(Act::Open, &item_for_click, window, cx)))
             .child(
                 div()
@@ -956,9 +971,20 @@ impl LibraryView {
                     .overflow_hidden()
                     .border_1()
                     .border_color(c.border)
-                    .child(self.picture(item, px(5.), cx)),
+                    .child(self.picture(item, px(5.), false, cx)),
             )
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(text_color).group_hover(row_group.clone(), move |s| s.text_color(hover_text)).child(item.name.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).medium().text_color(text_color).group_hover(row_group.clone(), move |s| s.text_color(hover_text)).child(item.name.clone()))
+                    .when(item.is_deleted(), |d| {
+                        d.child(div().flex_none().debug_selector({ let id = item.id.clone(); move || format!("library-deleted-{id}") }).text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(DELETED))
+                    }),
+            )
             .child(
                 div()
                     .w(px(124.))
@@ -1019,13 +1045,16 @@ impl LibraryView {
     pub fn sample(&mut self, slug: &str, now: f64, window: &mut Window, cx: &mut Context<Self>) {
         self.now = Some(now);
         match slug {
-            "library-list" => self.mode = Mode::List,
+            "library-list" | "library-deleted-list" => self.mode = Mode::List,
             "library-bot" => self.source = Source::Bot("bot_foreman".into()),
             "library-images" => self.tab = Tab::Images,
             _ => {}
         }
         if slug == "library-menu" {
             self.menu_open = Some("lib_02".into());
+        }
+        if slug == "library-deleted-menu" {
+            self.menu_open = Some("lib_04".into());
         }
         let _ = window;
         self.changed(cx);
@@ -1129,6 +1158,30 @@ pub fn when_words(then: f64, now: f64, list: bool) -> String {
         "1d" => "Yesterday".into(),
         _ => format!("{short} ago"),
     }
+}
+
+/// What a deleted file's tile says.
+const DELETED: &str = "This file was deleted";
+
+/// The plain face of an item whose file was deleted, with no copy kept: never a broken picture.
+/// A grid's tile says so (`words`); a list's small one only shows what it was.
+fn deleted_face(item: &LibraryItem, corners: Pixels, words: bool, cx: &mut App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    let id = item.id.clone();
+    div()
+        .size_full()
+        .rounded(corners)
+        .bg(c.element)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(space::S2)
+        .child(Icon::new(IconName::Image).size(IconSize::Medium).color(c.text_faint))
+        .when(words, |d| {
+            d.child(div().debug_selector(move || format!("library-deleted-{id}")).px(space::S3).text_center().text_ui(TypeSize::Caption).text_color(c.text_muted).child(DELETED))
+        })
+        .into_any_element()
 }
 
 /// A steady hue for an item, from its id: what its drawing is tinted with.

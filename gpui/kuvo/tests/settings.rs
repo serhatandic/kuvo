@@ -943,6 +943,141 @@ fn a_code_sign_in_shows_a_focused_field_at_once_and_one_without_shows_none(cx: &
     assert!(shown(cx, "sign-in-waiting") && shown(cx, "sign-in-open"));
 }
 
+/// A port on this computer no program holds now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// The browser on this computer coming back to a sign-in's page return: what it was answered.
+fn browser_comes_back(port: u16, target: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("this computer listens for the page");
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    write!(socket, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// Codex's sign-in, started from Accounts: the attempt it waits on.
+fn sign_in_to_codex(view: &Entity<SettingsView>, cx: &mut VisualTestContext) -> kuvo_box::accounts::Attempt {
+    click(cx, "account-codex-cli-menu");
+    click(cx, "menu-item-Sign In Again…");
+    click(cx, "sign-in-way-0");
+    let Some(Step::Waiting { attempt, .. }) = step(view, cx) else { panic!("the sign-in should be waiting") };
+    attempt
+}
+
+/// A sign-in on another computer whose page this computer passes back (#923, #5362): only the
+/// wait, with pasting a quiet choice, and it finishes by itself when the browser comes back.
+#[gpui::test]
+fn a_sign_in_on_another_computer_finishes_by_itself_when_its_page_is_passed_back(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let port = free_port();
+    stand_in.set_sign_in_return_port(port);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    let attempt = sign_in_to_codex(&view, cx);
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/start").last().map(|body| body["browserReturn"].clone()), Some(json!(true)), "asked to pass its page back");
+    assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
+    assert!(!shown(cx, "sign-in-code") && !shown(cx, "sign-in-send-code") && !shown(cx, "sign-in-reason"), "no field: it finishes by itself");
+    assert!(shown(cx, "sign-in-line") && shown(cx, "sign-in-waiting") && shown(cx, "sign-in-paste-instead") && shown(cx, "sign-in-open"));
+    tick(cx);
+    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "still waiting, as its status says");
+    // Paste the Address Instead opens the field, focused; this computer still waits meanwhile.
+    click(cx, "sign-in-paste-instead");
+    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code") && !shown(cx, "sign-in-paste-instead"));
+    assert!(!shown(cx, "sign-in-reason"), "nothing went wrong");
+    let state = format!("stand-in-{}", attempt.id);
+    assert!(browser_comes_back(port, &format!("/callback?state={state}&code=synthetic")).starts_with("HTTP/1.1 200"), "the page loads");
+    assert_eq!(bodies(&stand_in, "POST", "kuvo/sign-in/return").len(), 1, "passed to the computer being signed in");
+    tick(cx);
+    assert_eq!(step(&view, cx), Some(Step::Done));
+    assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(), "the port is let go");
+}
+
+/// Where this computer can't pass the page back (another app holds its port), the field is there
+/// at once, focused, saying why; the pasted address finishes it.
+#[gpui::test]
+fn a_sign_in_on_another_computer_opens_the_field_with_why_when_its_page_cant_be_passed_back(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let busy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = busy.local_addr().unwrap().port();
+    stand_in.set_sign_in_return_port(port);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    let attempt = sign_in_to_codex(&view, cx);
+    assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::PortBusy(port)));
+    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code") && shown(cx, "sign-in-reason"), "the field at once, with why");
+    assert!(!shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"));
+    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
+    assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
+    assert_eq!(sheet.read_with(cx, |sheet, cx| sheet.code_field().read(cx).placeholder_text().to_owned()), "Paste the address");
+    tick(cx);
+    assert!(shown(cx, "sign-in-reason"), "still said after its status");
+    cx.simulate_input(&format!("http://127.0.0.1:{port}/callback?state=stand-in-{}&code=synthetic", attempt.id));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    tick(cx);
+    assert_eq!(step(&view, cx), Some(Step::Done));
+    drop(busy);
+}
+
+/// The page came back, but the computer being signed in turned it down: the field opens by
+/// itself, focused, saying why.
+#[gpui::test]
+fn a_page_return_the_other_computer_turns_down_opens_the_field_with_why(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let port = free_port();
+    stand_in.set_sign_in_return_port(port);
+    stand_in.refuse_sign_in_returns();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    let attempt = sign_in_to_codex(&view, cx);
+    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "waiting first");
+    assert!(browser_comes_back(port, &format!("/callback?state=stand-in-{}&code=synthetic", attempt.id)).starts_with("HTTP/1.1 400"));
+    tick(cx);
+    assert!(matches!(step(&view, cx), Some(Step::Waiting { .. })));
+    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-reason") && !shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"), "the field, with why");
+    let sheet = view.read_with(cx, |view, _| view.sign_in().cloned().expect("the sign-in"));
+    assert!(cx.update(|window, cx| sheet.read(cx).code_field().focus_handle(cx).is_focused(window)), "focused, to paste straight in");
+}
+
+/// An agent whose sign-in always ends on a code its page prints (Antigravity's, on another
+/// computer) keeps its field at once, with nothing to say why and no waiting on a page; Claude
+/// Code's, whose own page comes back to this computer there, waits like any other.
+#[gpui::test]
+fn a_code_sign_in_on_another_computer_keeps_its_field_at_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    stand_in.set_sign_in_return_port(free_port());
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    click(cx, "account-antigravity-sign-in-again");
+    let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
+    assert_eq!(attempt.mode, "code");
+    assert_eq!(attempt.browser_return, None, "its page doesn't come back to this computer");
+    assert!(shown(cx, "sign-in-code") && shown(cx, "sign-in-send-code"));
+    assert!(!shown(cx, "sign-in-reason") && !shown(cx, "sign-in-paste-instead") && !shown(cx, "sign-in-waiting"));
+    cx.simulate_input("stand-in-code");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    tick(cx);
+    assert_eq!(step(&view, cx), Some(Step::Done));
+    click(cx, "sign-in-done");
+
+    click(cx, "account-claude-code-menu");
+    click(cx, "menu-item-Sign In Again…");
+    let Some(Step::Waiting { attempt, .. }) = step(&view, cx) else { panic!("the sign-in should be waiting") };
+    assert_eq!(attempt.browser_return, Some(kuvo_box::accounts::BrowserReturn::Waiting));
+    assert!(!shown(cx, "sign-in-code") && shown(cx, "sign-in-paste-instead"), "Claude Code's own page comes back here");
+}
+
 #[gpui::test]
 fn a_code_pasted_back_finishes_an_agents_sign_in(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1677,14 +1812,14 @@ mod live {
     }
 
     #[cfg(unix)]
-    #[gpui::test]
-    fn an_integration_event_refreshes_visible_accounts_before_the_poll(cx: &mut TestAppContext) {
+    mod live_events {
+        use super::RequestBox;
         use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
-        use std::{io::{self, BufReader, Read, Write}, os::unix::net::UnixStream, sync::mpsc};
+        use std::{io::{self, BufReader, Read}, os::unix::net::UnixStream, sync::mpsc};
 
-        struct Events {
-            requests: RequestBox,
-            writers: mpsc::Sender<(String, UnixStream)>,
+        pub(super) struct Events {
+            pub(super) requests: RequestBox,
+            pub(super) writers: mpsc::Sender<(String, UnixStream)>,
         }
 
         struct Listening {
@@ -1714,7 +1849,8 @@ mod live {
                     let closer = Closer::new(move || { let _ = shutdown.shutdown(std::net::Shutdown::Both); });
                     let ready = hold(closer.clone()).then(|| (writers.clone(), request.path.clone(), write));
                     let reader = Box::new(BufReader::new(Listening { read, ready }));
-                    Ok(Stream { status: 200, content_type: Some("text/event-stream".into()), reader, closer })
+                    let content_type = if request.path.ends_with("/events") { "application/x-ndjson" } else { "text/event-stream" };
+                    Ok(Stream { status: 200, content_type: Some(content_type.into()), reader, closer })
                 };
                 // The one line (`kuvo/line`) carries each event stream, as a box's does.
                 let stream = std::sync::Arc::new(stream);
@@ -1728,7 +1864,13 @@ mod live {
             fn here(&self) -> bool { true }
             fn describe(&self) -> String { self.requests.describe() }
         }
+    }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn an_integration_event_refreshes_visible_accounts_before_the_poll(cx: &mut TestAppContext) {
+        use live_events::Events;
+        use std::{io::Write, sync::mpsc};
         let stand_in = StandIn::at(Replies::Never, NOW);
         outdated_agent(&stand_in);
         let (writers, streams) = mpsc::channel();
@@ -1747,6 +1889,65 @@ mod live {
             std::thread::yield_now();
             cx.run_until_parked();
         }
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn custom_auto_is_followed_alongside_the_first_section_of_the_agents_tab(cx: &mut TestAppContext) {
+        use live_events::Events;
+        use std::{io::Write, sync::mpsc, time::{Duration, Instant}};
+
+        cx.update(|cx| {
+            Theme::init(Appearance::Light, cx);
+            kuvo::bind_keys(cx);
+        });
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let before = json!({ "id": "custom-auto", "title": "Custom Auto", "groups": [
+            { "id": "auto", "rows": [
+                { "id": "model", "title": "Fast", "kind": "actions", "revision": "a", "line": "At a usage limit" }
+            ]}
+        ]});
+        stand_in.add_settings_section(kuvo::stand_in::settings::custom_auto::section(), before.clone());
+        // New Sessions comes first on this tab, so Custom Auto must be followed as well.
+        let first = json!({ "id": "new-sessions", "title": "New Sessions", "groups": [] });
+        stand_in.add_settings_section(json!({"id":"new-sessions","title":"New Sessions","group":"Agents","icon":"bot","line":"","keywords":[]}), first.clone());
+        let (writers, streams) = mpsc::channel();
+        let client = BoxClient::new(Events { requests: RequestBox(stand_in.clone()), writers });
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let settings = cx.new(|cx| SettingsView::new(client, true, cx));
+            Host { settings }
+        });
+        cx.simulate_resize(size(px(1280.), px(1400.)));
+        host.update(cx, |host, cx| host.settings.update(cx, |settings, cx| {
+            settings.set_place("Agents", cx);
+            settings.shown(cx);
+        }));
+        cx.run_until_parked();
+        cx.executor().allow_parking();
+        let mut streams: std::collections::HashMap<_, _> = (0..2)
+            .map(|_| streams.recv_timeout(Duration::from_secs(5)).expect("both settings streams")).collect();
+        streams.get_mut("kuvo/settings/new-sessions/events").expect("the first section")
+            .write_all(format!("{}\n", first).as_bytes()).unwrap();
+        let auto = streams.get_mut("kuvo/settings/custom-auto/events").expect("Custom Auto is also followed");
+        auto.write_all(format!("{}\n", before).as_bytes()).unwrap();
+        let words = |cx: &mut VisualTestContext| host.read_with(cx, |host, cx| host.settings.read(cx).page_words());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !words(cx).contains("At a usage limit") {
+            assert!(Instant::now() < deadline, "the first Custom Auto page should be drawn");
+            std::thread::yield_now();
+            cx.run_until_parked();
+        }
+        let mut after = before;
+        after["groups"][0]["rows"][0]["line"] = json!("Available now");
+        after["groups"][0]["rows"][0]["revision"] = json!("b");
+        auto.write_all(format!("{}\n", after).as_bytes()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !words(cx).contains("Available now") {
+            assert!(Instant::now() < deadline, "the followed Auto page should refresh without leaving the Agents tab");
+            std::thread::yield_now();
+            cx.run_until_parked();
+        }
+        assert!(!words(cx).contains("At a usage limit"));
     }
 
     /// Install in the app's own way, its answers coming in later: installed, the sign-in opens,
@@ -2608,7 +2809,8 @@ fn storage_shows_its_parts_a_breakdown_and_opens_the_pages_that_clear_the_rest(c
     let (workspace, cx) = open(cx, stand_in.clone());
     section(&workspace, cx, "storage");
     assert!(shown(cx, "row-used-bar"));
-    for ix in 0..5 {
+    // Sessions, Worktrees, What agents made, Browser, the Library's copies (with their limit), Logs, Other.
+    for ix in 0..7 {
         assert!(shown(cx, &format!("row-used-part-{ix}")), "part {ix}");
     }
     assert!(!shown(cx, "row-used-breakdown-list"));

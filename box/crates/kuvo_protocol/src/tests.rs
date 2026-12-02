@@ -226,3 +226,11 @@ fn a_typed_route_preserves_json_objects_and_distinguishes_them_from_arrays() {
     assert_eq!(serde_json::to_value(value).unwrap(), object);
     assert!(serde_json::from_value::<Wakes>(json!([[]])).is_err());
 }
+
+#[test]
+fn busy_queue_commands_declare_the_timeout_answer() {
+    for suffix in ["resume", "item/now", "item/steer"] {
+        let path = format!("kuvo/sessions/ses_example/queue/{suffix}");
+        assert!(route("POST", &path).unwrap().answer(504).is_some(), "{path}");
+    }
+}

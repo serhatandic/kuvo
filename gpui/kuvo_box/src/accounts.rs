@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use crate::client::BoxClient;
 use crate::error::{Error, Refusal, Result};
 use crate::paths::{query_value, segment};
+pub use crate::sign_in_return::BrowserReturn;
 
 pub const ACCOUNT_CATALOG: &str = "accounts.catalog";
 pub const SIGN_IN_ACTION: &str = "sign-in.action";
@@ -322,6 +323,10 @@ pub struct Attempt {
     pub paste_address: bool,
     #[serde(default, rename = "returnToBox")]
     pub return_to_box: Option<String>,
+    /// Whether this computer waits for its page's return, for a box elsewhere (`returnToBox`):
+    /// none where it doesn't (this computer's own box, or a page that returns nowhere here).
+    #[serde(skip)]
+    pub browser_return: Option<BrowserReturn>,
     /// The code its page asks for, as the box says it apart.
     #[serde(default, rename = "userCode")]
     pub user_code: Option<String>,
@@ -345,6 +350,9 @@ pub struct Status {
     pub paste_address: bool,
     #[serde(default, rename = "returnToBox")]
     pub return_to_box: Option<String>,
+    /// As an attempt's: how this computer's wait for its page's return stands, while pending.
+    #[serde(skip)]
+    pub browser_return: Option<BrowserReturn>,
     #[serde(default, rename = "userCode")]
     pub user_code: Option<String>,
     /// What to show once it `failed` or `expired`, in the box's words.
@@ -523,9 +531,9 @@ impl BoxClient {
         if !self.here() && self.has_feature("sign-in.forward")? {
             body["browserReturn"] = true.into();
         }
-        let attempt: Attempt = self.value(&sign_in_client(Request::post(format!("kuvo/sign-in/start?integration={}{}", query_value(account), side.agents_query()), body)))?;
+        let mut attempt: Attempt = self.value(&sign_in_client(Request::post(format!("kuvo/sign-in/start?integration={}{}", query_value(account), side.agents_query()), body)))?;
         if let Some(callback) = &attempt.return_to_box {
-            self.arm_account_return(side, account, &attempt.id, &attempt.url, callback);
+            attempt.browser_return = self.arm_account_return(side, account, &attempt.id, &attempt.url, callback);
         }
         Ok(attempt)
     }
@@ -537,28 +545,29 @@ impl BoxClient {
         if matches!(&status, Err(Error::Refused(refusal)) if refusal.status == 404) {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));
         }
-        let status: Status = status?;
+        let mut status: Status = status?;
         if !status.is_pending() {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));
         } else if let (Some(callback), Some(url)) = (&status.return_to_box, &status.url) {
-            self.arm_account_return(side, account, attempt, url, callback);
+            status.browser_return = self.arm_account_return(side, account, attempt, url, callback);
         } else {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));
         }
         Ok(status)
     }
 
-    fn arm_account_return(&self, side: Side, account: &str, attempt: &str, page: &str, named: &str) {
-        let Some((mut callback, _)) = kuvo_protocol::sign_in_return::callback_of(page) else { return };
+    fn arm_account_return(&self, side: Side, account: &str, attempt: &str, page: &str, named: &str) -> Option<BrowserReturn> {
+        if self.here() { return None; }
+        let Some((mut callback, _)) = kuvo_protocol::sign_in_return::callback_of(page) else { return Some(BrowserReturn::CantListen) };
         callback.set_query(None);
         callback.set_fragment(None);
-        if callback.as_str() != named { return; }
+        if callback.as_str() != named { return Some(BrowserReturn::CantListen); }
 
         let client = self.clone();
         let (account, attempt) = (account.to_owned(), attempt.to_owned());
         self.arm_sign_in_return(account_return_key(side, &account, &attempt), page, move |address| {
             client.return_sign_in_address(side, &account, &attempt, address).is_ok()
-        });
+        })
     }
 
     /// Hands the engine the code a sign-in's page gave.

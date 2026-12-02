@@ -80,6 +80,7 @@ fn follow_background(feed: Feed, store: SessionStore) {
 }
 
 pub(crate) fn register(
+    home: std::path::PathBuf,
     rows: AccountRows,
     runs: Option<SessionRuns>,
     store: SessionStore,
@@ -89,9 +90,13 @@ pub(crate) fn register(
     let listing = rows.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |call| {
         let rows = listing.clone();
+        let home = home.clone();
         async move {
             // `fresh`: asked anew (you refreshed, or came back to the app).
             let fresh = query(&call.request.path, "fresh") == Some("1");
+            if fresh {
+                kuvo_agents::login_path::refresh(&home).await;
+            }
             let data = rows.list(fresh).await;
             Ok(RouteReply::json::<200>(answer(located(json!(data)))?))
         }

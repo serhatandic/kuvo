@@ -150,6 +150,36 @@ impl View {
         })
     }
 
+    /// Use the same validation for a directory update and a work actor waiting for it.
+    pub(crate) fn incoming_announcement(&self, peer: &crate::directory::Member, mut value: Value, now: Millis) -> Option<Announcement> {
+        let before = self.announced.get(&encode(&peer.key));
+        // A metadata-only startup announcement must not replace the last good directory.
+        // Older releases ignore this form, which also keeps theirs.
+        let starting = value.get("list").is_none() && value["features"]
+            .as_array().is_some_and(|names| names.iter().any(|name| name == SESSIONS_STARTING));
+        if starting {
+            value["list"] = before.map_or_else(|| json!([]), |entry| json!(entry.list));
+            if let Some(entry) = before {
+                value["owns"] = json!(entry.owns);
+                value["groups"] = json!(entry.groups);
+                value["moved"] = json!(entry.moved);
+            }
+        }
+        Announcement::received(value, peer, now).filter(|entry| entry.at > before.map_or(0, |entry| entry.at))
+    }
+
+    /// Only release announcements can fence or release a work call. If one is already
+    /// awaiting publication, follow subsequent announcements until the directory catches up.
+    pub(crate) fn incoming_work_announcement(&self, peer: &crate::directory::Member, value: &Value, now: Millis, pending: bool) -> Option<(Millis, bool)> {
+        let bridge = self.bridge.as_ref()?;
+        let held = value.get("computer").and_then(|computer| serde_json::from_value::<crate::directory::ComputerFacts>(computer.clone()).ok())
+            .is_some_and(|computer| computer.in_bridge_handoff(&bridge.release));
+        if !pending && held == self.in_bridge_handoff(&encode(&peer.key)) {
+            return None;
+        }
+        self.incoming_announcement(peer, value.clone(), now).map(|list| (list.at, held))
+    }
+
     pub(crate) fn work_admitted(&self, peer: &str) -> bool {
         self.local_work_admitted() && !self.in_bridge_handoff(peer)
     }

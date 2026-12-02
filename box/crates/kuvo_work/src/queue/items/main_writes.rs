@@ -6,7 +6,7 @@
 use super::*;
 use crate::queue::{
     copies::{self, Role, waiting::{self, Shown, Waiting}},
-    forward::records::{Act, Reply},
+    acts::records::{Act, Reply},
 };
 use kuvo_engine::ActiveTool;
 use kuvo_peers::directory::ComputerKey;
@@ -40,6 +40,8 @@ fn main_route(method: &http::Method, path: &str) -> bool {
         ("POST", ["items"]) => true,
         ("PATCH" | "DELETE", ["items", _]) => true,
         ("POST", ["items", _, "restore"]) => true,
+        // (Imports are made on the main too: it gives their numbers.)
+        ("POST", ["import"]) => true,
         _ => false,
     }
 }
@@ -88,20 +90,21 @@ impl Writer {
         .await
     }
 
-    /// Whether a change to `reference` is made on the main: it's one of the main's items (in this
-    /// computer's copy, or waiting for it), not one this computer keeps itself.
-    async fn goes_to_main(&self, reference: &str) -> Result<bool, Refusal> {
+    /// Whether a change to `reference` is made on the main: one of the items shown here (in this
+    /// computer's copy, waiting for the main, or its own not yet moved there). None: there's no such
+    /// item here. True: it's one of this computer's own, which waits for its move to the main.
+    async fn goes_to_main(&self, reference: &str) -> Result<Option<bool>, Refusal> {
         let writer = self.clone();
         let reference = reference.to_owned();
         blocking(move || {
             let Some(parsed) = writer.refs.parse(&reference) else {
-                return Ok(false);
+                return Ok(None);
             };
-            if writer.refs.find(&writer.store.items()?, &parsed).is_some() {
-                return Ok(false);
-            }
-            let seen = writer.store.seen_items()?;
-            Ok(writer.refs.find(&seen, &parsed).is_some_and(|item| item.on_main))
+            let seen = writer.store.items()?;
+            let Some(item) = writer.refs.find(&seen, &parsed) else {
+                return Ok(None);
+            };
+            Ok(Some(!item.on_main && !item.waiting && writer.unmoved()))
         })
         .await
     }
@@ -121,13 +124,23 @@ impl Writer {
         if !main_route(&request.method, &request.path) {
             return Ok(None);
         }
-        if let Some(item) = item
-            && !self.goes_to_main(item).await?
-        {
-            return Ok(None);
-        }
+        let after_move = match item {
+            Some(item) => match self.goes_to_main(item).await? {
+                Some(after_move) => after_move,
+                None => return Ok(None),
+            },
+            None => false,
+        };
         let mut body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-        if body["files"].as_array().is_some_and(|files| !files.is_empty()) {
+        if request.path.starts_with("kuvo/work-queue/import") {
+            // (The Markdown files named are on this computer: their text goes along.)
+            let given = body["files"].clone();
+            let texts = blocking(move || Ok(importing::texts(&given))).await?.map_err(bad)?;
+            body["texts"] = texts.into();
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("files");
+            }
+        } else if body["files"].as_array().is_some_and(|files| !files.is_empty()) {
             // (Files go along in the request: a path here means nothing on the main.)
             let given = body["files"].clone();
             let name = computer["name"].as_str().unwrap_or_default().to_owned();
@@ -145,7 +158,7 @@ impl Writer {
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
         let shown = if paired { None } else { self.shown_for_app(request, &body, item).await? };
         let act = json!({"method":request.method.as_str(),"path":request.path,"headers":headers,"body":body});
-        let answer = self.to_main(main, computer, Kind::Route, act, shown, None).await?;
+        let answer = self.to_main(main, computer, Kind::Route, act, shown, None, after_move).await?;
         Ok(Some(answer))
     }
 
@@ -192,7 +205,7 @@ impl Writer {
         };
         let writer = self.clone();
         blocking(move || {
-            let seen = writer.store.seen_items()?;
+            let seen = writer.store.items()?;
             Ok(writer.refs.parse(&reference).and_then(|parsed| writer.refs.find(&seen, &parsed)).map(|item| item.id.clone()))
         })
         .await
@@ -214,17 +227,14 @@ impl Writer {
             }
             return Ok(None);
         };
-        let item = match name {
-            "queue_add" => None,
-            // (An import is made here, numbered from this computer's block, like the app's: the
-            // numbers it asks back are this computer's to give until the move.)
-            "queue_import" => return Ok(None),
+        let (item, after_move) = match name {
+            "queue_add" | "queue_import" => (None, false),
             "queue_update" | "queue_remove" | "queue_hand" => {
                 let reference = self.tool_item_reference(&args["item"])?;
-                if !self.goes_to_main(&reference).await? {
-                    return Ok(None);
+                match self.goes_to_main(&reference).await? {
+                    Some(after_move) => (Some(reference), after_move),
+                    None => return Ok(None),
                 }
-                Some(reference)
             }
             _ => return Ok(None),
         };
@@ -293,7 +303,7 @@ impl Writer {
             _ => None,
         };
         let act = json!({"name":name,"args":args,"agent":agent,"operation":operation});
-        self.to_main(main, computer, Kind::Tool, act, shown, Some(caller.root.clone()))
+        self.to_main(main, computer, Kind::Tool, act, shown, Some(caller.root.clone()), after_move)
             .await
             .map(Some)
     }
@@ -313,7 +323,8 @@ impl Writer {
                 None => return false,
             },
         };
-        if !self.goes_to_main(&reference).await.unwrap_or(false) {
+        // (One of this computer's own, not yet on the main, links itself as the session works.)
+        if self.goes_to_main(&reference).await.ok().flatten() != Some(false) {
             return false;
         }
         let Ok(id) = waiting::new_id(Timestamp::now().as_millisecond()) else {
@@ -336,12 +347,21 @@ impl Writer {
         act: Value,
         shown: Option<Shown>,
         session: Option<String>,
+        after_move: bool,
     ) -> Result<Value, Refusal> {
         let now = Timestamp::now().as_millisecond();
         let id = waiting::new_id(now).map_err(internal)?;
         let store = self.store.clone();
-        let behind = blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
+        // (A change to an item of this computer's own waits for its move to the main, in order.)
+        let behind = after_move || blocking(move || Ok(!waiting::entries(&store).is_empty())).await?;
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
+        if after_move && shown.is_none() {
+            // (The main doesn't have it yet, and this can't wait for it to.)
+            return Err(Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("It's on its way to {name} with this computer's other items: try again in a moment, once it's there."),
+            ));
+        }
         // (One made while others wait goes after them, in order; one that can't wait goes now.)
         if !behind || shown.is_none() {
             match self.forward.main_call(main, computer.clone(), kind.item(), act.clone(), act_id(&id)).await {
@@ -362,9 +382,13 @@ impl Writer {
             ));
         };
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
+        let waits = if after_move {
+            format!("This item is on its way to {name} with this computer's other items, so this waits and is made there once it arrives.")
+        } else {
+            format!("{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.")
+        };
         let (store, kept) = (self.store.clone(), entry.clone());
         blocking(move || waiting::stage(&store, &kept)).await?;
-        self.retell.again();
         self.waiting_changed.notify_one();
         match kind {
             Kind::Tool => {
@@ -374,15 +398,13 @@ impl Writer {
                     String::new()
                 };
                 let number = if entry.shown.create { " It gets its number then." } else { "" };
-                Ok(tools::said(format!(
-                    "{what}{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.{number}"
-                )))
+                Ok(tools::said(format!("{what}{waits}{number}")))
             }
             Kind::Route => {
                 let writer = self.clone();
                 let item = entry.shown.item.clone();
                 blocking(move || {
-                    let seen = writer.store.seen_items()?;
+                    let seen = writer.store.items()?;
                     let assignees = Assignees::read(&writer.store);
                     Ok(seen.iter().find(|row| row.id == item).map(|row| view::mutation(row, &assignees)).unwrap_or(Value::Null))
                 })
@@ -471,7 +493,7 @@ impl Writer {
     async fn member_tool(&self, body: Value) -> Reply {
         let agent = &body["agent"];
         let (Some(name), Some(session)) = (
-            body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_update" | "queue_remove" | "queue_hand")),
+            body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_import" | "queue_update" | "queue_remove" | "queue_hand")),
             agent["session"].as_str().filter(|id| store::session_id(id)),
         ) else {
             return Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) };
@@ -527,9 +549,24 @@ impl Writer {
                 Some((main, computer))
             }
         };
-        let store = self.store.clone();
-        let entries = tokio::task::spawn_blocking(move || waiting::entries(&store)).await.map_err(io::Error::other)?;
-        for entry in entries {
+        // (A change that names one of this computer's own items waits for them to reach the main;
+        // the others go.)
+        let (writer, sending) = (self.clone(), target.is_some());
+        let (entries, own) = tokio::task::spawn_blocking(move || {
+            let own = if sending && writer.unmoved() {
+                crate::queue::copies::files::own_rows(&writer.store).unwrap_or_default().iter().fold(Own::default(), |mut own, row| {
+                    own.ids.extend(row.id().map(str::to_owned));
+                    own.numbers.extend(row.item["number"].as_u64());
+                    own
+                })
+            } else {
+                Own::default()
+            };
+            (waiting::entries(&writer.store), own)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        for entry in entries.into_iter().filter(|entry| !own.named(&entry.shown.item, &entry.act)) {
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {
                 Some((main, computer)) => {
@@ -538,7 +575,6 @@ impl Writer {
                     {
                         let (store, id) = (self.store.clone(), entry.id.clone());
                         tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
-                        self.retell.again();
                         continue;
                     }
                     match self.forward.main_call(*main, computer.clone(), kind.item(), entry.act.clone(), act_id(&entry.id)).await {
@@ -566,7 +602,6 @@ impl Writer {
             };
             let (store, id) = (self.store.clone(), entry.id.clone());
             tokio::task::spawn_blocking(move || waiting::remove(&store, &id)).await.map_err(io::Error::other)??;
-            self.retell.again();
             if let Some(message) = refusal {
                 self.tell_refused(&entry, &message).await;
             }
@@ -617,6 +652,38 @@ impl Writer {
     }
 }
 
+/// This computer's own items, before they're on the main: what a waiting change names of them.
+#[derive(Default)]
+struct Own {
+    ids: HashSet<String>,
+    numbers: HashSet<u64>,
+}
+
+impl Own {
+    /// Whether a change is to one of them or names one: as its item, its parent, a relation or a
+    /// place in a status.
+    fn named(&self, item: &str, act: &Value) -> bool {
+        if self.ids.is_empty() {
+            return false;
+        }
+        const REFERENCES: [&str; 10] = ["item", "items", "parent", "under", "relate", "unrelate", "itemRelation", "relations", "before", "after"];
+        fn names(own: &Own, value: &Value, reference: bool) -> bool {
+            match value {
+                Value::String(text) => {
+                    reference && (own.ids.contains(text) || text.trim_start_matches('#').parse().is_ok_and(|number| own.numbers.contains(&number)))
+                }
+                Value::Number(number) => reference && number.as_u64().is_some_and(|number| own.numbers.contains(&number)),
+                Value::Array(values) => values.iter().any(|value| names(own, value, reference)),
+                Value::Object(fields) => fields
+                    .iter()
+                    .any(|(key, value)| names(own, value, reference || REFERENCES.contains(&key.as_str()))),
+                _ => false,
+            }
+        }
+        self.ids.contains(item) || names(self, act, false)
+    }
+}
+
 /// The main's answer, as the app or the tool gets it.
 fn answer(reply: Reply, kind: &Kind) -> Result<Value, Refusal> {
     if (200..300).contains(&reply.status) {
@@ -649,9 +716,21 @@ mod tests {
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items"));
         assert!(main_route(&http::Method::PATCH, "kuvo/work-queue/items/wqi_x"));
         assert!(main_route(&http::Method::POST, "kuvo/work-queue/items/%2312/restore"));
-        assert!(!main_route(&http::Method::POST, "kuvo/work-queue/import"));
+        assert!(main_route(&http::Method::POST, "kuvo/work-queue/import"));
         assert!(!main_route(&http::Method::GET, "kuvo/work-queue/items/wqi_x"));
         assert!(!main_route(&http::Method::POST, "kuvo/settings"));
         assert!(!main_route(&http::Method::POST, "kuvo/work-queue/labels"));
+    }
+
+    #[test]
+    fn a_waiting_change_that_names_an_item_not_yet_on_the_main_waits_for_it() {
+        let own = Own { ids: HashSet::from(["wqi_own".to_owned()]), numbers: HashSet::from([7]) };
+        assert!(own.named("wqi_own", &json!({})));
+        assert!(own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","parent":"#7"}})));
+        assert!(own.named("", &json!({"method":"PATCH","body":{"itemRelation":{"item":"wqi_own","kind":"blocks"}}})));
+        assert!(own.named("", &json!({"name":"queue_add","args":{"title":"Under it","parent":7}})));
+        // (Its words and other fields aren't references: one that only says #7 goes.)
+        assert!(!own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","note":"Like #7","progress":7}})));
+        assert!(!Own::default().named("wqi_own", &json!({"args":{"parent":"#7"}})));
     }
 }

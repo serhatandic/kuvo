@@ -31,9 +31,9 @@ impl Writer {
                 if let Some(answer) = writer.app_to_main(&call.request, Some(&reference)).await? {
                     return typed(answer);
                 }
-                let client =
-                    writer.client(&call.request.caller, &call.request.headers, Some(&fields));
-                let answer = writer.edit_for_client(reference, fields, client).await?;
+                writer.summary_refusal(&reference).await?;
+                let local = local_work_queue_app(&call.request.caller);
+                let answer = writer.edit(reference, fields, local).await?;
                 writer.copies.confirm().await;
                 typed(answer)
             }
@@ -75,7 +75,6 @@ impl Writer {
                 .find(&all, &reference)
                 .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no item like that."))?;
             writer.admit(&item.owner)?;
-            refuse_handing(item)?;
             let people = Assignees::read(&writer.store);
             let answer = if let Some(relation) = fields.get("itemRelation") {
                 writer.relate(&all, item, relation, now, &people, &json!({"user":true}))?
@@ -104,7 +103,6 @@ impl Writer {
                 )?
             };
             compaction.finish(&writer, now)?;
-            writer.retell.again();
             Ok(answer)
         })
         .await
@@ -130,7 +128,6 @@ impl Writer {
             .find(|other_item| other_item.id == other && other_item.removed.is_none())
             .ok_or_else(|| bad("Choose an item kept on the same computer and try again."))?;
         self.admit(&other.owner)?;
-        refuse_handing(other)?;
         if other.id == item.id {
             return Err(bad("Choose a different item."));
         }
@@ -486,7 +483,7 @@ impl Writer {
             let now = now.max((item.updated.at + 1.0) as i64);
             row["owner"] = destination.into();
             row["updated"] = json!({"at":now,"by":who});
-            hand::note_hand(&mut row, &item.owner, destination, who, now);
+            moving::note_hand(&mut row, &item.owner, destination, who, now);
             if !status::closed(new_status) {
                 self.link_session(all, &mut documents, &mut row, destination, who, now)?;
             }
@@ -615,21 +612,6 @@ fn item_name(item: &Item) -> String {
             .map_or_else(String::new, |number| format!(": asked for #{number}"));
         format!("\"{}\" ({}, no number yet{waiting})", item.title, item.id)
     }
-}
-
-pub(super) fn refuse_handing(item: &Item) -> Result<(), Refusal> {
-    if let Some(handing) = item.saved.get("handing") {
-        let to = handing["name"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .or_else(|| handing["to"].as_str())
-            .unwrap_or_default();
-        return Err(bad(format!(
-            "{} is being handed to {to} on another computer: change it there once it's arrived.",
-            item_name(item)
-        )));
-    }
-    Ok(())
 }
 
 fn change_or_remove(row: &mut Value, field: &str, value: Option<Value>) {

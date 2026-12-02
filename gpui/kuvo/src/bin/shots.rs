@@ -883,6 +883,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-images", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-empty", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -900,6 +903,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-link", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // #5375: a command whose suggested name is taken on this computer: where it runs, and why not, quietly.
+    Screen { slug: "market-add-taken", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-older-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-usage", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-many", width: 1140., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
@@ -937,6 +942,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_code) },
     Screen { slug: "sign-in-by-itself", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
     Screen { slug: "sign-in-paste", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_paste) },
+    Screen { slug: "sign-in-elsewhere-waits", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
+    Screen { slug: "sign-in-elsewhere-busy", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_by_itself) },
+    Screen { slug: "sign-in-elsewhere-code", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_printed_code) },
     Screen { slug: "sign-in-done", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_done) },
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sign_in_failed) },
     Screen { slug: "sign-in-disconnect", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(disconnect) },
@@ -2135,6 +2143,10 @@ fn sign_in_by_itself(w: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
         let way = sheet.ways().methods[0].clone();
         sheet.pick(way, cx);
     });
+}
+/// Antigravity's on another computer, which always ends on a code its page prints.
+fn sign_in_printed_code(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    signing_in(w, Side::Agents, "antigravity", "Antigravity", window, cx);
 }
 /// Claude Code's, which ends on a code to paste back: a code turned down.
 fn sign_in_paste(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3736,6 +3748,16 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "warn-bot-away" {
                 stand_in.set_elsewhere(true);
             }
+            // A sign-in on another computer, its page passed back by this one (#5362): waiting on a
+            // free port; another app holding its port (one held here, for the rest of this run);
+            // Antigravity's, which always prints a code.
+            if screen.slug.starts_with("sign-in-elsewhere-") {
+                stand_in.set_elsewhere(true);
+                let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port on this computer");
+                let port = held.local_addr().expect("its port").port();
+                if screen.slug == "sign-in-elsewhere-busy" { std::mem::forget(held) } else { drop(held) }
+                stand_in.set_sign_in_return_port(port);
+            }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
                 if screen.slug == "edit-sent-files" {
@@ -3794,6 +3816,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("library-") {
                 stand_in.library_sample(screen.slug == "library-empty");
+                if screen.slug.starts_with("library-deleted") {
+                    stand_in.library_deleted(&["lib_04"], false);
+                }
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
@@ -4732,7 +4757,7 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if screen.slug == "library-menu" {
+            if screen.slug == "library-menu" || screen.slug == "library-deleted-menu" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).library().clone().update(cx, |view, cx| view.open_sample_menu(window, cx));

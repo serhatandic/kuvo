@@ -58,33 +58,23 @@ pub(super) fn open_saved(store: &Store, item: &str, name: &str) -> Option<File> 
     Some(file)
 }
 
-pub(super) fn place_handoff(
-    store: &Store,
-    item: &str,
-    carried: &std::collections::BTreeMap<String, Vec<u8>>,
-) -> io::Result<()> {
-    let run = store
-        .root
-        .parent()
-        .expect("Work Queue under run")
-        .canonicalize()?;
-    let queue = run.join("work-queue");
-    let parent = queue.join("files");
-    for path in [&queue, &parent] {
-        if path == &parent {
-            files::create_private_dirs(path)?;
-        }
-        let info = open(path, true)?.metadata()?;
-        if !info.is_dir() || is_link(&info) {
-            return Err(io::Error::other("Invalid Work Queue attachment directory."));
-        }
+/// An attachment that came from another computer, beside its item's other files; one already
+/// there by that name is kept.
+pub(super) fn add_file(store: &Store, item: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !super::store::item_id(item) || !file_name(name) {
+        return Ok(());
     }
+    let parent = move_files_root(store, true)?.expect("created attachment root");
     let folder = parent.join(item);
-    files::remove_tree_synced(&folder)?;
-    for (name, bytes) in carried {
-        files::write_atomic_through(&folder.join(name), bytes, &run)?;
+    files::create_private_dirs(&folder)?;
+    let metadata = open(&folder, true)?.metadata()?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err(io::Error::other("Invalid Work Queue attachment directory."));
     }
-    Ok(())
+    match files::write_new(&folder.join(name), bytes) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
 }
 
 pub(super) fn remove(store: &Store, id: &str, names: &[String]) -> io::Result<()> {
@@ -135,43 +125,6 @@ pub(super) fn move_files_root(store: &Store, create: bool) -> io::Result<Option<
         return Err(io::Error::other("Invalid Work Queue attachment directory."));
     }
     Ok(Some(parent))
-}
-
-pub(super) fn verify_handoff_file(
-    store: &Store,
-    item: &str,
-    name: &str,
-    size: u64,
-    digest: &str,
-) -> io::Result<()> {
-    use sha2::{Digest, Sha256};
-    let run = store
-        .root
-        .parent()
-        .expect("Work Queue under run")
-        .canonicalize()?;
-    let queue = run.join("work-queue");
-    let files_root = queue.join("files");
-    let folder = files_root.join(item);
-    let root = [run, queue, files_root, folder.clone()];
-    let checked =
-        folders(&root).ok_or_else(|| io::Error::other("Invalid Work Queue attachment folder."))?;
-    let file = folder.join(name);
-    let reader = files::open_payload(&file)?;
-    let before = files::opened_file_stamp(&reader)?;
-    let mut hash = Sha256::new();
-    let read = io::copy(&mut reader.take(size.saturating_add(1)), &mut hash)?;
-    if read != size
-        || before.size != size
-        || files::file_stamp(&file)?.as_ref() != Some(&before)
-        || folders(&root).as_ref() != Some(&checked)
-        || kuvo_wire::keys::encode(&hash.finalize()) != digest
-    {
-        return Err(io::Error::other(format!(
-            "A Work Queue attachment no longer matches its recorded bytes: {name}."
-        )));
-    }
-    Ok(())
 }
 
 type FolderIdentity = (u64, u128, Option<i128>);

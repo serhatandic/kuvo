@@ -227,7 +227,6 @@ impl Writer {
                 });
                 compaction.finish(&writer, now)?;
             }
-            writer.retell.again();
             Ok(said.join(", "))
         })
         .await

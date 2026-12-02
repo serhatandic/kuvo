@@ -12,7 +12,6 @@ pub(super) use read::item_name;
 pub(super) use receipt::{InFlight, kept_answer};
 
 use super::*;
-use crate::queue::forward;
 use kuvo_engine::{ActiveTool, QueueToolOrigin};
 use kuvo_protocol::routes::{
     get_kuvo_work_queue_tools as list, post_kuvo_work_queue_tools as route,
@@ -207,7 +206,7 @@ impl Writer {
             }
             "queue_remove" => self.remove_words(args, caller, operation).await,
             "queue_hand" => {
-                self.hand_words(args, caller, operation, engine, false)
+                self.hand_words(args, caller, operation, engine)
                     .await
             }
             "queue_import" => {
@@ -222,181 +221,6 @@ impl Writer {
                 labels::tool(&self.store, &self.setup, args, actor(&caller)).await
             }
             _ => Ok(refused(format!("There's no tool {name}."))),
-        }
-    }
-
-    pub(super) async fn peer_tool(&self, mut act: Act) -> Value {
-        use forward::records::{Method, Tool};
-        let agent = act.agent.take().expect("parsed forwarded agent");
-        let mut args = act
-            .body
-            .take()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
-        args["item"] = act.item.as_str().into();
-        args["undo"] = Value::Bool(
-            matches!(act.method, Method::Post) && act.action.as_deref() == Some("restore"),
-        );
-        let operation = act.id.starts_with("wqa_tool_").then_some(act.id);
-        let caller = ActiveTool {
-            call: None,
-            root: agent.session,
-            name: Some(agent.name),
-            seat: agent.owner.starts_with("grp_"),
-            group: agent.owner.starts_with("grp_").then_some(agent.owner),
-            directory: None,
-        };
-        let id = act.item;
-        let reply = match agent.tool {
-            Tool::Update => {
-                self.update_local(id.clone(), args, caller, operation, true)
-                    .await
-            }
-            Tool::Remove => {
-                let removal = if args["undo"] == true {
-                    Removal::Restore
-                } else {
-                    Removal::Delete
-                };
-                self.change_as(id.clone(), removal, actor(&caller), operation)
-                    .await
-            }
-            Tool::Hand => {
-                self.hand_words(args, caller, operation, &self.engine, true)
-                    .await
-            }
-        };
-        match reply {
-            Ok(mut answer) => {
-                let here = self.clone();
-                let item = blocking(move || {
-                    let seen = super::super::github::Seen::read(&here.store)?;
-                    let sessions =
-                        super::super::sessions::Sessions::read(&here.sessions);
-                    Ok(here
-                        .store
-                        .items()?
-                        .into_iter()
-                        .find(|item| item.id == id)
-                        .map(|item| {
-                            view::summary(
-                                &item,
-                                jiff::Zoned::now().date(),
-                                &here.refs,
-                                &seen,
-                                &sessions,
-                                &Assignees::read(&here.store),
-                            )
-                        }))
-                })
-                .await;
-                if let Ok(Some(item)) = item {
-                    answer["item"] = item;
-                }
-                answer
-            }
-            Err(error) => tool_refusal(error).await,
-        }
-    }
-
-    async fn change_there(
-        &self,
-        target: &Value,
-        tool: forward::records::Tool,
-        mut args: Value,
-        caller: ActiveTool,
-        operation: Option<String>,
-    ) -> Result<Value, Refusal> {
-        let comp = &target["computer"];
-        let id = target["id"]
-            .as_str()
-            .expect("remote Work Queue item id")
-            .to_owned();
-        let key = comp["key"]
-            .as_str()
-            .and_then(kuvo_wire::keys::decode_exact)
-            .ok_or_else(|| bad("That computer is not in this setup."))?;
-        if !self.peers.view().advertises(&key, forward::AGENT_FEATURE) {
-            let name = comp["name"].as_str().unwrap_or_default();
-            return Err(bad(format!(
-                "{} is on {name}. Update Kuvo there so it can record which agent made the change.",
-                read::item_name(target)
-            )));
-        }
-        if args.get("_kuvoLifecycle").is_some()
-            && !self.peers.view().advertises(&key, "work-queue.lifecycle")
-        {
-            return Ok(said("Automatic Work Queue updates wait for that computer to update."));
-        }
-        let body = args.as_object_mut().expect("tool arguments");
-        body.remove("item");
-        if let Some(given) = body
-            .remove("files")
-            .filter(|_| matches!(tool, forward::records::Tool::Update))
-        {
-            let writer = self.clone();
-            let directory = caller.directory.clone();
-            let root = caller.root.clone();
-            let name = comp["name"].as_str().unwrap_or_default().to_owned();
-            let files = tokio::task::spawn_blocking(move || {
-                writer
-                    .files
-                    .stage_agent(&writer.store, Some(&given), directory.as_deref(), Some(&root))?
-                    .for_computer(&name)
-            })
-            .await
-            .map_err(internal)??;
-            body.insert("files".into(), files);
-        }
-        let agent = forward::records::Agent {
-            tool,
-            owner: self.tool_owner(&caller, false)?,
-            session: caller.root,
-            name: caller.name.unwrap_or_else(|| "An agent".into()),
-        };
-        let name = comp["name"].as_str().unwrap_or_default().to_owned();
-        let undo = args["undo"] == true;
-        let action = forward::CallAgent {
-            agent,
-            undo,
-            body: args,
-            operation: operation.clone(),
-        };
-        let changed = match self
-            .forward
-            .agent_change(key, comp.clone(), id.clone(), action)
-            .await
-        {
-            Ok(reply) => reply,
-            Err(error) if operation.is_some() => {
-                let reply = error.reply();
-                if reply.status == StatusCode::SERVICE_UNAVAILABLE {
-                    return Err(Refusal::json(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        json!({"retryToolCall":true,"message":format!("Waiting for {name} to confirm the Work Queue change.")}),
-                    ));
-                }
-                return Ok(refused(refusal_message(reply).await));
-            }
-            Err(error) => return Ok(tool_refusal(error).await),
-        };
-        if changed["isError"] == false && changed["item"]["id"] == id {
-            let store = self.store.clone();
-            let item = changed["item"].clone();
-            let deleted = matches!(tool, forward::records::Tool::Remove) && !undo;
-            let _ = tokio::task::spawn_blocking(move || {
-                told::apply_reply(&store, &key, &item, deleted)
-            })
-            .await;
-        }
-        if let (Some(text), Some(error)) = (changed["text"].as_str(), changed["isError"].as_bool())
-        {
-            Ok(json!({"text":text,"isError":error}))
-        } else {
-            Ok(refused(changed["message"].as_str().map_or_else(
-                || format!("{name} didn't confirm the change."),
-                str::to_owned,
-            )))
         }
     }
 
@@ -668,7 +492,7 @@ impl Writer {
         let queue = owner.to_owned();
         let except_id = except.map(str::to_owned);
         blocking(move || {
-            let all = preflight.store.items()?;
+            let all = preflight.store.kept()?;
             Ok(preflight.refuse_issue(&all, &original, None, &queue, except_id.as_deref()))
         })
         .await??;
@@ -768,10 +592,6 @@ fn seen_words(state: &str) -> &str {
         "closed" => "closed without merging",
         other => other,
     }
-}
-
-async fn tool_refusal(error: Refusal) -> Value {
-    refused(refusal_message(error.reply()).await)
 }
 
 async fn refusal_message(reply: kuvo_server::Reply) -> String {

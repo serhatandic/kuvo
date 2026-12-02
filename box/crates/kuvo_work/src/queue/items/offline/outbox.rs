@@ -189,39 +189,6 @@ impl Outbox {
         self.write(&operation, &kept)
     }
 
-    pub fn readdress(
-        &self,
-        setup: &str,
-        operation: &str,
-        was: &str,
-        next: &str,
-    ) -> Result<bool, Error> {
-        let _guard = self.lock()?;
-        let Some(mut entry) = self.read(operation)?.filter(|entry| {
-            entry.setup == setup && entry.owner == was && entry.queued_edit.is_some()
-        }) else {
-            return Ok(false);
-        };
-        entry.owner = next.into();
-        self.write(operation, &entry)?;
-        Ok(true)
-    }
-
-    pub fn cache(&self, key: &str, value: &Value) -> Result<(), Error> {
-        let Some(file) = self.path("edit-snapshots", key) else {
-            return Ok(());
-        };
-        let fields = Fields::from_iter([("value".into(), value.clone())]);
-        store::write(&file, RECORD, fields).map_err(Into::into)
-    }
-
-    pub fn snapshot(&self, key: &str) -> Result<Option<Value>, Error> {
-        let Some(path) = self.path("edit-snapshots", key) else {
-            return Ok(None);
-        };
-        Ok(store::read(&path, RECORD)?.and_then(|mut record| record.remove("value")))
-    }
-
     fn path(&self, family: &str, key: &str) -> Option<PathBuf> {
         kuvo_wire::keys::decode_exact::<32>(key)?;
         Some(self.root.join(family).join(format!("{key}.json")))

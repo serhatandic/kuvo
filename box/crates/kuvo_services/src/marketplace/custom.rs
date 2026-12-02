@@ -27,7 +27,7 @@ fn removable_local_name(name: &str) -> bool {
 }
 
 fn valid_local_name(name: &str) -> bool {
-    removable_local_name(name)
+    !name.is_empty()
         && name.len() <= 128
         && name
             .chars()
@@ -184,8 +184,27 @@ impl MarketplaceService {
         if !valid_installed_app(&app) {
             return no(400, "Enter a valid name and address.");
         }
-        if self.catalog.catalog().apps.iter().any(|a| a.id == id) {
+        let catalog_taken = self.catalog.catalog().apps.iter().any(|a| a.id == id);
+        let installed_taken = if check || new_flow {
+            match self.read_state() {
+                Ok(state) => state.apps.iter().any(|a| a.id == id),
+                Err(e) => return e,
+            }
+        } else {
+            false
+        };
+        if check {
+            return (
+                200,
+                json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url,
+                    "nameTaken":catalog_taken || installed_taken}),
+            );
+        }
+        if catalog_taken {
             return no(409, "A catalog app already uses that name.");
+        }
+        if installed_taken {
+            return no(409, "An app already uses that name.");
         }
         // The extra fields are understood only by the new projection. Don't save fields
         // an older main computer could silently discard, or project a keyed link there
@@ -205,12 +224,6 @@ impl MarketplaceService {
                 ),
             );
         }
-        if check {
-            return (
-                200,
-                json!({"kind":"web","ready":true,"title":title,"id":id,"url":app.url}),
-            );
-        }
         if new_flow && !has_authorization(&app) {
             match self.connections.asks_sign_in(&app).await {
                 Ok(true) => app.auth = "oauth".into(),
@@ -218,7 +231,7 @@ impl MarketplaceService {
                 Err(e) => return conn_pair(e),
             }
         }
-        let (status, mut value) = self.save("save-app", json!({"app":app}), &[]).await;
+        let (status, mut value) = self.save("save-app", json!({"app":app,"rejectTaken":new_flow}), &[]).await;
         if let Some(out) = value.as_object_mut() {
             out.insert("id".into(), json!(id));
         }
@@ -322,22 +335,18 @@ impl MarketplaceService {
         } else {
             valid_local_name(&server)
         };
-        if !valid || integrations.iter().any(|i| i.id == server) {
+        let managed_taken = !removable_local_name(&server) || integrations.iter().any(|i| i.id == server);
+        if !valid || (action == "remove-local" && managed_taken) {
             return no(400, "Choose another name.");
         }
         let before = map_value_at(&settings, &[SERVERS[0], SERVERS[1], &server]);
+        let name_taken = managed_taken || before.is_some();
         let value = if action == "remove-local" {
             if !before.is_some_and(|v| matches!(v["type"].as_str(), Some("local" | "remote"))) {
                 return no(404, MISSING);
             }
             Value::Null
         } else {
-            if before.is_some() {
-                return no(
-                    409,
-                    "That computer already has an integration with that name.",
-                );
-            }
             if words.is_empty() || words[0].is_empty() {
                 return no(400, "Enter a command.");
             }
@@ -357,8 +366,11 @@ impl MarketplaceService {
             if action == "check-local" {
                 return (
                     200,
-                    json!({"kind":"local","ready":true,"title":title,"server":server}),
+                    json!({"kind":"local","ready":true,"title":title,"server":server,"nameTaken":name_taken}),
                 );
+            }
+            if name_taken {
+                return no(409, "That computer already has an integration with that name.");
             }
             json!({"type":"local","command":words,"environment":env,"codemode":body["codemode"] == true})
         };
