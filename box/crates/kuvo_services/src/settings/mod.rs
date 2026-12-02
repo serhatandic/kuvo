@@ -274,7 +274,8 @@ async fn agent_events(
                 Ok(event)
                     if event.kind.starts_with("model.")
                         || event.kind.starts_with("integration.")
-                        || event.kind == "kuvo.agent.account.changed" =>
+                        || event.kind == "kuvo.agent.account.changed"
+                        || event.kind == "kuvo.auto.updated" =>
                 {
                     return;
                 }
@@ -836,4 +837,18 @@ pub fn register(
         },
     );
     ArchiveHandle(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_events;
+    use futures_util::FutureExt;
+
+    #[test]
+    fn custom_auto_change_wakes_a_followed_settings_page() {
+        let feed = kuvo_agents::feed::Feed::default();
+        let mut source = Some(feed.subscribe());
+        feed.emit("kuvo.auto.updated", serde_json::json!({}));
+        assert!(agent_events(&mut source).now_or_never().is_some());
+    }
 }
