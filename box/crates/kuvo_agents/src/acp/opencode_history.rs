@@ -3,7 +3,7 @@
 //! the first time one is opened, from `opencode session export` (whose rows are the ones
 //! OpenCode's server answered, so the app draws them as before). Each keeps its `ses_…` ID, which
 //! is also its ACP session, so its next turn resumes it. Nothing in OpenCode's database is copied
-//! over, rewritten or deleted here.
+//! over or rewritten here. An explicit deletion is sent to OpenCode's own API.
 
 use std::{
     collections::BTreeSet,
@@ -48,6 +48,14 @@ struct Inner {
 type Stamps = [Option<(u64, u128, u64, i128)>; 2];
 
 impl OpenCodeHistory {
+    /// The resident agent roster is unavailable, but the saved native identity can still
+    /// be verified by OpenCode's own history and API.
+    pub async fn delete_native(&self, id: &str) {
+        crate::opencode::delete_native_without_roster(
+            &self.0.store, &self.0.home, self.0.server.as_ref(), id,
+        ).await;
+    }
+
     /// OpenCode's database in the box's `home` (its `data`), its program environment, to
     /// export with, and the store they go to.
     pub fn new(home: &Path, program: Option<OpenCodeProgram>, store: SessionStore) -> Self {
@@ -101,9 +109,10 @@ impl OpenCodeHistory {
             let Some(db) = open(&database)? else {
                 return Ok(Vec::new());
             };
+            let columns = header_columns(&db).map_err(io::Error::other)?;
             let mut query = db
                 .prepare(&format!(
-                    "SELECT {COLUMNS} FROM session_v2 ORDER BY time_created, id"
+                    "SELECT {columns} FROM session_v2 ORDER BY time_created, id"
                 ))
                 .map_err(io::Error::other)?;
             let rows = query
@@ -155,8 +164,9 @@ impl OpenCodeHistory {
             let Some(db) = open(&database)? else {
                 return Ok(None);
             };
+            let columns = header_columns(&db).map_err(io::Error::other)?;
             db.query_row(
-                &format!("SELECT {COLUMNS} FROM session_v2 WHERE id = ?1"),
+                &format!("SELECT {columns} FROM session_v2 WHERE id = ?1"),
                 [&id],
                 header,
             )
@@ -319,6 +329,22 @@ fn unreadable() -> io::Error {
         io::ErrorKind::InvalidData,
         "OpenCode’s export couldn’t be read.",
     )
+}
+
+/// A released OpenCode 2.0.32 database has all these header columns except
+/// time_busy. Its migration runs only once OpenCode starts. Read the old shape
+/// without changing it or waiting for that migration; the field is optional.
+fn header_columns(db: &Connection) -> rusqlite::Result<std::borrow::Cow<'static, str>> {
+    let has_busy: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_v2') WHERE name = 'time_busy')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(if has_busy {
+        COLUMNS.into()
+    } else {
+        COLUMNS.replace("time_busy", "NULL AS time_busy").into()
+    })
 }
 
 /// Its database, read-only; none where it has none (or none of today's sessions).

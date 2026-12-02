@@ -38,6 +38,9 @@ pub struct Bots {
     pub unsealed: bool,
     /// Nothing can be made or changed now (503, as with its engine stopped).
     pub stopped: bool,
+    /// It keeps New Bot's typed job over a template's and takes a null personality
+    /// (`bots.make.job`); without, it makes a bot as a box from before did.
+    pub keeps_job: bool,
 }
 
 impl Bots {
@@ -94,6 +97,7 @@ impl Bots {
             pending: Vec::new(),
             unsealed: false,
             stopped: false,
+            keeps_job: true,
         }
     }
 
@@ -318,15 +322,37 @@ impl Bots {
             "model": if body["model"].is_object() { body["model"].clone() } else { starting() },
             "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "created": now,
         });
-        let personality = body["personality"].as_str().map(str::to_owned).or_else(|| template.as_ref().and_then(|template| template["personality"].as_str().map(str::to_owned)));
+        let of_template = || template.as_ref().and_then(|template| template["personality"].as_str().map(str::to_owned));
+        // (A null personality is the default tone where it keeps the typed job; before, the template's.)
+        let personality = match body.get("personality") {
+            Some(Value::Null) if self.keeps_job => None,
+            Some(Value::String(personality)) => Some(personality.clone()),
+            _ => of_template(),
+        };
         if let Some(personality) = personality {
             bot["personality"] = json!(personality);
         }
         if let Some(project) = body["project"].as_str() {
             bot["project"] = json!(project);
         }
-        // From a template the bot waits, and its job is for your composer; otherwise it writes first.
-        let made = json!({ "bot": bot, "firstMessage": template.map(|template| template["job"].clone()).unwrap_or(Value::Null) });
+        // The job typed: its line (else the details' first line) and its details.
+        let typed = body.get("job").filter(|job| job.is_object()).map(|job| {
+            let details = job["details"].as_str().unwrap_or_default().trim().to_owned();
+            let line = job["line"].as_str().map(str::to_owned).filter(|line| !line.trim().is_empty())
+                .unwrap_or_else(|| details.lines().next().unwrap_or_default().chars().take(200).collect());
+            (line, details)
+        });
+        let template_job = template.map(|template| template["job"].clone());
+        // Your composer gets the typed job (where it's kept), else the template's; otherwise it
+        // writes first.
+        let first = if self.keeps_job && let Some((line, details)) = &typed {
+            bot["job"] = json!(line);
+            bot["jobDetails"] = json!(details);
+            (!details.is_empty()).then(|| json!(details))
+        } else {
+            template_job.or_else(|| typed.map(|(_, details)| details).filter(|details| !details.is_empty()).map(Value::from))
+        };
+        let made = json!({ "bot": bot, "firstMessage": first.unwrap_or(Value::Null) });
         // (It lists with what it's doing; what making it answered doesn't say.)
         bot["now"] = json!({ "working": 0, "asking": 0, "state": "idle", "since": now });
         self.bots.push(bot);
@@ -505,7 +531,7 @@ fn personalities() -> Vec<Value> {
 
 fn templates(projects: &[(String, String)]) -> Value {
     let template = |id: &str, name: &str, job: &str, color: &str, shape: &str, personality: Option<&str>, wants: bool| {
-        let mut template = json!({ "id": id, "name": name, "job": job, "instructions": "", "look": { "color": color, "shape": shape, "face": "calm" }, "wantsProject": wants });
+        let mut template = json!({ "id": id, "name": name, "job": job, "instructions": instructions(id), "look": { "color": color, "shape": shape, "face": "calm" }, "wantsProject": wants });
         if let Some(personality) = personality {
             template["personality"] = json!(personality);
         }
@@ -513,17 +539,33 @@ fn templates(projects: &[(String, String)]) -> Value {
     };
     json!({
         "templates": [
-            template("builder", "Pixel", "Build what I describe, a step at a time, and show me as you go.", "indigo", "squircle", None, false),
-            template("news", "Herald", "Each morning, read the news on what I follow and tell me what matters.", "amber", "round", Some("preset.straight"), false),
-            template("inbox", "Courier", "Read my mail twice a day and draft replies to what needs one.", "coral", "pebble", Some("preset.cheerful"), false),
-            template("ci", "Keeper", "Watch this project’s checks and fix what breaks.", "mint", "gem", Some("preset.perfectionist"), true),
-            template("review", "Lens", "Review each change in this project before it merges.", "violet", "bloom", Some("preset.mentor"), true),
+            template("builder", "Pixel", "Builds apps from an idea", "graphite", "squircle", None, false),
+            template("news", "Herald", "Sends you a morning news digest", "sky", "round", Some("preset.straight"), false),
+            template("brief", "Compass", "Plans your day each morning", "indigo", "round", Some("preset.mentor"), false),
+            template("inbox", "Courier", "Keeps your inbox under control", "orange", "pebble", Some("preset.cheerful"), false),
+            template("research", "Sage", "Researches questions and writes them up", "violet", "bloom", Some("preset.perfectionist"), false),
+            template("ci", "Keeper", "Keeps the build green", "mint", "gem", Some("preset.perfectionist"), true),
+            template("review", "Lens", "Reviews changes before they ship", "lime", "pebble", Some("preset.mentor"), true),
         ],
         "personalities": personalities(),
         "looks": { "colors": COLORS, "shapes": SHAPES, "faces": FACES },
         "startingModel": { "mac": starting() },
         "projects": projects.iter().map(|(directory, name)| json!({ "directory": directory, "name": name })).collect::<Vec<_>>(),
     })
+}
+
+/// What a template tells its bot to do, in full (New Bot's job field, picked).
+fn instructions(id: &str) -> &'static str {
+    match id {
+        "builder" => "When I give you an idea, find out what to build: ask me what isn't clear, then plan it with me, sized to the idea. Once I've approved the plan, build it a step at a time and show me as you go.",
+        "news" => "Every morning at 8, read the latest news on the topics I follow, from sources worth trusting. Send me a short digest: the five things that matter most, a line each, with links.",
+        "brief" => "Every weekday at 8, look at today's calendar and the mail that came in since your last brief. Send me a brief: today's meetings with their times and what to prepare for each, then up to five messages that need me, a line each.",
+        "inbox" => "At 9, 13 and 17 on weekdays, go through new mail. Tell me only about what needs me: a line each, who it's from and what they want, with a draft reply for the ones I'd likely answer.",
+        "research" => "When I ask a question, research it on the web: read several good sources, check their claims against each other, and write a short report with what you found, how sure you are and the sources.",
+        "ci" => "Every hour, build this project and run its tests. When something fails, find out why, fix it on a branch of its own, and tell me what broke and what you changed.",
+        "review" => "Review this project's changes before they ship: check what changed against the main branch for bugs, missing tests and anything that doesn't fit the code around it.",
+        _ => "",
+    }
 }
 
 /// A bot's sessions, the latest first: the stand-in's own project sessions, working for it.

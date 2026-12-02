@@ -133,7 +133,7 @@ impl Destination {
             .stderr
             .contains("REMOTE HOST IDENTIFICATION HAS CHANGED");
         let replace = changed
-            .then(|| connection.changed_key(&first.stderr))
+            .then(|| connection.changed_key(&first))
             .flatten();
         if first.status.code() == Some(255)
             && (replace.is_some()

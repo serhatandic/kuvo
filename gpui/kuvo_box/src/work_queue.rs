@@ -267,6 +267,16 @@ pub const PAGE: usize = 100;
 /// The feature of a box that keeps whether its computer's app shows the Work Queue.
 pub const QUEUE_PREFERENCES: &str = "work-queue.preferences";
 
+/// The Work Queue's choices as a box keeps them (`kuvo/work-queue/preferences`). `use_work_queue`
+/// is for all your computers: whether sessions work from their linked items and keep their status
+/// up to date. None where the box doesn't say it (one from before it kept it).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuePreferences {
+    #[serde(default)]
+    pub use_work_queue: Option<bool>,
+}
+
 /// Where an item is on its way to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Handing {
@@ -633,6 +643,20 @@ impl BoxClient {
         let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "visible": visible })) };
         let _: Value = self.value(&request)?;
         Ok(true)
+    }
+
+    /// The Work Queue's choices as the box keeps them: none said by a box from before it kept them.
+    pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
+        if !self.has_feature(QUEUE_PREFERENCES)? {
+            return Ok(QueuePreferences::default());
+        }
+        self.get("kuvo/work-queue/preferences")
+    }
+
+    /// Whether sessions work from the Work Queue, for all your computers: answered as it stands then.
+    pub fn set_use_work_queue(&self, on: bool) -> Result<QueuePreferences> {
+        let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "useWorkQueue": on })) };
+        self.value(&request)
     }
 
     /// Every queue on the box and on each other of your computers, with the box's counts (of all

@@ -43,6 +43,10 @@ pub struct Market {
     made: HashMap<String, usize>,
     /// A second computer in the setup.
     pub other: Option<(String, String)>,
+    /// Local integrations, each on its computer: `{computer, server, transport, connection, words, tone}`.
+    locals: Vec<Value>,
+    /// Whether it answers as a box with `marketplace.integrations` (set by the stand-in each time).
+    pub integrations: bool,
     next: usize,
 }
 
@@ -62,6 +66,8 @@ impl Default for Market {
             finished: HashSet::new(),
             made: HashMap::new(),
             other: None,
+            locals: Vec::new(),
+            integrations: true,
             next: 1,
         }
     }
@@ -103,7 +109,8 @@ const PR_CHECKLIST: &str = "# PR checklist\n\nWalk the diff once for each of the
 
 impl Market {
     pub fn sample(&mut self, sample: Sample) {
-        *self = Market::default();
+        let integrations = self.integrations;
+        *self = Market { integrations, ..Market::default() };
         if sample == Sample::Fresh {
             return;
         }
@@ -130,6 +137,98 @@ impl Market {
         self.deleted.push(json!({ "id": "1794600000000-meeting-notes", "title": "meeting-notes", "summary": "Turn a meeting transcript into decisions and next steps." }));
         self.made.insert("coding-reviewer".into(), 1);
         self.other = Some(("mini-key".into(), "Studio Mini".into()));
+        self.locals.push(json!({ "computer": "here-key", "server": "filesystem", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
+        self.locals.push(json!({ "computer": "mini-key", "server": "postgres", "transport": "local", "connection": "running", "words": "Running", "tone": "good" }));
+    }
+
+    fn computer_name(&self, key: &str, here: &str) -> Option<String> {
+        if key == "here-key" {
+            return Some(here.to_owned());
+        }
+        self.other.as_ref().filter(|(each, _)| each == key).map(|(_, name)| name.clone())
+    }
+
+    /// A local integration's row, as the box lists every computer's.
+    fn local_card(&self, local: &Value, here: &str) -> Value {
+        let (computer, server) = (local["computer"].as_str().unwrap_or_default(), local["server"].as_str().unwrap_or_default());
+        json!({
+            "id": format!("local:{computer}:{server}"), "title": server, "category": "", "summary": "",
+            "kind": "local", "transport": local["transport"], "origin": "custom", "installed": true, "added": true,
+            "connection": local["connection"], "status": { "words": local["words"], "tone": local["tone"] },
+            "actions": [{ "id": "remove", "title": "Remove", "style": "destructive" }],
+            "server": server, "computer": computer, "computerName": self.computer_name(computer, here).unwrap_or_default(),
+        })
+    }
+
+    /// One field, as the box reads it: a link (`://`) is for every computer; anything else is a
+    /// command on the computer chosen (this one, unless said).
+    fn custom(&mut self, body: &Value, here: &str) -> (u16, Value) {
+        let input = body["input"].as_str().unwrap_or_default().trim().to_owned();
+        let check = body["check"] == json!(true);
+        let title = body["title"].as_str().map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
+        if input.is_empty() {
+            return (400, json!({ "message": "Enter a link or a command." }));
+        }
+        if input.split_whitespace().next().is_some_and(|first| first.contains("://")) {
+            let host = input.strip_prefix("https://").map(|rest| rest.split(['/', '?', '#']).next().unwrap_or_default().to_owned()).filter(|host| host.contains('.') && !input.contains(' '));
+            let Some(host) = host else {
+                return (400, json!({ "message": "Enter a valid HTTPS address." }));
+            };
+            let title = title.unwrap_or_else(|| host.clone());
+            let id: String = title.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-");
+            if body["headers"].as_object().is_some_and(|headers| headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("authorization") && !value.as_str().unwrap_or_default().contains("{env:"))) {
+                return (400, json!({ "message": "Use an environment reference for Authorization, for example Bearer {env:NAME}. File references aren't supported." }));
+            }
+            if check {
+                return (200, json!({ "kind": "web", "ready": true, "title": title, "id": id, "url": input }));
+            }
+            if self.apps.iter().any(|(app, _)| app["id"] == json!(id)) {
+                return (409, json!({ "message": "An app already uses that name." }));
+            }
+            // (A server that asks for a sign-in, here one whose address says so.)
+            let oauth = host.contains("signin");
+            self.apps.push((json!({ "id": id, "title": title, "category": "", "summary": "Custom MCP server.", "origin": "custom", "auth": if oauth { "oauth" } else { "open" }, "url": input }), false));
+            let mut answer = json!({ "id": id, "kind": "web", "problems": [] });
+            if host.contains("broken") {
+                answer["signInError"] = json!("The service didn’t provide a sign-in page.");
+            } else if oauth {
+                let attempt = format!("attempt-{}", self.next);
+                self.next += 1;
+                self.attempts.insert(attempt.clone(), id.clone());
+                answer["signIn"] = json!({ "attempt": attempt, "opens": format!("https://auth.example.com/{id}/authorize?state={attempt}"), "title": format!("Sign in to {title}"), "callbackLabel": "Paste the address the sign-in page ends on", "submit": "Finish Sign-in" });
+            }
+            return (200, answer);
+        }
+        let computer = body["computer"].as_str().unwrap_or("here-key").to_owned();
+        let Some(computer_name) = self.computer_name(&computer, here) else {
+            return (400, json!({ "message": "Choose a computer in your setup." }));
+        };
+        let words: Vec<&str> = input.split_whitespace().collect();
+        let program = words[0].rsplit('/').next().unwrap_or(words[0]);
+        let suggested = if matches!(program, "npx" | "bunx" | "uvx") {
+            let package = words.iter().skip(1).find(|word| !word.starts_with('-')).copied().unwrap_or(program);
+            package.rsplit('/').next().unwrap_or(package).split('@').next().unwrap_or(program).to_owned()
+        } else {
+            program.to_owned()
+        };
+        let suggested = suggested.strip_prefix("server-").unwrap_or(&suggested).to_owned();
+        let title = title.unwrap_or(suggested);
+        let server: String = title.replace(' ', "-").chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).collect();
+        if server.is_empty() {
+            return (400, json!({ "message": "Choose another name." }));
+        }
+        // (A name taken on that computer is refused, checked or not, as the box does.)
+        if self.locals.iter().any(|local| local["computer"] == json!(computer) && local["server"] == json!(server)) {
+            return (409, json!({ "message": "That computer already has an integration with that name." }));
+        }
+        let mut answer = json!({ "kind": "local", "server": server, "computer": computer, "computerName": computer_name, "id": format!("local:{computer}:{server}") });
+        if check {
+            answer["ready"] = json!(true);
+            answer["title"] = json!(title);
+            return (200, answer);
+        }
+        self.locals.push(json!({ "computer": computer, "server": server, "transport": "local", "connection": "added", "words": "Added", "tone": "quiet" }));
+        (200, answer)
     }
 
     fn list(&self, kind: &str) -> Vec<Value> {
@@ -169,6 +268,13 @@ impl Market {
             "id": app["id"], "title": app["title"], "category": app["category"], "summary": app["summary"], "origin": app["origin"],
             "installed": installed, "connection": if !installed { Value::Null } else if ready { json!("ready") } else { json!("sign-in") },
         });
+        if self.integrations {
+            card["kind"] = json!("web");
+            card["added"] = json!(installed);
+            if app["origin"] == json!("custom") {
+                card["category"] = json!("");
+            }
+        }
         if app["origin"] == json!("catalog") {
             card["logo"] = json!(format!("kuvo/marketplace/apps/{}/logo", app["id"].as_str().unwrap_or_default()));
         }
@@ -205,9 +311,9 @@ impl Market {
     }
 
     fn computers(&self, name: &str) -> Value {
-        let mut list = vec![json!({ "key": "here-key", "name": name, "here": true, "available": true })];
+        let mut list = vec![json!({ "key": "here-key", "name": name, "here": true, "available": true, "integrations": self.integrations })];
         if let Some((key, name)) = &self.other {
-            list.push(json!({ "key": key, "name": name, "here": false, "available": true }));
+            list.push(json!({ "key": key, "name": name, "here": false, "available": true, "integrations": self.integrations }));
         }
         json!(list)
     }
@@ -233,6 +339,10 @@ impl Market {
                 apps.push(self.app_card(&self.catalog_app(id).unwrap_or_default(), false, false, false));
             }
         }
+        if self.integrations {
+            apps.extend(self.locals.iter().map(|local| self.local_card(local, name)));
+        }
+        let integrations = self.integrations;
         let agents: Vec<Value> = self
             .agents()
             .into_iter()
@@ -280,6 +390,9 @@ impl Market {
             let mut categories: Vec<(String, usize)> = Vec::new();
             for item in &items {
                 let category = item["category"].as_str().unwrap_or_default().to_owned();
+                if integrations && id == "apps" && category.is_empty() {
+                    continue;
+                }
                 match categories.iter_mut().find(|(each, _)| *each == category) {
                     Some((_, count)) => *count += 1,
                     None => categories.push((category, 1)),
@@ -296,8 +409,10 @@ impl Market {
             let words = query("q").unwrap_or_default().trim().to_lowercase();
             let category = query("category");
             let origin = query("origin");
+            let added = integrations && id == "apps" && query("added").as_deref() == Some("true");
             let shown: Vec<Value> = items
                 .iter()
+                .filter(|item| !added || item["added"] == json!(true))
                 .filter(|item| category.as_deref().is_none_or(|category| item["category"] == json!(category)))
                 .filter(|item| id == "agents" || origin.as_deref().is_none_or(|origin| (origin == "kuvo") == (item["origin"] == json!("catalog"))))
                 .filter(|item| words.is_empty() || format!("{}\n{}", item["title"].as_str().unwrap_or_default(), item["summary"].as_str().unwrap_or_default()).to_lowercase().contains(&words))
@@ -309,7 +424,9 @@ impl Market {
                 "items": shown, "actions": actions,
                 "empty": if words.is_empty() { "There’s nothing here yet." } else { "No items match your search." },
             });
-            if id != "agents" {
+            if integrations && id == "apps" {
+                area["filters"] = json!([{ "id": "added", "title": "Added", "count": items.iter().filter(|item| item["added"] == json!(true)).count() }]);
+            } else if id != "agents" {
                 area["filters"] = json!([{ "id": "kuvo", "title": "Kuvo" }, { "id": "yours", "title": "Yours" }]);
             }
             area
@@ -324,7 +441,7 @@ impl Market {
         json!({
             "title": "Marketplace", "computers": self.computers(name), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
-                area("apps", "Apps", "Connect services once for all your computers.", apps, custom),
+                area("apps", if integrations { "Integrations" } else { "Apps" }, "Connect services once for all your computers.", apps, custom),
                 area("agents", "Agents", "Ready-made bots, with their instructions, skills and the apps they need.", agents, json!([])),
                 skills_area,
             ],
@@ -411,6 +528,24 @@ impl Market {
             ("GET", ["apps", id, "logo"]) => {
                 let logo = self.offered_apps().into_iter().find(|app| app["id"] == json!(id)).and_then(|app| app["logo"].as_str().map(str::to_owned))?;
                 Some((200, "image/png", base64::engine::general_purpose::STANDARD.decode(logo).ok()?))
+            }
+            ("POST", ["apps", "custom"]) if self.integrations && body.get("input").is_some() => {
+                let (status, value) = self.custom(body, name);
+                json_answer(status, value)
+            }
+            ("GET", ["apps", id]) if self.integrations && id.starts_with("local:") => {
+                match self.locals.iter().find(|local| format!("local:{}:{}", local["computer"].as_str().unwrap_or_default(), local["server"].as_str().unwrap_or_default()) == *id) {
+                    Some(local) => json_answer(200, self.local_card(local, name)),
+                    None => missing(),
+                }
+            }
+            ("DELETE", ["apps", id]) if self.integrations && id.starts_with("local:") => {
+                let before = self.locals.len();
+                self.locals.retain(|local| format!("local:{}:{}", local["computer"].as_str().unwrap_or_default(), local["server"].as_str().unwrap_or_default()) != *id);
+                if self.locals.len() == before {
+                    return missing();
+                }
+                json_answer(200, json!({ "kind": "local" }))
             }
             ("POST", ["apps", "custom"]) => {
                 let title = body["title"].as_str().unwrap_or_default().trim().to_owned();

@@ -216,6 +216,38 @@ impl Inventory {
             .as_ref()
             .ok_or_else(|| io::Error::other("The coding agents aren't running here."))
     }
+
+    async fn remove(&self, id: &str, moved: bool) -> io::Result<bool> {
+        self.taken(id).await?;
+        let directory = self.store.read(id).await.ok().flatten()
+            .and_then(|header| header.directory().map(str::to_owned));
+        let deleted = match &self.running {
+            Some(runs) if moved => runs.retire_moved(id.to_owned()).await,
+            Some(runs) => runs.delete(id.to_owned()).await,
+            None => {
+                if let Some(agents) = &self.agents {
+                    for entry in agents.roster().all() {
+                        entry.agent.close_thread(id).await?;
+                    }
+                }
+                if moved {
+                    self.store.retire_moved(id).await
+                } else {
+                    self.store.delete_with_native(id, async {
+                        if let Some(agents) = &self.agents {
+                            kuvo_agents::opencode::delete_native(&self.store, agents, id).await;
+                        } else if let Some(history) = &self.opencode {
+                            history.delete_native(id).await;
+                        }
+                    }).await
+                }
+            }
+        }?;
+        if deleted && let Some(feed) = self.feed() {
+            feed.emit_from("session.deleted", serde_json::json!({ "sessionID": id }), directory);
+        }
+        Ok(deleted)
+    }
 }
 
 /// The asks waiting now, each with when the agent first asked rather than when we read it.
@@ -580,35 +612,11 @@ impl AgentSessionSource for Inventory {
     }
 
     fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
-        Box::pin(async move {
-            self.taken(id).await?;
-            let directory = self
-                .store
-                .read(id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|header| header.directory().map(str::to_owned));
-            let deleted = match &self.running {
-                Some(runs) => runs.delete(id.to_owned()).await,
-                None => {
-                    if let Some(agents) = &self.agents {
-                        for entry in agents.roster().all() {
-                            entry.agent.close_thread(id).await?;
-                        }
-                    }
-                    self.store.delete(id).await
-                }
-            }?;
-            if deleted && let Some(feed) = self.feed() {
-                feed.emit_from(
-                    "session.deleted",
-                    serde_json::json!({ "sessionID": id }),
-                    directory,
-                );
-            }
-            Ok(deleted)
-        })
+        Box::pin(self.remove(id, false))
+    }
+
+    fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(self.remove(id, true))
     }
 
     fn create(&self, new: NewAgentSession) -> AgentCall<'_, Map<String, Value>> {

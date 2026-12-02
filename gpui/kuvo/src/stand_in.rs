@@ -671,6 +671,17 @@ impl StandIn {
         }
     }
 
+    /// Its Work Queue's choices say nothing of `useWorkQueue`, as a box's from before it kept it.
+    pub fn work_queue_use_unsaid(&self) {
+        self.state().queue.use_work_queue = None;
+    }
+
+    /// Whether its sessions work from the Work Queue, as `kuvo/work-queue/preferences` says (none:
+    /// it doesn't say).
+    pub fn uses_work_queue(&self) -> Option<bool> {
+        self.state().queue.use_work_queue
+    }
+
     /// Whether its Work Queue can be read (else 503).
     pub fn queue_readable(&self, readable: bool) {
         self.state().queue.down = !readable;
@@ -2765,6 +2776,9 @@ impl StandIn {
             let name = state.name();
             let now = if method == "GET" { made } else { now_ms() };
             let state = &mut *state;
+            // (One Integrations list, as a box with the feature answers; an older box's otherwise.)
+            state.marketplace.integrations = !state.older && !state.lacks.iter().any(|lacks| lacks == kuvo_box::marketplace::INTEGRATIONS);
+            let route = &route.split('/').map(percent_decode).collect::<Vec<_>>().join("/");
             if let Some((status, kind, bytes)) = state.marketplace.answer(method, route, &asked, &body, &name, &mut state.bots, now) {
                 if method == "POST" && route.ends_with("/add") && status == 201 {
                     state.sync_bots();
@@ -2930,6 +2944,7 @@ impl StandIn {
         {
             return answer(404, json!({}));
         }
+        state.bots.keeps_job = !state.older && !state.lacks.iter().any(|name| name == kuvo_box::bots::MAKE_JOB);
         if let Some((status, value)) = state.bots.answer(method, route, &|name| query(path, name).map(decoded), &body, &projects, now) {
             state.sync_bots();
             return answer(status, value);
@@ -2996,6 +3011,7 @@ impl StandIn {
                     "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
+                    kuvo_box::marketplace::INTEGRATIONS,
                 ]);
                 features.extend(state.queue.features());
                 if !state.before_update_here { features.push("computers.update.here"); }
@@ -3007,6 +3023,7 @@ impl StandIn {
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
                 features.push(crate::insights::SUMMARY);
+                features.push(kuvo_box::bots::MAKE_JOB);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

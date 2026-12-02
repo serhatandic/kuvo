@@ -5,7 +5,7 @@
 use kuvo_ui::anchor::{Placement, Popover};
 use kuvo_ui::motion::{MotionExt as _, Direction};
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred,
+    AnyElement, App, AppContext as _, Context, Focusable as _, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred,
     div, list, point, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::work_queue::{Item, ItemChange};
@@ -14,7 +14,7 @@ use kuvo_ui::{
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
     small::{Chip, Switch, spinner},
-    theme::{radius, space},
+    theme::{APCA_FAINT, ensure_minimum_contrast, radius, space},
 };
 
 use super::{attachments, editor};
@@ -90,8 +90,7 @@ fn icon_trigger(id: &str, icon: IconName, cx: &App) -> gpui::Stateful<gpui::Div>
 
 /// What names an item where its number would be: `#243`, or an issue's own name beside a link mark,
 /// in a column of one width on every row (a long name ends in "…" and shows whole on hover).
-fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
+fn label(item: &Item, width: f32, faint: Hsla, hover_faint: Hsla, row_group: SharedString) -> AnyElement {
     // (Set to the right: each sits right by its status, the column's room before the shorter ones.)
     let column = div().flex_none().w(px(width)).flex().items_center().justify_end().overflow_hidden();
     // (One the main hasn't taken yet says so where its number will be.)
@@ -105,8 +104,9 @@ fn label(item: &Item, width: f32, cx: &App) -> AnyElement {
         .debug_selector(move || selector)
         .gap(space::S1)
         .text_ui(TypeSize::Caption)
-        .text_color(c.text_faint)
-        .when(item.source.is_some(), |d| d.child(div().flex_none().child(Icon::new(IconName::Link).color(c.text_faint))).when(gone, |d| d.opacity(0.5)))
+        .text_color(faint)
+        .when(hover_faint != faint, |d| d.group_hover(row_group, move |s| s.text_color(hover_faint)))
+        .when(item.source.is_some(), |d| d.child(div().flex_none().child(Icon::new(IconName::Link).color(faint))).when(gone, |d| d.opacity(0.5)))
         .child(div().debug_selector(move || words_selector).min_w_0().truncate().child(words))
         .tooltip(move |_, cx| Tooltip::new(full.clone()).build(cx))
         .into_any_element()
@@ -339,6 +339,10 @@ impl QueueView {
                 .when(late, |d| d.child(div().debug_selector(move || late_selector)))
         });
         let open = Act::Open(id.clone());
+        let hovered_shot = self.hovered_shot(&id);
+        let row_group: SharedString = format!("queue-row-{id}").into();
+        let hover_faint = ensure_minimum_contrast(c.text_faint, c.surface.blend(c.hover), APCA_FAINT);
+        let faint_color = if hovered_shot { hover_faint } else { c.text_faint };
         let trailing: Option<AnyElement> = if deleted {
             item.can.restore.then(|| {
                 let restore = Act::Restore(id.clone());
@@ -358,7 +362,7 @@ impl QueueView {
                 let why = item.can.why.clone()?;
                 let selector = format!("item-{id}-why");
                 Some(div().id(SharedString::from(selector.clone())).debug_selector(move || selector).flex().items_center().justify_center().size(px(28.))
-                    .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(c.text_faint)).into_any_element())
+                    .tooltip(move |_, cx| Tooltip::new(why.clone()).build(cx)).child(Icon::new(IconName::Info).color(faint_color)).into_any_element())
             })
         };
         // (A sub-item's thin line: down from under the centre of its parent's mark, or from the
@@ -387,6 +391,7 @@ impl QueueView {
         }).collect();
         div()
             .id(SharedString::from(selector.clone()))
+            .group(row_group.clone())
             .debug_selector(move || selector)
             .w_full()
             .h(px(ROW))
@@ -399,13 +404,13 @@ impl QueueView {
             .rounded(radius::NAV)
             .cursor_pointer()
             .hover(|s| s.bg(c.hover))
-            .when(self.hovered_shot(&id), |d| d.bg(c.hover))
+            .when(hovered_shot, |d| d.bg(c.hover))
             .on_click(cx.listener(move |this, _, _, cx| this.act(open.clone(), cx)))
             .children(tree_line)
             .children(tree_on)
             .children(tree_through)
             .child(priority)
-            .child(label(&item, self.number_width.min(if narrow { NUMBER_NARROW } else { NUMBER }), cx))
+            .child(label(&item, self.number_width.min(if narrow { NUMBER_NARROW } else { NUMBER }), faint_color, hover_faint, row_group.clone()))
             .child(mark)
             .child(
                 div().flex_1().min_w_0().flex().items_center().gap(space::S2)
@@ -414,12 +419,14 @@ impl QueueView {
                     .children(working),
             )
             // (What the box shows in place of its status while GitHub makes it Done.)
-            .children(item.done_as.clone().filter(|_| !narrow).map(|words| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)))
+            .children(item.done_as.clone().filter(|_| !narrow).map(|words| {
+                div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group.clone(), move |s| s.text_color(hover_faint)).child(words)
+            }))
             // The columns: each its own width, so they line up row to row.
             .child(div().flex_none().w(px(if narrow { 180. } else { 290. })).flex().justify_end().gap(space::S1).overflow_hidden().children(chips))
             .child(div().flex_none().w(px(22.)).flex().justify_center().children(who))
             .child(div().flex_none().w(px(72.)).flex().justify_end().children(due))
-            .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(c.text_faint).children(ago))
+            .child(div().flex_none().w(px(30.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).group_hover(row_group, move |s| s.text_color(hover_faint)).children(ago))
             // (Its place is kept where nothing may be done, so the rows' ends line up.)
             // (Its own presses: they never open the item.)
             .child(div().flex_none().w(px(32.)).flex().justify_end().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(trailing).when(deleted, |d| d.w_auto()))

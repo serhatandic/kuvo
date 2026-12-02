@@ -15,7 +15,10 @@ use gpui::{
 
 use crate::markdown::Selectable;
 use crate::selection::{Lead, SelectableText, Unit};
-use crate::theme::{ActiveTheme, StyledType, TypeSize, radius, space};
+use crate::theme::{
+    APCA_FAINT, APCA_MUTED, ActiveTheme, StyledType, TypeSize, ensure_minimum_contrast, radius,
+    space,
+};
 
 /// How many lines show before the rest is folded away.
 pub const FOLDED: usize = 12;
@@ -396,11 +399,12 @@ impl RenderOnce for DiffView {
         // The gutter's width: the widest number shown.
         let widest = self.lines.iter().filter_map(|line| line.new.max(line.old)).max().unwrap_or(1).to_string().len();
         let gutter = px(8. * widest as f32 + 8.);
-        let number = |n: Option<u32>| div().w(gutter).flex_none().text_right().pr(space::S1).text_color(c.syntax.line_number).child(n.map(|n| n.to_string()).unwrap_or_default());
+        let number = |n: Option<u32>, color: gpui::Hsla| div().w(gutter).flex_none().text_right().pr(space::S1).text_color(color).child(n.map(|n| n.to_string()).unwrap_or_default());
         let expand = self.folding.as_ref().map(|(_, expand)| expand.clone());
         let language = self.language.clone();
         let id = self.id.clone();
         let selectable = self.selectable.clone();
+        let base_bg = if self.flush { c.surface } else { c.sunken };
         let rows = shown.iter().map(|row| {
             let (line, ix) = match *row {
                 Shown::Line(ix) => (&self.lines[ix], ix),
@@ -408,6 +412,7 @@ impl RenderOnce for DiffView {
                     let expand = expand.clone();
                     let selector = format!("{id}-unchanged-{start}");
                     let pressed = c.pressed;
+                    let fold_color = ensure_minimum_contrast(c.text_muted, base_bg.blend(c.hover), APCA_MUTED);
                     return div()
                         .id((id.clone(), SharedString::from(format!("unchanged-{start}"))))
                         .debug_selector(move || selector)
@@ -418,7 +423,7 @@ impl RenderOnce for DiffView {
                         .pl(gutter + gutter + px(16.))
                         .bg(c.hover)
                         .text_ui(TypeSize::Caption)
-                        .text_color(c.text_muted)
+                        .text_color(fold_color)
                         .cursor_pointer()
                         .hover(move |s| s.bg(pressed))
                         .when_some(expand, |d, expand| d.on_click(move |_, window, cx| expand(start, window, cx)))
@@ -434,17 +439,25 @@ impl RenderOnce for DiffView {
             if line.kind == LineKind::Hunk {
                 return div().w_full().h(px(10.)).bg(c.hover).into_any_element();
             }
+            let row_bg = wash.map_or(base_bg, |wash| base_bg.blend(wash));
+            let line_number_color = if wash.is_some() {
+                ensure_minimum_contrast(c.syntax.line_number, row_bg, 18.0)
+            } else {
+                c.syntax.line_number
+            };
+            let sign_color = ensure_minimum_contrast(sign_color, row_bg, if wash.is_some() { APCA_MUTED } else { APCA_FAINT });
+            let plain_color = ensure_minimum_contrast(c.syntax.plain, row_bg, APCA_MUTED);
             div()
                 .flex()
                 .w_full()
                 .when_some(wash, |d, wash| d.bg(wash))
-                .child(number(line.old))
-                .child(number(line.new))
+                .child(number(line.old, line_number_color))
+                .child(number(line.new, line_number_color))
                 .child(div().w(px(16.)).flex_none().text_center().text_color(sign_color).child(sign))
-                .child(div().flex_none().pr(space::S3).text_color(c.syntax.plain).child({
+                .child(div().flex_none().pr(space::S3).text_color(plain_color).child({
                     // (An empty line is drawn as a space, to keep its height; it copies as nothing.)
                     let text = if line.text.is_empty() { " ".to_owned() } else { capped(&line.text).into_owned() };
-                    let text_runs = language.as_ref().map(|language| crate::code_block::runs(&text, language, &c.syntax));
+                    let text_runs = language.as_ref().map(|language| crate::code_block::runs_on(&text, language, &c.syntax, row_bg));
                     let text = SelectableText::new((id.clone(), SharedString::from(format!("line-{ix}"))), text).selectable(selectable.as_ref().map(|sel| sel.unit(&[ix as u32])));
                     match text_runs {
                         Some(text_runs) => text.runs(text_runs),

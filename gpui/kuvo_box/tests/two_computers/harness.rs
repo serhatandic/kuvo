@@ -95,15 +95,20 @@ pub struct TwoComputers {
 
 impl TwoComputers {
     pub fn start() -> TwoComputers {
-        TwoComputers::with(None)
+        TwoComputers::with(None, false)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
     pub fn with_browser(build: &Path) -> TwoComputers {
-        TwoComputers::with(Some(build))
+        TwoComputers::with(Some(build), false)
     }
 
-    fn with(chrome: Option<&Path>) -> TwoComputers {
+    /// B has a newer release of its scripted Grok, from a stand-in registry.
+    pub fn with_agent_update() -> TwoComputers {
+        TwoComputers::with(None, true)
+    }
+
+    fn with(chrome: Option<&Path>, agent_update: bool) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -117,6 +122,9 @@ impl TwoComputers {
             }
         }
         command.env("KUVO_BOX_BIN", &binary);
+        if agent_update {
+            command.env("KUVO_TEST_AGENT_UPDATE", "1");
+        }
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);
         }

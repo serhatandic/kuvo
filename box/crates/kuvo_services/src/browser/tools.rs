@@ -198,13 +198,13 @@ impl ToolServer {
         params: &Value,
         cancel: CancellationToken,
     ) -> Value {
-        if !self.mac {
-            return match self.browser.get() {
-                Some(browser) => browser.call(self, session, params, cancel).await,
-                None => text("The browser couldn't start.", true),
-            };
-        }
         let run = self.home.join("run");
+        let registered = self.mac
+            && crate::mac_app::read(&run)
+                .is_some_and(|app| app.tools.is_some() || app.bundle.is_some());
+        if !registered {
+            return self.own_browser(session, params, cancel).await;
+        }
         let mut gone: Option<String> = None;
         for _ in 0..2 {
             let mut tools = if gone.is_none() {
@@ -222,19 +222,11 @@ impl ToolServer {
                 };
                 match opened {
                     Some((200, _)) => tools = crate::mac_app::read(&run).and_then(|r| r.tools),
-                    Some((_, answer)) => {
-                        return text(
-                            answer["message"]
-                                .as_str()
-                                .unwrap_or(crate::mac_app::NEEDS_APP),
-                            true,
-                        );
-                    }
-                    None => return text(crate::mac_app::NEEDS_APP, true),
+                    _ => return self.own_browser(session, params, cancel).await,
                 }
             }
             let Some(tools) = tools else {
-                break;
+                return self.own_browser(session, params, cancel).await;
             };
             let id = fresh();
             let client_id = fresh();
@@ -286,12 +278,29 @@ impl ToolServer {
                     )
                 });
             }
-            gone = Some(tools.token);
+            // A response arrived, so the app might already have acted. Never
+            // repeat this step on either browser when its outcome is unknown.
+            return text(
+                "Kuvo Code on this Mac didn't take the browser's call. Ask the user to open Kuvo Code, then try again.",
+                true,
+            );
         }
-        text(
-            "Kuvo Code on this Mac didn't take the browser's call. Ask the user to open Kuvo Code, then try again.",
-            true,
-        )
+        // Both connection attempts failed before a tool could be delivered.
+        self.own_browser(session, params, cancel).await
+    }
+    async fn own_browser(
+        &self,
+        session: Option<&str>,
+        params: &Value,
+        cancel: CancellationToken,
+    ) -> Value {
+        if cancel.is_cancelled() {
+            return text("The call was stopped.", true);
+        }
+        match self.browser.get() {
+            Some(browser) => browser.call(self, session, params, cancel).await,
+            None => text("The browser couldn't start.", true),
+        }
     }
 }
 struct AppCall(Option<reqwest::RequestBuilder>);

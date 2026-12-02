@@ -2,7 +2,7 @@
 
 mod handover;
 
-pub use handover::{run_handover, watch_handover};
+pub use handover::{Renewal, run_handover, watch_handover};
 
 use std::{
     ffi::OsStr,

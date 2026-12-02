@@ -774,6 +774,32 @@ async fn unix_ipc_recovers_only_private_stale_sockets_and_accepts_legacy_holders
     assert!(holder_server.accept().is_ok());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_holder_at_a_long_home_uses_a_private_socket_that_is_removed_on_exit() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let home = scratch();
+    let folder = home.path().join("a".repeat(100)).join("run/agents/hold");
+    let path = folder.join("012345abcdef.sock");
+    let endpoint = Endpoint::new(&path, &[0; 32], Channel::Holder("012345abcdef".into())).unwrap();
+    let mut listener = endpoint.bind().unwrap();
+    let socket = fs::symlink_metadata(&path).unwrap();
+    assert!(socket.file_type().is_socket());
+    assert_eq!(socket.permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let mut client = endpoint.connect().await.unwrap();
+    let mut server = listener.accept().await.unwrap();
+    client.write_all(b"live turn").await.unwrap();
+    let mut bytes = [0; 9];
+    server.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"live turn");
+    drop(listener);
+    assert!(!path.exists());
+}
+
 async fn changed(subscription: &mut Subscription, wanted: &Path) {
     tokio::time::timeout(LIMIT, async {
         loop {

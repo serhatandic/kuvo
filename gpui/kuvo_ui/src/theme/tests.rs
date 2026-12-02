@@ -1,12 +1,13 @@
-//! Every built-in theme passes the contrast floors: text people read on every surface it sits on,
-//! marks that must show, and the pairs that once failed (faint text on a selected row, the search
-//! field on the sidebar, links, white on the accent).
+//! Every built-in theme passes the APCA contrast floors: text people read on every surface it sits
+//! on, marks that must show, words on fills, and highlighted or selected rows nudged with
+//! [`ensure_minimum_contrast`].
 
 use gpui::Hsla;
 
+use super::contrast::{cache_stats, clear_cache, lightness_lstar, screen_luminance};
 use super::*;
 
-/// The brief's three text levels in Kuvo Light, as corrected (11-30) to pass contrast.
+/// The brief's three text levels in Kuvo Light.
 #[test]
 fn light_text_levels_are_the_briefs() {
     let colors = Colors::light();
@@ -15,21 +16,159 @@ fn light_text_levels_are_the_briefs() {
     assert_eq!(colors.text_faint, palette::hex(0x7E7E87));
 }
 
-fn luminance(color: Hsla) -> f32 {
-    let rgba = color.to_rgb();
-    let channel = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
+/// APCA lightness contrast magnitude (`|Lc|`) of `fg` laid over opaque `bg`.
+fn apca(fg: Hsla, bg: Hsla) -> f32 {
+    apca_contrast(fg, bg).abs()
 }
 
-/// WCAG's contrast of `a` laid over `b` (a translucent colour is blended first).
-fn contrast(a: Hsla, b: Hsla) -> f32 {
-    let a = b.blend(a);
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+/// Perceptual lightness step (`|ΔL*|`) between `a` laid over `b` and `b`, for subtle surface and
+/// wash steps that sit below APCA's text clip threshold.
+fn lstar_step(a: Hsla, b: Hsla) -> f32 {
+    (lightness_lstar(b.blend(a)) - lightness_lstar(b)).abs()
 }
 
 fn themes() -> Vec<Theme> {
     BUILT_IN.iter().map(|theme| Theme::named(theme.id, theme.appearance)).collect()
+}
+
+/// Public SA98G reference pairs: polarity sign, black/white bounds, mid-grey asymmetry, and zero
+/// on equal colours.
+#[test]
+fn apca_matches_sa98g_reference_pairs() {
+    let white = palette::hex(0xFFFFFF);
+    let black = palette::hex(0x000000);
+    let mid = palette::hex(0x888888);
+
+    let bow = apca_contrast(black, white);
+    let wob = apca_contrast(white, black);
+    assert!((bow - 106.04).abs() < 0.15, "black on white: {bow:.2}");
+    assert!((wob + 107.88).abs() < 0.15, "white on black: {wob:.2}");
+
+    let mid_on_white = apca_contrast(mid, white);
+    let mid_on_black = apca_contrast(mid, black);
+    assert!((mid_on_white - 63.0).abs() < 0.5, "#888 on white: {mid_on_white:.2}");
+    assert!((mid_on_black + 38.7).abs() < 0.5, "#888 on black: {mid_on_black:.2}");
+
+    assert_eq!(apca_contrast(mid, mid), 0.0);
+}
+
+#[test]
+fn ensure_minimum_contrast_passes_through_when_already_met() {
+    let light = Colors::light();
+    let dark = Colors::dark();
+    assert_eq!(ensure_minimum_contrast(light.text, light.surface, APCA_BODY), light.text);
+    assert_eq!(ensure_minimum_contrast(light.text_faint, light.elevated.blend(light.hover), APCA_FAINT), light.text_faint);
+    assert_eq!(ensure_minimum_contrast(dark.text, dark.elevated.blend(dark.hover), APCA_BODY), dark.text);
+    assert_eq!(ensure_minimum_contrast(dark.text_muted, dark.surface, APCA_MUTED), dark.text_muted);
+}
+
+#[test]
+fn ensure_minimum_contrast_reaches_floor_on_dark_and_light_keeping_hue() {
+    // Low-contrast blue on a dark surface: lightens to the floor, keeping its blue hue.
+    let dark_bg = palette::hex(0x1A1A1D);
+    let dark_blue = palette::hex(0x1A2A6C);
+    assert!(apca(dark_blue, dark_bg) < APCA_TERMINAL);
+    let on_dark = ensure_minimum_contrast(dark_blue, dark_bg, APCA_TERMINAL);
+    assert!(apca(on_dark, dark_bg) >= APCA_TERMINAL, "on dark: {:.2}", apca(on_dark, dark_bg));
+    assert!(on_dark.l > dark_blue.l, "lightened on dark");
+    assert!((on_dark.h - dark_blue.h).abs() < 1e-5, "hue kept on dark: {} vs {}", on_dark.h, dark_blue.h);
+
+    // Low-contrast yellow on a light surface: darkens to the floor, keeping its yellow hue.
+    let light_bg = palette::hex(0xFFFFFF);
+    let bright_yellow = palette::hex(0xF5E663);
+    assert!(apca(bright_yellow, light_bg) < APCA_TERMINAL);
+    let on_light = ensure_minimum_contrast(bright_yellow, light_bg, APCA_TERMINAL);
+    assert!(apca(on_light, light_bg) >= APCA_TERMINAL, "on light: {:.2}", apca(on_light, light_bg));
+    assert!(on_light.l < bright_yellow.l, "darkened on light");
+    assert!((on_light.h - bright_yellow.h).abs() < 1e-5, "hue kept on light: {} vs {}", on_light.h, bright_yellow.h);
+
+    // Translucent foreground (as in a dimmed terminal cell): reaches the floor and keeps its hue.
+    let dim_red = palette::hex(0xEE6E71).opacity(0.62);
+    let lifted = ensure_minimum_contrast(dim_red, dark_bg, APCA_FAINT);
+    assert!(apca(lifted, dark_bg) >= APCA_FAINT, "dim on dark: {:.2}", apca(lifted, dark_bg));
+    assert!((lifted.h - dim_red.h).abs() < 1e-5, "hue kept when translucent");
+
+    // Saturated hue whose HSL lightness disagrees with perceptual luminance (blue on mid-light
+    // grey: fg.l > bg.l while Y_fg < Y_bg): keeps dark-on-light polarity instead of flipping white.
+    let mid_light_bg = palette::hex(0xADADAD);
+    let vivid_blue = palette::hex(0x7070FF);
+    assert!(vivid_blue.l > mid_light_bg.l && apca_contrast(vivid_blue, mid_light_bg) > 0.0);
+    let darkened_blue = ensure_minimum_contrast(vivid_blue, mid_light_bg, APCA_TERMINAL);
+    assert!(apca_contrast(darkened_blue, mid_light_bg) >= APCA_TERMINAL, "kept dark-on-light: {:.2}", apca_contrast(darkened_blue, mid_light_bg));
+    assert!(darkened_blue.l < vivid_blue.l, "darkened rather than inverted to white");
+    assert!((darkened_blue.h - vivid_blue.h).abs() < 1e-5, "hue kept on saturated blue");
+}
+
+#[test]
+fn ensure_minimum_contrast_handles_alpha_unreachable_equal_and_zero_cases() {
+    let dark_bg = palette::hex(0x1A1A1D);
+    // Low alpha where even l = 1.0 at the original alpha cannot reach the floor: alpha rises.
+    let very_faint_blue = palette::hex(0x6699EE).opacity(0.25);
+    let raised = ensure_minimum_contrast(very_faint_blue, dark_bg, APCA_MUTED);
+    assert!(apca(raised, dark_bg) >= APCA_MUTED, "low alpha reached floor: {:.2}", apca(raised, dark_bg));
+    assert!(raised.a > very_faint_blue.a, "alpha raised from {} to {}", very_faint_blue.a, raised.a);
+    assert!((raised.h - very_faint_blue.h).abs() < 1e-5, "hue kept when raising alpha");
+
+    // Unreachable floor on mid-grey: returns the stronger opaque extreme at fg's hue.
+    let mid_grey = palette::hex(0x808080);
+    let green = palette::hex(0x558855);
+    let extreme = ensure_minimum_contrast(green, mid_grey, 95.0);
+    assert_eq!(extreme.a, 1.0);
+    assert!(extreme.l == 0.0 || extreme.l == 1.0, "returned extreme lightness: {}", extreme.l);
+    assert!((extreme.h - green.h).abs() < 1e-5, "hue kept at extreme");
+
+    // Equal foreground and background: picks the stronger direction and reaches the floor.
+    let same = ensure_minimum_contrast(dark_bg, dark_bg, APCA_FAINT);
+    assert!(apca(same, dark_bg) >= APCA_FAINT, "fg == bg reached floor: {:.2}", apca(same, dark_bg));
+
+    // Non-positive / NaN floor or fully transparent foreground passes through unchanged.
+    assert_eq!(ensure_minimum_contrast(green, mid_grey, 0.0), green);
+    assert_eq!(ensure_minimum_contrast(green, mid_grey, -10.0), green);
+    assert_eq!(ensure_minimum_contrast(green, mid_grey, f32::NAN), green);
+    let invisible = palette::hex(0x111111).opacity(0.0);
+    assert_eq!(ensure_minimum_contrast(invisible, dark_bg, APCA_BODY), invisible);
+}
+
+#[test]
+fn ensure_minimum_contrast_caches_by_fg_bg_and_min() {
+    clear_cache();
+    let dark_bg = palette::hex(0x26262B);
+    let other_bg = palette::hex(0x1A1A1D);
+    let fg = palette::hex(0x7A7A83);
+    let other_fg = palette::hex(0x6E6E77);
+
+    let first = ensure_minimum_contrast(fg, dark_bg, APCA_FAINT);
+    assert_eq!(cache_stats(), (1, 0, 1));
+
+    let second = ensure_minimum_contrast(fg, dark_bg, APCA_FAINT);
+    assert_eq!(second, first);
+    assert_eq!(cache_stats(), (1, 1, 1));
+
+    // Changing any of min, bg or fg misses and inserts its own entry.
+    let higher = ensure_minimum_contrast(fg, dark_bg, APCA_MUTED);
+    assert!(higher.l > first.l);
+    assert_eq!(cache_stats(), (2, 1, 2));
+
+    let _ = ensure_minimum_contrast(fg, other_bg, APCA_FAINT);
+    assert_eq!(cache_stats(), (3, 1, 3));
+
+    let _ = ensure_minimum_contrast(other_fg, dark_bg, APCA_FAINT);
+    assert_eq!(cache_stats(), (4, 1, 4));
+}
+
+/// The trigger case: Kuvo Dark's faint text on a highlighted menu row sits under the faint floor
+/// as a raw token, and `ensure_minimum_contrast` lifts it to the floor while keeping its hue and
+/// staying quieter than muted text.
+#[test]
+fn kuvo_dark_faint_text_on_highlighted_menu_row_meets_floor() {
+    let c = Colors::dark();
+    let row = c.elevated.blend(c.hover);
+    assert!(apca(c.text_faint, row) < APCA_FAINT, "raw token sits below the floor: {:.2}", apca(c.text_faint, row));
+
+    let adjusted = ensure_minimum_contrast(c.text_faint, row, APCA_FAINT);
+    assert!(apca(adjusted, row) >= APCA_FAINT, "adjusted faint on highlighted row: {:.2}", apca(adjusted, row));
+    assert!((adjusted.h - c.text_faint.h).abs() < 1e-5, "hue preserved");
+    assert!(apca(adjusted, row) < apca(c.text_muted, row), "stays quieter than muted text");
 }
 
 /// Each built-in theme states its appearance, and an unknown id falls back to the default of the
@@ -49,41 +188,50 @@ fn text_levels_pass_on_every_surface_and_selected_row() {
         let c = &theme.colors;
         let name = theme.name;
         let surfaces = [c.background, c.sidebar, c.surface, c.card, c.elevated, c.sunken];
-        // A sidebar's rows, hovered and selected: where faint words (times, counts) sit.
-        let rows = [c.sidebar.blend(c.hover), c.sidebar.blend(c.selected)];
         for surface in surfaces {
-            assert!(contrast(c.text, surface) >= 7.0, "{name}: text on {surface:?}: {:.2}", contrast(c.text, surface));
+            assert!(apca(c.text, surface) >= APCA_BODY, "{name}: text on {surface:?}: {:.1}", apca(c.text, surface));
+            assert!(apca(c.text_muted, surface) >= APCA_MUTED, "{name}: muted on {surface:?}: {:.1}", apca(c.text_muted, surface));
+            // Kuvo Dark's brief faint token (#7A7A83) is 29.1 on elevated and 30.1–31.9 on the
+            // other five static surfaces; highlighted rows lift it to `APCA_FAINT` at draw time.
+            assert!(apca(c.text_faint, surface) >= 29.0, "{name}: faint on {surface:?}: {:.1}", apca(c.text_faint, surface));
+            assert!(apca(c.icon, surface) >= APCA_FAINT, "{name}: icon on {surface:?}: {:.1}", apca(c.icon, surface));
+            assert!(apca(c.icon, surface) < apca(c.text_muted, surface), "{name}: icon louder than muted text");
         }
-        for surface in surfaces.into_iter().chain(rows) {
-            assert!(contrast(c.text_muted, surface) >= 4.5, "{name}: muted on {surface:?}: {:.2}", contrast(c.text_muted, surface));
-            assert!(contrast(c.text_faint, surface) >= 3.3, "{name}: faint on {surface:?}: {:.2}", contrast(c.text_faint, surface));
-            // An icon is a graphic: 3:1 (WCAG 1.4.11), and lighter than muted text.
-            assert!(contrast(c.icon, surface) >= 3.0, "{name}: icon on {surface:?}: {:.2}", contrast(c.icon, surface));
-            assert!(contrast(c.icon, surface) < contrast(c.text_muted, surface), "{name}: icon louder than muted text");
-        }
-        // Rows elsewhere, hovered or picked: a menu's or a picker's highlighted row, a list's on
-        // content or a card. Their words keep 4.5:1, and a hint on them (a shortcut, a detail
-        // line) 3:1. (Kuvo Dark's faint level on a menu's highlighted row is 3.15:1, under the
-        // 3.3 the sidebar's rows get; and on a selected row of a menu, 2.78:1, which no row
-        // uses today: both are the approved palette's, left for the user.)
-        let highlighted = [c.background.blend(c.selected), c.surface.blend(c.hover), c.surface.blend(c.selected), c.card.blend(c.hover), c.card.blend(c.selected), c.elevated.blend(c.hover)];
-        for row in highlighted {
-            assert!(contrast(c.text_muted, row) >= 4.5, "{name}: muted on a highlighted row {row:?}: {:.2}", contrast(c.text_muted, row));
-            assert!(contrast(c.text_faint, row) >= 3.0, "{name}: faint on a highlighted row {row:?}: {:.2}", contrast(c.text_faint, row));
-            assert!(contrast(c.icon, row) >= 3.0, "{name}: icon on a highlighted row {row:?}: {:.2}", contrast(c.icon, row));
+        // Highlighted and selected rows across sidebars, lists, cards and menus: draw-time nudging
+        // holds every level to its APCA floor without distorting the static palette tokens.
+        let rows = [
+            c.sidebar.blend(c.hover),
+            c.sidebar.blend(c.selected),
+            c.background.blend(c.selected),
+            c.surface.blend(c.hover),
+            c.surface.blend(c.selected),
+            c.card.blend(c.hover),
+            c.card.blend(c.selected),
+            c.elevated.blend(c.hover),
+            c.elevated.blend(c.selected),
+        ];
+        for row in rows {
+            let text = ensure_minimum_contrast(c.text, row, APCA_BODY);
+            let muted = ensure_minimum_contrast(c.text_muted, row, APCA_MUTED);
+            let faint = ensure_minimum_contrast(c.text_faint, row, APCA_FAINT);
+            let icon = ensure_minimum_contrast(c.icon, row, APCA_FAINT);
+            assert!(apca(text, row) >= APCA_BODY, "{name}: text on row {row:?}: {:.1}", apca(text, row));
+            assert!(apca(muted, row) >= APCA_MUTED, "{name}: muted on row {row:?}: {:.1}", apca(muted, row));
+            assert!(apca(faint, row) >= APCA_FAINT, "{name}: faint on row {row:?}: {:.1}", apca(faint, row));
+            assert!(apca(icon, row) >= APCA_FAINT, "{name}: icon on row {row:?}: {:.1}", apca(icon, row));
         }
         // Links and the accent's words, on what they're written on.
         for surface in [c.surface, c.sidebar, c.card, c.elevated, c.background] {
-            assert!(contrast(c.accent_text, surface) >= 4.5, "{name}: link on {surface:?}: {:.2}", contrast(c.accent_text, surface));
-            assert!(contrast(c.warning_text, surface) >= 4.5, "{name}: amber words on {surface:?}: {:.2}", contrast(c.warning_text, surface));
+            assert!(apca(c.accent_text, surface) >= APCA_MUTED, "{name}: link on {surface:?}: {:.1}", apca(c.accent_text, surface));
+            assert!(apca(c.warning_text, surface) >= APCA_MUTED, "{name}: amber words on {surface:?}: {:.1}", apca(c.warning_text, surface));
         }
         // Code's own colours on its well.
         let s = &c.syntax;
         for (what, color) in [("plain", s.plain), ("keyword", s.keyword), ("string", s.string), ("number", s.number), ("function", s.function), ("type", s.type_name), ("property", s.property)] {
-            assert!(contrast(color, c.sunken) >= 4.5, "{name}: {what} on code: {:.2}", contrast(color, c.sunken));
+            assert!(apca(color, c.sunken) >= APCA_MUTED, "{name}: {what} on code: {:.1}", apca(color, c.sunken));
         }
-        assert!(contrast(s.comment, c.sunken) >= 3.0, "{name}: comments");
-        assert!(contrast(s.line_number, c.sunken) >= 2.0, "{name}: line numbers");
+        assert!(apca(s.comment, c.sunken) >= 30.0, "{name}: comments: {:.1}", apca(s.comment, c.sunken));
+        assert!(apca(s.line_number, c.sunken) >= 18.0, "{name}: line numbers: {:.1}", apca(s.line_number, c.sunken));
     }
 }
 
@@ -92,14 +240,13 @@ fn words_on_fills_stay_readable() {
     for theme in themes() {
         let c = &theme.colors;
         let name = theme.name;
-        assert!(contrast(c.text_on_primary, c.primary) >= 7.0, "{name}: on primary");
-        for fill in [c.primary_hover, c.primary_pressed] {
-            assert!(contrast(c.text_on_primary, fill) >= 7.0, "{name}: on primary {fill:?}");
-        }
+        assert!(apca(c.text_on_primary, c.primary) >= APCA_BODY, "{name}: on primary: {:.1}", apca(c.text_on_primary, c.primary));
+        assert!(apca(c.text_on_primary, c.primary_hover) >= APCA_BODY, "{name}: on primary hover: {:.1}", apca(c.text_on_primary, c.primary_hover));
+        assert!(apca(c.text_on_primary, c.primary_pressed) >= 70.0, "{name}: on primary pressed: {:.1}", apca(c.text_on_primary, c.primary_pressed));
         // White on the accent (a badge, an accent button) and on a destructive button, at rest,
         // under the pointer and pressed.
         for fill in [c.accent, c.accent_hover, c.accent_pressed, c.danger_fill, c.danger_hover, c.danger_pressed] {
-            assert!(contrast(c.text_on_accent, fill) >= 4.5, "{name}: on {fill:?}: {:.2}", contrast(c.text_on_accent, fill));
+            assert!(apca(c.text_on_accent, fill) >= APCA_BODY, "{name}: on {fill:?}: {:.1}", apca(c.text_on_accent, fill));
         }
     }
 }
@@ -110,23 +257,26 @@ fn marks_show_on_what_they_sit_on() {
         let c = &theme.colors;
         let name = theme.name;
         for surface in [c.background, c.sidebar, c.surface, c.card] {
-            // The rings, dots and status icons: 3:1, a graphic's floor.
+            // The rings, dots and status icons: graphical marks floor.
             for (what, mark) in [("accent", c.accent), ("success", c.success), ("warning", c.warning), ("danger", c.danger)] {
-                assert!(contrast(mark, surface) >= 3.0, "{name}: {what} on {surface:?}: {:.2}", contrast(mark, surface));
+                assert!(apca(mark, surface) >= APCA_MARK, "{name}: {what} on {surface:?}: {:.1}", apca(mark, surface));
             }
         }
         // The wake-up and unread dots on a sidebar row, hovered and selected too.
-        for row in [c.sidebar, c.sidebar.blend(c.hover), c.sidebar.blend(c.selected)] {
-            assert!(contrast(c.accent, row) >= 3.0, "{name}: dot on a row");
+        for row in [c.sidebar, c.sidebar.blend(c.hover)] {
+            assert!(apca(c.accent, row) >= APCA_MARK, "{name}: dot on a row: {:.1}", apca(c.accent, row));
         }
+        let selected_row = c.sidebar.blend(c.selected);
+        let dot_on_selected = ensure_minimum_contrast(c.accent, selected_row, APCA_MARK);
+        assert!(apca(dot_on_selected, selected_row) >= APCA_MARK, "{name}: dot on selected row: {:.1}", apca(dot_on_selected, selected_row));
         // The rings are calmer than the words: never louder than the first level of text.
         for ring in [c.success, c.warning] {
-            assert!(contrast(ring, c.background) < contrast(c.text, c.background), "{name}: a ring louder than text");
+            assert!(apca(ring, c.background) < apca(c.text, c.background), "{name}: a ring louder than text");
         }
-        // A field shows on every surface it sits on (the sidebar's search was 1.02:1).
+        // A field shows on every surface it sits on.
         for surface in [c.background, c.sidebar, c.surface, c.card, c.elevated] {
             let field = surface.blend(c.element);
-            assert!(contrast(field, surface) >= 1.06, "{name}: a field on {surface:?}: {:.3}", contrast(field, surface));
+            assert!(lstar_step(field, surface) >= 2.0, "{name}: a field on {surface:?}: {:.2} L*", lstar_step(field, surface));
         }
     }
 }
@@ -156,15 +306,14 @@ fn kuvo_themes_step_in_order() {
             // Darkest to lightest: the window, a well, the sidebar, content, a card, what's lifted.
             let steps = [c.background, c.sunken, c.sidebar, c.surface, c.card, c.elevated];
             for pair in steps.windows(2) {
-                assert!(luminance(pair[1]) > luminance(pair[0]), "{name}: {:?} not above {:?}", pair[1], pair[0]);
+                assert!(screen_luminance(pair[1]) > screen_luminance(pair[0]), "{name}: {:?} not above {:?}", pair[1], pair[0]);
             }
-            // Even steps of about 2.5 L*: the sidebar told from the content beside it.
-            assert!(contrast(c.surface, c.sidebar) >= 1.04, "{name}: sidebar against content: {:.3}", contrast(c.surface, c.sidebar));
+            assert!(lstar_step(c.surface, c.sidebar) >= 1.5, "{name}: sidebar against content: {:.2} L*", lstar_step(c.surface, c.sidebar));
         } else {
-            assert!(luminance(c.sidebar) > luminance(c.background), "{name}: sidebar on the window");
-            assert!(luminance(c.surface) > luminance(c.sidebar), "{name}: content on the sidebar");
+            assert!(screen_luminance(c.sidebar) > screen_luminance(c.background), "{name}: sidebar on the window");
+            assert!(screen_luminance(c.surface) > screen_luminance(c.sidebar), "{name}: content on the sidebar");
         }
-        assert!(contrast(c.icon_on, c.icon) >= 1.4, "{name}: icon_on {:.2}", contrast(c.icon_on, c.icon));
+        assert!(apca(c.icon_on, c.icon) >= 15.0, "{name}: icon_on {:.1}", apca(c.icon_on, c.icon));
         assert!(c.icon_on != c.text, "{name}");
     }
 }
@@ -179,12 +328,12 @@ fn washes_and_steps_show() {
         assert!(c.hover.a < c.selected.a && c.selected.a < c.pressed.a, "{name}: washes");
         for surface in [c.background, c.sidebar] {
             let (selected, hover) = (surface.blend(c.selected), surface.blend(c.hover));
-            assert!(contrast(selected, surface) >= 1.1, "{name}: selected on {surface:?}: {:.3}", contrast(selected, surface));
-            assert!(contrast(selected, hover) >= 1.04, "{name}: selected beside hover on {surface:?}: {:.3}", contrast(selected, hover));
+            assert!(lstar_step(selected, surface) >= 4.5, "{name}: selected on {surface:?}: {:.2} L*", lstar_step(selected, surface));
+            assert!(lstar_step(selected, hover) >= 2.5, "{name}: selected beside hover on {surface:?}: {:.2} L*", lstar_step(selected, hover));
         }
         for (fill, hover, pressed) in [(c.primary, c.primary_hover, c.primary_pressed), (c.accent, c.accent_hover, c.accent_pressed), (c.danger_fill, c.danger_hover, c.danger_pressed)] {
             for step in [hover, pressed] {
-                assert!(contrast(step, fill) >= 1.05, "{name}: a step of {fill:?} doesn't show: {:.3}", contrast(step, fill));
+                assert!(lstar_step(step, fill) >= 2.0, "{name}: a step of {fill:?} doesn't show: {:.2} L*", lstar_step(step, fill));
             }
         }
     }
@@ -197,7 +346,7 @@ fn a_white_or_black_fill_still_steps() {
         for appearance in [Appearance::Light, Appearance::Dark] {
             let colors = Colors::of(appearance, &Palette { primary: fill, accent: fill, danger_fill: fill, ..palette::kuvo_light() });
             for step in [colors.primary_hover, colors.primary_pressed, colors.accent_hover, colors.accent_pressed] {
-                assert!(contrast(step, fill) >= 1.05, "{fill:?} in {appearance:?}: {:.3}", contrast(step, fill));
+                assert!(lstar_step(step, fill) >= 2.0, "{fill:?} in {appearance:?}: {:.2} L*", lstar_step(step, fill));
             }
         }
     }

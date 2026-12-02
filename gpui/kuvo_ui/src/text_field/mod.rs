@@ -448,6 +448,22 @@ impl TextField {
         self.pasted.clone()
     }
 
+    /// Marks `pasted` in the text as pastes (each inside it, on character bounds, after the one
+    /// before it; one that isn't is left out), as text set again keeps what was marked in it.
+    pub fn set_pasted(&mut self, pasted: impl IntoIterator<Item = Range<usize>>) {
+        let mut after = 0;
+        self.pasted = pasted
+            .into_iter()
+            .filter(|part| {
+                let fits = part.start >= after && part.start < part.end && part.end <= self.content.len() && self.content.is_char_boundary(part.start) && self.content.is_char_boundary(part.end);
+                if fits {
+                    after = part.end;
+                }
+                fits
+            })
+            .collect();
+    }
+
     /// Draws the parts `find` finds as chips (`Atom`), found again as the text changes.
     pub fn set_atoms(&mut self, find: FindAtoms, cx: &mut Context<Self>) {
         self.find_atoms = Some(find);
@@ -1509,6 +1525,21 @@ mod pasted_tests {
             assert_eq!(field.pasted().len(), 1);
             field.set_text("", cx);
             assert!(field.pasted().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn marks_set_are_kept_only_where_they_fit_the_text(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::Theme::init(crate::Appearance::Light, cx));
+        let (field, cx) = cx.add_window_view(|_, cx| TextField::new(cx).multi_line(1, 6));
+        field.update(cx, |field, cx| {
+            field.set_text("ab é cd ef", cx);
+            // In order and inside it: kept. Overlapping the one before, empty, past its end, or
+            // inside a character: left out.
+            field.set_pasted([0..2, 1..3, 3..5, 5..5, 4..5, 9..12, 7..30]);
+            assert_eq!(field.pasted(), [0..2, 3..5]);
+            field.set_pasted([4..5]);
+            assert!(field.pasted().is_empty(), "inside é");
         });
     }
 }

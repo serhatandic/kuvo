@@ -14,12 +14,12 @@ const RESETS: [&str; 4] = [
 ];
 
 /// A folder or file on this computer as an address its apps open.
-fn address(path: &std::path::Path) -> Option<String> {
+pub(super) fn address(path: &std::path::Path) -> Option<String> {
     url::Url::from_file_path(path).ok().map(String::from)
 }
 
 /// Whether the page is asked for by the app on this computer itself.
-fn from_here(ctx: &Context) -> bool {
+pub(super) fn from_here(ctx: &Context) -> bool {
     matches!(
         &ctx.request.caller,
         kuvo_server::Caller::Local(kuvo_server::Transport::Http { origin: kuvo_server::LocalOrigin::App, .. })

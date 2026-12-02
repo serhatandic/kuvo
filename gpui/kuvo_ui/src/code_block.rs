@@ -22,7 +22,10 @@ use crate::{
     button::{Button, ButtonSize},
     icon::IconName,
     selection::{SelectableText, SelectionState, UnitId},
-    theme::{ActiveTheme, MONO_FONT, StyledType, Syntax, TypeSize, radius, space},
+    theme::{
+        APCA_FAINT, APCA_MUTED, ActiveTheme, MONO_FONT, StyledType, Syntax, TypeSize,
+        ensure_minimum_contrast, radius, space,
+    },
 };
 
 /// What a stretch of code is, as far as colour goes.
@@ -177,9 +180,20 @@ fn color(kind: Kind, syntax: &Syntax) -> Hsla {
     }
 }
 
-/// Text runs colouring `code`, gaps in the plain colour.
-pub fn runs(code: &str, language: &str, syntax: &Syntax) -> Vec<TextRun> {
+fn floor(kind: Kind) -> f32 {
+    match kind {
+        Kind::Comment | Kind::Punctuation => APCA_FAINT,
+        _ => APCA_MUTED,
+    }
+}
+
+fn build_runs(code: &str, language: &str, syntax: &Syntax, bg: Option<Hsla>) -> Vec<TextRun> {
     let font = gpui::font(MONO_FONT);
+    let adjust = |fg: Hsla, min: f32| match bg {
+        Some(bg) => ensure_minimum_contrast(fg, bg, min),
+        None => fg,
+    };
+    let plain = adjust(syntax.plain, APCA_MUTED);
     let run = |len: usize, color: Hsla| TextRun {
         len,
         font: font.clone(),
@@ -195,15 +209,26 @@ pub fn runs(code: &str, language: &str, syntax: &Syntax) -> Vec<TextRun> {
             continue;
         }
         if range.start > at {
-            runs.push(run(range.start - at, syntax.plain));
+            runs.push(run(range.start - at, plain));
         }
-        runs.push(run(range.end - range.start, color(kind, syntax)));
+        runs.push(run(range.end - range.start, adjust(color(kind, syntax), floor(kind))));
         at = range.end;
     }
     if at < code.len() {
-        runs.push(run(code.len() - at, syntax.plain));
+        runs.push(run(code.len() - at, plain));
     }
     runs
+}
+
+/// Text runs colouring `code` on opaque `bg`, nudging any token whose contrast against `bg` sits
+/// below its APCA floor (diff washes, flush surfaces, custom themes).
+pub fn runs_on(code: &str, language: &str, syntax: &Syntax, bg: Hsla) -> Vec<TextRun> {
+    build_runs(code, language, syntax, Some(bg))
+}
+
+/// Text runs colouring `code`, gaps in the plain colour.
+pub fn runs(code: &str, language: &str, syntax: &Syntax) -> Vec<TextRun> {
+    build_runs(code, language, syntax, None)
 }
 
 /// Whether a code block's Copy button has just been used. Each click counts, so only the
@@ -277,7 +302,8 @@ impl RenderOnce for CodeBlock {
         // Trailing newlines from a fence would draw an empty last line.
         let code: SharedString = self.code.trim_end_matches('\n').to_string().into();
         let language = self.language.clone().unwrap_or_default();
-        let runs = runs(&code, &language, &c.syntax);
+        let bg = if self.flush { c.surface } else { c.sunken };
+        let runs = runs_on(&code, &language, &c.syntax, bg);
         let line_count = code.split('\n').count().max(1);
 
         let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| Copied { shown: false, clicks: 0 });
@@ -404,8 +430,21 @@ mod tests {
     #[test]
     fn runs_cover_the_code() {
         let code = "export function save(form: Form) {\n  return api.post('/accounts', form);\n}";
-        let syntax = crate::theme::Colors::light().syntax;
-        let total: usize = runs(code, "ts", &syntax).iter().map(|r| r.len).sum();
+        let c = crate::theme::Colors::light();
+        let total: usize = runs_on(code, "ts", &c.syntax, c.sunken).iter().map(|r| r.len).sum();
         assert_eq!(total, code.len());
+    }
+
+    /// Highlighted tokens on a diff wash or contrasting surface meet their APCA floors.
+    #[test]
+    fn runs_on_lifts_low_contrast_tokens() {
+        let c = crate::theme::Colors::dark();
+        let diff_bg = c.sunken.blend(c.diff_removed_wash);
+        let code = "// quiet comment\nfn check() {}";
+        let runs = runs_on(code, "rust", &c.syntax, diff_bg);
+        assert!(!runs.is_empty());
+        // The comment is first and meets the faint APCA floor on the diff wash.
+        let comment = runs[0].color;
+        assert!(crate::theme::apca_contrast(comment, diff_bg).abs() >= APCA_FAINT);
     }
 }

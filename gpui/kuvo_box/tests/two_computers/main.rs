@@ -972,3 +972,71 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
     });
     assert!(away["artifacts"].as_array().unwrap().is_empty(), "{away}");
 }
+
+// The app follows setup-wide notices, then reaches the computer named by the notice
+// for Update and acknowledgement. Both programs and the registry are stand-ins.
+#[test]
+fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
+    use kuvo_box::{accounts::ProgramUpdate, follow::Followed};
+
+    let two = TwoComputers::with_agent_update();
+    let app = two.app();
+    let follow = app.follow_setup_notices();
+    // Discover the update as Accounts would on B, without a bell following B.
+    let heard = until("B's available update on A's notice line", Duration::from_secs(60), || {
+        two.on_b().sign_in_accounts().expect("B's Accounts");
+        while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
+            if !frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away) {
+                continue;
+            }
+            let updates: Vec<_> = frame.notices.into_iter()
+                .filter(|row| row.told.notice.offers_update().is_some())
+                .collect();
+            if !updates.is_empty() {
+                assert_eq!(updates.len(), 1, "{updates:?}");
+                return updates.into_iter().next();
+            }
+        }
+        None
+    });
+    assert_eq!(heard.computer.id, two.b.key);
+    assert_eq!(heard.computer.name, "B");
+    assert_eq!(heard.told.notice.computer_name(), Some("B"));
+    assert_eq!(heard.told.notice.title.as_deref(), Some("Grok 2.0.0 is available"));
+    assert!(heard.told.notice.pending());
+    assert!(heard.told.notice.in_bell());
+    let provider = heard.told.notice.offers_update().expect("Update action");
+    let owner = app.peer(&heard.computer.id).expect("B reached from A");
+    owner.acknowledge_update(heard.told.notice.update_notice().unwrap()).expect("seen on B");
+    until("B's acknowledged notice removed from A", Duration::from_secs(30), || {
+        while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
+            if frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away)
+                && !frame.notices.iter().any(|row| row.told.id == heard.told.id)
+            {
+                return Some(());
+            }
+        }
+        None
+    });
+    // Update still works from the bell after the notice is acknowledged.
+    owner.update_agent(provider).expect("Update through A");
+    until("B updated to 2.0.0", Duration::from_secs(60), || {
+        let accounts = owner.sign_in_accounts().expect("B's Accounts through A");
+        let row = accounts.agents.iter().find(|row| row.integration.id == provider)?;
+        match row.program_update() {
+            Some(ProgramUpdate::Updated { version }) => {
+                assert_eq!(version, "2.0.0");
+                (row.program_version() == Some("2.0.0")).then_some(())
+            }
+            Some(ProgramUpdate::Failed { message, .. }) => panic!("B's update failed: {message}"),
+            _ => None,
+        }
+    });
+    until("A stayed on 1.0.0", Duration::from_secs(30), || {
+        let accounts = app.sign_in_accounts().expect("A's Accounts");
+        let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Grok");
+        let version = row.program_version()?;
+        assert_eq!(version, "1.0.0");
+        Some(())
+    });
+}

@@ -857,10 +857,15 @@ impl SessionRuns {
     /// running one stops first, and its subagents' conversations go with it
     /// unless a fork's steps still show them. False when it wasn't here.
     pub async fn delete(&self, session: String) -> io::Result<bool> {
-        Box::pin(self.delete_retired(session)).await
+        Box::pin(self.delete_retired(session, true)).await
     }
 
-    async fn delete_retired(&self, session: String) -> io::Result<bool> {
+    /// Retire a moved conversation without touching native files the move journal retains.
+    pub async fn retire_moved(&self, session: String) -> io::Result<bool> {
+        Box::pin(self.delete_retired(session, false)).await
+    }
+
+    async fn delete_retired(&self, session: String, native: bool) -> io::Result<bool> {
         let mut changed = self.store.background().changes();
         if self.store.background().has_child(&session) {
             self.interrupt(session.clone()).await?;
@@ -910,10 +915,15 @@ impl SessionRuns {
                     }
                 }
                 if !shown {
-                    self.delete(child).await?;
+                    Box::pin(self.delete_retired(child, native)).await?;
                 }
             }
-            self.store.delete(&session).await
+            if native {
+                self.store.delete_with_native(&session,
+                    crate::opencode::delete_native(&self.store, &self.agents, &session)).await
+            } else {
+                self.store.retire_moved(&session).await
+            }
         }
         .await;
         let _ = self.commands.send(Command::Release { session }).await;

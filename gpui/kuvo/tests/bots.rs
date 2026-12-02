@@ -418,9 +418,9 @@ fn personality_and_model_are_picked_from_what_the_box_offers(cx: &mut TestAppCon
     click(cx, "menu-item-Straight Shooter");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira"), vec![json!({ "personality": "preset.straight" })]);
     assert_eq!(page.read_with(cx, |page, _| page.bot().and_then(|bot| bot.personality.clone())), Some("preset.straight".into()));
-    // None: the model's own way, sent as null.
+    // None: the default tone, sent as null.
     click(cx, "bot-personality-menu");
-    click(cx, "menu-item-The model’s own way");
+    click(cx, "menu-item-Default tone");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_mira").last(), Some(&json!({ "personality": null })));
     assert_eq!(page.read_with(cx, |page, _| page.bot().and_then(|bot| bot.personality.clone())), None);
 
@@ -564,8 +564,7 @@ fn new_bot_is_made_as_the_box_offers_it_and_opens_its_conversation(cx: &mut Test
     click(cx, "new-bot");
     assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
     assert!(shown(cx, "new-bot-page"));
-    // (Ready-made bots are the Marketplace's now: none to start from here.)
-    assert!(!shown(cx, "template-ci") && !shown(cx, "template-blank"));
+    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
 
     // Without a name the box says so; nothing is made, and what was picked stays.
     click(cx, "new-create");
@@ -582,7 +581,7 @@ fn new_bot_is_made_as_the_box_offers_it_and_opens_its_conversation(cx: &mut Test
     // Only what was picked is sent: the rest is the box's to give.
     let mut made = sent[1].clone();
     let request = made.as_object_mut().and_then(|made| made.remove("request")).and_then(|request| request.as_str().map(str::to_owned)).expect("a request id");
-    assert_eq!(made, json!({ "name": "Postie", "project": "/Users/sam/Projects/api" }));
+    assert_eq!(made, json!({ "name": "Postie", "look": look_json(&look), "project": "/Users/sam/Projects/api" }));
     assert_eq!(sent[0]["request"], json!(request), "a retry carries the same request, so the bot is made once");
 
     // On to its conversation, in Bots.
@@ -602,9 +601,11 @@ fn a_blank_bot_sends_what_was_chosen_and_cancel_makes_none(cx: &mut TestAppConte
 
     click(cx, "new-bot");
     cx.simulate_input("Scribe");
-    click(cx, "new-look-button");
-    click(cx, "look-color-pink");
-    click(cx, "sheet-save");
+    // The face is picked where it shows: a colour and a shape under it.
+    click(cx, "new-color-pink");
+    click(cx, "new-shape-gem");
+    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
+    assert_eq!((look.color.as_str(), look.shape.as_str()), ("pink", "gem"));
     click(cx, "new-personality-menu");
     click(cx, "menu-item-Mentor");
     click(cx, "new-model-menu");
@@ -615,10 +616,195 @@ fn a_blank_bot_sends_what_was_chosen_and_cancel_makes_none(cx: &mut TestAppConte
     click(cx, "new-create");
     let mut made = bodies(&stand_in, "POST", "kuvo/bots").pop().expect("made");
     made.as_object_mut().map(|made| made.remove("request"));
-    assert_eq!(made, json!({ "name": "Scribe", "look": { "color": "pink", "shape": "round", "face": "calm" }, "personality": "preset.mentor", "model": { "providerID": "openai", "id": "gpt-6" } }));
+    assert_eq!(made, json!({ "name": "Scribe", "look": look_json(&look), "personality": "preset.mentor", "model": { "providerID": "openai", "id": "gpt-6" } }));
     // No template: nothing waits in its composer (the bot writes first).
     let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().expect("its conversation").1.read(cx).composer().clone());
     assert_eq!(composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "");
+}
+
+/// A look as a box takes it.
+fn look_json(look: &kuvo_box::areas::Look) -> Value {
+    json!({ "color": look.color, "shape": look.shape, "face": look.face })
+}
+
+/// What was last sent to make a bot, without its request id.
+fn made(stand_in: &StandIn) -> Value {
+    let mut made = bodies(stand_in, "POST", "kuvo/bots").pop().expect("made");
+    made.as_object_mut().map(|made| made.remove("request"));
+    made
+}
+
+/// The text in the composer of the bot conversation shown.
+fn composer_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().expect("its conversation").1.read(cx).composer().clone());
+    composer.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned())
+}
+
+#[gpui::test]
+fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    // Face first, then the fields, one row of pickers, Create Bot, then the suggestions.
+    let order = ["new-face", "new-name-field", "new-job-field", "new-pickers", "new-create", "new-suggestions"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")));
+    assert!(order.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{order:?}");
+    // The model the box starts a bot on, the default tone, this computer and a folder of its own.
+    for default in ["new-model-value-Claude Opus 5.5", "new-personality-value-Default tone", "new-runs-on-value-This Mac", "new-project-value-Own folder"] {
+        assert!(shown(cx, default), "{default}");
+    }
+    let row: Vec<_> = ["new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-project-menu"].iter().map(|selector| bounds(cx, selector).unwrap()).collect();
+    // (One row where there's room, as the shots show; each in its order, none over another.)
+    let pickers = bounds(cx, "new-pickers").unwrap();
+    assert!(row.windows(2).all(|pair| pair[0].right() <= pair[1].left() || pair[0].bottom() <= pair[1].top()), "{row:?}");
+    assert!(row.iter().all(|pill| pill.left() >= pickers.left() && pill.right() <= pickers.right()), "{row:?} in {pickers:?}");
+    // Six suggestions, the rest behind Show All.
+    assert!(shown(cx, "new-suggestion-ci") && !shown(cx, "new-suggestion-review"));
+    click(cx, "new-show-all");
+    assert!(shown(cx, "new-suggestion-review"));
+
+    click(cx, "new-name-field");
+    cx.simulate_input("Plain");
+    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look shown");
+    click(cx, "new-create");
+    // The defaults are the box's to give: none is sent, and with no job it writes first.
+    assert_eq!(made(&stand_in), json!({ "name": "Plain", "look": look_json(&look) }));
+    assert_eq!(composer_text(&workspace, cx), "");
+}
+
+#[gpui::test]
+fn the_typed_job_is_sent_and_waits_in_its_composer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    cx.simulate_input("Bug Watch");
+    click(cx, "new-job-field");
+    cx.simulate_input("Watch new bug reports and send a short morning summary.");
+    click(cx, "new-create");
+    let made = made(&stand_in);
+    assert_eq!(made["job"], json!({ "details": "Watch new bug reports and send a short morning summary." }), "{made}");
+    assert!(made.get("template").is_none() && made.get("personality").is_none());
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Bug Watch"));
+    assert_eq!(composer_text(&workspace, cx), "Watch new bug reports and send a short morning summary.");
+}
+
+#[gpui::test]
+fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    let bots = page(&workspace, cx);
+    let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
+    let compass = offered.templates.iter().find(|template| template.id == "brief").expect("Compass").clone();
+    click(cx, "new-suggestion-brief");
+    let fields = bots.read_with(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        (name.read(cx).text().to_owned(), job.read(cx).text().to_owned(), page.form_look())
+    });
+    assert_eq!(fields, ("Compass".to_owned(), compass.instructions.clone(), compass.look.clone()));
+    assert!(shown(cx, "new-personality-value-Mentor") && shown(cx, "new-from"), "its personality, and where it started from");
+
+    // Made as it was suggested: its job keeps the suggestion's short line.
+    click(cx, "new-create");
+    assert_eq!(made(&stand_in), json!({
+        "name": "Compass", "look": compass.look.as_ref().map(look_json), "template": "brief", "personality": "preset.mentor",
+        "job": { "line": compass.job, "details": compass.instructions },
+    }));
+    assert_eq!(composer_text(&workspace, cx), compass.instructions);
+
+    // Changed: the name, face and job as typed (the job's line is the box's to take from it).
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-brief");
+    bots.update(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        name.update(cx, |field, cx| field.set_text("Morning", cx));
+        job.update(cx, |field, cx| field.set_text("Only my calendar, at 7.", cx));
+    });
+    click(cx, "new-color-lime");
+    click(cx, "new-create");
+    let made = made(&stand_in);
+    assert_eq!((&made["name"], &made["look"]["color"], &made["job"], &made["template"]), (&json!("Morning"), &json!("lime"), &json!({ "details": "Only my calendar, at 7." }), &json!("brief")));
+
+    // Clear goes back to a blank bot.
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-news");
+    click(cx, "new-template-clear");
+    let fields = bots.read_with(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        (name.read(cx).text().to_owned(), job.read(cx).text().to_owned())
+    });
+    assert_eq!(fields, (String::new(), String::new()));
+    assert!(!shown(cx, "new-from") && shown(cx, "new-personality-value-Default tone"));
+}
+
+#[gpui::test]
+fn a_suggestion_made_for_a_project_asks_for_one(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-ci");
+    assert!(shown(cx, "new-project-value-Choose a project"));
+    click(cx, "new-project-menu");
+    click(cx, "menu-item-API");
+    assert!(shown(cx, "new-project-value-API"));
+    // Changed since: Clear keeps the project and a colour picked after it, and lets the rest go.
+    click(cx, "new-color-pink");
+    click(cx, "new-template-clear");
+    assert!(shown(cx, "new-project-value-API") && shown(cx, "new-personality-value-Default tone"));
+    let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look");
+    assert_eq!(look.color, "pink");
+}
+
+#[gpui::test]
+fn clearing_a_suggestions_personality_sends_null(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-news");
+    assert!(shown(cx, "new-personality-value-Straight Shooter"));
+    click(cx, "new-personality-menu");
+    click(cx, "menu-item-Default tone");
+    assert!(shown(cx, "new-personality-value-Default tone"));
+    click(cx, "new-create");
+    let made = made(&stand_in);
+    assert_eq!((&made["template"], &made["personality"]), (&json!("news"), &Value::Null), "{made}");
+    // The box made it with the default tone, not the suggestion's.
+    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
+    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
+    assert!(listed.get("personality").is_none(), "{listed}");
+}
+
+#[gpui::test]
+fn an_older_computer_gets_the_job_the_way_it_takes_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_lacks(&[kuvo_box::bots::MAKE_JOB]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    let offered = BoxClient::new(stand_in.clone()).bot_templates().expect("templates");
+    let herald = offered.templates.iter().find(|template| template.id == "news").expect("Herald").clone();
+    click(cx, "new-suggestion-news");
+    click(cx, "new-personality-menu");
+    click(cx, "menu-item-Default tone");
+    click(cx, "new-create");
+    // It would keep a template's job over the one typed, and its personality over none: the
+    // template stays out, and what it gave is sent as picked.
+    assert_eq!(made(&stand_in), json!({ "name": "Herald", "look": herald.look.as_ref().map(look_json), "job": { "line": herald.job, "details": herald.instructions } }));
+    let bot = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(bot, _)| bot.to_owned()).expect("its conversation"));
+    let listed = said(&stand_in)["bots"].as_array().unwrap().iter().find(|each| each["id"] == json!(bot)).cloned().expect("listed");
+    assert!(listed.get("personality").is_none(), "the default tone: {listed}");
+    assert_eq!(composer_text(&workspace, cx), herald.instructions, "its job waits in the composer");
+
+    // Untouched but for the tone kept: still without the template, with its personality named.
+    click(cx, "new-bot");
+    click(cx, "new-suggestion-news");
+    click(cx, "new-create");
+    let made = made(&stand_in);
+    assert_eq!((made.get("template"), &made["personality"]), (None, &json!("preset.straight")), "{made}");
 }
 
 #[gpui::test]
@@ -792,6 +978,13 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     assert!(shown(cx, "bots-empty"));
     click(cx, "bots-empty-new");
     assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
+    // Narrow, New Bot's column and its pickers stay inside the window.
+    cx.simulate_resize(size(px(550.), px(900.)));
+    cx.run_until_parked();
+    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-project-menu", "new-suggestions"] {
+        let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
+        assert!(at.left() >= px(0.) && at.right() <= px(550.), "{selector}: {at:?}");
+    }
 
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     bot(&workspace, cx, "bot_mira");

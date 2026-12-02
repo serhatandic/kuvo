@@ -2368,7 +2368,9 @@ impl Render for ConversationView {
                 }
                 // Edit, on one of yours its box says can be sent again in its place.
                 let editable = matches!(entry, Entry::Message(message) if matches!(&**message, Message::User(user) if user.can_edit));
-                let actions = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| {
+                // (One of yours with only files has its row too: its time and Edit.)
+                let said = entries::copyable(entry).filter(|_| matches!(entry, Entry::Message(_)) || ends_reply).map(|(_, time)| (time, true));
+                let actions = said.or_else(|| entries::files_only(entry).map(|time| (time, false))).map(|(time, words)| {
                     let key = entry.key().to_owned();
                     let (copier, quoter, editor) = (list_view.clone(), list_view.clone(), list_view.clone());
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
@@ -2377,8 +2379,8 @@ impl Render for ConversationView {
                         shown: ends_reply && hovered_end == Some(ix),
                         now: this.now(),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
-                        copy: Rc::new(move |_, cx| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))),
-                        quote: Rc::new(move |window, cx| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))),
+                        copy: words.then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
+                        quote: words.then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                         edit: editable.then(|| Rc::new(move |window: &mut Window, cx: &mut App| editor.update(cx, |this, cx| this.edit_sent(&edit_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                     }
                 });
