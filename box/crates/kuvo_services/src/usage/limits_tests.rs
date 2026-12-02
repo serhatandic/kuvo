@@ -33,6 +33,47 @@ mod notice_and_peer_tests {
         }
     }
     #[test]
+    fn limit_reset_needs_new_relevant_accepted_readings_or_an_exhausted_windows_reset() {
+        let stopped = START + MIN;
+        let now = stopped + 1;
+        let mut short = weekly(now, 0.2);
+        short.id = "five_hour".into();
+        short.minutes = Some(300);
+        short.resets_at = Some(now + 5 * 60 * MIN);
+        short.source = Source::Usage;
+        let mut opus = weekly(now, 0.3);
+        opus.model = Some("opus".into());
+        opus.source = Source::Usage;
+        let mut entry = Entry {
+            account: account(),
+            facts: crate::usage::plan_facts::Facts { checked: Some(now), ..Default::default() },
+            trails: BTreeMap::from([(short.limit_key(), Trail::new(short.clone()).unwrap()),
+                (opus.limit_key(), Trail::new(opus.clone()).unwrap())]),
+            partial_missing: BTreeSet::new(),
+            window_order: vec![],
+            notices: vec![],
+            refusals: 0,
+            borrowed_until: None,
+        };
+        assert_eq!(entry.reset_after("claude-opus-4", stopped, now, true), Some(now));
+        assert_eq!(entry.reset_after("claude-sonnet-4", stopped, now, true), None);
+        entry.facts.checked = Some(stopped);
+        assert_eq!(entry.reset_after("default", stopped, now, false), None);
+        entry.facts.checked = Some(now);
+        entry.facts.partial = true;
+        assert_eq!(entry.reset_after("default", stopped, now, false), None);
+        entry.facts.partial = false;
+        opus.used = 1.0;
+        entry.trails.insert(opus.limit_key(), Trail::new(opus.clone()).unwrap());
+        assert_eq!(entry.reset_after("default", stopped, now, false), opus.resets_at);
+        assert_eq!(entry.reset_after("default", stopped, now, true), opus.resets_at);
+        // A previous window's old reset is not evidence about a new stop.
+        opus.resets_at = Some(stopped - 1);
+        entry.trails.insert(opus.limit_key(), Trail::new(opus).unwrap());
+        assert_eq!(entry.reset_after("default", stopped, now, true), None);
+    }
+
+    #[test]
     pub(super) fn an_early_timer_wake_does_not_consume_the_real_projection_deadline() {
         let mut projected = START;
         let reset = START + MIN;

@@ -412,9 +412,9 @@ impl LocalSessions {
                 last.seq += 1_000_000;
                 last.floor = last.seq;
             }
-            // (Those stopped on an error or a limit as it was kept: stopped still, until they run.)
+            // (Error stops are seeded as kept; the queue decides which limit stops still apply.)
             let seed = last.sessions.iter().filter_map(|(id, row)| Some((id.clone(), row.facts.kept_stop()?))).collect();
-            crate::conversation::moments(events, seed, moments, following);
+            crate::conversation::moments(events, engine.queues.clone(), seed, moments, following);
             last.owner = Some(std::process::id());
             last.started = Some(format!("{:x}-{:x}", crate::disk::now(), std::process::id()));
             if existed {
@@ -1034,12 +1034,12 @@ impl Facts {
 
     /// What its events say of it now (`Moments`): whether it's thinking, a bot's turn a wake-up
     /// began (`wakeTurn`), and what blocks it (`blocked`): a retry while it goes on a while
-    /// (`retrying`), or an error or a limit its last turn stopped on, until you've read that turn.
+    /// (`retrying`), or a failed turn that is still unread and, for a limit, still waiting to reset.
     /// Whether any of them changed.
     fn moment_fields(&self, id: &str, moments: &Moments) -> MomentFields {
         let running = self.flag("running");
         let retry = moments.retrying.get(id).filter(|_| running);
-        let stop = moments.stopped.get(id).filter(|_| self.extra.contains_key("unread"));
+        let stop = moments.stopped.get(id).filter(|_| !running && self.extra.contains_key("unread"));
         MomentFields {
             flags: [
                 ("thinking", running && moments.thinking.contains(id)),
