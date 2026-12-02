@@ -49,6 +49,11 @@ export function yourInstructions(home, text) {
   return () => fs.rmSync(file, { force: true });
 }
 export const toldHeader = "The user's instructions for every session:";
+/** A coding agent's first prompt in a conversation, as the Rust box sends it: with the Work Queue
+ * line it tells every agent (`kuvo_store::queue_preferences`) ahead, a paragraph apart, while the
+ * queue is shown. The reference tells nothing about the Work Queue. */
+export const workQueueShown = "The Work Queue is shown on this computer. Unless the user instructs otherwise, keep work items in it.";
+export const firstTold = text => boxBinary().typescript ? text : `${workQueueShown}\n\n${text}`;
 
 export function readJSON(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
