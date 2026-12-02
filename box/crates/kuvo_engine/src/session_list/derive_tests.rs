@@ -1,0 +1,240 @@
+//! The list kept from what changed is the list made again from scratch (#5263). A stand-in for
+//! the coding agents' store (`Stand`) holds the conversations' headers, which run and what's
+//! asked; everything else is the real list in a scratch home. After each change, the list kept
+//! from changes must say what a list started fresh on the same home says, and a change to one
+//! conversation must leave every other row as it was.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
+
+use super::{LocalSessions, SessionCatalog};
+use crate::{
+    AgentAsk, AgentListedRow, AgentListingRead, AgentSessionRead, AgentSessionRow,
+    AgentSessionSource, AgentWaiting, Engine,
+};
+
+/// The coding agents' store, as the list reads it.
+struct Stand {
+    headers: Mutex<BTreeMap<String, Arc<Map<String, Value>>>>,
+    running: watch::Sender<Arc<BTreeSet<String>>>,
+    waiting: watch::Sender<Arc<Vec<AgentWaiting>>>,
+}
+
+impl Stand {
+    fn new() -> Self {
+        Self {
+            headers: Mutex::default(),
+            running: watch::channel(Arc::default()).0,
+            waiting: watch::channel(Arc::default()).0,
+        }
+    }
+
+    fn write(&self, header: Value) {
+        let header = header.as_object().unwrap().clone();
+        let id = header["id"].as_str().unwrap().to_owned();
+        self.headers.lock().unwrap().insert(id, Arc::new(header));
+    }
+
+    fn remove(&self, id: &str) {
+        self.headers.lock().unwrap().remove(id);
+    }
+
+    fn run(&self, id: &str, on: bool) {
+        self.running.send_modify(|running| {
+            let running = Arc::make_mut(running);
+            if on { running.insert(id.to_owned()) } else { running.remove(id) };
+        });
+    }
+
+    fn ask(&self, session: Option<&str>) {
+        self.waiting.send_replace(Arc::new(
+            session
+                .map(|session| AgentWaiting {
+                    id: format!("per_{session}"),
+                    session: session.to_owned(),
+                    at: 1_700_000_500_000,
+                    ask: AgentAsk::Question,
+                })
+                .into_iter()
+                .collect(),
+        ));
+    }
+}
+
+impl AgentSessionSource for Stand {
+    fn inventory(&self) -> AgentSessionRead<'_> {
+        Box::pin(async move {
+            Ok(self.listed().into_iter().map(|row| AgentSessionRow { header: row.header.as_ref().clone(), running: row.running }).collect())
+        })
+    }
+
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move { Ok(self.listed()) })
+    }
+
+    fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
+        Some(self.running.subscribe())
+    }
+
+    fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
+        Some(self.waiting.subscribe())
+    }
+}
+
+impl Stand {
+    /// (Newest id first: a listing isn't always in the order of its ids, as OpenCode's older
+    /// conversations come after the agents' own.)
+    fn listed(&self) -> Vec<AgentListedRow> {
+        let running = self.running.borrow().clone();
+        self.headers
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|(id, header)| AgentListedRow { header: header.clone(), running: running.contains(id) })
+            .collect()
+    }
+}
+
+fn header(id: &str, title: &str, directory: &str, more: Value) -> Value {
+    let mut header = json!({
+        "id": id, "title": title, "location": {"directory": directory},
+        "time": {"created": 1_700_000_000_000u64, "activity": 1_700_000_100_000u64},
+    });
+    for (key, value) in more.as_object().unwrap() {
+        header[key] = value.clone();
+    }
+    header
+}
+
+/// The list as its route answers it in full, but for where it is (`at`).
+fn said(catalog: &SessionCatalog) -> Value {
+    let mut answer = catalog.0.as_ref().unwrap().answer(None);
+    answer.as_object_mut().unwrap().remove("at");
+    answer
+}
+
+/// Until the list says what `holds` asks of it (a few seconds at most).
+async fn until(list: &LocalSessions, what: &str, holds: impl Fn(&SessionCatalog) -> bool) -> SessionCatalog {
+    let mut changes = list.snapshot.clone();
+    let waited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let catalog = list.catalog();
+            if catalog.is_listed() && catalog.pending().is_empty() && holds(&catalog) {
+                return catalog;
+            }
+            if changes.changed().await.is_err() {
+                panic!("the list stopped");
+            }
+        }
+    })
+    .await;
+    waited.unwrap_or_else(|_| panic!("the list never said {what}: {:#}", said(&list.catalog())))
+}
+
+/// What a list started fresh on the same home says, once it holds `holds`.
+async fn fresh(engine: &Engine, what: &str, holds: impl Fn(&SessionCatalog) -> bool) -> Value {
+    let list = LocalSessions::start(engine.clone());
+    said(&until(&list, what, holds).await)
+}
+
+fn seqs(catalog: &SessionCatalog) -> BTreeMap<String, u64> {
+    catalog.rows().map(|(id, row)| (id.to_owned(), row.seq())).collect()
+}
+
+/// Which rows changed between two lists.
+fn moved(before: &SessionCatalog, after: &SessionCatalog) -> BTreeSet<String> {
+    let (before, after) = (seqs(before), seqs(after));
+    after
+        .iter()
+        .filter(|(id, seq)| before.get(*id) != Some(seq))
+        .map(|(id, _)| id.clone())
+        .chain(before.keys().filter(|id| !after.contains_key(*id)).cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what_changed() {
+    let home = tempfile::tempdir().unwrap();
+    let write = |path: &str, value: Value| {
+        let file = home.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    write("box/projects.json", json!({"projects": [{"directory": "/work/app", "name": "App"}]}));
+    let stand = Arc::new(Stand::new());
+    stand.write(header("ses_chat", "A chat", "/scratch/chat", json!({})));
+    stand.write(header("ses_lead", "The lead", "/work/app", json!({})));
+    stand.write(header("ses_help", "A helper", "/work/app", json!({"parentID": "ses_lead"})));
+    stand.write(header("ses_done", "Put away", "/work/app", json!({"metadata": {"kuvo.archived": true}})));
+    for n in 0..12 {
+        stand.write(header(&format!("ses_more{n:02}"), &format!("More {n}"), "/work/app", json!({
+            "time": {"created": 1_700_000_000_000u64, "activity": 1_700_000_000_000u64 + n},
+        })));
+    }
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(stand.clone());
+    let list = LocalSessions::start(engine.clone());
+    let first = until(&list, "every conversation", |list| list.rows().count() == 16).await;
+    assert_eq!(said(&first), fresh(&engine, "every conversation", |list| list.rows().count() == 16).await);
+
+    // A title written again: that row alone.
+    stand.write(header("ses_chat", "A chat, renamed", "/scratch/chat", json!({})));
+    list.refresh();
+    let renamed = until(&list, "the new title", |list| list.title("ses_chat") == Some("A chat, renamed")).await;
+    assert_eq!(moved(&first, &renamed), BTreeSet::from(["ses_chat".to_owned()]));
+    // Kept on disk as it is now when asked (before the computer stops), not only every few seconds.
+    list.flush().await;
+    let kept = super::load(home.path()).await.unwrap();
+    assert_eq!(kept.seq, renamed.revision().unwrap().seq);
+    assert_eq!(kept.sessions["ses_chat"].facts.extra["title"], "A chat, renamed");
+    assert_eq!(said(&renamed), fresh(&engine, "the new title", |list| list.title("ses_chat") == Some("A chat, renamed")).await);
+
+    // A subagent at work: its lead is at work through it, and lists it.
+    stand.run("ses_help", true);
+    let helping = until(&list, "the lead at work", |list| list.running("ses_lead")).await;
+    assert_eq!(moved(&renamed, &helping), BTreeSet::from(["ses_help".to_owned(), "ses_lead".to_owned()]));
+    assert_eq!(said(&helping)["sessions"]["ses_lead"]["subagents"], json!(["ses_help"]));
+    assert_eq!(said(&helping), fresh(&engine, "the lead at work", |list| list.running("ses_lead")).await);
+
+    // The subagent asks: its lead waits on you through it.
+    stand.ask(Some("ses_help"));
+    let asking = until(&list, "the lead asking", |list| list.row("ses_lead").is_some_and(|row| row.fact("asked").is_some())).await;
+    assert_eq!(said(&asking)["needsYou"], json!([{"session": "ses_lead", "asks": {"kind": "question", "summary": "has a question for you"}}]));
+    assert_eq!(said(&asking), fresh(&engine, "the lead asking", |list| list.row("ses_lead").is_some_and(|row| row.fact("asked").is_some())).await);
+
+    // Answered, the subagent done; a conversation put away, one gone, one new.
+    stand.ask(None);
+    stand.run("ses_help", false);
+    stand.write(header("ses_chat", "A chat, renamed", "/scratch/chat", json!({"metadata": {"kuvo.archived": true}})));
+    stand.remove("ses_more00");
+    stand.write(header("ses_new", "Just begun", "/work/app", json!({"time": {"created": 1_700_000_200_000u64, "activity": 1_700_000_200_000u64}})));
+    list.refresh();
+    let settled = |list: &SessionCatalog| {
+        list.row("ses_new").is_some()
+            && list.row("ses_more00").is_none()
+            && !list.running("ses_lead")
+            && list.row("ses_lead").is_some_and(|row| row.fact("asked").is_none())
+            && list.row("ses_chat").is_some_and(|row| row.flag("archived"))
+    };
+    let later = until(&list, "the changes made", settled).await;
+    let answer = said(&later);
+    assert_eq!(answer["archivedGroups"].as_array().unwrap().len(), 2, "{answer:#}");
+    assert_eq!(answer["projects"]["/work/app"]["total"], 13);
+    assert_eq!(answer["projects"]["/work/app"]["shown"][0], "ses_new");
+    assert_eq!(answer, fresh(&engine, "the changes made", settled).await);
+
+    // The project renamed: every row's filing is read again.
+    write("box/projects.json", json!({"projects": [{"directory": "/work/app", "name": "The app"}]}));
+    let named = |list: &SessionCatalog| list.project_name("/work/app") == Some("The app");
+    let renamed = until(&list, "the project's new name", named).await;
+    assert_eq!(moved(&later, &renamed), BTreeSet::new());
+    assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
+}

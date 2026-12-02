@@ -5,10 +5,14 @@
 // `oauthMcp({page})`: `page` is the sign-in page's address as the server names it (by default its
 // own `/authorize`); `browse(opened, {deny})` is the browser on that page: it signs in (or turns it
 // down) and answers with the address the page sends the browser back to. `calls` are the MCP calls
-// it took, each with the sign-in it came with.
+// it took, each with the sign-in it came with; `asked` every request's method and path, `tokens`
+// each token request's grant type. Its tokens last an hour; `expire()` ends every access token it
+// gave (as an hour would), `expireRefresh()` every refresh token too.
 //
 // Run on its own (`node oauth-mcp.mjs [--page <address>]`), it prints `{url, origin, page}` and
-// serves until its input ends; `GET <origin>/calls` answers its calls.
+// serves until its input ends; `GET <origin>/calls` answers its calls, `GET <origin>/asked` and
+// `GET <origin>/tokens` the others, and `POST <origin>/expire` and `POST <origin>/expire-refresh`
+// do as `expire()` and `expireRefresh()`.
 import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
@@ -19,7 +23,12 @@ export async function oauthMcp({ page } = {}) {
   const clients = new Map();
   const codes = new Map();
   const tokens = new Set();
+  const refreshTokens = new Set();
   const calls = [];
+  const asked = [];
+  const granted = [];
+  const expire = () => tokens.clear();
+  const expireRefresh = () => { tokens.clear(); refreshTokens.clear(); };
   let origin;
   const server = http.createServer(async (request, response) => {
     const at = new URL(request.url, origin);
@@ -30,6 +39,7 @@ export async function oauthMcp({ page } = {}) {
       response.end(JSON.stringify(value));
     };
     const form = () => Object.fromEntries(new URLSearchParams(text));
+    asked.push(`${request.method} ${at.pathname}`);
     switch (at.pathname) {
       case "/.well-known/oauth-protected-resource":
       case "/.well-known/oauth-protected-resource/mcp":
@@ -64,13 +74,27 @@ export async function oauthMcp({ page } = {}) {
           const kept = codes.get(given.code);
           codes.delete(given.code);
           if (!kept || kept.returns !== given.redirect_uri || base64url(createHash("sha256").update(given.code_verifier ?? "").digest()) !== kept.challenge) return json({ error: "invalid_grant" }, 400);
-        } else if (given.grant_type !== "refresh_token" || !given.refresh_token) return json({ error: "unsupported_grant_type" }, 400);
+        } else if (given.grant_type !== "refresh_token") return json({ error: "unsupported_grant_type" }, 400);
+        else if (!refreshTokens.delete(given.refresh_token) || !clients.has(given.client_id)) return json({ error: "invalid_grant" }, 400);
+        granted.push(given.grant_type);
         const token = base64url(randomBytes(12));
         tokens.add(token);
-        return json({ access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: base64url(randomBytes(12)) });
+        const refresh = base64url(randomBytes(12));
+        refreshTokens.add(refresh);
+        return json({ access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: refresh });
       }
       case "/calls":
         return json(calls);
+      case "/asked":
+        return json(asked);
+      case "/tokens":
+        return json(granted);
+      case "/expire":
+        expire();
+        return json({});
+      case "/expire-refresh":
+        expireRefresh();
+        return json({});
       case "/mcp": {
         const authorization = request.headers.authorization ?? "";
         if (!tokens.has(authorization.replace(/^Bearer /, ""))) {
@@ -99,6 +123,10 @@ export async function oauthMcp({ page } = {}) {
     origin,
     page,
     calls,
+    asked,
+    tokens: granted,
+    expire,
+    expireRefresh,
     /** The browser on the sign-in page `opened`: the address it's sent back to. */
     async browse(opened, { deny = false } = {}) {
       if (!opened.startsWith(`${page}?`)) throw new Error(`Not this server's sign-in page: ${opened}`);

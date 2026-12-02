@@ -39,6 +39,7 @@ pub mod side_questions;
 mod told;
 pub mod tool_forwarder;
 pub mod tool_relay;
+pub mod mcp_oauth;
 mod turn_projection;
 pub use turn_projection::PlanLimits;
 pub mod turn_facts;

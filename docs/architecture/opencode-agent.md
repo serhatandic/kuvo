@@ -89,8 +89,12 @@ part of the switch.
   OpenCode runs, from `session/new`'s model choices and after a sign-in. On a computer where it
   never ran, the picker shows OpenCode as an agent to set up, like any other.
 - **MCP servers for other agents.** The box reads `box/opencode.json` and each project's own file
-  itself, instead of asking OpenCode (`engine_servers.rs`). OAuth for a remote MCP server still
-  goes through OpenCode, which starts only for that sign-in (decision 3).
+  itself, instead of asking OpenCode (`engine_servers.rs`). OAuth for a remote MCP server is the
+  box's own (`kuvo_agents::mcp_oauth`, decision 3): discovery, client registration, PKCE, the code
+  exchange and refresh, with the tokens in `keys/mcp-oauth.json` (0600, behind a store interface
+  the vault can take over, #5099). The tools relay adds them to every agent's calls, OpenCode's
+  too (its settings name the relay for those servers). A sign-in OpenCode made earlier is taken
+  from its database the first time it's needed, or again where OpenCode made a newer one.
 - **Bun.** Cursor no longer uses the 232 MB OpenCode binary as Bun (row 4.7f, done in 4.5): it
   downloads its own small pinned Bun (`1.4.5`, 38–52 MB compressed per platform) on first Cursor
   set-up or use, verified by SHA-256 and staged side by side under
@@ -189,5 +193,6 @@ Decisions for the user:
 2. **Released 0.7.x Macs.** If they reach a machine's OpenCode through `api/…`, which 7.3 must
    confirm, keep the passthrough only for them, behind a compat marker, until none connect.
    Recommended.
-3. **MCP server OAuth.** Keep it in OpenCode for 0.8, which starts it only for that sign-in, or
-   move it into the box. Recommended: keep it in OpenCode for now.
+3. **MCP server OAuth.** Decided (12-01, #991): the box does it itself; no MCP sign-in, refresh
+   or agent's call starts OpenCode. A client set up in the settings file returns to OpenCode's
+   address (`127.0.0.1:19876/mcp/oauth/callback`), which such clients were registered with.

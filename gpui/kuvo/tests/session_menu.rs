@@ -856,3 +856,24 @@ fn a_chat_moves_into_a_project_from_its_menu(cx: &mut TestAppContext) {
     assert!(bounds(cx, "session-chat-ses_recipes").is_none(), "no longer under Chats");
     assert!(bounds(cx, "session-project-ses_recipes").is_some(), "under the project, the same conversation");
 }
+
+/// Move to Project… is the box's to offer: a chat whose menu, as its box answers it, lists no
+/// `move` (one of a coding agent that keeps its folder, say) has none, though its box moves others.
+#[gpui::test]
+fn move_to_project_shows_only_where_the_box_lists_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let custom = CustomActionsBox {
+        inner: stand_in.clone(),
+        actions: serde_json::json!({ "actions": [
+            { "id": "pin", "label": "Pin" },
+            { "id": "rename", "label": "Rename" },
+            { "id": "archive", "label": "Archive" }
+        ] }),
+    };
+    let (_workspace, cx) = open_with_client(cx, BoxClient::new(custom));
+    let row = bounds(cx, "session-chat-ses_recipes").expect("the chat under Chats");
+    right_click(cx, row.center());
+    assert!(bounds(cx, "menu-item-Rename…").is_some(), "its menu is open");
+    assert!(bounds(cx, "menu-item-Move to…").is_some(), "another computer is still offered");
+    assert!(bounds(cx, "menu-item-Move to Project…").is_none(), "not listed by its box");
+}

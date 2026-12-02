@@ -193,18 +193,16 @@ impl SessionMenu {
     }
 }
 
-/// Where a chat's menu offers to move it: to another computer (Move to…), and into one of this
-/// computer's projects (Move to Project…, where its box can: `sessions.move`). A bare `bool` is
-/// both or neither.
+/// Where a chat's menu offers to move it besides what its box lists: to another computer (Move
+/// to…). (Into one of its computer's projects is the box's `move` action, where it lists it.)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChatMoves {
     pub elsewhere: bool,
-    pub into_project: bool,
 }
 
 impl From<bool> for ChatMoves {
     fn from(chat: bool) -> Self {
-        ChatMoves { elsewhere: chat, into_project: chat }
+        ChatMoves { elsewhere: chat }
     }
 }
 
@@ -223,24 +221,17 @@ pub fn build_menu_items(
     }
     let held = actions.held.is_some();
     let mut lined = false;
-    let mut any_above = moves.elsewhere || moves.into_project;
+    let mut any_above = moves.elsewhere;
     if moves.elsewhere {
         let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
         items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
         })));
     }
-    if moves.into_project {
-        // Into one of this computer's projects, the conversation and all.
-        let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
-        items.push(MenuItem::Entry(MenuEntry::new("Move to Project…").disabled(held).on_select(move |window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.move_to_project_menu(&session, &anchor, window, cx)).ok();
-        })));
-    }
     for action in &actions.actions {
         let supported = matches!(
             action.id.as_str(),
-            "pin" | "unpin" | "rename" | "archive" | "unarchive" | "delete"
+            "pin" | "unpin" | "rename" | "move" | "archive" | "unarchive" | "delete"
         );
         if !supported {
             continue;
@@ -276,6 +267,8 @@ pub fn build_menu_items(
                         "archive" => workspace.archive_session(&session, true, window, cx),
                         "unarchive" => workspace.archive_session(&session, false, window, cx),
                         "rename" => workspace.start_rename(&session, anchor.clone(), window, cx),
+                        // Into one of its computer's projects, the conversation and all.
+                        "move" => workspace.move_to_project_menu(&session, &anchor, window, cx),
                         "delete" => workspace.run_delete_action(
                             &session,
                             confirm.clone(),
