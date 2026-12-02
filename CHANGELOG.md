@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Coding-agent update notices stay available after you open the bell, and seeing or clearing them is shared across your computers.
 
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
+- The Work Queue is simpler to read: labels are places in the sidebar, each with its open items counted, and statuses are chips over the list that you can combine with a label (several at once, closed ones too). The page header and the row of tabs are gone, the title names the label you're in once, and a line over the list says how many items match. Deleted items are in the ⋯ menu (Show Deleted).
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.
 - The desktop build supports ARM64 Linux tarballs alongside x64 Linux.
 
