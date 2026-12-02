@@ -1,5 +1,5 @@
-//! Drawing the Work Queue's main view: the list's head (scope tabs, the search, the filters as
-//! chips to take off), its items as rows in raised cards under each status, an item's page with its
+//! Drawing the Work Queue's main view: the list's head (the search, the statuses as chips, the
+//! filters as chips to take off, and a line saying what narrows it), its items as rows in raised cards under each status, an item's page with its
 //! chips, and the sheets over them (a new item, an item rewritten, a label made, changed, removed).
 
 use kuvo_ui::anchor::{Placement, Popover};
@@ -13,7 +13,7 @@ use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
-    small::{Chip, Switch, spinner},
+    small::{Chip, FilterChip, Switch, spinner},
     theme::{APCA_FAINT, ensure_minimum_contrast, radius, space},
 };
 
@@ -210,7 +210,7 @@ impl QueueView {
     }
 
     /// A lane's band: the full width, faintly tinted, the same folded or open (so nothing above it
-    /// moves when it's folded): its chevron, status, name and count, and a + that adds an item in
+    /// moves when it's folded): its chevron, status and name (Deleted's count too), and a + that adds an item in
     /// it. Rows sit right under it.
     fn lane_band(&mut self, key: String, name: String, count: Option<usize>, folded: bool, add: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
@@ -287,8 +287,13 @@ impl QueueView {
         let priority = div().id(SharedString::from(format!("{priority_selector}-mark"))).debug_selector(move || priority_selector).flex_none().w(px(MARK)).h(px(MARK)).flex().items_center().justify_center()
             .tooltip(move |_, cx| Tooltip::new(priority_words.clone()).build(cx))
             .child(if set { priority_mark(&item.priority, cx) } else { no_priority_mark(cx) });
-        // Its labels, as the box's view names them: the first ones, then how many more.
-        let labels: Vec<_> = item.labels.iter().filter_map(|label| self.label(label).cloned()).collect();
+        // Its labels, as the box's view names them: the first ones, then how many more. (Not the
+        // label whose list this is: the sidebar and the title say it.)
+        let here = match &self.shown {
+            Shown::List(Scope::Label(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        let labels: Vec<_> = item.labels.iter().filter(|label| Some(label.as_str()) != here).filter_map(|label| self.label(label).cloned()).collect();
         let fits = if narrow { 1 } else { 2 };
         let mut chips: Vec<AnyElement> = labels.iter().take(fits).map(|label| {
             let selector = format!("item-{id}-label-{}", label.id);
@@ -603,120 +608,135 @@ impl QueueView {
 
     // MARK: The list's head
 
-    fn tab(&self, key: &str, name: String, count: Option<usize>, scope: Scope, cx: &mut Context<Self>) -> AnyElement {
+    /// The statuses as chips over the list, each with the box's count of what it lets through
+    /// (narrowed by everything but the statuses picked): Open (none picked), each open status, then
+    /// each closed one. Several may be picked.
+    fn status_chips(&self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let on = self.shown == Shown::List(scope.clone());
-        let selector = format!("tab-{key}");
-        let on_selector = format!("tab-{key}-on");
-        div()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .text_ui(TypeSize::Small)
-            .when(on, |d| d.bg(c.card).shadow(cx.theme().card_shadow()).text_color(c.text).medium().child(div().debug_selector(move || on_selector)))
-            .when(!on, |d| d.text_color(c.text_muted).hover(|s| s.bg(c.hover)))
-            .on_click(cx.listener(move |this, _, _, cx| this.act(Act::Scope(scope.clone()), cx)))
-            .child(name)
-            .children(count.map(|count| {
-                let selector = format!("tab-{key}-count-{count}");
-                div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(count.to_string())
-            }))
-            .into_any_element()
+        let Some(said) = self.queue() else { return div().into_any_element() };
+        let statuses = said.statuses.clone();
+        // (While the box is yet to answer for what narrows it now, no count rather than another
+        // view's.)
+        let counts = self.view().map(|view| view.counts.clone());
+        // Open: the box's open items as narrowed but for the statuses (an older box, which never
+        // narrows by status, says it as its open count).
+        let open = counts.as_ref().map(|counts| counts.open_matching.unwrap_or(counts.open));
+        let picked = |id: &str| self.statuses.iter().any(|each| each == id);
+        let chip = |status: &kuvo_box::work_queue::Status, cx: &mut Context<Self>| {
+            let count = counts.as_ref().map(|counts| counts.statuses.get(&status.id).copied().unwrap_or(0));
+            let id = status.id.clone();
+            FilterChip::new(format!("queue-chip-{}", status.id), status.name.clone())
+                .count(count)
+                .on(picked(&status.id))
+                .quiet(count == Some(0))
+                .on_click(cx.listener(move |this, _, _, cx| this.act(Act::PickStatus(id.clone()), cx)))
+                .into_any_element()
+        };
+        let divider = || div().flex_none().w(px(1.)).h(px(16.)).mx(space::S1).bg(c.border).into_any_element();
+        let mut chips = vec![
+            FilterChip::new("queue-chip-open", "Open").count(open).on(self.statuses.is_empty()).on_click(cx.listener(|this, _, _, cx| this.act(Act::OpenOnly, cx))).into_any_element(),
+            divider(),
+        ];
+        for status in statuses.iter().filter(|status| !status.closed) {
+            chips.push(chip(status, cx));
+        }
+        if statuses.iter().any(|status| status.closed) {
+            chips.push(divider());
+        }
+        for status in statuses.iter().filter(|status| status.closed) {
+            chips.push(chip(status, cx));
+        }
+        div().debug_selector(|| "queue-chips".into()).flex().flex_wrap().items_center().gap(space::S1_5).children(chips).into_any_element()
     }
 
-    /// The whole queue's tab: "All", and how many of it are open.
-    fn tab_all(&self, open: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The line over the list, only while something narrows it: how many it lists, as the box
+    /// counts them ("4 items"; "3 open items match “docs”" with only Open), the filters on as chips
+    /// to take off, and the way back.
+    fn narrowed_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.narrowed() {
+            return None;
+        }
         let c = cx.theme().colors.clone();
-        let on = self.shown == Shown::List(Scope::All);
-        let selector = format!("tab-all-open-{open}");
-        div()
-            .id("tab-all")
-            .debug_selector(|| "tab-all".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::S1_5)
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(radius::NAV)
-            .cursor_pointer()
-            .text_ui(TypeSize::Small)
-            .when(on, |d| d.bg(c.card).shadow(cx.theme().card_shadow()).text_color(c.text).medium().child(div().debug_selector(|| "tab-all-on".into())))
-            .when(!on, |d| d.text_color(c.text_muted).hover(|s| s.bg(c.hover)))
-            .on_click(cx.listener(|this, _, _, cx| this.act(Act::Scope(Scope::All), cx)))
-            .child("All")
-            .child(div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(format!("{open} open")))
-            .into_any_element()
+        let words = self.view().map(|view| {
+            let counts = &view.counts;
+            let (n, open) = if self.statuses.is_empty() {
+                (counts.open_matching.unwrap_or(counts.open), true)
+            } else {
+                // Each picked status's, after every narrowing (an older box, which never narrows by
+                // status, counts each status after the rest).
+                let of = counts.selected_statuses.as_ref().unwrap_or(&counts.statuses);
+                (self.statuses.iter().map(|id| of.get(id).copied().unwrap_or(0)).sum::<usize>(), false)
+            };
+            let items = match (n, open) {
+                (1, true) => "1 open item".to_owned(),
+                (n, true) => format!("{n} open items"),
+                (1, false) => "1 item".to_owned(),
+                (n, false) => format!("{n} items"),
+            };
+            if self.query.is_empty() { items } else { format!("{items} {} “{}”", if n == 1 { "matches" } else { "match" }, self.query) }
+        });
+        let filters: Vec<AnyElement> = self
+            .filters
+            .iter()
+            .enumerate()
+            .map(|(ix, filter)| {
+                let this = cx.entity().downgrade();
+                let selector = format!("filter-{ix}");
+                div()
+                    .debug_selector(move || selector)
+                    .child(Chip::new(SharedString::from(format!("filter-chip-{ix}")), filter.words()).on_remove(move |_, cx| {
+                        this.update(cx, |this, cx| this.act(Act::RemoveFilter(ix), cx)).ok();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        // Only the search narrows it: Clear Search; else Clear Filters, which leaves the search.
+        let only_search = self.statuses.is_empty() && self.filters.is_empty();
+        let clear = if only_search {
+            Button::new("queue-clear", "Clear Search").on_click(cx.listener(|this, _, _, cx| this.act(Act::ClearSearch, cx)))
+        } else {
+            Button::new("queue-clear", "Clear Filters").on_click(cx.listener(|this, _, _, cx| this.act(Act::ClearFilters, cx)))
+        };
+        Some(
+            div()
+                .debug_selector(|| "queue-narrowed".into())
+                .min_h(px(28.))
+                .px(space::S1)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::S2)
+                .children(words.map(|words| {
+                    let selector = format!("queue-narrowed-{words}");
+                    div().debug_selector(move || selector).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words)
+                }))
+                .children(filters)
+                .child(div().flex_1())
+                .child(div().debug_selector(|| "queue-clear".into()).child(clear.ghost().size(ButtonSize::Small)))
+                .into_any_element(),
+        )
     }
 
-    /// The scope tabs (the whole queue, then each open status with the box's count, and what's
-    /// shown where it's neither), the search, the filters and what's offered beside them.
+    /// Over the list: the search, the filters and the ⋯ menu, New Item; then the status chips, and
+    /// the line saying what narrows it. (Where you are is the sidebar's and the title's to say.)
     fn list_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
-        // All, with how many of them are open (the box's count, as the sidebar's row says it).
-        let open = self.view().map(|view| view.counts.open);
-        let mut tabs = vec![self.tab("all", "All".into(), None, Scope::All, cx)];
-        if let Some(open) = open {
-            tabs[0] = self.tab_all(open, cx);
-        }
-        if let Some(said) = self.queue() {
-            // The counts are the box's, of the view it listed (as it narrowed it: a search, a
-            // filter, a label).
-            let counts = self.view().map(|view| view.counts.statuses.clone());
-            let statuses = said.statuses.clone();
-            for status in statuses.iter().filter(|status| !status.closed) {
-                tabs.push(self.tab(&status.id, status.name.clone(), counts.as_ref().and_then(|counts| counts.get(&status.id).copied()), Scope::Status(status.id.clone()), cx));
-            }
-            // A closed status or a label shown: its own tab, beside All (where a narrow window still
-            // shows it), so where you are is said here too.
-            match self.shown.clone() {
-                Shown::List(Scope::Status(id)) if self.is_closed(&id) => {
-                    let name = self.status_name(&id).unwrap_or_default();
-                    let tab = self.tab(&id, name, counts.as_ref().and_then(|counts| counts.get(&id).copied()), Scope::Status(id.clone()), cx);
-                    tabs.insert(1, tab);
-                }
-                Shown::List(Scope::Label(id)) => {
-                    if let Some(label) = self.label(&id).cloned() {
-                        let tab = self.tab(&format!("label-{id}"), label.name, None, Scope::Label(id), cx);
-                        tabs.insert(1, tab);
-                    }
-                }
-                _ => {}
-            }
-        }
-        // (As they were last drawn: how far they scroll, and how far they have.)
-        let tabs_cut = self.tabs_scroll.max_offset().x + self.tabs_scroll.offset().x > px(1.);
-        // The search: a button, or ⌘F, opens its line (open while it has words).
-        let search: AnyElement = if self.search_open || !self.query.is_empty() {
-            div()
-                .debug_selector(|| "queue-search".into())
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::S1_5)
-                .w(px(200.))
-                .h(px(30.))
-                .px(space::S2)
-                .rounded(radius::NAV)
-                .bg(c.card)
-                .border_1()
-                .border_color(c.border)
-                .child(Icon::new(IconName::Search).color(c.icon))
-                .child(div().flex_1().min_w_0().child(self.search.clone()))
-                .into_any_element()
-        } else {
-            div().debug_selector(|| "queue-search".into()).child(icon_trigger("queue-search-open", IconName::Search, cx)
-                .tooltip(|_, cx| Tooltip::new("Search").shortcut("⌘F").build(cx))
-                .on_click(cx.listener(|this, _, _, cx| this.act(Act::Search(true), cx)))).into_any_element()
-        };
+        let search = div()
+            .debug_selector(|| "queue-search".into())
+            .flex_1()
+            .min_w_0()
+            .h(px(34.))
+            .px(space::S3)
+            .rounded(radius::NAV)
+            .bg(c.element)
+            .border_1()
+            .border_color(c.border)
+            .flex()
+            .items_center()
+            .gap(space::S2)
+            .child(Icon::new(IconName::Search).size(IconSize::Nav).color(c.text_faint))
+            .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).child(self.search.clone()));
         // The filters the box's view offers; one that's on is checked, and picking it takes it off.
         let offered = self.offered_filters();
         let filter = (!offered.is_empty()).then(|| {
@@ -734,110 +754,38 @@ impl QueueView {
             }
             menu_of("queue-filter-popover".into(), icon_trigger("queue-filter", IconName::Sliders, cx).tooltip(|_, cx| Tooltip::new("Filter").build(cx)), entries, this.clone(), 240.)
         });
-        // Labels are the box's to keep: made here, and the one shown changed or removed.
+        // Labels are the box's to keep: made here, and the one shown changed or removed. What's
+        // deleted is listed under the whole queue, from here.
         let mut more = vec![MenuItemSpec::Entry { label: "New Label…".into(), icon: Some(IconName::Plus), checked: false, danger: false, act: Act::NewLabel }];
-        if let Shown::List(Scope::Label(id)) = &self.shown
-            && let Some(label) = self.label(id)
-        {
-            more.push(MenuItemSpec::Separator);
-            more.push(MenuItemSpec::Entry { label: format!("Edit {}…", label.name), icon: Some(IconName::Pencil), checked: false, danger: false, act: Act::EditLabel(id.clone()) });
-            more.push(MenuItemSpec::Entry { label: format!("Remove {}…", label.name), icon: Some(IconName::Trash), checked: false, danger: true, act: Act::RemoveLabel(id.clone()) });
+        match &self.shown {
+            Shown::List(Scope::Label(id)) => {
+                if let Some(label) = self.label(id) {
+                    more.push(MenuItemSpec::Separator);
+                    more.push(MenuItemSpec::Entry { label: format!("Edit {}…", label.name), icon: Some(IconName::Pencil), checked: false, danger: false, act: Act::EditLabel(id.clone()) });
+                    more.push(MenuItemSpec::Entry { label: format!("Remove {}…", label.name), icon: Some(IconName::Trash), checked: false, danger: true, act: Act::RemoveLabel(id.clone()) });
+                }
+            }
+            _ => {
+                more.push(MenuItemSpec::Separator);
+                more.push(MenuItemSpec::Entry { label: "Show Deleted".into(), icon: None, checked: self.show_deleted, danger: false, act: Act::ShowDeleted(!self.show_deleted) });
+            }
         }
         let more = menu_of("queue-more-popover".into(), icon_trigger("queue-more", IconName::More, cx).tooltip(|_, cx| Tooltip::new("More actions").build(cx)), more, this, 240.);
-        let chips = (!self.filters.is_empty()).then(|| {
-            let chips: Vec<AnyElement> = self
-                .filters
-                .iter()
-                .enumerate()
-                .map(|(ix, filter)| {
-                    let this = cx.entity().downgrade();
-                    let selector = format!("filter-{ix}");
-                    div()
-                        .debug_selector(move || selector)
-                        .child(Chip::new(SharedString::from(format!("filter-chip-{ix}")), filter.words()).on_remove(move |_, cx| {
-                            this.update(cx, |this, cx| this.act(Act::RemoveFilter(ix), cx)).ok();
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            div()
-                .debug_selector(|| "queue-filters".into())
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::S2)
-                .pt(space::S3)
-                .children(chips)
-                .child(div().flex_1())
-                .child(Button::new("filters-clear", "Clear").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::ClearFilters, cx))))
-        });
-        let title = match &self.shown {
-            Shown::List(Scope::All) => "All items".to_owned(),
-            Shown::List(scope) => self.scope_name(scope),
-            Shown::Item(_) => String::new(),
-        };
-        // How many it shows, of how many in all: the box's counts of the view (as narrowed) and of
-        // the whole queue, each status's summed ("48 items"; "12 of 48" where it's narrowed).
-        let sum = |said: &kuvo_box::work_queue::QueueSaid| said.counts.statuses.values().sum::<usize>();
-        let all = self.queue().map(sum);
-        let shown = match &self.shown {
-            Shown::List(Scope::Status(id)) => self.view().map(|view| view.counts.statuses.get(id).copied().unwrap_or(0)),
-            _ => self.view().map(sum),
-        };
-        let total = all.zip(shown).map(|(all, shown)| match (shown == all, all) {
-            (true, 1) => "1 item".to_owned(),
-            (true, _) => format!("{all} items"),
-            (false, _) => format!("{shown} of {all}"),
-        });
+        let new = div().debug_selector(|| "queue-new".into()).child(
+            Button::new("queue-new", "New Item").icon(IconName::Plus).primary().tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx))),
+        );
         div()
             .w_full()
             .debug_selector(|| "queue-head".into())
+            .px(space::S6)
+            .pt(space::S5)
+            .pb(space::S1)
             .flex()
             .flex_col()
-            // The title line: where you are, and New item.
-            .child(
-                div()
-                    .h(px(52.))
-                    .px(space::S8)
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
-                        .child(div().min_w_0().truncate().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-                        .children(total.map(|total| {
-                            let selector = format!("queue-total-{total}");
-                            div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Small).text_color(c.text_faint).child(total)
-                        })))
-                    .when(self.queue().is_some(), |d| {
-                        d.child(div().debug_selector(|| "queue-new".into()).child(Button::new("queue-new", "New item").icon(IconName::Plus).ghost().size(ButtonSize::Small).tooltip("New Item").disabled(self.client.gate().is_held()).on_click(cx.listener(|this, _, _, cx| this.act(Act::New, cx)))))
-                    }),
-            )
-            // The view's tabs, then the search, filters and display at their right.
-            .child(
-                div()
-                    .px(space::S6)
-                    .pt(space::S3)
-                    .pb(space::S2)
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().id("queue-tabs").track_scroll(&self.tabs_scroll).w_full().flex().items_center().gap(space::S1).py(space::S1).overflow_x_scroll().children(tabs))
-                            // More tabs than fit: the last fades, so it's seen that they scroll.
-                            .when(tabs_cut, |d| {
-                                d.child(div().debug_selector(|| "queue-tabs-more".into()).absolute().top_0().bottom_0().right_0().w(px(36.)).bg(gpui::linear_gradient(90., gpui::linear_color_stop(c.sidebar.opacity(0.), 0.), gpui::linear_color_stop(c.sidebar, 1.))))
-                            }),
-                    )
-                    .child(search)
-                    .children(filter)
-                    .child(more),
-            )
-            .children(chips.map(|chips| div().px(space::S6).child(chips)))
+            .gap(space::S3)
+            .child(div().flex().items_center().gap(space::S2).child(search).children(filter).child(more).child(new))
+            .child(self.status_chips(cx))
+            .children(self.narrowed_line(cx))
             .into_any_element()
     }
 
@@ -1105,7 +1053,7 @@ impl Render for QueueView {
                 .with_priority(1)
         });
         let listing = matches!(self.shown, Shown::List(_));
-        // (Its tabs, search, filters and menus act on the list: they come with it, never over a
+        // (Its search, chips, filters and menus act on the list: they come with it, never over a
         // page still reading.)
         let head = (listing && self.queue().is_some()).then(|| self.list_head(cx));
         let loading = match self.rows.as_slice() {
@@ -1123,7 +1071,7 @@ impl Render for QueueView {
                 .child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).into_any_element()
         };
         let problem = self.problem.clone().map(|problem| {
-            // (In the page's flow, above the tabs: it covers nothing.)
+            // (In the page's flow, above the list: it covers nothing.)
             column(
                 div()
                     .debug_selector(|| "queue-problem".into())

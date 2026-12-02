@@ -1,13 +1,14 @@
-//! The Work Queue area's main view: the queue (its items under the box's statuses, with scope tabs,
-//! a search the box answers, removable filters, and what's closed folded), an item's page (what it
+//! The Work Queue area's main view: the queue (its items under the box's statuses, the whole queue
+//! or a label's, narrowed by status chips, a search the box answers and removable filters), an item's page (what it
 //! says, how far it is, its notes, files, links and the sessions working on it), and what you do:
 //! add an item, change what one says, where it stands, its priority, labels, assignee and due day,
 //! close it, delete it and bring it back, and make, change and remove labels. Everything on it is
-//! the box's (`kuvo/work-queue?owner=all&counts=1`, with `q` for a search;
+//! the box's (`kuvo/work-queue?owner=all&counts=1`, with `q` for a search, `labels` and `statuses`;
 //! `kuvo/work-queue/items/<id>`): its statuses, priorities and labels, its order, its counts, and
 //! what may be done to each item (`can`). Every change goes to the box's route and what it answers
 //! is what's drawn after, or why not, in its words. The app decides nothing but what it draws: a
-//! search, the filters and a label's list are sent to the box, which narrows its view by them.
+//! search, the filters, the statuses picked and a label's list are sent to the box, which narrows
+//! its view by them and counts it.
 //!
 //! Drawn as Bots' and Settings' pages are: the page's rows worked out once each time what they're
 //! drawn from changes, then a virtual list that lays out only what's on screen.
@@ -50,12 +51,11 @@ pub const DELETED: &str = "deleted";
 /// The priority no mark is drawn for on a row: the one an item has when none was ever set.
 pub const NORMAL: &str = "normal";
 
-/// Which of the queue's items the list shows.
+/// Where in the queue the list is: a place in the sidebar. (Which statuses it shows is a filter
+/// over it, the chips, and goes with any place.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     All,
-    /// One of the box's statuses, by its id.
-    Status(String),
     /// The items wearing one label, by its id.
     Label(String),
 }
@@ -65,7 +65,6 @@ impl Scope {
     pub fn key(&self) -> Option<String> {
         match self {
             Scope::All => None,
-            Scope::Status(id) => Some(format!("status:{id}")),
             Scope::Label(id) => Some(format!("label:{id}")),
         }
     }
@@ -126,13 +125,20 @@ pub enum Act {
     Back,
     Session(String),
     Link(String),
-    Scope(Scope),
     Fold(String),
     /// Folds a parent's sub-items under it in the list, or opens them again.
     FoldSubItems(String),
     AddFilter(Filter),
     RemoveFilter(usize),
+    /// Takes off the statuses picked and the filters (the search stays).
     ClearFilters,
+    ClearSearch,
+    /// A status chip turned on or off; with none on, the list shows what's open (the Open chip).
+    PickStatus(String),
+    /// The Open chip: no status picked.
+    OpenOnly,
+    /// Lists what's deleted under the whole queue, or stops.
+    ShowDeleted(bool),
     /// Change an item: where it stands, its priority, labels, assignee or due day.
     Set { item: String, change: Box<ItemChange> },
     Delete(String),
@@ -140,7 +146,7 @@ pub enum Act {
     New,
     /// New Item in a status, from that lane's band.
     NewIn(String),
-    /// The search line, opened from its button or ⌘F (closed when it's empty and let go).
+    /// The keyboard to the search line (⌘F), or back to the list (Escape on an empty one).
     Search(bool),
     ToggleEditorSize,
     /// Open the menu of a chip (or close it, open already).
@@ -180,8 +186,8 @@ pub struct Draft {
 /// One of the page list's rows.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    /// A status's header (or Deleted's): its name, the box's count where it gave one for what's
-    /// listed, and whether it's folded.
+    /// A status's header (or Deleted's): its name, the box's count where it says one (Deleted's
+    /// only: the status chips count the statuses), and whether it's folded.
     /// `add`: a new item may be added in it, from its band.
     Group { key: String, name: String, count: Option<usize>, folded: bool, add: bool },
     /// `depth`: how far under its parent it sits (0: under none). `subs`: whether its sub-items
@@ -196,7 +202,7 @@ enum Row {
 }
 
 /// The rows drawn under another here, as the box placed them (`under`), by the row each is under:
-/// one whose row isn't drawn here (a status's own tab lists that status alone) is at the top.
+/// one whose row isn't drawn here (one status's chip lists that status alone) is at the top.
 struct Nests<'a> {
     under: std::collections::HashSet<&'a str>,
     children: HashMap<&'a str, Vec<&'a Item>>,
@@ -235,7 +241,6 @@ pub struct QueueView {
     /// The item shown, whole.
     whole: Reading<Whole>,
     search: Entity<TextField>,
-    search_open: bool,
     /// What's searched for, as typed (the box searches; nothing is matched here).
     query: String,
     /// The box's view narrowed by the search, as it last answered one, and the words it answered
@@ -260,8 +265,11 @@ pub struct QueueView {
     waiting: HashMap<String, ItemChange>,
     /// The field of the item being written that last had the keyboard.
     text_focus: Option<FocusHandle>,
-    tabs_scroll: ScrollHandle,
     filters: Vec<Filter>,
+    /// The statuses picked as chips, by id, in the box's order (none: what's open).
+    statuses: Vec<String>,
+    /// What's deleted is listed under the whole queue (from the ⋯ menu).
+    show_deleted: bool,
     /// Groups folded or unfolded by hand, by their key (a status's id, or Deleted).
     folds: HashMap<String, bool>,
     /// Parents whose sub-items are folded under them, by hand (open unless folded).
@@ -388,7 +396,6 @@ impl QueueView {
             scope: Scope::All,
             whole: Reading::NotYet,
             search,
-            search_open: false,
             query: String::new(),
             found: Reading::NotYet,
             found_for: String::new(),
@@ -401,8 +408,9 @@ impl QueueView {
             flying: HashMap::new(),
             waiting: HashMap::new(),
             text_focus: None,
-            tabs_scroll: ScrollHandle::new(),
             filters: Vec::new(),
+            statuses: Vec::new(),
+            show_deleted: false,
             folds: HashMap::new(),
             folded_parents: std::collections::HashSet::new(),
             busy: Vec::new(),
@@ -462,6 +470,11 @@ impl QueueView {
 
     pub fn filters(&self) -> &[Filter] {
         &self.filters
+    }
+
+    /// The statuses picked as chips (none: what's open).
+    pub fn statuses(&self) -> &[String] {
+        &self.statuses
     }
 
     pub fn search_field(&self) -> &Entity<TextField> {
@@ -558,7 +571,8 @@ impl QueueView {
     }
 
     /// What narrows the list now, for the box to apply: what's searched for, the filters that are
-    /// on, and the label whose list shows.
+    /// on, the statuses picked (Deleted with them, where it's listed), and the label whose list
+    /// shows. (Open, with no status picked, isn't sent: its lanes are the whole view's.)
     pub fn narrowing(&self) -> Narrow {
         let mut by = Narrow { q: self.query.clone(), ..Narrow::default() };
         for filter in &self.filters {
@@ -569,6 +583,12 @@ impl QueueView {
         }
         if let Shown::List(Scope::Label(id)) = &self.shown {
             by.labels.push(id.clone());
+        }
+        if !self.statuses.is_empty() {
+            by.statuses = self.statuses.clone();
+            if self.lists_deleted() {
+                by.statuses.push("removed".into());
+            }
         }
         // (Scrolled down a group of this same view: further down it.)
         if self.further_for == by.first_page() {
@@ -680,7 +700,6 @@ impl QueueView {
     pub fn show(&mut self, key: Option<&str>, cx: &mut Context<Self>) {
         let shown = match key.map(|key| key.split_once(':').unwrap_or((key, ""))) {
             Some(("item", id)) => Shown::Item(id.to_owned()),
-            Some(("status", id)) => Shown::List(Scope::Status(id.to_owned())),
             Some(("label", id)) => Shown::List(Scope::Label(id.to_owned())),
             _ => Shown::List(Scope::All),
         };
@@ -783,11 +802,6 @@ impl QueueView {
         self.queue()?.statuses.iter().find(|status| status.id == id).map(|status| status.name.clone())
     }
 
-    /// Whether the box says an item in this status is finished.
-    fn is_closed(&self, id: &str) -> bool {
-        self.queue().is_some_and(|said| said.statuses.iter().any(|status| status.id == id && status.closed))
-    }
-
     fn lists_status(&self, id: &str) -> bool {
         self.queue().is_some_and(|said| said.statuses.iter().any(|status| status.id == id))
     }
@@ -829,7 +843,6 @@ impl QueueView {
     fn scope_name(&self, scope: &Scope) -> String {
         match scope {
             Scope::All => None,
-            Scope::Status(id) => self.status_name(id),
             Scope::Label(id) => self.label(id).map(|label| label.name.clone()),
         }
         .unwrap_or_else(|| "Work Queue".into())
@@ -850,14 +863,29 @@ impl QueueView {
         self.rebuild(cx);
     }
 
-    /// Folded unless opened: what's closed (as the box says a status is) and what's deleted.
+    /// Folded by hand. (What's closed is listed only once its chip is picked, so it starts open.)
     fn is_folded(&self, key: &str) -> bool {
-        self.folds.get(key).copied().unwrap_or(key == DELETED || self.is_closed(key))
+        self.folds.get(key).copied().unwrap_or(false)
     }
 
-    /// Whether the list is narrowed by the search or a filter: nothing stays folded then.
+    /// Whether the list is narrowed by the search, a filter or the statuses picked: nothing stays
+    /// folded then.
     fn narrowed(&self) -> bool {
-        !self.query.is_empty() || !self.filters.is_empty()
+        !self.query.is_empty() || !self.filters.is_empty() || !self.statuses.is_empty()
+    }
+
+    /// Whether what's deleted is listed: asked for, under the whole queue.
+    fn lists_deleted(&self) -> bool {
+        self.show_deleted && self.scope == Scope::All
+    }
+
+    /// Whether the list shows status `id`'s items: picked, or open with none picked. (One the view
+    /// doesn't list, kept as it came from a newer box, shows with none picked.)
+    fn shows_status(&self, said: &QueueSaid, id: &str) -> bool {
+        if !self.statuses.is_empty() {
+            return self.statuses.iter().any(|picked| picked == id);
+        }
+        said.statuses.iter().find(|status| status.id == id).is_none_or(|status| !status.closed)
     }
 
     /// Works the page's rows out again, from what it's drawn from now.
@@ -905,23 +933,16 @@ impl QueueView {
         }
         let Some(said) = self.view() else { return Vec::new() };
         let narrowed = self.narrowed();
-        let single = matches!(scope, Scope::Status(_));
-        // The counts are the box's, of the view it listed (whole, or as it narrowed it by a search,
-        // a filter or a label): each status's, wherever every status shows.
-        let counted = !single;
+        // One status picked: its items alone, under no band (its chip says it). The bands carry no
+        // counts: the chips over the list say them.
+        let single = self.statuses.len() == 1;
         // A sub-item sits where the box placed it: under its parent (in a status of its own, as
         // Linear does), and not again in its own lane.
-        let nests = Nests::of(&said.items, |item: &Item| match scope {
-            Scope::Status(id) => &item.status == id,
-            _ => true,
-        });
+        // (With none picked, a closed sub-item isn't drawn under its open parent: the box lists a
+        // closed lane a page at a time, and only its chip pages it. The parent's count says it.)
+        let nests = Nests::of(&said.items, |item: &Item| self.shows_status(said, &item.status));
         let mut rows = Vec::new();
-        for status in &said.statuses {
-            if let Scope::Status(id) = scope
-                && id != &status.id
-            {
-                continue;
-            }
+        for status in said.statuses.iter().filter(|status| self.shows_status(said, &status.id)) {
             let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status.id && !nests.under_parent(item)).collect();
             // (What the lane has loaded is the box's page, its sub-items under parents elsewhere
             // too: whether it lists further goes by that. One whose loaded items all sit under
@@ -933,9 +954,7 @@ impl QueueView {
             }
             let folded = !single && !narrowed && self.is_folded(&status.id);
             if !single {
-                // (Each lane's, as it's drawn: a box that places no sub-items counts each in its own.)
-                let count = counted.then(|| said.counts.lanes.as_ref().unwrap_or(&said.counts.statuses).get(&status.id).copied()).flatten();
-                rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, add: true });
+                rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count: None, folded, add: true });
             }
             if !folded {
                 rows.extend(self.nested(items, &nests));
@@ -946,45 +965,49 @@ impl QueueView {
         }
         // An item in a status the view doesn't list (kept as it came from a newer box) isn't hidden:
         // each such status is a group of its own, after the rest, under the name it came by.
-        if !single {
-            let mut unlisted: Vec<&str> = Vec::new();
-            for item in said.items.iter().filter(|item| !said.statuses.iter().any(|status| status.id == item.status) && !nests.under_parent(item)) {
-                if !unlisted.contains(&item.status.as_str()) {
-                    unlisted.push(&item.status);
-                }
+        let mut unlisted: Vec<&str> = Vec::new();
+        for item in said.items.iter().filter(|item| !said.statuses.iter().any(|status| status.id == item.status) && self.shows_status(said, &item.status) && !nests.under_parent(item)) {
+            if !unlisted.contains(&item.status.as_str()) {
+                unlisted.push(&item.status);
             }
-            for status in unlisted {
-                let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status && !nests.under_parent(item)).collect();
-                let folded = !narrowed && self.is_folded(status);
-                rows.push(Row::Group { key: status.to_owned(), name: status.to_owned(), count: None, folded, add: false });
-                if !folded {
-                    rows.extend(self.nested(items, &nests));
-                }
+        }
+        for status in unlisted {
+            let items: Vec<&Item> = said.items.iter().filter(|item| item.status == status && !nests.under_parent(item)).collect();
+            let folded = !narrowed && self.is_folded(status);
+            rows.push(Row::Group { key: status.to_owned(), name: status.to_owned(), count: None, folded, add: false });
+            if !folded {
+                rows.extend(self.nested(items, &nests));
             }
         }
         if rows.is_empty() {
-            let words = match scope {
-                Scope::Status(id) if !self.lists_status(id) => "This status isn’t in the Work Queue any more.".to_owned(),
-                Scope::Label(id) if self.label(id).is_none() => "This label isn’t in the Work Queue any more.".to_owned(),
+            // (Anything in it at all, by the box's counts of every status here.)
+            let any = said.counts.statuses.values().any(|count| *count > 0);
+            let words = match (scope, self.statuses.as_slice()) {
+                (Scope::Label(id), _) if self.label(id).is_none() => "This label isn’t in the Work Queue any more.".to_owned(),
                 _ if !self.query.is_empty() => format!("Nothing matches “{}”.", self.query),
+                (Scope::All, [id]) if self.filters.is_empty() => format!("Nothing is {} now.", self.status_name(id).unwrap_or_else(|| id.clone())),
+                (Scope::Label(label), [id]) if self.filters.is_empty() => {
+                    let label = self.label(label).map(|label| label.name.clone()).unwrap_or_default();
+                    format!("Nothing with the label {label} is {} now.", self.status_name(id).unwrap_or_else(|| id.clone()))
+                }
                 _ if narrowed => "Nothing matches.".to_owned(),
-                Scope::All => "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.".to_owned(),
-                Scope::Status(id) => format!("Nothing is {} now.", self.status_name(id).unwrap_or_default()),
-                Scope::Label(id) => format!("Nothing has the label {} yet.", self.label(id).map(|label| label.name.clone()).unwrap_or_default()),
+                (Scope::All, _) if !any => "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.".to_owned(),
+                (Scope::All, _) => "Nothing is open now.".to_owned(),
+                (Scope::Label(id), _) => {
+                    let name = self.label(id).map(|label| label.name.clone()).unwrap_or_default();
+                    if any { format!("Nothing with the label {name} is open now.") } else { format!("Nothing has the label {name} yet.") }
+                }
             };
             rows.push(Row::Empty(words));
         }
-        // What's deleted, the box keeps a while: under the whole queue, folded.
-        if *scope == Scope::All {
-            let removed: Vec<&Item> = said.removed.iter().collect();
-            if !removed.is_empty() {
-                let folded = !narrowed && self.is_folded(DELETED);
-                rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: counted.then_some(said.counts.removed), folded, add: false });
-                if !folded {
-                    rows.extend(removed.into_iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id), subs: None }));
-                    if self.lists_further(said, "removed", said.removed.len()) {
-                        rows.push(Row::More { key: "removed".into() });
-                    }
+        // What's deleted, the box keeps a while: under the whole queue, when it's asked for.
+        if self.lists_deleted() && !said.removed.is_empty() {
+            let folded = self.is_folded(DELETED);
+            rows.push(Row::Group { key: DELETED.into(), name: "Deleted".into(), count: Some(said.counts.removed), folded, add: false });
+            if !folded {
+                rows.extend(said.removed.iter().map(|item| Row::Item { item: Box::new(item.clone()), depth: 0, deleted: true, busy: self.busy.contains(&item.id), subs: None }));
+                if self.lists_further(said, "removed", said.removed.len()) {
+                    rows.push(Row::More { key: "removed".into() });
                 }
             }
         }
@@ -1063,7 +1086,6 @@ impl QueueView {
                     kuvo_ui::links::open(&url, kuvo_ui::links::Place::WorkQueue, cx);
                 }
             }
-            Act::Scope(scope) => cx.emit(QueueEvent::Select(scope.key())),
             Act::Fold(key) => {
                 let folded = self.is_folded(&key);
                 self.folds.insert(key, !folded);
@@ -1088,6 +1110,32 @@ impl QueueView {
             }
             Act::ClearFilters => {
                 self.filters.clear();
+                self.statuses.clear();
+                self.list.scroll_to(gpui::ListOffset::default());
+                self.search(cx);
+            }
+            Act::ClearSearch => self.search.update(cx, |field, cx| field.set_text("", cx)),
+            Act::PickStatus(id) => {
+                if let Some(at) = self.statuses.iter().position(|picked| picked == &id) {
+                    self.statuses.remove(at);
+                } else if self.lists_status(&id) {
+                    self.statuses.push(id);
+                    // (In the box's order, as the chips are.)
+                    let order: Vec<String> = self.queue().map(|said| said.statuses.iter().map(|status| status.id.clone()).collect()).unwrap_or_default();
+                    self.statuses.sort_by_key(|picked| order.iter().position(|each| each == picked));
+                }
+                self.list.scroll_to(gpui::ListOffset::default());
+                self.search(cx);
+            }
+            Act::OpenOnly => {
+                if !self.statuses.is_empty() {
+                    self.statuses.clear();
+                    self.list.scroll_to(gpui::ListOffset::default());
+                    self.search(cx);
+                }
+            }
+            Act::ShowDeleted(on) => {
+                self.show_deleted = on;
                 self.search(cx);
             }
             Act::Set { item, change } => {
@@ -1124,10 +1172,17 @@ impl QueueView {
                 // is what's made; then as the list shown: its status, or its label.
                 let starts = self.queue().and_then(|said| said.new.clone());
                 self.draft = Draft { status: starts.as_ref().map(|starts| starts.status.clone()), priority: starts.map(|starts| starts.priority), ..Draft::default() };
-                match &self.scope {
-                    Scope::Status(id) if self.lists_status(id) => self.draft.status = Some(id.clone()),
-                    Scope::Label(id) if self.label(id).is_some() => self.draft.labels = vec![id.clone()],
-                    _ => {}
+                // (Statuses picked: one of theirs, so the new item is in the list it's made from.)
+                if let Some(first) = self.statuses.first()
+                    && self.draft.status.as_ref().is_none_or(|starts| !self.statuses.contains(starts))
+                    && self.lists_status(first)
+                {
+                    self.draft.status = Some(first.clone());
+                }
+                if let Scope::Label(id) = &self.scope
+                    && self.label(id).is_some()
+                {
+                    self.draft.labels = vec![id.clone()];
                 }
                 self.created = None;
                 self.open_sheet(Sheet::New, Some(self.title.focus_handle(cx)));
@@ -1140,8 +1195,7 @@ impl QueueView {
                 }
             }
             Act::Search(open) => {
-                self.search_open = open || !self.query.is_empty();
-                self.wants_focus = Some(if self.search_open { self.search.focus_handle(cx) } else { self.focus.clone() });
+                self.wants_focus = Some(if open { self.search.focus_handle(cx) } else { self.focus.clone() });
             }
             Act::ToggleEditorSize => self.enlarged = !self.enlarged,
             Act::Pick { target, field } => self.open_picker(target, field, cx),
