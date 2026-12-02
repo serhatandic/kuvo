@@ -9,7 +9,7 @@ use http::{HeaderMap, Method};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 
-use crate::{Engine, State};
+use crate::{Engine, State, lifetime::Demand};
 
 /// Requests to its routes, made as it makes every one (its address and password).
 pub type Requests = Arc<dyn Fn(Method, &str) -> reqwest::RequestBuilder + Send + Sync>;
@@ -65,6 +65,8 @@ impl Lease {
 pub trait OpenCodeServer: Send + Sync {
     /// Used while it runs, never started for it.
     fn running(&self) -> BoxFuture<'_, Option<ServerUse>>;
+    /// Observed without holding it open or renewing its idle deadline.
+    fn observe(&self) -> BoxFuture<'_, Option<ServerUse>>;
     /// Used, started first where it isn't running (a sign-in, or a list nothing is kept of).
     fn start(&self) -> BoxFuture<'_, io::Result<ServerUse>>;
     /// Its events (`type`, `data`), for as long as the box runs; [`SERVER_EXITED`] as it ends.
@@ -118,10 +120,10 @@ impl Engine {
     }
 
     /// A lease of the agent's server, where it's the one.
-    pub(crate) async fn server_lease(&self, start: bool) -> Option<Option<Lease>> {
+    pub(crate) async fn server_lease(&self, demand: Demand) -> Option<Option<Lease>> {
         let server = self.opencode_server.as_ref()?;
-        let used = match start {
-            true => server
+        let used = match demand {
+            Demand::Start => server
                 .start()
                 .await
                 // (Not set up here: nothing to say.)
@@ -131,9 +133,10 @@ impl Engine {
                     }
                 })
                 .ok(),
-            false => server.running().await,
+            Demand::Existing => server.running().await,
+            Demand::Passive => server.observe().await,
         };
-        if let Some(used) = &used {
+        if demand != Demand::Passive && let Some(used) = &used {
             self.state.send_if_modified(|now| {
                 if matches!(now, State::Stopped) { return false; }
                 let next = State::Running { version: Some(used.version.clone()), started: None };
