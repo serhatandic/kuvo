@@ -5,6 +5,7 @@ mod edit;
 mod fences;
 mod importing;
 mod main_writes;
+pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path};
@@ -1407,6 +1408,12 @@ fn event(item: &mut Value, now: i64, kind: &str) {
 pub(super) fn append_note(item: &mut Value, note: Value) {
     let mut notes = store::array(item.get("notes")).to_vec();
     notes.push(note);
+    let high = notes::identify(
+        item["id"].as_str().unwrap_or_default(),
+        &mut notes,
+        item["noteSequence"].as_u64().unwrap_or(0),
+    );
+    item["noteSequence"] = high.into();
     notes.drain(..notes.len().saturating_sub(200));
     item["notes"] = notes.into();
 }
