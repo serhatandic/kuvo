@@ -1033,7 +1033,6 @@ async fn a_letter_to_a_conversation_newer_than_a_just_started_computers_kept_lis
         setup_lists::ResidentPeers,
     };
     use kuvo_store::files;
-    use kuvo_wire::keys::encode;
     use serde_json::{Map, Value};
     use std::sync::Arc;
 
@@ -1095,8 +1094,8 @@ async fn a_letter_to_a_conversation_newer_than_a_just_started_computers_kept_lis
         // Its conversations read as they are now: sent again, it goes past the list.
         resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list(json!({ "ses_older": row("Older"), (session): row("Came since") }))).unwrap()))).await;
         let again = from_a!("ltr_cameSince", session);
-        assert_ne!(again["why"], early["why"], "{again}");
-        assert!(!again["why"].as_str().unwrap_or_default().contains("isn't one this computer lists"), "{again}");
+        // (Handed to its engine, which this computer runs none of here: still sent again.)
+        assert_eq!(again, json!({"id":"ltr_cameSince","ok":false,"why":"It didn't reach it: the engine isn't answering.","retry":true}));
         let unlisted = from_a!("ltr_unlisted", "ses_notListed");
         assert_eq!(unlisted["retry"], Value::Null, "{unlisted}");
         assert!(unlisted["why"].as_str().unwrap().starts_with("That conversation isn't one this computer lists"), "{unlisted}");
