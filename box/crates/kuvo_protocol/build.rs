@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use serde::Deserialize;
 
+mod file_previews;
 mod generate;
 mod project_removal;
 mod queue_preferences;
@@ -176,6 +177,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     extend_session_actions(&mut answers)?;
+    file_previews::extend(&mut answers)?;
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     features.extend(native);

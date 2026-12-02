@@ -1,6 +1,7 @@
 //! A file on this computer that an agent's reply or tool names (PROTOCOL.md, `kuvo/file`): its
 //! bytes for a client to show (`kuvo/file`), its text where it's text (`kuvo/file/text`), or its
-//! name, size and kind (`kuvo/file/info`).
+//! name, size and kind (`kuvo/file/info`), with what a composer's tile shows of it where asked
+//! (`preview=1`), and the tile's picture (`kuvo/file/preview`).
 
 mod address;
 mod find;
@@ -8,6 +9,10 @@ mod folders;
 mod git;
 mod opened;
 pub(crate) mod order;
+mod pdf;
+mod picture;
+mod preview;
+mod sheet;
 mod suggested;
 
 pub(crate) use address::resolved;
@@ -22,8 +27,9 @@ use http::StatusCode;
 use http::header::{CONTENT_LENGTH, HeaderValue};
 use kuvo_protocol::JsonStatus;
 use kuvo_protocol::routes::{
-    get_kuvo_file, get_kuvo_file_info, get_kuvo_file_text, get_kuvo_files_find, get_kuvo_folders,
-    get_kuvo_folders_suggested, get_kuvo_folders_tree, post_kuvo_folders,
+    get_kuvo_file, get_kuvo_file_info, get_kuvo_file_preview, get_kuvo_file_text,
+    get_kuvo_files_find, get_kuvo_folders, get_kuvo_folders_suggested, get_kuvo_folders_tree,
+    post_kuvo_folders,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde::Serialize;
@@ -32,11 +38,14 @@ use tokio::io::AsyncReadExt;
 
 use address::{Query, named_file};
 use opened::{FileKind, Opened, Unopened, mime_of, open_regular};
+use picture::{DEFAULT_HEIGHT, DEFAULT_WIDTH, Maker, Previews, SIDES};
+use preview::{Kind, Preview, kind_of, preview_of, reference};
 
 /// The features these routes answer.
 pub const FEATURES: &[&str] = &[
     "file",
     "file.info",
+    "file.preview",
     "file.text",
     "folders",
     "folders.tree",
@@ -52,9 +61,25 @@ const CHANGED: &str = "The file changed while it was being read.";
 
 pub fn register(registry: &mut Registry, places: Places, sessions: kuvo_engine::LocalSessions) {
     register_folders(registry, &places, sessions);
-    registry.register::<get_kuvo_file_info::Spec, _, _>(Access::Any, |call| {
-        let query = Query::of(&call.request.path);
-        async move { blocking(move || info(&query)).await }
+    register_files(registry, &places);
+}
+
+/// The routes of a single file: its bytes, text, name, size and kind, and its tile's picture
+/// (made in `library/previews` in the box's folder).
+pub fn register_files(registry: &mut Registry, places: &Places) {
+    let maker = match places.platform {
+        kuvo_os::platform::Platform::Mac => Maker::Mac,
+        _ => Maker::AsItIs,
+    };
+    let previews = Previews::new(places.box_home.join("library/previews"), maker);
+    let here = previews.clone();
+    registry.register::<get_kuvo_file_info::Spec, _, _>(Access::Any, move |call| {
+        let (previews, query) = (here.clone(), Query::of(&call.request.path));
+        async move { blocking(move || info(&query, &previews)).await }
+    });
+    registry.register::<get_kuvo_file_preview::Spec, _, _>(Access::Any, move |call| {
+        let (previews, query) = (previews.clone(), Query::of(&call.request.path));
+        async move { preview_picture(&previews, &query).await }
     });
     registry.register::<get_kuvo_file_text::Spec, _, _>(Access::Any, |call| {
         let query = Query::of(&call.request.path);
@@ -222,6 +247,8 @@ fn too_big(message: &'static str) -> Refusal {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Info {
+    /// With what a composer's tile shows of it (`preview=1`).
+    Described(Described),
     There {
         exists: bool,
         name: String,
@@ -238,10 +265,51 @@ enum Info {
     },
 }
 
-fn info(query: &Query) -> Result<RouteReply<get_kuvo_file_info::Spec>, Refusal> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Described {
+    exists: bool,
+    name: String,
+    size: u64,
+    kind: Kind,
+    mime: &'static str,
+    kind_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<Preview>,
+    reference: String,
+}
+
+fn described(query: &Query, previews: &Previews, file: &Path, opened: &Opened) -> Described {
+    let name = name_of(file);
+    let size = opened.metadata.len();
+    let kinded = kind_of(&name, &opened.file);
+    let picture = previews
+        .can(file, kinded.kind, size)
+        .then(|| Previews::address(file))
+        .flatten();
+    let (preview, pages) = preview_of(&name, &opened.file, &kinded, picture);
+    Described {
+        exists: true,
+        reference: reference(&name, &query.all("taken")),
+        name,
+        size,
+        kind: kinded.kind,
+        mime: mime_of(file),
+        kind_label: kinded.label,
+        pages,
+        preview,
+    }
+}
+
+fn info(query: &Query, previews: &Previews) -> Result<RouteReply<get_kuvo_file_info::Spec>, Refusal> {
     let file = file_named(query, false)?;
     let name = name_of(&file);
     let answer = match open_regular(&file) {
+        Ok(opened) if query.get("preview") == Some("1") => {
+            Info::Described(described(query, previews, &file, &opened))
+        }
         Ok(Opened { metadata, .. }) => {
             let mime = mime_of(&file);
             Info::There {
@@ -262,6 +330,48 @@ fn info(query: &Query) -> Result<RouteReply<get_kuvo_file_info::Spec>, Refusal> 
         Err(Unopened::Refused) => return Err(refused()),
     };
     typed::<_, 200>(answer)
+}
+
+/// `kuvo/file/preview?uri=…&w=176&h=120`: the picture on a file's tile, covering the size asked.
+async fn preview_picture(
+    previews: &Previews,
+    query: &Query,
+) -> Result<RouteReply<get_kuvo_file_preview::Spec>, Refusal> {
+    let file = file_named(query, true)?;
+    let size = (
+        side(query, "w", DEFAULT_WIDTH)?,
+        side(query, "h", DEFAULT_HEIGHT)?,
+    );
+    let (file, metadata, kind) = blocking(move || {
+        let opened = open_regular(&file).map_err(unopened)?;
+        let kind = kind_of(&name_of(&file), &opened.file).kind;
+        Ok((file, opened.metadata, kind))
+    })
+    .await?;
+    let picture = previews
+        .of(&file, &metadata, kind, size)
+        .await
+        .ok_or_else(|| Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "This file has no preview."))?;
+    Ok(RouteReply::bytes::<200>(picture.mime, picture.bytes))
+}
+
+/// A preview's width or height: a whole number of pixels from 16 to 1024.
+fn side(query: &Query, name: &str, default: u32) -> Result<u32, Refusal> {
+    let Some(given) = query.get(name) else {
+        return Ok(default);
+    };
+    given
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| given.parse::<u32>().ok())
+        .flatten()
+        .filter(|side| SIDES.contains(side))
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "A preview's width and height are whole numbers from 16 to 1024.",
+            )
+        })
 }
 
 /// The most a client asked for (`max`, a whole number of bytes as JavaScript's `Number` reads it),
