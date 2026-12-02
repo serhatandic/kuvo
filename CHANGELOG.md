@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- New setups use the link.kuvo.run relay; existing setups keep their saved relay address.
+
 - The built-in browser updates to Chrome for Testing 158, with the latest available security fixes and refreshed Linux libraries.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
