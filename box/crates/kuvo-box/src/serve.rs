@@ -584,7 +584,7 @@ pub async fn run(
             }
         })
     };
-    browser.register_view(&mut routes, kind == ComputerKind::Mac);
+    browser.register_view(&mut routes);
     let browser_sites =
         kuvo_services::browser::manager::Sites::new(home.to_owned(), browser.clone());
     browser_sites.register(&mut routes);

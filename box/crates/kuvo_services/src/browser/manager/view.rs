@@ -4,7 +4,7 @@ use super::{Browser, Living, Page};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kuvo_protocol::routes::get_kuvo_browser_view as route;
 use kuvo_server::socket::{Message, Socket};
-use kuvo_server::{Access, Refusal, Registry, RouteReply, Transport};
+use kuvo_server::{Access, Registry, RouteReply, Transport};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,7 +22,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const FRAME_POLICY: &str = include_str!("../../../../../src/browser/frame-policy.js");
-const MAC_ONLY: &str = "Kuvo on a Mac has no browser of its own yet: its agents browse in Kuvo Code's panel on that Mac.";
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
@@ -293,11 +292,8 @@ impl Living {
     }
 }
 impl Browser {
-    pub fn register_view(&self, routes: &mut Registry, mac: bool) {
+    pub fn register_view(&self, routes: &mut Registry) {
         routes.register::<route::Spec, _, _>(Access::Any, move |_| async move {
-            if mac {
-                return Err(Refusal::new(http::StatusCode::NOT_FOUND, MAC_ONLY));
-            }
             Ok(RouteReply::json_as_kept::<426>(
                 json!({"message":"Open this route as a WebSocket."}),
             ))
@@ -306,9 +302,6 @@ impl Browser {
         routes.sockets_for("kuvo/browser/view", move |request, cancel| {
             let browser = browser.clone();
             async move {
-                if mac {
-                    return Err(Refusal::new(http::StatusCode::NOT_FOUND, MAC_ONLY));
-                }
                 let relay = matches!(request.caller.transport(), Transport::Relay);
                 let (client, server) = Socket::pair();
                 tokio::spawn(async move {
