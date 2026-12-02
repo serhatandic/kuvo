@@ -181,19 +181,21 @@ impl Owner {
         let now = Instant::now();
         // The chosen computer didn't confirm in time, or (asked on a member) the main didn't answer.
         let due: Vec<_> = [
-            (&mut self.pending_handover, Refused::NotCaughtUp),
-            (&mut self.forwarded_handover, Refused::MainUnreachable),
+            &mut self.pending_handover,
+            &mut self.forwarded_handover,
         ]
         .into_iter()
-        .filter_map(|(slot, why)| {
+        .filter_map(|slot| {
             slot.as_ref()
                 .is_some_and(|pending| pending.expires <= now)
                 .then(|| slot.take())
                 .flatten()
-                .map(|pending| (pending, why))
         })
         .collect();
-        for (pending, why) in due {
+        for pending in due {
+            let name = self.roster().ok().and_then(|roster| roster.boxes.into_iter()
+                .find(|peer| peer.key == pending.target)).map(|peer| peer.name).unwrap_or_default();
+            let why = Refused::TimedOut(name);
             self.answer_handover(pending.reply, pending.epoch, Ok(why.response()))
                 .await;
         }
@@ -296,7 +298,7 @@ impl Owner {
                 request["unlink"] = unlink.clone();
             }
             if !self.send_authority(primary, request).await {
-                return refused(Refused::MainUnreachable);
+                return refused(if self.handover_relay_offline() { Refused::Offline } else { Refused::MainUnreachable });
             }
             primary.clone()
         } else {
@@ -320,7 +322,7 @@ impl Owner {
                 ready["unlink"] = unlink;
             }
             if !self.send_authority(target, ready).await {
-                return refused(Refused::Unreachable(chosen.name));
+                return refused(if self.handover_relay_offline() { Refused::Offline } else { Refused::Unreachable(chosen.name) });
             }
             target.to_owned()
         };
@@ -329,6 +331,10 @@ impl Owner {
             token,
             forwarded,
         })
+    }
+
+    fn handover_relay_offline(&self) -> bool {
+        self.network.is_none() || self.handle.heard.get().is_some_and(|peers| !peers.view().relay_connected)
     }
 
     async fn finish_handover(
@@ -391,7 +397,8 @@ enum Refused {
     Busy,
     MainUnreachable,
     Unreachable(String),
-    NotCaughtUp,
+    TimedOut(String),
+    Offline,
     SignChanged,
     RelayRefused,
     RelayDown,
@@ -409,7 +416,11 @@ impl Refused {
                 let name = if name.is_empty() { "The chosen computer" } else { name.as_str() };
                 (503, format!("{name} isn't answering now (it may be asleep, off or offline). Try again once it's back."))
             }
-            Self::NotCaughtUp => (503, "The chosen computer hasn't caught up with the main computer yet.".to_owned()),
+            Self::TimedOut(name) => {
+                let name = if name.is_empty() { "The other computer" } else { name.as_str() };
+                (503, format!("{name} didn't answer in time. Look again in a moment."))
+            }
+            Self::Offline => (503, "This computer isn't connected to your other computers now. Try again in a moment.".to_owned()),
             Self::SignChanged => (409, "The chosen computer's signing key changed. Refresh your setup and try again.".to_owned()),
             Self::RelayRefused => (503, "The relay couldn't hand over to this computer. Try again in a moment.".to_owned()),
             // (Kuvo's relay can't be reached: the same words the setup says while it waits.)
