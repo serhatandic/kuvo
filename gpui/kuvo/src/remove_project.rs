@@ -79,13 +79,16 @@ impl Workspace {
             read(self, result, cx);
             return;
         }
-        // (Shown once its words are here: a click before then opens the one asked last.)
+        // (Shown once its words are here, and only the one asked last: an earlier answer coming
+        // late never opens over it, nor after it's closed.)
         self.removing_project = None;
+        self.removals_asked += 1;
+        let asked = self.removals_asked;
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { client.project_removal(&folder) }).await;
             this.update(cx, |this, cx| {
-                // (Only if nothing else was asked or done in the meantime.)
-                if this.removing_project.is_none() {
+                if this.removals_asked == asked && this.removing_project.is_none() {
+                    this.removals_asked += 1;
                     read(this, result, cx);
                 }
             })

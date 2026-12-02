@@ -609,8 +609,6 @@ fn item_route(item: &str) -> String {
 }
 
 impl BoxClient {
-    /// Every queue on the box and on each other of your computers, with the box's counts (of all
-    /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     /// Tells this computer's box whether the app shows the Work Queue (`PATCH
     /// kuvo/work-queue/preferences`), so its agents, even with no app connected, use it only when
     /// asked while it's hidden. Nothing on a box from before it took that
@@ -624,6 +622,8 @@ impl BoxClient {
         Ok(true)
     }
 
+    /// Every queue on the box and on each other of your computers, with the box's counts (of all
+    /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
         self.queue_view(&Narrow::default().route())
     }

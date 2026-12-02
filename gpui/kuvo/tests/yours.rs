@@ -1203,6 +1203,19 @@ fn the_work_queue_shown_or_hidden_is_told_to_this_computer(cx: &mut TestAppConte
     assert_eq!(queue_told(&stand_in).len(), 3);
 }
 
+/// A window on another computer's box tells it nothing: the choice is kept by this computer's own.
+#[gpui::test]
+fn another_computers_box_isnt_told_the_work_queue(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_elsewhere(true);
+    let (_workspace, cx) = open_with(cx, &path, stand_in.clone());
+    click(cx, "rail-settings");
+    click(cx, "setting-appearance");
+    click(cx, "row-show-queue-switch");
+    assert!(queue_told(&stand_in).is_empty());
+}
+
 /// A box from before it kept the choice (no `work-queue.preferences`) is told nothing.
 #[gpui::test]
 fn a_box_without_the_choice_is_told_nothing(cx: &mut TestAppContext) {
