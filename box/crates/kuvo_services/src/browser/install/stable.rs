@@ -201,6 +201,7 @@ async fn check(setup: &Setup, stop: &CancellationToken) -> io::Result<()> {
                 setup.source.as_deref(),
                 &package.expected,
                 &file,
+                || true,
                 |_| {},
             );
             if tokio::select! { () = stop.cancelled() => return Ok(()), result = transfer => result? }
@@ -305,6 +306,7 @@ async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result
     }
     let mut crc = !0u32;
     let mut count = 0;
+    let started = Instant::now();
     let mut file = tokio::fs::File::create(target).await?;
     while let Some(chunk) = response.chunk().await.map_err(io::Error::other)? {
         count += chunk.len() as u64;
@@ -316,6 +318,7 @@ async fn fetch(setup: &Setup, url: &str, target: &Path, pin: &Pin) -> io::Result
         }
         md5.update(&chunk);
         file.write_all(&chunk).await?;
+        download::pace(started, count).await;
     }
     if count != size
         || (!crc).to_be_bytes().as_slice() != hash.as_slice()

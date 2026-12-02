@@ -1,3 +1,8 @@
+//! The act transport: a write or read sent to another computer as tracked mail, answered once
+//! (`acted`), resent while it waits. The Work Queue's writes on the main (`main_call`), and the
+//! Library, Marketplace, session-write, archive and computer acts, go this way.
+
+
 pub(super) mod records;
 pub(super) mod scoped;
 
@@ -19,8 +24,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{sync::broadcast, time::Instant};
 
-pub(super) const AGENT_FEATURE: &str = "work-queue.forward.agent";
-
 struct Outgoing {
     item: String,
     named: Option<String>,
@@ -30,24 +33,16 @@ struct Outgoing {
     body: Option<Value>,
     id: Option<String>,
     operation: Option<String>,
-    agent: Option<records::Agent>,
     released: bool,
     /// The paired device it's for, sent with its grant.
     device: Option<scoped::Device>,
-}
-
-pub(super) struct CallAgent {
-    pub agent: records::Agent,
-    pub undo: bool,
-    pub body: Value,
-    pub operation: Option<String>,
 }
 
 const RETRY: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
-pub(super) struct Forward {
+pub(super) struct Acts {
     store: Store,
     owners: ownership::Handle,
     relay: Option<RelayHandle>,
@@ -55,7 +50,7 @@ pub(super) struct Forward {
     pins: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
-impl Forward {
+impl Acts {
     pub fn new(store: Store, owners: ownership::Handle, relay: Option<RelayHandle>) -> Self {
         Self {
             store,
@@ -67,61 +62,6 @@ impl Forward {
 
     pub fn admits(&self, peer: ComputerKey) -> bool {
         self.owners.work_queue_destination(peer).is_ok()
-    }
-
-    pub async fn call(
-        &self,
-        target: &super::peer_reads::QueueTarget,
-        named: String,
-        method: Method,
-        action: Option<String>,
-        body: Option<Value>,
-        device: Option<scoped::Device>,
-    ) -> Result<Value, Refusal> {
-        self.request(
-            target.key,
-            target.computer.clone(),
-            Outgoing {
-                item: target.id.clone(),
-                named: Some(named),
-                method,
-                action,
-                area: None,
-                body,
-                id: None,
-                operation: None,
-                agent: None,
-                released: false,
-                device,
-            },
-        )
-        .await
-    }
-
-    pub async fn read_edit(
-        &self,
-        peer: ComputerKey,
-        computer: Value,
-        body: Value,
-    ) -> Result<Value, Refusal> {
-        self.request(
-            peer,
-            computer,
-            Outgoing {
-                item: "offline-edit".into(),
-                named: None,
-                method: Method::Get,
-                action: None,
-                area: Some("ownership".into()),
-                body: Some(body),
-                id: None,
-                operation: None,
-                agent: None,
-                released: false,
-                device: None,
-            },
-        )
-        .await
     }
 
     pub fn legacy_label_main(&self, main: &str) -> Option<(ComputerKey, Value)> {
@@ -156,48 +96,6 @@ impl Forward {
                 body: Some(json!({"value":value})),
                 id: None,
                 operation: None,
-                agent: None,
-                released: false,
-                device: None,
-            },
-        )
-        .await
-    }
-
-    pub async fn agent_change(
-        &self,
-        peer: ComputerKey,
-        computer: Value,
-        item: String,
-        action: CallAgent,
-    ) -> Result<Value, Refusal> {
-        let CallAgent {
-            agent,
-            undo,
-            body,
-            operation,
-        } = action;
-        let (method, directive) = match agent.tool {
-            records::Tool::Remove if undo => (Method::Post, Some("restore".into())),
-            records::Tool::Remove => (Method::Delete, None),
-            records::Tool::Update | records::Tool::Hand => (Method::Patch, None),
-        };
-        let id = operation
-            .as_deref()
-            .map(|key| format!("wqa_tool_{}", &key[..key.len().min(32)]));
-        self.request(
-            peer,
-            computer,
-            Outgoing {
-                item,
-                named: None,
-                method,
-                action: directive,
-                area: Some("queue-agent".into()),
-                body: Some(body),
-                id,
-                operation: None,
-                agent: Some(agent),
                 released: false,
                 device: None,
             },
@@ -227,7 +125,6 @@ impl Forward {
                 body: Some(body),
                 id: Some(id),
                 operation: None,
-                agent: None,
                 released: false,
                 device: None,
             },
@@ -274,7 +171,6 @@ impl Forward {
                 body: Some(json!({"name":name})),
                 id: None,
                 operation: None,
-                agent: None,
                 released: true,
                 device: None,
             },
@@ -325,7 +221,6 @@ impl Forward {
             body,
             id,
             operation,
-            agent,
             released,
             device,
         } = outgoing;
@@ -408,7 +303,6 @@ impl Forward {
                 area,
                 body,
                 operation,
-                agent,
             },
         };
         let too_big = || {
@@ -510,7 +404,7 @@ impl Forward {
 
 /// Marketplace uses the same tracked, authenticated act mail as the TypeScript box.
 #[derive(Clone)]
-pub struct MarketplaceForward(pub(super) Forward);
+pub struct MarketplaceForward(pub(super) Acts);
 
 impl MarketplaceForward {
     pub async fn call(
@@ -538,7 +432,6 @@ impl MarketplaceForward {
                     body: Some(act.body),
                     id: None,
                     operation: None,
-                    agent: None,
                     released: false,
                     device: None,
                 },
@@ -561,7 +454,7 @@ impl MarketplaceForward {
 
 /// Library item changes use tracked acts, not the read-only memory lane.
 #[derive(Clone)]
-pub struct LibraryForward(pub(super) Forward);
+pub struct LibraryForward(pub(super) Acts);
 
 impl LibraryForward {
     pub async fn hide(
@@ -586,7 +479,6 @@ impl LibraryForward {
                     body,
                     id: None,
                     operation: None,
-                    agent: None,
                     released: false,
                     device: None,
                 },
@@ -618,7 +510,7 @@ impl Drop for Sending {
     }
 }
 
-impl kuvo_engine::SessionWriteForward for Forward {
+impl kuvo_engine::SessionWriteForward for Acts {
     fn forward<'a>(
         &'a self,
         session: &'a str,
@@ -812,7 +704,6 @@ impl kuvo_engine::SessionWriteForward for Forward {
                         body: Some(json!({"value":body})),
                         id: None,
                         operation: operation.clone(),
-                        agent: None,
                         released: false,
                         device,
                     },
@@ -826,7 +717,7 @@ impl kuvo_engine::SessionWriteForward for Forward {
     }
 }
 
-impl kuvo_services::settings::ArchiveForward for Forward {
+impl kuvo_services::settings::ArchiveForward for Acts {
     fn write<'a>(
         &'a self,
         peer: [u8; 32],
@@ -865,7 +756,6 @@ impl kuvo_services::settings::ArchiveForward for Forward {
                     body: Some(json!({"value":{"was":revision}})),
                     id: None,
                     operation: None,
-                    agent: None,
                     released: false,
                     device,
                 },

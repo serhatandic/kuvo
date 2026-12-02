@@ -61,6 +61,12 @@ export const QUEUE_ITEM = object({
   /** A sub-item's parent (by id), and a parent's sub-items, how many are done of all (a list's rows). */
   "parent?": string,
   "subItems?": object({ done: number, all: number }),
+  /** Where a list's row is drawn, as the box placed it: the listed row it sits under (by id), in
+   * that row's lane whatever its own status, and how far under (1, right under it). None: at the top
+   * of its own status's lane. A closed parent holds only sub-items in its own status; where parents
+   * go round in a ring, none of them is under another. */
+  "under?": string,
+  "depth?": number,
   "number?": number,
   "numberPending?": bool,
   "numberAliases?": NUMBER_ALIASES,
@@ -114,6 +120,7 @@ export const QUEUE_ITEM_WHOLE = object({
   body: string,
   notes: list(object({ ...NOTE.object, "mentions?": list(MENTION) })),
   "bodyMentions?": list(MENTION),
+  /** Its links to other items; a mention of one that's linked too, or mentioned already, is left out. */
   "itemRelations?": list(ITEM_RELATION),
   "canLinkItems?": bool,
   events: list(EVENT),
@@ -130,22 +137,24 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
 export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number,
   /** Open items across the owner's queue before search or filters; label ids include zero counts.
-   * Omitted when an answering older computer cannot supply these counts or a shared summary
-   * is known to be incomplete. Legacy items without a live page use their last shared summary. */
+   * Omitted if a pre-migration computer's last shared summary is known incomplete. */
   "open_total?": number, "labels_open?": map(number),
-  /** Listed status totals after status narrowing; statuses itself ignores that narrowing. */
+  /** Status totals after status narrowing; statuses itself ignores that narrowing. */
   "selected_statuses?": map(number),
-  /** The Open chip's count, also before status narrowing but after other narrowings. */
+  /** The Open chip's count, before status narrowing but after other narrowings. */
   "open_matching?": number,
+  /** Each status's lane as the list draws it: its sub-items under a parent in another lane are
+   * counted there (`under`), not in their own. */
+  "lanes?": map(number),
   /** When each Needs you item on the box asked last changed (ms), all of them: what a badge counts. */
   "needsYouAt?": list(number) });
 
 /** An owner's view; with `counts=1`, its counts too (of all of it, however far it lists); with `q`,
- * only what the words are in. Comma-separated statuses narrow the list alongside labels and other filters (removed lists Deleted). With `rows=n` each status (and Deleted, `removed`) lists its first
+ * only what the words are in. Comma-separated statuses combine with labels and other filters
+ * (removed lists Deleted). With `rows=n` each status (and Deleted, `removed`) lists its first
  * n, `more=done:300,…` further for some, and `more` says how many each has beyond what's listed:
- * a client asks further as it's scrolled. Each other computer that answers is asked for its part
- * (filtered and sorted there); one that doesn't is listed from what it last told, `untold` saying
- * how much that left out. `newest=1` lists what's closed latest first. */
+ * a client asks further as it's scrolled. The main keeps the list and other computers read its
+ * copy; only pre-migration items use last-told summaries, `untold` saying how much was left out. `newest=1` lists what's closed latest first. */
 export const QUEUE_VIEW = object({ ...PENDING_COMPUTERS, owner: string, statuses: list(QUEUE_STATUS), priorities: list(QUEUE_PRIORITY), labels: list(QUEUE_LABEL),
   /** The colours a label may be (the looks' names), in the order a picker offers them. */
   colors: list(string),

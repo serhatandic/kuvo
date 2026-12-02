@@ -123,20 +123,7 @@ fn note_owners(
         key,
         at,
         arrived,
-        None,
     )
-}
-
-/// Keep the owning queue of an item that has switched computers.
-pub fn note_queue_placement(
-    run: &Path,
-    item: &str,
-    queue: &str,
-    key: &str,
-    at: Millis,
-    arrived: bool,
-) -> io::Result<()> {
-    write_owners(run, [item], key, at, arrived, Some(queue))
 }
 
 fn write_owners<'a>(
@@ -145,7 +132,6 @@ fn write_owners<'a>(
     key: &str,
     at: Millis,
     arrived: bool,
-    queue: Option<&str>,
 ) -> io::Result<()> {
     let root = run.join("moves");
     let _lock = StaleLock::acquire(
@@ -163,7 +149,7 @@ fn write_owners<'a>(
             row.session == id
                 && row.key == key
                 && row.arrived == arrived
-                && row.queue.as_deref() == queue
+                && row.queue.is_none()
         }) && changed.insert(id)
         {
             add.push(Departure {
@@ -171,7 +157,7 @@ fn write_owners<'a>(
                 key: key.into(),
                 at,
                 arrived,
-                queue: queue.map(str::to_owned),
+                queue: None,
             });
         }
     }

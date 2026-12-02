@@ -319,7 +319,7 @@ test("agreed work goes to a remote bot's own conversation and its report returns
   assert.equal((await ask("DELETE",route)).status,200);
 });
 
-test("a group and its Work Queue move between computers while the seats stay with their bots", {timeout:180000,skip},async t=>{
+test("a group moves between computers with its Work Queue still listed, while the seats stay with their bots", {timeout:180000,skip},async t=>{
   const {bench}=await import("./bench.mjs");
   const {providers}=await import("./acp.mjs");
   const {computer,leases}=await bench(t,{agents:true,presenceEvents:true});
@@ -391,8 +391,15 @@ test("a group and its Work Queue move between computers while the seats stay wit
   for(const seat of Object.values(seats)){
     assert.ok(fs.existsSync(path.join(target.home,"agents/sessions",seat,"session.json")));
   }
-  const queue=readJSON(path.join(target.home,"run/work-queue/queues",id+".json"));
-  assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
+  if(typescript){
+    const queue=readJSON(path.join(target.home,"run/work-queue/queues",id+".json"));
+    assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
+  }else{
+    // (The main keeps the Work Queue, #5340: the group's items stay on Source, and Target lists them from its copy.)
+    const queue=readJSON(path.join(source.home,"run/work-queue/queues",id+".json"));
+    assert.ok(queue.items.some(row=>row.id===item&&row.owner===id));
+    await until(async()=>(await ask(dest,"GET","kuvo/work-queue/items/"+item)).json?.item?.owner===id,log,30000,300);
+  }
   target.agents.script('New in "Team"',[{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}]);
   assert.equal((await ask(dest,"POST",route,{text:"Also PASS."})).status,200);
   await until(async()=>((await ask(dest,"GET",route)).json?.discussing===false),log,40000,300);

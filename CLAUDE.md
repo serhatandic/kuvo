@@ -17,6 +17,7 @@ Every session reads this file first (`AGENTS.md` and `GEMINI.md` link here). Rul
 - **Tests (strict):** scenarios through real components; a bug fix starts with a test that fails on the old code; deterministic. Run only the tests for what you changed, no full suites. No AI reviews unless the user asks.
 - **Never kill by pattern (strict).** No `pkill`, `killall` or `pgrep … | kill`; kill only what you started, by PID.
 - **Footprint contained (strict).** Kuvo writes only in its own folders (`~/.kuvo-code` on a computer), gone when they're deleted; tests and demos use folders of their own.
+- Keep developer-only compilers, release staging and reference copies under `~/.kuvo-code-build/`, not in the running app's temporary folder (its launchers clear old entries).
 - **Built files are never hand-edited (strict):** `kuvo-link.js`, `kuvo-agents.js`, `kuvo-browser.js`, `BRIDGE_VERSION`, `KEEPER`, `answers.json`, `features.json`. Generated bundles and vectors never go in git. Run `scripts/build-built.sh`. A feature name is one line, in order, in `FEATURES`.
 - **Never push, tag or open a PR (strict).** Commit tested work to your branch; the lead merges and pushes on the user's word. No GitHub polling.
 - **Commits:** small, plain messages; no Co-Authored-By or AI lines; no personal paths or secrets (the repo will be open source).

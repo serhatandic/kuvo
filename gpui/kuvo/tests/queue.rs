@@ -2148,14 +2148,19 @@ fn the_header_says_how_many_items_there_are_and_how_many_a_search_leaves(cx: &mu
 }
 
 /// A sub-item in another status than its parent's still sits under it (in a status of its own, as
-/// Linear lists them), not again in its own lane; the parent's sub-item count folds them and opens
-/// them again.
+/// Linear lists them), where the box placed it, not again in its own lane, and each lane's count
+/// is of what it draws; the parent's sub-item count folds them and opens them again.
 #[gpui::test]
 fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     // #231 is in progress; its sub-items are in Todo (#243) and Backlog (#237).
     stand_in.work_item_fixture("wqi_231", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
+    // In progress draws its one item and the two under it; Todo, one fewer than it holds (its tab
+    // lists all of Todo's own).
+    for count in ["group-in-progress-count-3", "group-todo-count-5", "tab-todo-count-6"] {
+        assert!(shown(cx, count), "{count}");
+    }
     let parent = bounds(cx, "item-wqi_231").unwrap();
     let (todo, backlog) = (bounds(cx, "item-wqi_243").unwrap(), bounds(cx, "item-wqi_237").unwrap());
     assert!(todo.top() >= parent.bottom() && todo.top() - parent.bottom() <= px(4.), "right under its parent: {parent:?} {todo:?}");
@@ -2174,28 +2179,42 @@ fn sub_items_in_another_status_sit_under_their_parent_and_fold_with_it(cx: &mut 
     assert!(shown(cx, "item-wqi_231") && !shown(cx, "item-wqi_243") && !shown(cx, "item-wqi_237"));
 }
 
-/// An item's page lists its sub-items once, under Sub-items: never again in Related, as a mention
-/// either way; a sub-item's page names its parent there once, as its parent. A mention of an item
-/// that's linked too leaves the link, with its ×, and not the mention.
+/// An older box names a sub-item's parent but doesn't place it: every row is drawn in its own lane,
+/// flat, and each lane counts its own status's items, as that box says.
 #[gpui::test]
-fn related_leaves_out_sub_items_and_names_the_parent_once(cx: &mut TestAppContext) {
+fn an_older_boxs_sub_items_are_drawn_flat_in_their_own_lanes(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.work_item_fixture("wqi_234", json!({ "relations": [
-        { "item": "wqi_245", "kind": "parent-of" },
-        { "item": "wqi_245", "kind": "mentions" },
-        { "item": "wqi_244", "kind": "mentions" },
-        { "item": "wqi_243", "kind": "mentions" },
-        { "item": "wqi_243", "kind": "blocked-by" },
+    stand_in.older_queue();
+    stand_in.work_item_fixture("wqi_231", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }] }), None);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(top(cx, "item-wqi_243") > top(cx, "group-todo"), "in Todo, as any other");
+    assert_eq!(bounds(cx, "item-wqi_243-title").unwrap().left(), bounds(cx, "item-wqi_234-title").unwrap().left(), "not indented");
+    assert!(shown(cx, "item-wqi_231-sub-items-0-of-1"), "its parent still says how many are done");
+    for count in ["group-in-progress-count-1", "group-todo-count-6"] {
+        assert!(shown(cx, count), "{count}");
+    }
+}
+
+/// An item's page lists its related items as the box lists them (each once, the box says): its
+/// sub-items only under Sub-items, never again in Related. An older box's mention of an item that's
+/// linked too is drawn as it came.
+#[gpui::test]
+fn related_lists_what_the_box_lists_and_leaves_sub_items_to_their_heading(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let link = |id: &str, kind: &str, title: &str| json!({ "id": id, "kind": kind, "title": title });
+    stand_in.work_item_fixture("wqi_234", json!({ "itemRelations": [
+        link("wqi_245", "parent-of", "The onboarding's second step, simpler"),
+        link("wqi_244", "mentions", "New icons for the mobile tab bar"),
+        link("wqi_243", "blocked-by", "A calmer empty state for the dashboard"),
+        link("wqi_243", "mentions", "A calmer empty state for the dashboard"),
     ] }), None);
     let (_workspace, _page, cx) = queue(cx, &stand_in);
     click(cx, "item-wqi_234");
-    assert!(shown(cx, "sub-item-wqi_245"));
-    assert!(shown(cx, "item-related-wqi_244-mentions") && !shown(cx, "item-related-wqi_245-mentions"));
-    assert!(shown(cx, "item-related-wqi_243-blocked-by") && !shown(cx, "item-related-wqi_243-mentions"));
-    assert!(shown(cx, "item-relation-1") && !shown(cx, "item-relation-2"), "two rows: the plain mention and the link");
-    click(cx, "sub-item-wqi_245");
-    assert!(shown(cx, "item-related-wqi_234-sub-of") && !shown(cx, "item-related-wqi_234-mentioned-in"));
-    assert!(shown(cx, "item-relation-0") && !shown(cx, "item-relation-1"), "its parent, once");
+    assert!(shown(cx, "sub-item-wqi_245") && !shown(cx, "item-related-wqi_245-parent-of"));
+    for (at, said) in ["item-related-wqi_244-mentions", "item-related-wqi_243-blocked-by", "item-related-wqi_243-mentions"].iter().enumerate() {
+        assert!(shown(cx, said) && shown(cx, &format!("item-relation-{at}")), "{said}");
+    }
+    assert!(!shown(cx, "item-relation-3"), "three rows");
 }
 
 /// A related item's long title ends in "…" inside the column beside the page, never past it.
@@ -2217,20 +2236,22 @@ fn a_long_related_title_stays_inside_its_column(cx: &mut TestAppContext) {
     }
 }
 
-/// With the queue read a page at a time (#5334), a sub-item whose parent is further down its own
-/// lane than is loaded yet stays in its own lane, as any other item; once the parent's page comes,
-/// it sits under the parent.
+/// With the queue read a page at a time (#5334), a sub-item whose parent is further down the lane
+/// than is loaded yet stays in its own place, as any other item; once the parent's page comes, it
+/// sits under the parent.
 #[gpui::test]
-fn a_sub_item_waits_in_its_own_lane_till_its_parents_page_is_read(cx: &mut TestAppContext) {
+fn a_sub_item_waits_in_its_own_place_till_its_parents_page_is_read(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.many_done(150);
-    // #243 (Todo) is a sub-item of the 141st Done item, past Done's first page.
-    stand_in.work_item_fixture("wqi_d140", json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }] }), None);
+    // The first of the many Done items is a sub-item of the 141st, past Done's first page.
+    stand_in.work_item_fixture("wqi_d140", json!({ "relations": [{ "item": "wqi_d0", "kind": "parent-of" }] }), None);
     let (_workspace, page, cx) = queue(cx, &stand_in);
     click(cx, "group-done");
     let lists = |cx: &mut VisualTestContext, id: &str| page.read_with(cx, |page, _| page.lists(id));
     assert!(!lists(cx, "wqi_d140"), "its parent isn't read yet");
-    assert!(top(cx, "item-wqi_243") < top(cx, "group-backlog"), "in Todo, as any other");
+    let rows = page.read_with(cx, |page, _| page.listed());
+    let first = rows.iter().position(|id| id == "wqi_d0").expect("listed in its own place");
+    assert_eq!(rows.get(first + 1).map(String::as_str), Some("wqi_d1"), "with the rest of Done's first page");
     // Scrolled to the end of what Done lists: its next page, with the parent, and the sub-item under it.
     let position = bounds(cx, "queue-list").expect("the list").center();
     cx.simulate_mouse_move(position, None, Modifiers::default());
@@ -2244,6 +2265,6 @@ fn a_sub_item_waits_in_its_own_lane_till_its_parents_page_is_read(cx: &mut TestA
     assert!(lists(cx, "wqi_d140"), "Done's next page read");
     let rows = page.read_with(cx, |page, _| page.listed());
     let parent = rows.iter().position(|id| id == "wqi_d140").expect("the parent listed");
-    assert_eq!(rows.get(parent + 1).map(String::as_str), Some("wqi_243"), "the sub-item right under its parent");
-    assert_eq!(rows.iter().filter(|id| *id == "wqi_243").count(), 1, "once");
+    assert_eq!(rows.get(parent + 1).map(String::as_str), Some("wqi_d0"), "the sub-item right under its parent");
+    assert_eq!(rows.iter().filter(|id| *id == "wqi_d0").count(), 1, "once");
 }

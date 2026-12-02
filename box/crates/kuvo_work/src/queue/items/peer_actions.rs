@@ -1,213 +1,10 @@
 use super::*;
-use crate::queue::{
-    forward::{records as forward_core, scoped},
-    peer_reads::QueueTarget,
-};
+use crate::queue::acts::{records as forward_core, scoped};
 
-// Methods for the queue Writer. Both the client entry points and the receiver use the same local
-// operations. Only the former may forward.
-
-/// Who asked for a change.
-pub(in crate::queue) enum Client {
-    /// The app on this computer.
-    Local,
-    /// A paired device, with its grant for a change kept elsewhere (none when the operation it
-    /// named can't be an operation id).
-    Paired(Option<scoped::Device>),
-    /// Anyone else: a change kept elsewhere is made there.
-    Other,
-}
+// The acts other computers send this one: the Work Queue's writes on the main, labels, and the
+// Library, Marketplace, session-write and archive acts that go by the same transport.
 
 impl Writer {
-    /// Who `caller` is, for a change it asks of an item: its grant from what it sent, where it's
-    /// a paired device.
-    pub(in crate::queue) fn client(
-        &self,
-        caller: &kuvo_server::Caller,
-        headers: &http::HeaderMap,
-        body: Option<&Value>,
-    ) -> Client {
-        if local_work_queue_app(caller) {
-            return Client::Local;
-        }
-        let Some(pairing) = caller.pairing().filter(|pairing| pairing.is_current()) else {
-            return Client::Other;
-        };
-        let grant = self.setup.queue_setup().zip(scoped::operation(headers, body).ok());
-        Client::Paired(grant.map(|(setup, operation)| scoped::Device {
-            setup: setup.id,
-            key: pairing.key,
-            pairing: pairing.id.clone(),
-            operation,
-        }))
-    }
-
-    pub(super) async fn change_for_client(
-        &self,
-        reference: String,
-        removal: Removal,
-        client: Client,
-    ) -> Result<Value, Refusal> {
-        let restoring = matches!(removal, Removal::Restore);
-        if let Some(target) = self
-            .reads
-            .forward_target(reference.clone(), restoring)
-            .await?
-        {
-            let method = if restoring {
-                forward_core::Method::Post
-            } else {
-                forward_core::Method::Delete
-            };
-            let action = restoring.then(|| "restore".to_owned());
-            return self
-                .forward_change(target, method, action, None, client)
-                .await;
-        }
-        self.change(reference, removal).await
-    }
-
-    pub(super) async fn edit_for_client(
-        &self,
-        reference: String,
-        fields: Value,
-        client: Client,
-    ) -> Result<Value, Refusal> {
-        if let Some(target) = self.reads.forward_target(reference.clone(), false).await? {
-            let allowed = [
-                "title",
-                "body",
-                "status",
-                "priority",
-                "labels",
-                "assignee",
-                "due",
-                "before",
-                "after",
-                "top",
-                "files",
-                "itemRelation",
-            ];
-            let fields = allowed
-                .into_iter()
-                .filter_map(|field| fields.get(field).map(|value| (field.into(), value.clone())))
-                .collect::<Fields>();
-            return self
-                .forward_change(
-                    target,
-                    forward_core::Method::Patch,
-                    None,
-                    Some(fields.into()),
-                    client,
-                )
-                .await;
-        }
-        self.edit(reference, fields, matches!(client, Client::Local)).await
-    }
-
-    async fn forward_change(
-        &self,
-        target: QueueTarget,
-        method: forward_core::Method,
-        action: Option<String>,
-        mut body: Option<Value>,
-        client: Client,
-    ) -> Result<Value, Refusal> {
-        let device = match client {
-            Client::Local => None,
-            Client::Paired(Some(device)) => Some(device),
-            Client::Paired(None) => {
-                return Err(Refusal::json(
-                    StatusCode::CONFLICT,
-                    json!({"message":scoped::NO_GRANT,"computer":target.computer}),
-                ));
-            }
-            Client::Other => {
-                return Err(Refusal::json(
-                    StatusCode::CONFLICT,
-                    json!({"message":format!("Update {} before forwarding this operation from a paired device.", target.computer["name"].as_str().unwrap_or_default()),"computer":target.computer}),
-                ));
-            }
-        };
-        if body
-            .as_ref()
-            .and_then(|body| body["files"].as_array())
-            .is_some_and(|files| !files.is_empty())
-            && !self
-                .peers
-                .view()
-                .advertises(&target.key, "work-queue.attachments")
-        {
-            return Err(Refusal::json(
-                StatusCode::CONFLICT,
-                json!({"message":format!("{} needs an update before it can keep attached files. Update it and try again.", target.computer["name"].as_str().unwrap_or_default()),"computer":target.computer}),
-            ));
-        }
-        if let Some(fields) = body.as_mut()
-            && fields["files"]
-                .as_array()
-                .is_some_and(|files| !files.is_empty())
-        {
-            let given = fields["files"].clone();
-            let name = target.computer["name"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
-            let files = self.files.clone();
-            match tokio::task::spawn_blocking(move || files.for_peer(&given, &name))
-                .await
-                .map_err(internal)?
-            {
-                Ok(carried) => fields["files"] = carried,
-                Err(error) => {
-                    use http_body_util::BodyExt;
-                    let reply = error.reply();
-                    let bytes = reply.body.collect().await.map_err(internal)?.to_bytes();
-                    let mut value: Value = serde_json::from_slice(&bytes).map_err(internal)?;
-                    value["computer"] = target.computer;
-                    return Err(Refusal::json(reply.status, value));
-                }
-            }
-        }
-        let relation = body
-            .as_ref()
-            .is_some_and(|body| body.get("itemRelation").is_some());
-        let deleted = matches!(method, forward_core::Method::Delete);
-        let mut result = self
-            .forward
-            .call(
-                &target,
-                tools::item_name(&target.previous),
-                method,
-                action,
-                body,
-                device,
-            )
-            .await?;
-        if relation && result["itemRelationApplied"] != true {
-            return Err(Refusal::json(
-                StatusCode::CONFLICT,
-                json!({"message":format!("Update Kuvo on {} to link items there, then try again.", target.computer["name"].as_str().unwrap_or_default()),"computer":target.computer}),
-            ));
-        }
-        if result["item"]["id"] == target.id {
-            let store = self.store.clone();
-            let item = result["item"].clone();
-            let key = target.key;
-            let _ = tokio::task::spawn_blocking(move || {
-                told::apply_reply(&store, &key, &item, deleted)
-            })
-            .await;
-        }
-        if result["item"].is_object() {
-            result["item"]["computer"] = target.computer;
-            if result["item"]["can"].is_object() {
-                result["item"]["can"]["assign"] = false.into();
-            }
-        }
-        Ok(result)
-    }
-
     /// A paired device's change to one of this computer's items or conversations, sent on by
     /// `peer` with the device's grant (TypeScript `takeScopedAct`). Decided once for its operation
     /// and kept, so a retry is answered the same. None: it isn't admitted here (the record isn't
@@ -255,25 +52,6 @@ impl Writer {
                     queue: None,
                 };
                 (Some(reference), !held)
-            }
-            _ if given.act.area.is_none() && store::item_id(&given.act.item) => {
-                let store = self.store.clone();
-                let id = given.act.item.clone();
-                let item =
-                    off(move || Ok(store.items()?.into_iter().find(|item| item.id == id))).await?;
-                match item {
-                    Some(item) => {
-                        let admitted =
-                            !item.saved.contains_key("handing") && self.admit(&item.owner).is_ok();
-                        let reference = Reference {
-                            kind: "queueItems".into(),
-                            id: Some(item.id),
-                            queue: Some(item.owner),
-                        };
-                        (Some(reference), admitted)
-                    }
-                    None => (None, false),
-                }
             }
             _ => return Ok(None),
         };
@@ -462,14 +240,6 @@ impl Writer {
                 value: json!({"message":"That isn't a Work Queue operation."}),
             });
         };
-        // Hosts can use the legacy tracked GET while a Rust client uses the shared quiet reader.
-        let read = match kind {
-            RequestKind::Read => Some(kuvo_peers::memory_read::Kind::Record),
-            RequestKind::File(name) => Some(kuvo_peers::memory_read::Kind::File {
-                name: name.to_owned(),
-            }),
-            _ => None,
-        };
         if !act.current(now) {
             let view = self.peers.view();
             let here = &view.roster.name;
@@ -483,24 +253,6 @@ impl Writer {
         }
         if matches!(kind, RequestKind::Library) && matches!(act.method, forward_core::Method::Get) {
             return Ok(self.answer_library(&act).await);
-        }
-        if matches!(kind, RequestKind::OfflineRead) {
-            return self.offline_read(act.body.unwrap_or_default(), peer).await;
-        }
-        if let Some(kind) = read {
-            let result = self
-                .reads
-                .answer(kuvo_peers::memory_read::Read {
-                    area: None,
-                    item: act.item,
-                    kind,
-                    body: None,
-                })
-                .await;
-            return Ok(Reply {
-                status: result.status,
-                value: result.value,
-            });
         }
         let store = self.store.clone();
         let id = act.id.clone();
@@ -519,9 +271,7 @@ impl Writer {
                 return Ok(answer);
             }
             // (A write made on the main is made again: each is kept by its operation.)
-            if !matches!(kind, RequestKind::Main)
-                && (!matches!(kind, RequestKind::Agent) || !id.starts_with("wqa_tool_"))
-            {
+            if !matches!(kind, RequestKind::Main) {
                 return Ok(Reply {
                     status: 409,
                     value: json!({"message":format!("{here} stopped while it was doing this, so it can't tell whether it was done. Look again in a moment.")}),
@@ -559,11 +309,6 @@ impl Writer {
                 status = code;
                 Ok(value)
             }
-            RequestKind::Edit => {
-                self.edit(act.item, act.body.unwrap_or_default(), false)
-                    .await
-            }
-            RequestKind::Agent => Ok(self.peer_tool(act).await),
             RequestKind::Main => {
                 let reply = self.from_member(act, peer).await;
                 status = reply.status;
@@ -574,8 +319,7 @@ impl Writer {
                 &self.setup,
                 act.body.unwrap_or_default()["value"].clone(),
             )
-            .await
-            .inspect(|_| self.retell.again()),
+            .await,
             RequestKind::LabelRestore => {
                 let value = act.body.unwrap_or_default()["value"].clone();
                 if value.get("dryRun").is_some_and(|given| given != false) {
@@ -625,9 +369,6 @@ impl Writer {
                     ))
                 }
             }
-            RequestKind::Delete => self.change(act.item, Removal::Delete).await,
-            RequestKind::Restore => self.change(act.item, Removal::Restore).await,
-            _ => unreachable!("mutation already selected"),
         };
         let answer = match result {
             Ok(value) => Reply { status, value },

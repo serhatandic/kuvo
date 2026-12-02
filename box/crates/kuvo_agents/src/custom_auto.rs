@@ -70,10 +70,21 @@ impl Limit {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     }
 }
+/// The last checked sign-in, kept beside the holds so a change while the box
+/// was off can release them. Only fingerprints of the account identifiers are saved.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+struct SeenSignIn {
+    signed_in: bool,
+    identity: Option<String>,
+    label: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Saved {
     pub lists: Vec<List>,
     pub limits: Vec<Limit>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sign_ins: BTreeMap<String, SeenSignIn>,
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -84,6 +95,7 @@ impl Default for Saved {
                 entries: vec![],
             }],
             limits: vec![],
+            sign_ins: BTreeMap::new(),
         }
     }
 }
@@ -141,6 +153,7 @@ impl Store {
         } else {
             kept.lists[0].entries = clean_entries(&raw["entries"]);
         }
+        kept.sign_ins = serde_json::from_value(raw["sign_ins"].clone()).unwrap_or_default();
         kept.limits = raw["limits"]
             .as_array()
             .into_iter()
@@ -372,18 +385,97 @@ impl Store {
         self.save(&kept)?;
         Ok(kept)
     }
-    /// `provider`'s holds let go (its sign-in changed: another account, or signed in anew), so
-    /// it's tried again. True when it had any.
-    pub fn release(&self, provider: &str, now: i64) -> io::Result<bool> {
+    /// A confirmed account observation, with an explicit successful sign-in
+    /// always releasing its holds, even if the same identity signed in again.
+    fn note_sign_in(
+        &self,
+        provider: &str,
+        status: Option<&crate::account_check::AccountStatus>,
+        explicit: bool,
+        now: i64,
+    ) -> io::Result<bool> {
         let _guard = self.locked()?;
         let mut kept = self.load();
-        if !kept.limits.iter().any(|l| l.until > now && l.holds(provider)) {
-            return Ok(false);
+        let before = kept.sign_ins.get(provider);
+        let digest = |value: &String| hex::encode(Sha256::digest(value.as_bytes()));
+        let seen = status
+            .filter(|status| !status.unchecked)
+            .map(|status| SeenSignIn {
+                signed_in: status.signed_in,
+                identity: status
+                    .signed_in
+                    .then(|| {
+                        status
+                            .identity
+                            .as_ref()
+                            .map(digest)
+                            .or_else(|| before?.identity.clone())
+                    })
+                    .flatten(),
+                label: status
+                    .signed_in
+                    .then(|| {
+                        status
+                            .label
+                            .as_ref()
+                            .map(digest)
+                            .or_else(|| before?.label.clone())
+                    })
+                    .flatten(),
+            });
+        let anew = explicit
+            || seen.as_ref().zip(before).is_some_and(|(seen, before)| {
+                seen.signed_in
+                    && (!before.signed_in
+                        || before.identity.is_some() && before.identity != seen.identity
+                        || before.label.is_some() && before.label != seen.label)
+            });
+        let changed = seen.as_ref().is_some_and(|seen| Some(seen) != before);
+        if let Some(seen) = seen {
+            kept.sign_ins.insert(provider.to_owned(), seen);
         }
-        kept.limits.retain(|l| l.until > now && !l.holds(provider));
-        self.save(&kept)?;
-        Ok(true)
+        let released = anew
+            && kept
+                .limits
+                .iter()
+                .any(|limit| limit.until > now && limit.holds(provider));
+        if released {
+            kept.limits
+                .retain(|limit| limit.until > now && !limit.holds(provider));
+        }
+        if changed || released {
+            self.save(&kept)?;
+        }
+        Ok(released)
     }
+
+    pub(crate) async fn observe_sign_in(
+        &self,
+        provider: &crate::accounts::Provider,
+        status: Option<crate::account_check::AccountStatus>,
+        explicit: bool,
+        feed: &crate::feed::Feed,
+    ) {
+        if !explicit && status.as_ref().is_none_or(|status| status.unchecked) {
+            return;
+        }
+        let store = self.clone();
+        let key = provider.to_string();
+        let now = crate::turn_projection::now() as i64;
+        match tokio::task::spawn_blocking(move || {
+            store.note_sign_in(&key, status.as_ref(), explicit, now)
+        })
+        .await
+        {
+            Ok(Ok(true)) => feed.emit("kuvo.auto.updated", serde_json::json!({})),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => {
+                eprintln!("Kuvo could not let Custom Auto try {provider} again: {error}")
+            }
+            Err(error) => eprintln!("Kuvo could not let Custom Auto try {provider} again: {error}"),
+        }
+    }
+
     pub fn clear(&self, provider: Option<&str>, now: i64) -> Result<(), Error> {
         let _guard = self.locked()?;
         let mut kept = self.load();

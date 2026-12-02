@@ -1048,24 +1048,13 @@ impl QueueView {
             .into_any_element()
     }
 
-    /// Its related items, each once, with a + to link one and an × to take a link off. Its
-    /// sub-items have a heading of their own, so none of them is here (not as a mention either);
-    /// its parent is here only as its parent.
+    /// Its related items, as the box lists them (each once), with a + to link one and an × to
+    /// take a link off. Its sub-items have a heading of their own, so none of them is here.
     fn related(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = cx.theme().colors.clone();
         let whole = self.whole()?.clone();
         if whole.told { return None; }
-        // (A mention says only that the words name it: one of an item that's here already, as
-        // a sub-item, a link or another mention, is left out. Every link stays, with its ×.)
-        let mention = |kind: &str| matches!(kind, "mentions" | "mentioned-in");
-        let mut shown: Vec<kuvo_box::work_queue::ItemRelation> = Vec::new();
-        let linked = |id: &str| whole.relations.iter().any(|other| other.id == id && !mention(&other.kind));
-        for relation in whole.relations.iter().filter(|relation| relation.kind != "parent-of") {
-            if mention(&relation.kind) && (linked(&relation.id) || shown.iter().any(|each| each.id == relation.id)) {
-                continue;
-            }
-            shown.push(relation.clone());
-        }
+        let shown: Vec<_> = whole.relations.iter().filter(|relation| relation.kind != "parent-of").cloned().collect();
         if shown.is_empty() && !whole.can_link_items { return None; }
         let queue = self.queue().cloned().map(std::rc::Rc::new);
         let rows: Vec<AnyElement> = shown.iter().enumerate().map(|(at, relation)| {

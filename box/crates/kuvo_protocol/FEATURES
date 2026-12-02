@@ -9,5 +9,6 @@ sessions.read.project
 sign-in.forward
 work-queue.lifecycle
 work-queue.main
+work-queue.move
 work-queue.pages
 work-queue.preferences

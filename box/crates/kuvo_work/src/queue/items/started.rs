@@ -1,6 +1,10 @@
 //! Settle work that was active before categories were migrated to statuses.
 
 use super::*;
+
+fn hand_error(error: Refusal) -> Error {
+    io::Error::other(format!("Could not save the Work Queue link ({})", error.reply().status)).into()
+}
 use std::collections::{BTreeMap, BTreeSet};
 
 const BACKGROUND_LIFE: u64 = 6 * 3_600_000;
@@ -21,7 +25,7 @@ impl Writer {
         let Ok(mut working) = self.engine.work_queue_active_sessions().await else {
             return Ok(false);
         };
-        let guard = self.lock().await.map_err(hand::hand_error)?;
+        let guard = self.lock().await.map_err(hand_error)?;
         let here = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
@@ -38,7 +42,7 @@ impl Writer {
         if pending.is_empty() {
             return Ok(());
         }
-        let (all, compaction) = self.changes(now).map_err(hand::hand_error)?;
+        let (all, compaction) = self.changes(now).map_err(hand_error)?;
         let mut docs = BTreeMap::new();
         let mut order = place(&all, None, "in-progress", false);
         for item in all.iter().filter(|item| {
@@ -53,7 +57,7 @@ impl Writer {
         }) {
             let book = self
                 .document(&mut docs, &item.owner, now)
-                .map_err(hand::hand_error)?;
+                .map_err(hand_error)?;
             let row = book
                 .items
                 .iter_mut()
@@ -71,7 +75,7 @@ impl Writer {
         for book in docs.into_values() {
             book.save(&self.store)?;
         }
-        compaction.finish(self, now).map_err(hand::hand_error)?;
+        compaction.finish(self, now).map_err(hand_error)?;
         migration::forget_started(&self.store.root)
     }
 }
