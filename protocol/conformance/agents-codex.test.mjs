@@ -211,6 +211,18 @@ describe("Codex's account and models", { skip }, () => {
     });
   });
 
+  test("signed in again as another account: Custom Auto lets go of its holds on it, and keeps the others", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      const file = path.join(codex.home, "agents/auto.json"), later = Date.now() + 3_600_000;
+      const held = (key) => ({ key, until: later, scope: key.includes("/") ? "model" : "provider", known: true });
+      write(file, JSON.stringify({ lists: [{ id: "auto", name: "Custom Auto", entries: [] }], limits: [held(provider), held(`${provider}/gpt-test`), held("cursor")] }));
+      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
+      await seen(async () => await account(codex.listener) === "other@example.test · ChatGPT Plus", "The new sign-in wasn't seen.");
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).limits.map((limit) => limit.key), ["cursor"]);
+    });
+  });
+
   test("another sign-in outside Kuvo while it works: the turn ends on its app-server, and the next starts a new one", { timeout: 60000, skip: outside }, async () => {
     const id = "ses_codex_outside_001";
     await withCodex({}, async (codex) => {
