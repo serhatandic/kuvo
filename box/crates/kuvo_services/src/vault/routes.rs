@@ -80,7 +80,7 @@ impl Resident {
             .local
             .lock()
             .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
-        local.vault.prime();
+        local.vault.prime()?;
         work(&mut local)
     }
 

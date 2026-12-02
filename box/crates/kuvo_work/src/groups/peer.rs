@@ -371,6 +371,10 @@ struct Inbound {
     cancel: CancellationToken,
     states: Vec<State>,
 }
+#[derive(Debug, thiserror::Error)]
+#[error("couldn't read the kept group report: {0}")]
+pub(super) struct ReportStorageError(io::Error);
+
 struct Outbound {
     host: ComputerKey,
     answer: mpsc::Sender<Mail>,
@@ -554,18 +558,35 @@ impl Network {
             Mail::Stop { id } => self.take_stop(key, &id),
             Mail::Posted { id, posted } => self.take_posted(key, &id, posted),
             Mail::Work { work } => self.take_work(key, work, letter, false),
-            Mail::Held { ref task, .. } | Mail::Report { ref task, .. } => {
+            Mail::Held { ref task, .. } => {
+                // Held is live progress, sent without a letter; it carries no
+                // durable receipt obligation.
                 let send = self.0.outgoing.lock().ok().and_then(|out| {
-                    out.get(task)
-                        .filter(|out| out.host == key)
-                        .map(|out| out.answer.clone())
+                    out.get(task).filter(|out| out.host == key).map(|out| out.answer.clone())
                 });
                 if let Some(send) = send {
                     let _ = send.try_send(mail);
                 }
+            }
+            Mail::Report { ref task, ref chat, .. } => {
+                if !valid_letter(task) || !group_id(chat) { return; }
                 let network = self.clone();
+                let task = task.clone();
                 tokio::spawn(async move {
-                    network.receipt(key, letter, true).await;
+                    // The receipt retires the peer's outbox. Keep the terminal
+                    // result independently of the actor mailbox first; the
+                    // actor replays it by task ID after any failed transcript save.
+                    let save = network.clone();
+                    let report = mail.clone();
+                    let ok = tokio::task::spawn_blocking(move || save.keep_report(key, &report))
+                        .await.is_ok_and(|result| result.is_ok());
+                    if ok {
+                        let send = network.0.outgoing.lock().ok().and_then(|out| {
+                            out.get(&task).filter(|out| out.host == key).map(|out| out.answer.clone())
+                        });
+                        if let Some(send) = send { let _ = send.try_send(mail); }
+                    }
+                    network.receipt(key, letter, ok).await;
                 });
             }
             Mail::Memory { memory } => {
@@ -700,6 +721,75 @@ impl Network {
         );
     }
 
+    fn report_file(&self, key: ComputerKey, chat: &str, task: &str) -> PathBuf {
+        self.0.home.join("groups/peer-reports").join(chat)
+            .join(format!("{}-{task}.json", hex::encode(key)))
+    }
+
+    fn keep_report(&self, key: ComputerKey, mail: &Mail) -> io::Result<()> {
+        let Mail::Report { chat, task, .. } = mail else { return Err(io::ErrorKind::InvalidInput.into()) };
+        // Both names are validated before entering the blocking worker.
+        let _guard = self.0.work_journal.lock().map_err(|_| io::Error::other("Group work unavailable"))?;
+        let path = self.report_file(key, chat, task);
+        let bytes = serde_json::to_vec(mail)?;
+        // Only accept a report for work durably assigned to this peer. A
+        // duplicate of an already kept report can still retire its sender.
+        if kuvo_store::files::read(&path)?.is_none() {
+            let group = super::store::Store::new(&self.0.home).read(chat)?
+                .ok_or(io::ErrorKind::NotFound)?;
+            let Mail::Report { wrap_up, .. } = mail else { unreachable!() };
+            let expected = format!("peer:{}", kuvo_wire::keys::encode(&key));
+            let part = group.messages.iter().filter(|m| m.id == *wrap_up)
+                .flat_map(|m| m.tasks.iter().flatten())
+                .find(|part| part.id == *task && part.prompt.as_deref() == Some(expected.as_str()))
+                .ok_or_else(|| io::Error::other("Report does not match assigned group work"))?;
+            if matches!(part.state, super::store::TaskState::Done | super::store::TaskState::Failed) {
+                // A replay after actor commit and spool retirement needs no
+                // new spool. Re-seal the terminal transcript before receipt.
+                return kuvo_store::files::seal_file(&self.0.home.join("groups").join(chat).join("messages.json"));
+            }
+            if group.record.status != super::store::Status::Active || group.record.restore_review {
+                return Err(io::Error::other("Group work is held here"));
+            }
+        }
+        match kuvo_store::files::write_new(&path, &bytes) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if kuvo_store::files::read(&path)?.as_deref() != Some(bytes.as_slice()) {
+                    return Err(io::Error::other("Conflicting group work report"));
+                }
+                kuvo_store::files::seal_file(&path)
+            }
+            result => result,
+        }
+    }
+
+    pub(super) fn retire_report(&self, key: ComputerKey, chat: &str, task: &str) -> io::Result<()> {
+        let _guard = self.0.work_journal.lock().map_err(|_| io::Error::other("Group work unavailable"))?;
+        kuvo_store::files::remove_file_synced(&self.report_file(key, chat, task))
+    }
+
+    async fn saved_report(&self, key: ComputerKey, work: &WorkGiven) -> io::Result<Option<Answer>> {
+        let network = self.clone();
+        let work = work.clone();
+        tokio::task::spawn_blocking(move || network.read_report(key, &work))
+            .await.map_err(io::Error::other)
+            .and_then(|result| result)
+            .map_err(|error| io::Error::other(ReportStorageError(error)))
+    }
+
+    fn read_report(&self, key: ComputerKey, work: &WorkGiven) -> io::Result<Option<Answer>> {
+        let _guard = self.0.work_journal.lock().map_err(|_| io::Error::other("Group work unavailable"))?;
+        let path = self.report_file(key, &work.chat, &work.task);
+        let Some(bytes) = kuvo_store::files::read(&path)? else {
+            return Ok(None);
+        };
+        kuvo_store::files::seal_file(&path)?;
+        match serde_json::from_slice(&bytes)? {
+            Mail::Report { chat, wrap_up, task, result } if chat == work.chat && wrap_up == work.wrap_up && task == work.task => Ok(Some(result)),
+            _ => Err(io::Error::other("Invalid saved group work report")),
+        }
+    }
+
     pub async fn work(
         &self,
         key: ComputerKey,
@@ -713,21 +803,26 @@ impl Network {
             .outgoing
             .lock()
             .map_err(|_| io::Error::other("Group work unavailable"))?
-            .insert(id.clone(), Outbound { host: key, answer });
+            .insert(id.clone(), Outbound { host: key, answer: answer.clone() });
         let result=async{
-            self.durable(key,Mail::Work{work:work.clone()})?;
+            if let Some(result) = self.saved_report(key, &work).await? { return result.said(); }
+            self.durable(key,Mail::Work{work:work.clone()}).map_err(|error| io::Error::other(ReportStorageError(error)))?;
             let mut retry=tokio::time::interval(Duration::from_secs(60));retry.tick().await;
-            loop{tokio::select!{
+            loop {
+                if let Some(result) = self.saved_report(key, &work).await? { return result.said(); }
+                tokio::select!{
                 _=cancel.cancelled()=>return Err(io::ErrorKind::Interrupted.into()),
                 _=retry.tick()=>{self.send(key,Mail::Work{work:work.clone()}).await;},
                 reply=replies.recv()=>match reply{
                     Some(Mail::Held{chat,wrap_up,stopped,..}) if chat==work.chat&&wrap_up==work.wrap_up=>held(stopped),
                     Some(Mail::Report{chat,wrap_up,result,..}) if chat==work.chat&&wrap_up==work.wrap_up=>return result.said(),
-                    None=>return Err(io::ErrorKind::BrokenPipe.into()),_=>(),
+                    None=>return Err(io::Error::other(ReportStorageError(io::ErrorKind::BrokenPipe.into()))),_=>(),
                 }
             }}
         }.await;
-        if let Ok(mut outgoing) = self.0.outgoing.lock() {
+        if let Ok(mut outgoing) = self.0.outgoing.lock()
+            && outgoing.get(&id).is_some_and(|out| out.answer.same_channel(&answer))
+        {
             outgoing.remove(&id);
         }
         result
@@ -810,7 +905,7 @@ impl Network {
                 return;
             }
             if let Some(result) = known.as_ref().and_then(|kept| kept.result.clone()) {
-                let _ = network.durable(
+                let ok = network.durable(
                     key,
                     Mail::Report {
                         task: id,
@@ -818,8 +913,8 @@ impl Network {
                         chat: work.chat,
                         result,
                     },
-                );
-                network.receipt(key, letter, true).await;
+                ).is_ok();
+                network.receipt(key, letter, ok).await;
                 return;
             }
             let Some(true) = network
@@ -829,7 +924,7 @@ impl Network {
                 .ok()
                 .map(|mut active| active.insert(id.clone()))
             else {
-                network.receipt(key, letter, true).await;
+                network.receipt(key, letter, false).await;
                 return;
             };
             let mut kept = known.unwrap_or(KeptWork {

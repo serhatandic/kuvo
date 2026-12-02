@@ -153,26 +153,28 @@ pub fn plain_name_of(value: Option<&Value>) -> String {
 pub fn change_description(
     folder: &Path,
     change: impl FnOnce(Option<Map<String, Value>>) -> io::Result<Option<Map<String, Value>>>,
-    durable: bool,
+    _durable: bool,
 ) -> io::Result<()> {
     let _lock =
         kuvo_store::locks::OwnedLock::acquire(&folder.join(".bot.lock"), Duration::from_secs(10))?;
     let file = folder.join("bot.json");
-    let now = kuvo_store::files::text_of(&file).and_then(|text| serde_json::from_str(&text).ok());
-    let offline = now
-        .as_ref()
-        .is_some_and(|now: &Map<String, Value>| now.contains_key("offlineEdits"));
+    let now = kuvo_store::files::read(&file)?
+        .map(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes))
+        .transpose()?;
+    let Some(saved) = now.as_ref() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "The bot is no longer here."));
+    };
+    if saved.get("kuvo").and_then(Value::as_u64) != Some(DESCRIPTION)
+        || saved.get("id").and_then(Value::as_str) != folder.file_name().and_then(|name| name.to_str())
+        || !saved.get("name").is_some_and(Value::is_string)
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The bot's saved description can't be read."));
+    }
     let Some(next) = change(now)? else {
-        return Ok(());
+        return kuvo_store::files::seal_state(&file);
     };
     let bytes = serde_json::to_vec_pretty(&Value::Object(next))?;
-    if durable || offline {
-        kuvo_store::files::write_atomic_through(&file, &bytes, folder)
-    } else {
-        let fresh = folder.join("bot.json.new");
-        std::fs::write(&fresh, &bytes)?;
-        std::fs::rename(&fresh, &file)
-    }
+    kuvo_store::files::write_atomic(&file, &bytes)
 }
 
 /// A name as one line of plain text, as the Mac's name field has it.

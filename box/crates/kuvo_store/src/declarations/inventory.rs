@@ -806,7 +806,10 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         kind: "groupTranscript",
         owner: Authority::Fixed(Owner::GroupHost),
         conflict: Conflict::OwnerOrder,
-        backup: Backup::Storage(&[Location::bytes("groups/*/messages.json")]),
+        backup: Backup::Storage(&[
+            Location::bytes("groups/*/messages.json"),
+            Location::bytes("groups/peer-reports/*/*.json"),
+        ]),
         restore: Restore::Portable,
         families: &["Group chats and bridge delivery", "Legacy Mac source"],
         shared: None,

@@ -8,9 +8,7 @@ impl StoreInner {
         let mut settings = read_settings(&self.root)?;
         settings.insert("budget".to_owned(), Value::from(bytes));
         let encoded = serde_json::to_string(&ARTIFACT_SETTINGS_FORMAT.encode(settings)).map_err(io::Error::other)?;
-        let (target, tmp) = (self.root.join("settings.json"), self.root.join("settings.json.new"));
-        fs::write(&tmp, encoded)?;
-        fs::rename(&tmp, &target)?;
+        kuvo_store::files::write_atomic(&self.root.join("settings.json"), encoded.as_bytes())?;
         self.chosen_budget = Some(bytes);
         self.settle();
         Ok(None)
