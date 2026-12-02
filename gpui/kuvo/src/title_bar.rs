@@ -466,8 +466,9 @@ fn update_card(workspace: &Workspace, held: &crate::workspace::HeldUpdate, trigg
 }
 
 /// The setup's update: the update button (`update_button`), a lone spinner while it runs (getting
-/// ready, switching, or waiting on one that's off), a warning where one can't update, a check
-/// once all are done; the box's title as its tooltip. It opens the checklist (`fleet_card`).
+/// ready, switching, or waiting on one that's off), a still clock once the box says it's waited on
+/// one that's off long enough, a warning where one can't update, a check once all are done; the
+/// box's title as its tooltip. It opens the checklist (`fleet_card`).
 fn fleet_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyElement> {
     let summary = workspace.fleet_header()?.clone();
     let c = cx.theme().colors.clone();
@@ -479,6 +480,8 @@ fn fleet_chip(workspace: &Workspace, cx: &Context<Workspace>) -> Option<AnyEleme
         (Icon::new(IconName::Warning).size(IconSize::Large).color(c.warning).into_any_element(), "warning")
     } else if phase == SetupPhase::Done {
         (Icon::new(IconName::Check).size(IconSize::Large).color(c.success).into_any_element(), "check")
+    } else if crate::fleet::waiting_still(&summary, workspace.now()) {
+        (Icon::new(IconName::Clock).size(IconSize::Large).color(c.icon).into_any_element(), "waiting")
     } else {
         (spinner("fleet-chip-spinner", IconSize::Large, c.icon).into_any_element(), "spinner")
     };

@@ -874,6 +874,15 @@ impl StandIn {
         self.fleet_update(summary, rows);
     }
 
+    /// The setup's update waits on old-mini, off, since `since`, shown as waiting, still, from
+    /// `still` (as the box says once the rest are up to date: `fleet_phase(4)`).
+    pub fn fleet_waiting(&self, since: f64, still: f64) {
+        let mut state = self.state();
+        if let Some(summary) = state.areas.fleet.as_mut() {
+            summary["waiting"] = json!({ "computers": ["old-mini"], "since": since as i64, "still": still as i64 });
+        }
+    }
+
     /// Its Help's What's New is for `version`, as a box that has just switched to it says.
     pub fn news_for(&self, version: &str) {
         self.state().news_version = Some(version.to_owned());

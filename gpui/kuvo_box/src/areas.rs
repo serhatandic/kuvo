@@ -727,10 +727,24 @@ pub struct FleetUpdateSummary {
     #[serde(default)]
     pub note: Option<String>,
     pub warning: Option<bool>,
+    /// The rest up to date, it waits on computers that are off, and from when it shows as waiting,
+    /// still; none from a box before it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub waiting: Option<FleetWaiting>,
     /// Where the setup's update is, as the box says: `getting-ready`, `ready`, `switching`,
     /// `waiting` (the rest up to date, some off) or `done`. None from a box from before.
     #[serde(default)]
     pub phase: Option<String>,
+}
+
+/// The setup's update waiting on computers that are off, as the box says it (ms).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct FleetWaiting {
+    #[serde(default)]
+    pub computers: Vec<String>,
+    pub since: i64,
+    /// From this moment it shows as waiting, still, not at work.
+    pub still: i64,
 }
 
 /// Your computers, the answering box first.
