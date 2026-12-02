@@ -71,9 +71,20 @@ pub(super) fn add_file(store: &Store, item: &str, name: &str, bytes: &[u8]) -> i
     if !metadata.is_dir() || is_link(&metadata) {
         return Err(io::Error::other("Invalid Work Queue attachment directory."));
     }
-    match files::write_new(&folder.join(name), bytes) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-        _ => Ok(()),
+    let destination = folder.join(name);
+    match files::write_new(&destination, bytes) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut saved = open_saved(store, item, name)
+                .ok_or_else(|| io::Error::other("Invalid saved attachment."))?;
+            let mut current = Vec::new();
+            saved.read_to_end(&mut current)?;
+            if current != bytes {
+                return Err(io::Error::other("A live file already uses that attachment name."));
+            }
+            files::seal_file(&destination)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -199,12 +210,10 @@ pub(super) fn restore_files(
 ) -> io::Result<Vec<serde_json::Value>> {
     let mut kept = Vec::new();
     for attachment in &item.files {
-        let Some(name) = attachment["name"].as_str().filter(|name| file_name(name)) else {
-            continue;
-        };
-        let Some(mut saved) = open_saved(source, &item.id, name) else {
-            continue;
-        };
+        let name = attachment["name"].as_str().filter(|name| file_name(name))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid restored attachment name."))?;
+        let mut saved = open_saved(source, &item.id, name)
+            .ok_or_else(|| io::Error::other(format!("Restored attachment {name} couldn't be read.")))?;
         let mut bytes = Vec::new();
         saved.read_to_end(&mut bytes)?;
         let parent = move_files_root(target, true)?.expect("created attachment root");
@@ -230,6 +239,7 @@ pub(super) fn restore_files(
                         "A live file already uses that attachment name.",
                     ));
                 }
+                files::seal_file(&destination)?;
             }
             Err(error) => return Err(error),
         }

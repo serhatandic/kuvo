@@ -445,8 +445,8 @@ impl Writer {
             Vec::new(),
         );
         row["offlineEdits"] = json!(history);
-        self.save_edit_row(owner, &item.id, row, now)?;
         published.commit();
+        self.save_edit_row(owner, &item.id, row, now)?;
         Ok(decision)
     }
 }

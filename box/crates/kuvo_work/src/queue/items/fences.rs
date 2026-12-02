@@ -12,7 +12,7 @@ pub(super) enum Fence {
 }
 
 impl Fence {
-    fn path(self, store: &Store, id: &str) -> PathBuf {
+    pub(super) fn path(self, store: &Store, id: &str) -> PathBuf {
         let family = match self {
             Self::Deleted => "edit-deletions",
             Self::Departed => "edit-departures",
