@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
+
 - Kuvo can update while Codex conversations from an older release are still running, without restarting their coding agent or rolling back the update.
 - The Work Queue supplies open counts for all labels independently of search, and supports filtering by labels and statuses together with counts for each status.
 - The built-in browser downloads in the background on every computer, ready for the first browsing request.

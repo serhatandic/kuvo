@@ -429,6 +429,60 @@ pub(super) fn sync_indexes(
         .collect()
 }
 
+/// Rewrite only Work Queue references (not code, links or issue numbers) in the old queue's
+/// numbering space. The parser reports UTF-16 ranges, as the saved mention index does.
+pub(super) fn rewrite_joined(
+    parser: &Mentions, row: &mut serde_json::Value, item: &Item, incoming: &[Item],
+    assigned: &HashMap<String, u64>, numbers: &HashMap<u32, u64>,
+) {
+    let mut index = Index::read(item).unwrap_or_else(|| Index::rebuild(parser, item, incoming, None));
+    let rewrite = |field: &mut serde_json::Value, ranges: &mut Vec<Mention>| {
+        let Some(text) = field.as_str() else { return };
+        let words: Vec<u16> = text.encode_utf16().collect();
+        let mut out = Vec::with_capacity(words.len());
+        let mut at = 0;
+        for mention in ranges {
+            out.extend_from_slice(&words[at..mention.start]);
+            let start = mention.start;
+            at = mention.end;
+            let number = mention.item.as_ref().and_then(|id| assigned.get(id)).copied();
+            mention.start = out.len();
+            if let Some(number) = number {
+                mention.number = number as u32;
+                out.extend(format!("#{number}").encode_utf16());
+            } else {
+                out.extend_from_slice(&words[start..at]);
+            }
+            mention.end = out.len();
+        }
+        out.extend_from_slice(&words[at..]);
+        *field = String::from_utf16_lossy(&out).into();
+    };
+    if let Some(body) = row.get_mut("body") {
+        rewrite(body, &mut index.body);
+    }
+    let mut notes = item.notes.clone();
+    for (note, ranges) in notes.iter_mut().zip(&mut index.notes) {
+        if let Some(value) = note.get_mut("text") {
+            rewrite(value, ranges);
+        }
+    }
+    row["notes"] = serde_json::json!(notes);
+    if let Some(title) = row.get_mut("title") {
+        let mut ranges = parser.find(title.as_str().unwrap_or_default());
+        for mention in &mut ranges {
+            if let Some(number) = numbers.get(&mention.number) {
+                mention.item = assigned.iter().find(|(_, candidate)| *candidate == number).map(|(id, _)| id.clone());
+            }
+        }
+        rewrite(title, &mut ranges);
+    }
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("mentionLinks");
+        fields.insert("mentionIndex".into(), serde_json::json!(Index::from_ranges(index.body, index.notes)));
+    }
+}
+
 /// A recovered owner file may be missing an index. Rebuild it in memory until
 /// the next write without touching a saved, valid binding.
 pub(super) fn recover(parser: &Mentions, items: &mut [Item]) {

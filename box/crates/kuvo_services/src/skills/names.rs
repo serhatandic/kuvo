@@ -17,38 +17,7 @@ pub struct SkillTrashEntry {
     pub deleted: i64,
 }
 
-pub fn is_skill_folder(name: &str) -> bool {
-    let len = name.encode_utf16().count();
-    (1..=128).contains(&len) && !name.starts_with('.') && !name.chars().any(|c| matches!(c, '/' | '\\' | '\0'))
-}
-
-pub fn is_item_id(id: &str) -> bool {
-    let b = id.as_bytes();
-    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    (1..=64).contains(&b.len()) && alnum(b[0]) && alnum(b[b.len() - 1]) && b.iter().all(|&c| alnum(c) || c == b'-')
-}
-
-pub fn is_relative_file(file: &str) -> bool {
-    if file.is_empty() || file.len() > 240 || file.starts_with('/') || file.ends_with('/') || file.contains('\\') || file.contains('\0') {
-        return false;
-    }
-    let parts: Vec<&str> = file.split('/').collect();
-    (1..=16).contains(&parts.len())
-        && parts.iter().all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.starts_with('.') && !p.chars().any(char::is_control))
-}
-
-pub fn is_github_folder(folder: &str) -> bool {
-    if folder.is_empty() { return true; }
-    let normalized = folder
-        .split('/')
-        .map(|p| match p.strip_prefix('.') {
-            Some(r) if !r.is_empty() && !r.starts_with('.') => format!("_{r}"),
-            _ => p.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("/");
-    is_relative_file(&normalized)
-}
+pub use kuvo_setup::marketplace_data::{is_skill_folder, is_item_id, is_relative_file, is_github_folder};
 
 /// Strict `decodeURIComponent` equivalent (rejects malformed `%XX` escapes and invalid UTF-8).
 pub fn decode_uri_component(raw: &str) -> Option<String> {

@@ -90,6 +90,31 @@ impl Writer {
         .await
     }
 
+    async fn check_join_references(&self, item: Option<&str>, body: &Value, was_moving: bool) -> Result<(), Refusal> {
+        let writer = self.clone();
+        let item = item.map(str::to_owned);
+        let body = body.clone();
+        let ambiguous = blocking(move || {
+            if !was_moving && !writer.joining_queue() { return Ok(false); }
+            let numbered = |value: &Value| value.as_str().map(str::to_owned)
+                .or_else(|| value.as_u64().map(|number| number.to_string()))
+                .is_some_and(|text| matches!(writer.refs.parse(&text), Some(crate::queue::refs::Reference::Number { .. })));
+            if item.as_deref().is_some_and(|text| matches!(writer.refs.parse(text), Some(crate::queue::refs::Reference::Number { .. })))
+                || ["item", "before", "after", "parent"].iter().any(|key| numbered(&body[key]))
+                || numbered(&body["itemRelation"]["item"])
+                || store::array(body.get("relate")).iter().any(|link| numbered(&link["item"]))
+                || store::array(body.get("unrelate")).iter().any(numbered)
+            {
+                return Ok(true);
+            }
+            Ok(false)
+        }).await?;
+        if ambiguous {
+            return Err(Refusal::new(StatusCode::CONFLICT, "This computer's Work Queue is moving to the main. Use an item's ID or try again when it has its new number."));
+        }
+        Ok(())
+    }
+
     /// Whether a change to `reference` is made on the main: one of the items shown here (in this
     /// computer's copy, waiting for the main, or its own not yet moved there). None: there's no such
     /// item here. True: it's one of this computer's own, which waits for its move to the main.
@@ -124,6 +149,8 @@ impl Writer {
         if !main_route(&request.method, &request.path) {
             return Ok(None);
         }
+        let mut body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        self.check_join_references(item, &body, false).await?;
         let after_move = match item {
             Some(item) => match self.goes_to_main(item).await? {
                 Some(after_move) => after_move,
@@ -131,7 +158,7 @@ impl Writer {
             },
             None => false,
         };
-        let mut body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+        self.check_join_references(item, &body, after_move).await?;
         if request.path.starts_with("kuvo/work-queue/import") {
             // (The Markdown files named are on this computer: their text goes along.)
             let given = body["files"].clone();
@@ -157,7 +184,12 @@ impl Writer {
             .collect();
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
         let shown = if paired { None } else { self.shown_for_app(request, &body, item).await? };
-        let act = json!({"method":request.method.as_str(),"path":request.path,"headers":headers,"body":body});
+        let path = if let Some(id) = self.item_id(item).await? {
+            let rest = request.path.strip_prefix("kuvo/work-queue/items/").unwrap_or_default();
+            let suffix = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
+            format!("kuvo/work-queue/items/{id}{suffix}")
+        } else { request.path.clone() };
+        let act = json!({"method":request.method.as_str(),"path":path,"headers":headers,"body":body});
         let answer = self.to_main(main, computer, Kind::Route, act, shown, None, after_move).await?;
         Ok(Some(answer))
     }
@@ -227,6 +259,9 @@ impl Writer {
             }
             return Ok(None);
         };
+        if matches!(name, "queue_add" | "queue_update" | "queue_remove" | "queue_hand") {
+            self.check_join_references(None, args, false).await?;
+        }
         let (item, after_move) = match name {
             "queue_add" | "queue_import" => (None, false),
             "queue_update" | "queue_remove" | "queue_hand" => {
@@ -245,6 +280,9 @@ impl Writer {
             return Ok(Some(tools::said("The main computer does not support automatic Work Queue updates.")));
         }
         let mut args = args.clone();
+        if let Some(id) = self.item_id(item.as_deref()).await? {
+            args["item"] = id.into();
+        }
         if let Some(given) = args.get("files").cloned().filter(|given| !given.is_null()) {
             // (The agent's files go along: its folder is on this computer.)
             let writer = self.clone();

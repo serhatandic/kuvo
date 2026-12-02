@@ -62,6 +62,8 @@ pub struct QueueSetup {
     pub removed_computers: Vec<String>,
     pub allocation: Option<QueueNumberAllocation>,
     pub labels: Option<AcceptedQueueLabels>,
+    pub joining_work: std::collections::BTreeSet<String>,
+    pub joined_work: std::collections::BTreeMap<String, crate::JoinedWork>,
 }
 
 pub(super) fn accepted(link: &Link) -> Option<QueueSetup> {
@@ -91,6 +93,26 @@ pub(super) fn accepted(link: &Link) -> Option<QueueSetup> {
                 fields: value.as_object()?.clone(),
             })
         }),
+        joining_work: link
+            .member_list()
+            .ok()
+            .into_iter()
+            .flat_map(|members| members.boxes)
+            .filter(|peer| peer.extra.get("joiningWork") == Some(&Value::Bool(true)))
+            .map(|peer| peer.key)
+            .collect(),
+        joined_work: link
+            .member_list()
+            .ok()
+            .into_iter()
+            .flat_map(|members| members.boxes)
+            .filter_map(|peer| {
+                Some((
+                    peer.key,
+                    serde_json::from_value(peer.extra.get("joinedWork")?.clone()).ok()?,
+                ))
+            })
+            .collect(),
         labels: entry(LABELS).and_then(|(value, sequence)| {
             let library = serde_json::from_value(value.clone()).ok()?;
             Some(AcceptedQueueLabels { sequence, library })
@@ -365,7 +387,7 @@ impl Owner {
     }
 }
 
-fn label_id(id: &str) -> bool {
+pub(crate) fn label_id(id: &str) -> bool {
     id.strip_prefix("lbl_")
         .or_else(|| id.strip_prefix("cat_"))
         .is_some_and(|id| {
