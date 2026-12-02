@@ -37,6 +37,65 @@ test("reading the Claude Code account and picker does not start Claude", {timeou
   });
 });
 
+// The fixture supplies its own profile shell and never reads the user's real shell files.
+for (const restart of [false, true]) test(
+  restart ? "a restarted box finds an agent added to the login shell PATH" : "refreshing accounts finds an agent added to the login shell PATH",
+  { timeout: 60000, skip: boxBinary().typescript || process.platform === "win32" },
+  async t => {
+    await withClaude(t, {}, async (listener, _home, env, startAgain) => {
+      const installed = async (box, fresh = false) => {
+        const answer = await request(box, "GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""), undefined, headers);
+        assert.equal(answer.status, 200, answer.text);
+        const row = answer.json.data.find(each => each.id === provider);
+        assert.ok(row, answer.text);
+        return row.metadata.installed;
+      };
+      assert.equal(await installed(listener), false);
+      write(path.join(env.HOME, "profile-path"), fs.readFileSync(path.join(env.HOME, "fixture-path"), "utf8"));
+      assert.equal(await installed(restart ? await startAgain() : listener, !restart), true);
+    }, (_home, env) => {
+      const fixtureBin = env.PATH.split(path.delimiter)[0];
+      const profileBin = path.join(env.HOME, "profile-bin");
+      fs.renameSync(fixtureBin, profileBin);
+      write(path.join(env.HOME, "fixture-path"), profileBin + ":/usr/bin:/bin");
+      env.PATH = "/usr/bin:/bin";
+      write(path.join(env.HOME, "profile-path"), env.PATH);
+      env.SHELL = path.join(env.HOME, "profile-shell");
+      write(env.SHELL, '#!/bin/sh\nexport PATH="$(/bin/cat "$HOME/profile-path")"\nexec /bin/sh -c "$2"\n');
+      fs.chmodSync(env.SHELL, 0o755);
+    });
+  }
+);
+
+for (const restart of [false, true]) test(
+  restart ? "a restarted box forgets an agent removed from the login shell PATH" : "refreshing accounts forgets an agent removed from the login shell PATH",
+  { timeout: 60000, skip: boxBinary().typescript || process.platform === "win32" },
+  async t => {
+    await withClaude(t, {}, async (listener, _home, env, startAgain) => {
+      const installed = async (box, fresh = false) => {
+        const answer = await request(box, "GET", "kuvo/agents/api/integration" + (fresh ? "?fresh=1" : ""), undefined, headers);
+        assert.equal(answer.status, 200, answer.text);
+        const row = answer.json.data.find(each => each.id === provider);
+        assert.ok(row, answer.text);
+        return row.metadata.installed;
+      };
+      assert.equal(await installed(listener), true);
+      // Removing a profile's PATH addition leaves the shell inheriting its starting PATH.
+      write(path.join(env.HOME, "profile-path"), "");
+      assert.equal(await installed(restart ? await startAgain() : listener, !restart), false);
+    }, (_home, env) => {
+      const fixtureBin = env.PATH.split(path.delimiter)[0];
+      const profileBin = path.join(env.HOME, "profile-bin");
+      fs.renameSync(fixtureBin, profileBin);
+      env.PATH = profileBin + ":/usr/bin:/bin";
+      write(path.join(env.HOME, "profile-path"), profileBin);
+      env.SHELL = path.join(env.HOME, "profile-shell");
+      write(env.SHELL, '#!/bin/sh\nadded="$(/bin/cat "$HOME/profile-path")"\n[ -z "$added" ] || export PATH="$added:$PATH"\nexec /bin/sh -c "$2"\n');
+      fs.chmodSync(env.SHELL, 0o755);
+    });
+  }
+);
+
 test("Claude's definitive model and window catalog is kept through a restart", {timeout:60000,skip:boxBinary().typescript}, async t => {
   await withClaude(t, {turns:true}, async (listener,_home,env,restart) => {
     await warmCatalog(listener);
@@ -129,6 +188,37 @@ test("the app's sign-in action reaches a coding agent's account: a pasted code f
     assert.equal(cancelled.status, 200, cancelled.text);
     const vague = await action({ action: "complete", attempt: second });
     assert.deepEqual([vague.status, vague.json?.message], [400, "Name the sign-in action and what it needs."]);
+  });
+});
+
+test("cancelling a removed Claude account ends its sign-in process", { timeout: 60000, skip: boxBinary().typescript }, async t => {
+  const added = "claude-code@work";
+  const route = `kuvo/agents/api/integration/${encodeURIComponent(added)}/connect/oauth`;
+  await withClaude(t, { signedIn: false }, async (listener, _home, env) => {
+    let pid;
+    const alive = () => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    try {
+      const started = await request(listener, "POST", route, { methodID: "console", remote: true }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      const launched = fs.readFileSync(path.join(env.HOME, "claude-processes.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+      pid = launched.find(line => line.args?.[0] === "auth" && line.args?.[1] === "login")?.pid;
+      assert.ok(pid && alive(), "The sign-in process was not started.");
+      const removed = await request(listener, "DELETE", `kuvo/agents/api/kuvo/accounts/${encodeURIComponent(added)}`, undefined, headers);
+      assert.equal(removed.status, 200, removed.text);
+      const accounts = await request(listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+      assert.equal(accounts.status, 200, accounts.text);
+      assert.ok(!accounts.json.data.some(row => row.id === added), "The account was not removed.");
+      const cancelled = await request(listener, "DELETE", `${route}/${started.json.data.attemptID}`, undefined, headers);
+      assert.equal(cancelled.status, 200, cancelled.text);
+      await until(() => !alive(), "The cancelled sign-in process was still running.");
+    } finally {
+      if (pid && alive()) await stopPids([pid]); // Only this fixture's own child.
+    }
+  }, home => {
+    write(path.join(home, "agents/accounts.json"), JSON.stringify([{formatVersion: 1}, {kind:"claude",id:"work",label:"Work"}]));
+    fs.mkdirSync(path.join(home, "agents/claude/accounts/work"), {recursive:true});
   });
 });
 

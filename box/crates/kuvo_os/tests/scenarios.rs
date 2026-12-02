@@ -266,6 +266,20 @@ fn login_shell_environment_filters_box_keys_and_appends_the_original_path() {
 
 #[cfg(windows)]
 #[test]
+fn the_current_windows_path_is_read_without_the_processes_old_path() {
+    use kuvo_os::platform::{current_login_path, windows_path_folders};
+    // Read the logon environment without modifying the machine's registry or any user's files.
+    let env = Environment::from([("PATH".into(), r"X:\KuvoPathFixtureNeverInstalled".into())]);
+    let found = current_login_path(&Account::current().unwrap(), &env, LIMIT, LIMIT)
+        .unwrap()
+        .unwrap();
+    let folders: Vec<_> = windows_path_folders(&found.to_string_lossy()).collect();
+    assert!(!folders.is_empty());
+    assert!(!folders.iter().any(|path| path.contains("KuvoPathFixtureNeverInstalled")));
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_login_environment_uses_the_native_path_and_canonical_variable_names() {
     use kuvo_os::platform::login_environment;
     let env = Environment::from([

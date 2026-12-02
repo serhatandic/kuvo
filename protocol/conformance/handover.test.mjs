@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const fromMac = { "x-kuvo-from": "mac" };
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
@@ -53,7 +54,7 @@ test("the handover sheet reads plain words, never a raw error, when the main com
   assert.equal(second.json.message, "Your main computer is already changing. Try again in a moment.");
   const first = await waiting;
   assert.equal(first.status, 503, first.text);
-  assert.equal(first.json.message, "The chosen computer hasn't caught up with the main computer yet.");
+  assert.equal(first.json.message, "Lab didn't answer in time. Look again in a moment.");
 });
 
 test("a handover or welcome with a body that doesn't say what it needs is refused in its own words", {
@@ -72,4 +73,40 @@ test("a handover or welcome with a body that doesn't say what it needs is refuse
     assert.equal(welcomed.status, 400, welcomed.text);
     assert.equal(welcomed.json.message, "Say whether the first run is done, as welcomed (true or false).");
   }
+});
+
+test("a member cannot ask to change the main computer without the relay", {
+  timeout: 30000, skip: boxBinary().typescript && "Rust handover uses live authority mail.",
+}, async t => {
+  const { computer, relay } = await bench(t);
+  const lab = await computer("Lab");
+  const { member } = seedPeerSetup(lab.home, relay.url, 2);
+  await relay.close();
+  const ask = lab.connect(await lab.start().ready());
+  const refused = await ask("POST", "kuvo/setup/handover", { primary: member.key, epoch: 1 }, fromMac);
+  assert.equal(refused.status, 503, refused.text);
+  assert.equal(refused.json.message, "This computer isn't connected to your other computers now. Try again in a moment.");
+});
+
+test("a chosen computer confirming with a changed signing key is refused at once", {
+  timeout: 30000, skip: boxBinary().typescript && "Rust authority mail checks the confirmation.",
+}, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const studio = await computer("Studio");
+  const lab = await computer("Lab");
+  // The main knows Lab's replacement signing key, while Lab still follows its old membership.
+  const { member } = seedPeerSetup(studio.home, relay.url, 1, 2, undefined, {}, membership => {
+    membership.boxes[1].sign = Buffer.alloc(32, 7).toString("base64url");
+  });
+  seedPeerSetup(lab.home, relay.url, 2);
+  const primary = studio.connect(await studio.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json.setup;
+  await until(() => leases.leaseFor(setup), "Studio did not obtain the relay lease.");
+  await lab.start().ready();
+  await until(async () => (await primary("GET", "kuvo/computers")).json.computers
+    .find(row => row.key === member.key)?.reach === "connected", "Studio did not hear from Lab.");
+  const refused = await primary("POST", "kuvo/setup/handover", { primary: member.key, epoch: 1 }, fromMac, 10000);
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.json.message, "The chosen computer's signing key changed. Refresh your setup and try again.");
+  assert.equal(leases.leaseFor(setup).holder, (await primary("GET", "kuvo/setup")).json.you.key);
 });

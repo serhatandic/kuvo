@@ -188,7 +188,7 @@ impl Program {
     }
 
     pub fn environment(&self, legacy: bool) -> Environment {
-        let mut env: Environment = std::env::vars_os().collect();
+        let mut env: Environment = crate::login_path::environment();
         env.retain(|name, _| !name.eq_ignore_ascii_case("CLAUDE_CODE_OAUTH_TOKEN"));
         if legacy && let Some(token) = self.token() {
             env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), token.into());
