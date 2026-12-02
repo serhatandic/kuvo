@@ -10,6 +10,8 @@ import { sessionOf } from "./engine.mjs";
 // A conversation here as the box keeps one: a coding agent's on the Rust box (which has no engine
 // place), the engine's on the reference.
 const rust = !boxBinary().typescript;
+const stableList = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json";
+const downloads = source => source.asked.filter(address => address !== stableList);
 const bench = t => benchOf(t, { agents: rust });
 function conversation(box, fields) {
   if (rust) box.agents.seed(fields.id, { title: fields.title, directory: fields.directory });
@@ -219,7 +221,8 @@ function installedBuild(fs,browser){
 test("the pinned browser is checked and prepared without running Chrome, only once",{timeout:60000},async t=>{
   const {box,ask,ready,source,fs}=await installation(t);
   const status=await ready();
-  assert.deepEqual(status,{state:"ready",chromium:"155.0.0.1",installed:"155.0.0.1",progress:null,message:null,retryAt:null});
+  const {lastChecked,...installationStatus}=status;
+  assert.deepEqual(installationStatus,{state:"ready",chromium:"155.0.0.1",installed:"155.0.0.1",progress:null,message:null,retryAt:null});
   const browser=path.join(box.home,"browser"),build=installedBuild(fs,browser);
   if(process.platform==="win32"){
     assert.equal(fs.readFileSync(path.join(build,"chrome.exe"),"utf8"),"#!/bin/sh\nexit 99\n");
@@ -244,7 +247,7 @@ test("the pinned browser is checked and prepared without running Chrome, only on
   assert.ok(!fs.existsSync(path.join(browser,"profile")),"Chrome ran during installation");
   assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
   await Promise.all([ask("POST","kuvo/browser",{}),ask("POST","kuvo/browser",{})]);
-  assert.equal(source.asked.length,process.platform==="win32"?1:2,"Only the pinned downloads");
+  assert.equal(downloads(source).length,process.platform==="win32"?1:2,"Only the pinned downloads");
   assert.equal(installedBuild(fs,browser),build);
 });
 
@@ -311,10 +314,11 @@ test("a failed first browser download reports why and observes its retry time",{
   const failed=await until(async()=>{const status=await state();return status.state==="failed"&&status.retryAt>Date.now()&&status;},"The download failure was not reported",30000);
   assert.match(failed.message,/download|reach|503/i);
   assert.ok(failed.retryAt>Date.now());
-  const count=source.asked.length;
+  const count=downloads(source).length;
   await ask("POST","kuvo/browser",{});
-  assert.deepEqual(await state(),failed);
-  assert.equal(source.asked.length,count,"The download is not retried during backoff");
+  const {lastChecked:beforeCheck,...before}=failed,{lastChecked:afterCheck,...after}=await state();
+  assert.deepEqual(after,before);
+  assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
 async function browserMcp(box, record, relay) {
@@ -818,17 +822,24 @@ test("the shared capture clock backs off still images and keeps the input wake-u
 
 // Only the pinned browser download and Chrome's DevTools pipe are stand-ins.
 // The box, installer, launcher, MCP relay, and browser tool run for real.
-async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac"}={}) {
-  const fs=await import("node:fs"),{write}=await import("./adapter.mjs");
-  const {makeZip,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
-  const executable="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
-  const script=`#!${process.execPath}
+function chromeScript(version, broken=false) {
+  return `#!${process.execPath}
 const fs=require("node:fs");
+const version=${JSON.stringify(version)};
+if(process.argv.includes("--version")){console.log("Google Chrome for Testing "+version);process.exit(0);}
+fs.appendFileSync("launch-fixture.jsonl",JSON.stringify(version)+"\\n");
+if(${broken}){
+  const profile=process.argv.find(arg=>arg.startsWith("--user-data-dir=")).slice("--user-data-dir=".length);
+  fs.writeFileSync(require("node:path").join(profile,"migration-fixture"),"changed by failed trial");
+  process.exit(99);
+}
+fs.writeFileSync("permission-fixture.jsonl","");
 let url="about:blank",title="",text="",pending="";
 const info=()=>({targetId:"page",type:"page",url,title});
 const answer=async({id,method,params})=>{
   let result={};
   switch(method){
+    case "Browser.getVersion":result={product:"Chrome/"+version};break;
     case "Target.getTargets":result={targetInfos:[info()]};break;
     case "Target.getTargetInfo":result={targetInfo:info()};break;
     case "Target.attachToTarget":result={sessionId:"fixture-session"};break;
@@ -860,9 +871,17 @@ input.on("data",bytes=>{
 });
 input.on("end",()=>process.exit(0));
 `;
-  const zip=makeZip([{name:"chrome-mac-arm64/"+executable,data:script,mode:0o755}]);
+}
+
+async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac"}={}) {
+  const fs=await import("node:fs"),{write}=await import("./adapter.mjs");
+  const {makeZip,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const executable="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+  const platform=process.arch==="arm64"?"mac-arm64":"mac-x64";
+  const zip=makeZip([{name:"chrome-"+platform+"/"+executable,data:chromeScript("158.0.8127.91"),mode:0o755}]);
   const {pins,files}=served({darwin:{version:"158.0.8127.91",aarch64:zip,x86_64:zip}});
   const source=await startSource(files,corrupt?address=>{
+    if(!files.has(address))return null;
     const body=Buffer.from(files.get(address));body[0]^=1;return {status:200,body};
   }:undefined);
   t.after(()=>source.close());
@@ -875,7 +894,7 @@ input.on("end",()=>process.exit(0));
   if(older){
     const build=path.join(box.home,"browser","155.0.8059.79-mac-fixture");
     write(path.join(build,"chromium-version"),"155.0.8059.79\n");
-    write(path.join(build,"chrome"),script);
+    write(path.join(build,"chrome"),chromeScript("155.0.8059.79"));
     fs.chmodSync(path.join(build,"chrome"),0o755);
     fs.symlinkSync(build,path.join(box.home,"browser","current"));
   }
@@ -898,7 +917,7 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser on 
   try{
     const before=(await ask("GET","kuvo/browser")).json;
     assert.equal(before.state,older?"ready":"missing");
-    assert.equal(source.asked.length,0,"No download before first browser use");
+    assert.equal(downloads(source).length,0,"No download before first browser use");
     if(!older){
       // The GPUI desktop registers itself, not a native browser driver.
       assert.equal((await ask("POST","kuvo/box/app",{desktop:path.join(box.env.HOME,"Fixture Desktop.app")},{"x-kuvo-from":"app"})).status,200);
@@ -914,7 +933,7 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser on 
     await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91";},"The pinned browser did not become current",30000);
     const build=fs.realpathSync(path.join(browser,"current"));
     assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"158.0.8127.91");
-    assert.equal(source.asked.length,1);
+    assert.equal(downloads(source).length,1);
     const {execFileSync}=await import("node:child_process");
     assert.doesNotMatch(execFileSync("/usr/bin/xattr",["-lr",build],{encoding:"utf8"}),/com\.apple\.quarantine/);
     assert.ok(fs.existsSync(path.join(build,executable)));
@@ -938,7 +957,7 @@ test("a Mac refuses a changed browser checksum",{timeout:90000,skip:!rust||proce
     assert.equal(result.isError,true);
     assert.match(result.content[0].text,/checksum/);
     assert.equal((await ask("GET","kuvo/browser")).json.state,"failed");
-    assert.equal(source.asked.length,1);
+    assert.equal(downloads(source).length,1);
     assert.ok(!fs.existsSync(path.join(box.home,"browser","current")));
   }finally{await mcp.close();}
 });
@@ -951,7 +970,7 @@ test("a Mac keeps its older browser working if the new download fails",{timeout:
     const failed=await until(async()=>{const state=(await ask("GET","kuvo/browser")).json;return state.state==="failed"&&state;},"The update failure was not reported",30000);
     assert.match(failed.message,/checksum/);
     assert.equal(failed.installed,"155.0.8059.79");
-    assert.equal(source.asked.length,1);
+    assert.equal(downloads(source).length,1);
     const build=fs.realpathSync(path.join(box.home,"browser","current"));
     assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"155.0.8059.79");
     assert.match(said(await mcp.call("browser_snapshot")),/Local browser fixture/);
@@ -962,7 +981,7 @@ test("a Mac with a retired app browser registration uses its own Chrome",{timeou
   const {mcp,url,source}=await macBrowserDownload(t,{stale:true});
   try{
     assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
-    assert.equal(source.asked.length,1);
+    assert.equal(downloads(source).length,1);
   }finally{await mcp.close();}
 });
 
@@ -974,9 +993,285 @@ test("a Mac recorded as a machine prepares the new pin and can browse",{timeout:
     assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
     const ready=await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91"&&status;},"The machine did not prepare the new pin",30000);
     assert.equal(ready.chromium,"158.0.8127.91");
-    assert.equal(source.asked.length,1);
+    assert.equal(downloads(source).length,1);
     const build=fs.realpathSync(path.join(box.home,"browser","current"));
     assert.equal(fs.readFileSync(path.join(build,"chromium-version"),"utf8").trim(),"158.0.8127.91");
     assert.match(said(await mcp.call("browser_snapshot")),/Local browser fixture/);
   }finally{await mcp.close();}
 });
+
+// Stable follows a public channel separately from the pinned install. Both
+// Google's list and its archive are served from loopback in a scratch home;
+// Chrome itself is the same executable pipe stand-in as the Mac scenario.
+const floorVersion="158.0.8127.91",stableVersion="159.0.0.12";
+function googleCrc32c(bytes) {
+  let crc=0xffffffff;
+  for(const byte of bytes){
+    crc^=byte;
+    for(let bit=0;bit<8;bit++)crc=(crc&1)?(crc>>>1)^0x82f63b78:crc>>>1;
+  }
+  const result=Buffer.alloc(4);
+  result.writeUInt32BE((crc^0xffffffff)>>>0);
+  return result.toString("base64");
+}
+
+// A real ad-hoc-signed Mach-O app, not a script masquerading as one: the
+// signed launcher runs the same CDP fixture in a sealed resource. ZIP keeps
+// the executable signature and CodeResources; official CfT has no resource seal.
+async function macStableZip(t,platform,version,broken,tampered,makeZip) {
+  const fs=await import("node:fs"),{scratch,write}=await import("./adapter.mjs");
+  const {execFileSync}=await import("node:child_process");
+  const folder=scratch();
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  const top=path.join(folder,"chrome-"+platform);
+  const app=path.join(top,"Google Chrome for Testing.app");
+  const executable=path.join(app,"Contents","MacOS","Google Chrome for Testing");
+  const script=path.join(app,"Contents","Resources","chrome.js");
+  write(script,chromeScript(version,broken));
+  write(path.join(app,"Contents","Info.plist"),`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Google Chrome for Testing</string>
+<key>CFBundleIdentifier</key><string>run.kuvo.chrome-fixture</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>${version}</string>
+</dict></plist>`);
+  const source=path.join(folder,"launcher.c");
+  write(source,`#include <unistd.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <limits.h>
+int main(int argc, char **argv) {
+  char file[PATH_MAX];
+  if (!realpath(argv[0], file)) return 1;
+  char *slash = strrchr(file, '/');
+  if (!slash) return 1;
+  *slash = 0;
+  char script[PATH_MAX];
+  if (snprintf(script, sizeof(script), "%s/../Resources/chrome.js", file) >= sizeof(script)) return 1;
+  char **args = calloc(argc + 2, sizeof(char *));
+  if (!args) return 1;
+  args[0] = ${JSON.stringify(process.execPath)};
+  args[1] = script;
+  for (int i = 1; i < argc; i++) args[i + 1] = argv[i];
+  execv(args[0], args);
+  return 1;
+}`);
+  fs.mkdirSync(path.dirname(executable),{recursive:true});
+  execFileSync("/usr/bin/clang",[source,"-o",executable]);
+  execFileSync("/usr/bin/codesign",["--force","--sign","-",app]);
+  execFileSync("/usr/bin/codesign",["--verify","--deep","--strict",app]);
+  if(tampered)fs.appendFileSync(script,"\n// Changed after signing.\n");
+  const entries=[];
+  function collect(dir){
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+      const file=path.join(dir,entry.name);
+      if(entry.isDirectory())collect(file);
+      else entries.push({name:path.relative(folder,file),data:fs.readFileSync(file),mode:fs.statSync(file).mode&0o777});
+    }
+  }
+  collect(top);
+  return makeZip(entries);
+}
+
+async function stableBrowser(t,{outcome="success",older=false,holdList=false,legacy=false}={}) {
+  const fs=await import("node:fs"),{write,until}=await import("./adapter.mjs");
+  const {createHash}=await import("node:crypto");
+  const {makeZip,makeRpm,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
+  const mac=process.platform==="darwin",system=mac?"darwin":"linux",arch=process.arch==="arm64"?"aarch64":"x86_64";
+  const platform=mac?(arch==="aarch64"?"mac-arm64":"mac-x64"):(arch==="aarch64"?"linux-arm64":"linux64");
+  const executable=mac?"Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing":"chrome";
+  const zip=(version,broken=false)=>makeZip([{name:"chrome-"+platform+"/"+executable,data:chromeScript(version,broken),mode:0o755}]);
+  const pinnedZip=zip(floorVersion);
+  const rpm=makeRpm([{name:"./usr/lib64/libexample.so.1",data:"fixture library"}]);
+  const {pins,files}=served({[system]:{version:floorVersion,aarch64:pinnedZip,x86_64:pinnedZip,...(!mac?{packages:{[arch]:[{name:"example",rpm}]}}:{})}});
+  const stableUrl=`https://storage.googleapis.com/chrome-for-testing-public/${stableVersion}/${platform}/chrome-${platform}.zip`;
+  const advertisedUrl=outcome==="foreign"?stableUrl.replace("storage.googleapis.com","example.test"):stableUrl;
+  const manifest=Buffer.from(JSON.stringify({timestamp:"2026-11-30T00:00:00Z",channels:{Stable:{channel:"Stable",version:stableVersion,revision:"12345",downloads:{chrome:[{platform,url:advertisedUrl}]}}}}));
+  const releaseVersion=outcome==="wrongVersion"?"159.0.0.11":stableVersion;
+  const archive=outcome==="badLayout"?makeZip([{name:"other/not-chrome",data:"bad layout"}]):
+    mac?await macStableZip(t,platform,releaseVersion,outcome==="failedStart",outcome==="badSeal",makeZip):
+    zip(releaseVersion,outcome==="failedStart");
+  const corrupted=Buffer.from(archive);
+  corrupted[0]^=1;
+  let release;
+  const gate=holdList?new Promise(resolve=>{release=resolve;}):Promise.resolve();
+  const source=await startSource(files,async address=>{
+    if(address===stableList){
+      await gate;
+      return outcome==="offline"?{disconnect:true}:{status:200,headers:{"content-type":"application/json","content-length":manifest.length},body:manifest};
+    }
+    if(address===stableUrl||address===advertisedUrl){
+      const hashes=[];
+      if(outcome!=="missingCrc")hashes.push(`crc32c=${googleCrc32c(archive)}`);
+      if(outcome!=="missingMd5")hashes.push(`md5=${createHash("md5").update(outcome==="badMd5"?corrupted:archive).digest("base64")}`);
+      return {status:200,headers:{"content-type":"application/zip","content-length":archive.length,"x-goog-hash":hashes.join(",")},body:outcome==="badHash"?corrupted:archive};
+    }
+    return null;
+  });
+  t.after(()=>{release?.();return source.close();});
+  const {computer,relay}=await bench(t);
+  const box=await computer("Stable Chrome",undefined,folder=>{
+    const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
+    return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:system,KUVO_BROWSER_IDLE:"1"};
+  });
+  write(path.join(box.home,"box","kind"),mac?"mac\n":"machine\n");
+  const browser=path.join(box.home,"browser");
+  const initialVersion=older?"155.0.8059.79":floorVersion;
+  const oldBuild=path.join(browser,legacy?"current":`${initialVersion}-fixture`);
+  const createBuild=(folder,version)=>{
+    write(path.join(folder,"chromium-version"),version+"\n");
+    write(path.join(folder,"chrome"),chromeScript(version));
+    fs.chmodSync(path.join(folder,"chrome"),0o755);
+  };
+  createBuild(oldBuild,initialVersion);
+  // One more old build tests pruning after a successful switch.
+  const retired=path.join(browser,"154.0.0.1-fixture");
+  createBuild(retired,"154.0.0.1");
+  if(!legacy)fs.symlinkSync(oldBuild,path.join(browser,"current"));
+  write(path.join(browser,"profile","migration-fixture"),"working profile");
+  if(!mac){
+    // The checked Linux dependencies live beside the executable, like a
+    // normal pinned build; newer Chrome needs those same dependencies.
+    write(path.join(oldBuild,"lib","libexample.so.1"),"fixture library");
+  }
+  const url=await webPage(t);
+  conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
+  const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
+  assert.equal((await ask("GET","kuvo/info")).status,200);
+  const mcp=await browserMcp(box,record,relay);
+  const status=async()=>{const reply=await ask("GET","kuvo/browser");assert.equal(reply.status,200);return reply.json;};
+  const current=()=>installedBuild(fs,browser);
+  const launchLog=path.join(browser,"home","launch-fixture.jsonl");
+  const launches=()=>fs.existsSync(launchLog)?fs.readFileSync(launchLog,"utf8").trim().split("\n").map(JSON.parse):[];
+  const checked=()=>until(async()=>{const state=await status();return state.lastChecked!=null&&state;}, "Stable was not checked",30000);
+  const staged=()=>until(()=>fs.readdirSync(browser).filter(name=>name.startsWith(stableVersion+"-")).map(name=>path.join(browser,name)).find(folder=>fs.existsSync(path.join(folder,"chromium-version"))),"The Stable build was not prepared",30000);
+  const asleep=()=>until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome did not sleep",15000);
+  return {box,ask,mcp,url,source,record,resident,status,current,oldBuild,retired,launches,checked,staged,asleep,release,stableUrl,advertisedUrl,fs};
+}
+
+// Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
+const stableCases={timeout:90000,skip:!rust||process.platform==="win32"};
+
+test("a Stable update downloads during an agent's browser task and switches at the next idle launch",stableCases,async t=>{
+  const fixture=await stableBrowser(t,{holdList:true});
+  const {ask,mcp,url,source,oldBuild,retired,current,launches,release,staged,checked,asleep,status,fs,stableUrl,resident}=fixture;
+  let waiting;
+  try{
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    const pending=mcp.call("browser_ask_user",{instruction:"Finish the browser task"});
+    const {until}=await import("./adapter.mjs");
+    waiting=await until(async()=>(await ask("GET","kuvo/asks")).json?.asks?.find(a=>a.kind==="action"),"The agent's browser task did not ask",15000);
+    release();
+    const candidate=await staged();
+    assert.ok(Number.isFinite((await checked()).lastChecked));
+    if(process.platform==="darwin")await until(()=>resident.log().includes("macOS strict code signature verification passed"),()=>resident.log(),10000);
+    assert.equal((await status()).installed,floorVersion);
+    assert.equal(current(),oldBuild);
+    assert.deepEqual(launches(),[floorVersion],"The agent's browsing process hasn't been replaced");
+    assert.ok(fs.existsSync(candidate));
+    assert.ok(source.asked.includes(stableList));
+    assert.ok(source.asked.includes(stableUrl));
+    assert.equal((await ask("POST",`kuvo/asks/${waiting.id}`,{answer:"done"})).status,200);
+    await pending;waiting=null;
+    await asleep();
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    assert.equal((await status()).installed,stableVersion);
+    assert.equal(current(),candidate);
+    assert.deepEqual(launches(),[floorVersion,stableVersion]);
+    assert.ok(fs.existsSync(oldBuild),"The previous working build is kept");
+    assert.ok(!fs.existsSync(retired),"Older builds are pruned");
+    if(process.platform==="darwin"){
+      const {execFileSync}=await import("node:child_process");
+      assert.doesNotMatch(execFileSync("/usr/bin/xattr",["-lr",candidate],{encoding:"utf8"}),/com\.apple\.quarantine/);
+    }
+  }finally{release();if(waiting)await ask("POST",`kuvo/asks/${waiting.id}`,{answer:"declined"});await mcp.close();await asleep();}
+});
+
+for(const outcome of ["failedStart","wrongVersion"])test(
+  outcome==="failedStart"?"a Stable build that fails to start rolls back to the working browser":"a Stable build reporting the wrong version is never made current",
+  stableCases,async t=>{
+    const {mcp,url,oldBuild,current,launches,staged,checked,asleep,status,fs}=await stableBrowser(t,{outcome});
+    try{
+      await staged();await checked();
+      assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+      assert.equal((await status()).installed,floorVersion);
+      assert.equal(current(),oldBuild);
+      assert.equal(launches().at(-1),floorVersion);
+      const refusedVersion=outcome==="wrongVersion"?"159.0.0.11":stableVersion;
+      assert.ok(launches().includes(refusedVersion),"The launch was tried before rolling back");
+      assert.ok(fs.existsSync(oldBuild));
+      assert.equal(fs.readFileSync(path.join(oldBuild,"..","profile","migration-fixture"),"utf8"),"working profile");
+      const failedTrials=launches().filter(version=>version===refusedVersion).length;
+      await asleep();
+      assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+      assert.equal(launches().filter(version=>version===refusedVersion).length,failedTrials,"The rejected build wasn't retried on the next task");
+    }finally{await mcp.close();await asleep();}
+  });
+
+for(const outcome of ["badHash","badMd5","missingCrc","missingMd5","badLayout","foreign","offline"])test({
+  badHash:"a Stable archive with an incorrect Google checksum is refused",
+  badMd5:"a Stable archive with an incorrect Google MD5 is refused",
+  missingCrc:"a Stable archive without a Google CRC32C is refused",
+  missingMd5:"a Stable archive without a Google MD5 is refused",
+  badLayout:"a Stable archive with the wrong layout is refused",
+  foreign:"a Stable download off Google's storage host is refused",
+  offline:"an unavailable Stable list leaves the installed browser alone",
+}[outcome],stableCases,async t=>{
+  const {mcp,url,source,oldBuild,current,launches,checked,asleep,status,fs,advertisedUrl}=await stableBrowser(t,{outcome});
+  try{
+    const check=await checked();
+    assert.ok(Number.isFinite(check.lastChecked));
+    assert.equal(check.installed,floorVersion);
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    assert.equal((await status()).installed,floorVersion);
+    assert.deepEqual(launches(),[floorVersion]);
+    assert.equal(current(),oldBuild);
+    assert.ok(fs.existsSync(oldBuild));
+    if(outcome==="foreign")assert.ok(!source.asked.includes(advertisedUrl),"The foreign storage host must not even be contacted");
+    if(outcome==="offline")assert.deepEqual(downloads(source),[]);
+    if(["badHash","badMd5","missingCrc","missingMd5","badLayout"].includes(outcome))assert.ok(source.asked.includes(advertisedUrl),"The invalid archive was actually downloaded");
+  }finally{await mcp.close();await asleep();}
+});
+
+test("an older installed Chrome catches up to Stable without a manual update",stableCases,async t=>{
+  const {mcp,url,launches,staged,checked,asleep,status}=await stableBrowser(t,{older:true});
+  try{
+    await staged();await checked();
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    const state=await status();
+    assert.equal(state.chromium,floorVersion);
+    assert.equal(state.installed,stableVersion);
+    assert.equal(launches().at(-1),stableVersion);
+  }finally{await mcp.close();await asleep();}
+});
+
+test("a Stable switch preserves a legacy current directory as the previous build",stableCases,async t=>{
+  const {box,mcp,url,current,staged,checked,asleep,status,fs}=await stableBrowser(t,{legacy:true});
+  try{
+    const candidate=await staged();await checked();
+    assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    assert.equal((await status()).installed,stableVersion);
+    assert.equal(current(),candidate);
+    const browser=path.join(box.home,"browser");
+    const previous=fs.readdirSync(browser).find(name=>name.startsWith("legacy-"));
+    assert.ok(previous,"The legacy current directory is kept");
+    assert.equal(fs.readFileSync(path.join(browser,previous,"chromium-version"),"utf8").trim(),floorVersion);
+  }finally{await mcp.close();await asleep();}
+});
+
+test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts verified download bytes",
+  {...stableCases,skip:!rust||process.platform!=="darwin"},async t=>{
+    const {mcp,url,source,current,launches,staged,checked,asleep,status,stableUrl,resident}=await stableBrowser(t,{outcome:"badSeal"});
+    try{
+      const candidate=await staged();await checked();
+      const {until}=await import("./adapter.mjs");
+      await until(()=>resident.log().includes("macOS strict code signature verification failed (informational)"),()=>resident.log(),10000);
+      assert.ok(source.asked.includes(stableUrl),"The changed archive was downloaded");
+      assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+      assert.equal((await status()).installed,stableVersion);
+      assert.equal(current(),candidate);
+      assert.deepEqual(launches(),[stableVersion]);
+    }finally{await mcp.close();await asleep();}
+  });

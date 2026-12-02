@@ -49,6 +49,11 @@ pub struct Settings {
     /// Sign-ins finish by themselves after a few asks (the app's `--stand-in`).
     pub finishes: bool,
     pub defer_pasted_codes: bool,
+    /// The port on 127.0.0.1 an agent's page returns to, for a client elsewhere that asks to
+    /// forward it (`browserReturn`): none, and its pages return nowhere a client can listen.
+    pub return_port: Option<u16>,
+    /// The computer being signed in turns every page return down.
+    pub refuse_returns: bool,
     config: Value,
     /// This computer's modes (`kuvo/approval`): Full Access confirmed, the default, Auto held.
     pub approval: Value,
@@ -140,16 +145,16 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
     ] });
     let size = |bytes: u64| -> Value { let unit = if bytes >= 1_000_000_000 { ("GB", 1_000_000_000) } else { ("MB", 1_000_000) }; json!({ "name": unit.0, "factor": unit.1, "decimals": 1, "rounding": "nearest" }) };
     let part = |id: &str, title: &str, value: u64, words: &str| json!({ "id": id, "title": title, "value": value, "words": words });
-    let mut other = part("other", "Other", 1_840_000_000, "1.8 GB");
+    let mut other = part("other", "Other", 1_200_000_000, "1.2 GB");
     other["parts"] = json!([
-        { "title": "The engine", "value": 820_000_000_u64, "words": "820 MB" }, { "title": "Coding agents", "value": 610_000_000_u64, "words": "610 MB" },
+        { "title": "The engine", "value": 180_000_000_u64, "words": "180 MB" }, { "title": "Coding agents", "value": 610_000_000_u64, "words": "610 MB" },
         { "title": "Tools", "value": 240_000_000_u64, "words": "240 MB" }, { "title": "Deleted, kept a while", "value": 130_000_000_u64, "words": "130 MB" }, { "title": "Caches", "value": 40_000_000_u64, "words": "40 MB" },
     ]);
     let used = if measuring {
         json!({ "id": "used", "title": "Measuring what Kuvo keeps…", "kind": "meter", "busy": "Measuring…", "actions": [{ "id": "refresh", "title": "Refresh" }] })
     } else {
         json!({ "id": "used", "title": "9.4 GB used by Kuvo", "kind": "meter", "actions": [{ "id": "refresh", "title": "Refresh" }], "parts": [
-            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
+            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("library", "Library", 640_000_000, "640 MB of 5.4 GB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
         ] })
     };
     let suggestions: Vec<Value> = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0].iter().map(|gb: &f64| json!({ "value": (gb * 1e9) as u64, "title": format!("{gb} GB") })).collect();
@@ -296,6 +301,8 @@ impl Default for Settings {
             providers_reading: None,
             agents_start: true,
             finishes: false,
+            return_port: None,
+            refuse_returns: false,
             defer_pasted_codes: false,
             config: json!({ "$schema": "https://opencode.ai/config.json", "model": "anthropic/claude-sonnet-5-5", "agents": { "title": { "model": "google/gemini-3-pro" } } }),
             approval: json!({ "fullAccess": false, "default": "auto", "auto": { "engine": {}, "agents": {} }, "otherComputers": false }),
@@ -624,6 +631,18 @@ impl Settings {
                 }
                 (200, self.start(agents, &account, body))
             }
+            // A return pasted or forwarded: taken where it's the one its sign-in named.
+            ("POST", ["kuvo", "sign-in", "return"]) => {
+                let attempt = body["attempt"].as_str().unwrap_or_default().to_owned();
+                let named = self.attempts.get(&attempt).filter(|found| found.status["status"] == "pending").and_then(|found| found.status["returnToBox"].as_str().map(|to| (to.to_owned(), format!("state=stand-in-{attempt}"))));
+                match (named, body["url"].as_str()) {
+                    (Some((to, state)), Some(url)) if !self.refuse_returns && url.starts_with(&to) && url.contains(&state) && url.contains("code=") => {
+                        self.end(&attempt, Ending::Complete, None);
+                        (200, json!({ "status": "complete" }))
+                    }
+                    _ => (400, json!({ "message": "Paste the address from this sign-in, or start again." })),
+                }
+            }
             ("GET", ["kuvo", "sign-in", "status"]) => {
                 let attempt = query("attempt").unwrap_or_default();
                 let Some(found) = self.attempts.get_mut(&attempt) else { return Some((404, json!({ "message": "That sign-in isn’t known here." }))) };
@@ -769,13 +788,18 @@ impl Settings {
         let method_id = body["methodID"].as_str().unwrap_or_default();
         let device = method_id == "device";
         // (Claude Code's ends on a code to paste back, as a box says once its page is the one it
-        // printed; the others come back by themselves.)
-        let accepts_code = agents && account.starts_with("claude-code");
-        let instructions = if device { "Enter the code on the page." } else if accepts_code { "Sign in on Claude’s page, then paste its code here." } else if agents { "Finish signing in with ChatGPT in your browser." } else { "" };
+        // printed, unless a client elsewhere passes its own page's return back, as the boxes do;
+        // Antigravity's always prints one for a client elsewhere; the others come back by
+        // themselves.)
+        let browser_return = body["browserReturn"] == true && self.return_port.is_some();
+        let claude = agents && account.starts_with("claude-code");
+        let printed = (claude && !browser_return) || (agents && account == "antigravity" && browser_return);
+        let accepts_code = claude || printed;
+        let instructions = if device { "Enter the code on the page." } else if claude && printed { "Sign in on Claude’s page, then paste its code here." } else if printed { "Sign in with Google on its page, then paste the code it gives you here." } else if agents { "Finish signing in with ChatGPT in your browser." } else { "" };
         let mut attempt = json!({
             "attemptID": id, "url": format!("https://sign-in.stand-in.invalid/{account}/{method_id}{}", if device { "?user_code=WDJB-MJHT" } else { "" }),
             "instructions": instructions,
-            "mode": if accepts_code { "code" } else { "auto" }, "acceptsCode": accepts_code,
+            "mode": if printed { "code" } else { "auto" }, "acceptsCode": accepts_code,
             "time": { "created": 0, "expires": 900_000 },
         });
         let mut status = if account == "poe" {
@@ -783,6 +807,19 @@ impl Settings {
         } else {
             json!({ "status": "pending" })
         };
+        // A client elsewhere forwards its page's return here, as the box tells it (PROTOCOL.md,
+        // "Signing in"): where it comes back (`returnToBox`), and to paste it if that can't load.
+        if let Some(port) = self.return_port.filter(|_| browser_return && !printed && !device) {
+            let url = format!("https://sign-in.stand-in.invalid/{account}/{method_id}?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback&state=stand-in-{id}");
+            let back = json!({
+                "url": url, "returnToBox": format!("http://127.0.0.1:{port}/callback"), "pasteAddress": true,
+                "instructions": "Finish signing in in your browser. If the last page can’t load, copy its address and paste it here.",
+            });
+            for (key, value) in back.as_object().into_iter().flatten() {
+                attempt[key] = value.clone();
+                status[key] = value.clone();
+            }
+        }
         if device {
             attempt["userCode"] = json!("WDJB-MJHT");
             status["userCode"] = json!("WDJB-MJHT");

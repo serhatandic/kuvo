@@ -114,6 +114,8 @@ fn part(id: &str, title: &str, bytes: u64, folders: Vec<Folder>) -> Part {
 }
 /// Where the engine writes its logs, under Kuvo's home.
 const ENGINE_LOGS: &str = "data/opencode/log";
+/// Where the Library keeps its own copies of images, under Kuvo's home.
+const LIBRARY_IMAGES: &str = "library/images";
 
 /// Kuvo's logs and the engine's, with their sizes: what Delete Logs empties. (Never what's been
 /// sent as anonymous usage: that's the record of it.)
@@ -223,11 +225,14 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
     let trees = inside.iter().map(|p| sized(p)).sum::<u64>();
     let made = of(&root.join("artifacts"));
     let browser = of(&root.join("browser"));
-    let other = home_bytes.saturating_sub(sessions_bytes + trees + made + browser + logs_bytes);
+    // The Library's own copies of images (its index beside them stays in Other).
+    let library_images = root.join(LIBRARY_IMAGES);
+    let library = of(&library_images);
+    let other = home_bytes.saturating_sub(sessions_bytes + trees + made + browser + library + logs_bytes);
     let counted = sessions
         .into_iter()
         .chain(inside)
-        .chain([root.join("artifacts"), root.join("browser")])
+        .chain([root.join("artifacts"), root.join("browser"), library_images])
         .collect::<Vec<_>>();
     // (Kuvo's own logs are in its running state's folder: that folder's size here is without them.)
     let run_logs = logs.iter().filter(|(path, _)| path.starts_with(root.join("run"))).map(|(_, bytes)| bytes).sum::<u64>();
@@ -270,6 +275,7 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
                 "attachments" => "Attachments",
                 "chats" => "Chats",
                 "data" => "Sessions",
+                "library" => "Library’s list",
                 _ => &name,
             };
             Some(Folder {
@@ -291,6 +297,7 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         part("worktrees", "Worktrees", trees + outside_bytes, vec![]),
         part("made", "What agents made", made, vec![]),
         part("browser", "Browser", browser, vec![]),
+        part("library", "Library", library, vec![]),
         part("logs", "Logs", logs_bytes, vec![]),
         part("other", "Other", other, folders),
     ];
@@ -301,4 +308,34 @@ async fn measure_sizes(home: &Path) -> io::Result<Sizes> {
         parts,
         outside,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, bytes: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![7u8; bytes]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_librarys_copies_are_their_own_part_and_counted_once() {
+        let home = tempfile::tempdir().unwrap();
+        write(&home.path().join("library/images/aa.png"), 300_000);
+        write(&home.path().join("library/images/bb.png"), 200_000);
+        write(&home.path().join("library/log.jsonl"), 40_000);
+        write(&home.path().join("tools/tool"), 100_000);
+        let sizes = measure_sizes(home.path()).await.unwrap();
+        let part = |id: &str| sizes.parts.iter().find(|part| part.id == id).unwrap();
+        let library = part("library");
+        assert_eq!(library.title, "Library");
+        assert!(library.bytes >= 500_000, "{library:?}");
+        assert_eq!(sizes.parts.iter().map(|part| part.bytes).sum::<u64>(), sizes.total);
+        let other = part("other");
+        assert!(other.bytes >= 140_000 && other.bytes < 500_000, "{other:?}");
+        let index = other.folders.iter().find(|folder| folder.title == "Library’s list").unwrap();
+        assert!(index.bytes < library.bytes, "{index:?}");
+        assert_eq!(other.folders.iter().map(|folder| folder.bytes).sum::<u64>(), other.bytes);
+    }
 }

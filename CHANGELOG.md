@@ -7,6 +7,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100. After the update, each computer's own older items, with their attachments and conversation links, go to the main once and keep their numbers (a computer that's off sends its items when it's back), so the Work Queue is one list on every computer; handing an item to a conversation on another computer, and changing an item kept on another one, work like any other change. A conversation moves between computers without its items, which stay on the main; one with items on a computer that hasn't updated yet moves once that computer has.
+- A Library image whose file was deleted shows a plain tile saying "This file was deleted" instead of a broken picture, and can still be removed; an item's menu says where it came from.
+- Settings › Storage shows the Library's copies of images on the Storage bar, with the most they can take.
+- Signing in to an agent on another computer waits for it to finish in your browser, with Paste the Address Instead if you need it; when it can't finish on its own (another app is using its port), the field opens at once and says why.
 - After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
 - A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
 - Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
@@ -21,6 +24,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The model choices in Settings › Agents and Custom Auto list models that came since they were last read.
 - Bots are told again when a personality they have changes.
 - Marketplace never restores a skill under a name another tool's skill already has, and never edits a skill that came from GitHub.
+- The built-in browser checks for Chrome Stable updates automatically and switches between browsing tasks.
+
 - Agents on a Mac can download and use the built-in browser without opening the desktop app.
 
 - The Library keeps its own copies of images so removing the original files need not break them.

@@ -44,6 +44,15 @@ async fn old_sessions(ctx: &Context, days: u64) -> Result<Vec<Value>, Refusal> {
     Ok(old)
 }
 
+/// A part of what Kuvo keeps, in words: its size, and the Library's copies with the limit they stop at.
+fn part_words(id: &Value, bytes: u64) -> String {
+    if id == "library" {
+        format!("{} of {}", file_size(bytes), file_size(crate::library::store::IMAGE_STORE_LIMIT))
+    } else {
+        file_size(bytes)
+    }
+}
+
 fn sessions_words(n: usize) -> String {
     if n == 1 { "1 session".into() } else { format!("{n} sessions") }
 }
@@ -68,7 +77,7 @@ pub async fn read(ctx: &Context) -> Value {
         ));
         meter["parts"] = json!(sizes["parts"].as_array().into_iter().flatten().map(|p| {
             let bytes = p["bytes"].as_u64().unwrap_or(0);
-            let mut part = json!({"id":p["id"],"title":p["title"],"value":bytes,"words":file_size(bytes)});
+            let mut part = json!({"id":p["id"],"title":p["title"],"value":bytes,"words":part_words(&p["id"], bytes)});
             if let Some(folders) = p["folders"].as_array().filter(|f|!f.is_empty()) {
                 part["parts"] = json!(folders.iter().map(|f| json!({"title":f["title"],"value":f["bytes"],"words":file_size(f["bytes"].as_u64().unwrap_or(0))})).collect::<Vec<_>>());
             }
@@ -230,4 +239,15 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         return Ok(());
     }
     Err(no_action())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_librarys_copies_are_said_with_their_limit() {
+        assert_eq!(part_words(&json!("library"), 1_200_000_000), "1.2 GB of 5.4 GB");
+        assert_eq!(part_words(&json!("browser"), 300_000_000), "300 MB");
+    }
 }

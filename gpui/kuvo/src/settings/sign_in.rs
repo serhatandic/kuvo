@@ -16,7 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::{BoxClient, Error};
-use kuvo_box::accounts::{Attempt, FormField, Method, Side, Status, Ways, said};
+use kuvo_box::accounts::{Attempt, BrowserReturn, FormField, Method, Side, Status, Ways, said};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
@@ -78,6 +78,9 @@ pub struct SignIn {
     code: Entity<TextField>,
     /// "Paste a Code" opened, for a sign-in that may end on one.
     pasting: bool,
+    /// For a sign-in on another computer: whether this computer waits for its page's return to
+    /// pass it on (it then finishes by itself), or why it can't.
+    browser_return: Option<BrowserReturn>,
     sending_code: bool,
     code_confirmation: Option<Task<()>>,
     /// Why a submitted code wasn't taken.
@@ -130,6 +133,7 @@ impl SignIn {
             key,
             code,
             pasting: false,
+            browser_return: None,
             sending_code: false,
             code_confirmation: None,
             code_error: None,
@@ -316,8 +320,11 @@ impl SignIn {
                     if is_page(&attempt.url) {
                         kuvo_ui::links::open(&attempt.url, kuvo_ui::links::Place::SignIn, cx);
                     }
-                    // (One that ends on a code to paste: its field is there at once, focused.)
-                    this.pasting = attempt.mode == "code" || attempt.paste_address;
+                    // (One that ends on a code to paste: its field is there at once, focused. One
+                    // whose page comes back through this computer: only the wait, paste a choice.)
+                    this.browser_return = attempt.browser_return;
+                    let waits = attempt.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
+                    this.pasting = attempt.mode == "code" || (!waits && (attempt.paste_address || attempt.browser_return.is_some()));
                     this.wants_focus = true;
                     this.sending_code = false;
                     this.code_confirmation = None;
@@ -395,13 +402,30 @@ impl SignIn {
             cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
             self.copied = true;
         }
+        // This computer stopped waiting for its page (it timed out, or the page came back and
+        // wasn't taken): the field, with why.
+        let waited = self.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
+        self.browser_return = match status.browser_return {
+            Some(now) => Some(now),
+            // Still under way, but its page no longer comes back through here: this computer
+            // can't wait for it any more.
+            None if waited => Some(BrowserReturn::CantListen),
+            None => self.browser_return,
+        };
+        let waits = self.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
+        if waited && !waits && !self.pasting {
+            self.pasting = true;
+            self.wants_focus = true;
+        }
         if status.paste_address && !attempt.paste_address {
             attempt.paste_address = true;
             if let Some(instructions) = status.instructions.clone() {
                 attempt.instructions = instructions;
             }
-            self.pasting = true;
-            self.wants_focus = true;
+            if !waits {
+                self.pasting = true;
+                self.wants_focus = true;
+            }
         }
         // Its page came late, and ends on a code (the box says so now): the field, focused.
         if status.mode.as_deref() == Some("code") && attempt.mode != "code" {
@@ -421,6 +445,13 @@ impl SignIn {
         let Step::Waiting { attempt, .. } = &self.step else { return };
         let status = self.client.sign_in_status(self.side, &self.account, &attempt.id);
         self.heard(status, cx);
+    }
+
+    /// Paste the Address Instead: the field, for a sign-in that would finish by itself.
+    pub fn paste_instead(&mut self, cx: &mut Context<Self>) {
+        self.pasting = true;
+        self.wants_focus = true;
+        cx.notify();
     }
 
     /// Types a code into the field for one, opening it (shots).
@@ -545,6 +576,18 @@ impl SignIn {
         let signed_in = self.step == Step::Done;
         cx.emit(Closed { signed_in });
     }
+}
+
+/// Why a sign-in on another computer won't finish by itself, said beside its field; none while
+/// this computer waits for its page.
+fn why_not_by_itself(browser_return: BrowserReturn) -> Option<String> {
+    Some(match browser_return {
+        BrowserReturn::Waiting => return None,
+        BrowserReturn::PortBusy(port) => format!("Another app on this computer is using port {port}, so this won’t finish on its own."),
+        BrowserReturn::CantListen => "This computer couldn’t wait for the page, so this won’t finish on its own.".into(),
+        BrowserReturn::TimedOut => "This computer stopped waiting for the page.".into(),
+        BrowserReturn::NotTaken => "The page came back, but the computer you’re signing in on didn’t take it.".into(),
+    })
 }
 
 /// Only a web page is opened in the browser.
@@ -774,13 +817,30 @@ impl SignIn {
         // sign-in or in its status since): shown as it is, never read out of the page here.
         let user_code = status.and_then(|status| status.user_code.clone()).or_else(|| attempt.user_code.clone());
         let instructions = status.and_then(|status| status.instructions.clone()).filter(|words| !words.trim().is_empty()).unwrap_or_else(|| attempt.instructions.clone());
-        let line = if self.pasting || user_code.is_none() {
+        // Its page comes back through this computer (a sign-in on another): it finishes by itself.
+        let waits = !self.pasting && self.browser_return.is_some_and(BrowserReturn::finishes_by_itself);
+        // It won't finish by itself: what to paste, with why under it.
+        let refused = self.browser_return.is_some_and(|it| !it.finishes_by_itself()) && attempt.mode != "code";
+        let line = if waits {
+            "Finish signing in in your browser.".to_owned()
+        } else if refused {
+            "Copy the last page’s address from your browser and paste it here.".to_owned()
+        } else if self.pasting || user_code.is_none() {
             if instructions.trim().is_empty() { "Finish signing in on the page that opened.".to_owned() } else { instructions }
         } else {
             "Enter this code on the page that opened.".to_owned()
         };
         out.push(div().debug_selector(|| "sign-in-line".into()).child(words(&line, cx)).into_any_element());
+        if let Some(why) = self.browser_return.and_then(why_not_by_itself).filter(|_| self.pasting) {
+            out.push(div().debug_selector(|| "sign-in-reason".into()).child(quiet(&why, cx)).into_any_element());
+        }
         if self.pasting {
+            // An address to paste back, not a code its page printed.
+            let address = attempt.mode != "code" && (attempt.paste_address || self.browser_return.is_some());
+            let placeholder = if address { "Paste the address" } else { "Paste the code" };
+            if self.code.read(cx).placeholder_text() != placeholder {
+                self.code.update(cx, |field, _| field.set_placeholder(placeholder));
+            }
             out.push(
                 div()
                     .flex()
@@ -817,7 +877,19 @@ impl SignIn {
             }
             // How it's going, in its box's words (an agent being downloaded first), else waiting.
             let going = status.and_then(|status| status.message.clone()).filter(|message| !message.trim().is_empty()).unwrap_or_else(|| "Waiting for the page…".into());
-            out.push(div().debug_selector(|| "sign-in-waiting".into()).h(px(32.)).flex().items_center().child(waiting_line(&going, cx)).into_any_element());
+            out.push(
+                div()
+                    .h(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::S2)
+                    .child(div().debug_selector(|| "sign-in-waiting".into()).min_w_0().child(waiting_line(&going, cx)))
+                    .when(waits, |row| {
+                        row.child(Button::new("sign-in-paste-instead", "Paste the Address Instead").ghost().size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.paste_instead(cx))))
+                    })
+                    .into_any_element(),
+            );
         }
         let url = attempt.url.clone();
         out.push(

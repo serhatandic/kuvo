@@ -27,6 +27,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 icu_collator = "2"
 jiff = "0.2"
+md-5 = "0.10"
 kuvo_agents = { path = "../kuvo_agents" }
 kuvo_engine = { path = "../kuvo_engine" }
 kuvo_os = { path = "../kuvo_os" }

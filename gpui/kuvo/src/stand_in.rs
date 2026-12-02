@@ -1060,6 +1060,17 @@ impl StandIn {
         self.state().settings.end_sign_ins(ending, message);
     }
 
+    /// From now on, agents' pages return to this port on 127.0.0.1, for a client elsewhere to
+    /// forward (`sign-in.forward`).
+    pub fn set_sign_in_return_port(&self, port: u16) {
+        self.state().settings.return_port = Some(port);
+    }
+
+    /// From now on, every page return is turned down, as by a sign-in that's gone there.
+    pub fn refuse_sign_in_returns(&self) {
+        self.state().settings.refuse_returns = true;
+    }
+
     pub fn defer_pasted_codes(&self) {
         self.state().settings.defer_pasted_codes = true;
     }
@@ -1097,6 +1108,16 @@ impl StandIn {
             state.bots.add(id, name, json!({ "color": color, "shape": shape, "face": "calm" }), now);
         }
         state.sync_bots();
+    }
+
+    /// From now on the Library says these items' files were deleted, with no copy kept; `older`:
+    /// it answers as a box from before it kept copies, which doesn't say so.
+    pub fn library_deleted(&self, ids: &[&str], older: bool) {
+        let mut state = self.state();
+        state.library.deleted = ids.iter().map(|id| (*id).to_owned()).collect();
+        state.library.older = older;
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
     }
 
     /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
@@ -3008,7 +3029,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS,
