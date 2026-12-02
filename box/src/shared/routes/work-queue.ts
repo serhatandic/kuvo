@@ -129,11 +129,19 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
  * of each status, priority and label (by its id, every one of the view's), from each outside source
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
 export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number,
+  /** Open items across the owner's queue before search or filters; label ids include zero counts.
+   * Omitted when an answering older computer cannot supply these counts or a shared summary
+   * is known to be incomplete. Legacy items without a live page use their last shared summary. */
+  "open_total?": number, "labels_open?": map(number),
+  /** Listed status totals after status narrowing; statuses itself ignores that narrowing. */
+  "selected_statuses?": map(number),
+  /** The Open chip's count, also before status narrowing but after other narrowings. */
+  "open_matching?": number,
   /** When each Needs you item on the box asked last changed (ms), all of them: what a badge counts. */
   "needsYouAt?": list(number) });
 
 /** An owner's view; with `counts=1`, its counts too (of all of it, however far it lists); with `q`,
- * only what the words are in. With `rows=n` each status (and Deleted, `removed`) lists its first
+ * only what the words are in. Comma-separated statuses narrow the list alongside labels and other filters (removed lists Deleted). With `rows=n` each status (and Deleted, `removed`) lists its first
  * n, `more=done:300,…` further for some, and `more` says how many each has beyond what's listed:
  * a client asks further as it's scrolled. Each other computer that answers is asked for its part
  * (filtered and sorted there); one that doesn't is listed from what it last told, `untold` saying
@@ -147,7 +155,7 @@ export const QUEUE_VIEW = object({ ...PENDING_COMPUTERS, owner: string, statuses
   /** The day it is on the box asked (`YYYY-MM-DD`): what `overdue` goes by, and what a client counts days from. */
   today: string,
   /** The filters it was asked with, as taken. */
-  "filters?": object({ "computers?": list(string), "sources?": list(string), "owners?": list(string), "labels?": list(string) }),
+  "filters?": object({ "computers?": list(string), "sources?": list(string), "owners?": list(string), "labels?": list(string), "statuses?": list(string) }),
   items: list(QUEUE_ITEM), owners: list(QUEUE_OWNER), removed: list(QUEUE_ITEM),
   computers: list(object({ ...COMPUTER.object, at: number, "away?": number, "untold?": number })), "counts?": QUEUE_COUNTS, "q?": string,
   "more?": map(number) });

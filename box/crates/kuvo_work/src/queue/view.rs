@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Query {
     pub owner: String,
     pub counts: bool,
@@ -59,7 +59,7 @@ impl Query {
                         .take(20)
                         .collect();
                 }
-                "computers" | "sources" | "owners" | "labels" => {
+                "computers" | "sources" | "owners" | "labels" | "statuses" => {
                     let mut names = HashSet::new();
                     let values = value
                         .split(',')
@@ -100,6 +100,16 @@ impl Query {
 
     /// The view as asked of another computer, for its own items there.
     pub(super) fn wire(&self) -> String {
+        self.peer_wire(true)
+    }
+
+    /// Older boxes cannot narrow by status. Ask for the matching rows without paging,
+    /// so the selected counts can be computed here if the answer fits.
+    pub(super) fn unpaged_wire(&self) -> String {
+        self.peer_wire(false)
+    }
+
+    fn peer_wire(&self, paged: bool) -> String {
         let mut wire = url::form_urlencoded::Serializer::new(String::new());
         wire.append_pair("owner", &self.owner);
         if !self.search.is_empty() {
@@ -111,10 +121,10 @@ impl Query {
         if self.newest {
             wire.append_pair("newest", "1");
         }
-        if let Some(rows) = self.rows {
+        if paged && let Some(rows) = self.rows {
             wire.append_pair("rows", &rows.to_string());
         }
-        if !self.further.is_empty() {
+        if paged && !self.further.is_empty() {
             let further = self.further.iter().map(|(status, rows)| format!("{status}:{rows}"));
             wire.append_pair("more", &further.collect::<Vec<_>>().join(","));
         }
@@ -211,6 +221,14 @@ impl Query {
                 _ => true,
             }
         })
+    }
+
+    pub(super) fn has_status_filter(&self) -> bool {
+        self.filters.contains_key("statuses")
+    }
+
+    pub(super) fn includes_status(&self, status: &str) -> bool {
+        self.filters.get("statuses").is_none_or(|names| names.iter().any(|name| name == status))
     }
 
     fn finds_told(&self, item: &Value, labels: &[Label]) -> bool {
@@ -388,6 +406,60 @@ fn listed(
         count.0 += usize::from(done);
         count.1 += 1;
     }
+    let mut labels_open: BTreeMap<String, usize> =
+        labels.iter().map(|label| (label.id.clone(), 0)).collect();
+    let mut open_total = 0;
+    let mut count_open = |ids: Vec<&str>| {
+        open_total += 1;
+        for id in ids {
+            if let Some(count) = labels_open.get_mut(id) {
+                *count += 1;
+            }
+        }
+    };
+    for item in &visible {
+        if item.removed.is_some() {
+            continue;
+        }
+        // The list uses the effective status of a GitHub item, not its saved lane.
+        let open = if let Some(source) = item.source() {
+            let mut row = json!({"status": item.status, "source": source});
+            seen.apply(references, &mut row);
+            row["status"].as_str().is_some_and(|id| !status::closed(id))
+        } else {
+            !status::closed(&item.status)
+        };
+        if open {
+            count_open(item.labels.iter().map(String::as_str).collect());
+        }
+    }
+    for row in &elsewhere.items {
+        if row["computer"]["key"].as_str().is_some_and(|key| elsewhere.answered.contains_key(key)) {
+            continue;
+        }
+        let open = if row.get("source").is_some() {
+            let mut row = row.clone();
+            seen.apply(references, &mut row);
+            row["status"].as_str().is_some_and(|id| !status::closed(id))
+        } else {
+            row["status"].as_str().is_some_and(|id| !status::closed(id))
+        };
+        if open {
+            count_open(array(row.get("labels")).iter().filter_map(Value::as_str).collect());
+        }
+    }
+    // Older computers do not supply unnarrowed totals. Keep their existing view/counts
+    // intact, but don't present a filtered or incomplete count as the whole queue.
+    let complete_open = elsewhere.answered.values().all(|totals| totals.open_total.is_some())
+        && elsewhere.computers.iter().all(|computer| computer["untold"].as_u64().unwrap_or_default() == 0);
+    for totals in elsewhere.answered.values() {
+        open_total += totals.open_total.unwrap_or_default();
+        for (id, count) in &totals.labels_open {
+            if let Some(total) = labels_open.get_mut(id) {
+                *total += count;
+            }
+        }
+    }
     let mut items = Vec::new();
     let mut removed = Vec::new();
     for item in visible
@@ -507,7 +579,26 @@ fn listed(
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
     // Counted whole: each computer that answered counted its own.
-    let counted = counts(
+    // Chip counts include the other statuses, while the list and its other counts do not.
+    let mut chip_statuses: BTreeMap<String, usize> =
+        STATUSES.iter().map(|status| (status.id.to_owned(), 0)).collect();
+    for row in &items {
+        if !answered_by(row) {
+            if let Some(id) = row["status"].as_str() {
+                *chip_statuses.entry(id.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    for totals in elsewhere.answered.values() {
+        for (id, count) in &totals.statuses {
+            *chip_statuses.entry(id.clone()).or_default() += count;
+        }
+    }
+    items.retain(|row| query.includes_status(row["status"].as_str().unwrap_or_default()));
+    if !query.includes_status("removed") {
+        removed.clear();
+    }
+    let mut counted = counts(
         &items,
         &removed,
         &labels,
@@ -535,6 +626,16 @@ fn listed(
             more.insert(status.clone(), left);
         }
     }
+    counted["selected_statuses"] = counted["statuses"].clone();
+    counted["open_matching"] = json!(chip_statuses.iter()
+        .filter(|(id, _)| !status::closed(id))
+        .map(|(_, count)| count)
+        .sum::<usize>());
+    counted["statuses"] = json!(chip_statuses);
+    if complete_open {
+        counted["labels_open"] = json!(labels_open);
+        counted["open_total"] = json!(open_total);
+    }
     let deleted = (counted["removed"].as_u64().unwrap_or_default() as usize)
         .saturating_sub(removed.len());
     if deleted > 0 {
@@ -559,6 +660,32 @@ fn listed(
         answer["filters"] = json!(query.filters);
     }
     Ok(answer)
+}
+
+/// Narrow an older computer's page here, if it contains every selected row. Its
+/// status counts already include search and labels, but not the requested statuses.
+pub(super) fn narrow_legacy_page(page: &mut super::pages::Page, query: &Query) -> bool {
+    let expected: usize = page.totals.statuses.iter()
+        .filter(|(id, _)| query.includes_status(id))
+        .map(|(_, count)| count)
+        .sum();
+    page.items.retain(|row| query.includes_status(row["status"].as_str().unwrap_or_default()));
+    if !query.includes_status("removed") {
+        page.removed.clear();
+    }
+    let deleted = if query.includes_status("removed") { page.totals.removed } else { 0 };
+    if page.items.len() != expected || page.removed.len() != deleted {
+        return false;
+    }
+    let Ok(mut selected) = serde_json::from_value::<Totals>(counts(
+        &page.items, &page.removed, &page.labels, "", &[], &BTreeMap::new(),
+    )) else {
+        return false;
+    };
+    selected.selected_statuses = Some(std::mem::take(&mut selected.statuses));
+    selected.statuses = std::mem::take(&mut page.totals.statuses);
+    page.totals = selected;
+    true
 }
 
 /// A view's counts, of every row it has, each computer's that answered for it as it counted them.
@@ -615,7 +742,7 @@ fn counts<'a>(
                 *counts.entry(name.as_str()).or_default() += count;
             }
         };
-        add(&mut by_status, &totals.statuses);
+        add(&mut by_status, totals.selected_statuses.as_ref().unwrap_or(&totals.statuses));
         add(&mut by_priority, &totals.priorities);
         add(&mut by_label, &totals.labels);
         add(&mut sources, &totals.sources);
