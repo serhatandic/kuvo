@@ -14,10 +14,12 @@
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { standInAcp } from "./acp.mjs";
 
 const cleanups = [];
 let ending;
@@ -47,6 +49,24 @@ try {
   const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
   const a = await computer("A", undefined, () => shell);
   const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}) }));
+  if (process.env.KUVO_TEST_AGENT_UPDATE === "1") {
+    // Both computers only consult a local registry. Only B has a newer Grok release.
+    const registry = http.createServer((ask, answer) => {
+      const found = ask.url === "/b/@xai-official%2Fgrok/latest";
+      answer.writeHead(found ? 200 : 404, { "content-type": "application/json" });
+      answer.end(found ? JSON.stringify({ version: "2.0.0" }) : "{}");
+    });
+    await new Promise(resolve => registry.listen(0, "127.0.0.1", resolve));
+    cleanups.unshift(() => new Promise(resolve => registry.close(resolve)));
+    for (const [computer, prefix] of [[a, "a"], [b, "b"]]) {
+      const root = computer.agents.root;
+      const bin = standInAcp(root, ["grok"], path.join(root, ".grok", "bin"));
+      computer.env.PATH = bin + path.delimiter + computer.env.PATH;
+      computer.env.KUVO_TEST_NPM_REGISTRY = `http://127.0.0.1:${registry.address().port}/${prefix}`;
+      fs.writeFileSync(path.join(root, "grok-version"), "1.0.0");
+      fs.writeFileSync(path.join(root, "grok-update-to"), "2.0.0");
+    }
+  }
   if (chrome) {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
