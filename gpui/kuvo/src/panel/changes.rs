@@ -440,7 +440,7 @@ impl ChangesView {
             .pb(space::S1)
             .px(space::S3)
             .text_ui(TypeSize::Caption)
-            .text_color(if group == Group::Conflicted { c.warning } else { c.text_faint })
+            .text_color(if group == Group::Conflicted { c.warning_text } else { c.text_faint })
             .child(title)
             .child(div().text_color(c.text_faint).child(count.to_string()))
             .into_any_element()

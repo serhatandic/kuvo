@@ -132,7 +132,7 @@ impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let checked = self.checked;
-        let accent = c.accent;
+        let accent_text = c.accent_text;
         let ring = c.focus_ring;
         let box_ = div()
             .flex()
@@ -168,7 +168,7 @@ impl RenderOnce for Checkbox {
                 .tab_index(0)
                 .rounded(radius::SMALL)
                 .focus_visible(move |s| s.shadow(crate::button::focus_ring(ring)))
-                .when(!checked, |d| d.hover(move |s| s.text_color(accent)));
+                .when(!checked, |d| d.hover(move |s| s.text_color(accent_text)));
             if let Some(handler) = self.on_change {
                 root = root.on_click(move |_, window, cx| handler(!checked, window, cx));
             }
@@ -237,18 +237,19 @@ impl RenderOnce for Chip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let tone = match self.tone {
-            ChipTone::Neutral => c.text_muted,
-            ChipTone::Success => c.success,
-            ChipTone::Warning => c.warning,
-            ChipTone::Danger => c.danger,
-            ChipTone::Accent => c.accent,
+            ChipTone::Neutral => (c.text_muted, c.text_muted),
+            ChipTone::Success => (c.success, c.success),
+            ChipTone::Warning => (c.warning, c.warning_text),
+            ChipTone::Danger => (c.danger, c.danger),
+            ChipTone::Accent => (c.accent, c.accent_text),
         };
+        // (The wash and edge are the tone's mark colour; its words, the tone's colour for words.)
         let (bg, border, text) = if self.selected {
-            (c.accent.opacity(0.12), c.accent.opacity(0.35), c.accent)
+            (c.accent.opacity(0.12), c.accent.opacity(0.35), c.accent_text)
         } else if self.tone == ChipTone::Neutral {
-            (c.sunken, c.border, c.text)
+            (c.element, c.border, c.text)
         } else {
-            (tone.opacity(0.10), tone.opacity(0.25), tone)
+            (tone.0.opacity(0.10), tone.0.opacity(0.25), tone.1)
         };
         let hover = c.pressed;
         let selector = self.id.to_string();
@@ -268,7 +269,7 @@ impl RenderOnce for Chip {
             .border_color(border)
             .text_ui(TypeSize::Caption)
             .text_color(text)
-            .when(self.dot, |d| d.child(status_dot(tone)))
+            .when(self.dot, |d| d.child(status_dot(tone.0)))
             .children(self.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(text)))
             .child(self.label)
             .children(self.on_remove.map(|remove| {
@@ -392,7 +393,7 @@ impl RenderOnce for Avatar {
 /// the theme's calmer attention colour. "1 at work" stays as quiet as the rest.
 pub fn status_words(words: impl Into<SharedString>, attention: Option<std::ops::Range<usize>>, cx: &App) -> gpui::StyledText {
     let words: SharedString = words.into();
-    let color = cx.theme().colors.attention;
+    let color = cx.theme().colors.warning_text;
     let highlights = attention.filter(|range| range.end <= words.len() && words.is_char_boundary(range.start) && words.is_char_boundary(range.end)).map(|range| (range, gpui::HighlightStyle { color: Some(color), ..Default::default() }));
     gpui::StyledText::new(words).with_highlights(highlights)
 }

@@ -10,7 +10,7 @@
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, EventEmitter, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
+    StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::moves::{Kind as MoveKind, Target as MoveTarget};
@@ -1210,7 +1210,7 @@ impl AreaView {
                 bot_face(&bot.id, &bot.look, px(BOT_FACE))
             };
             let avatar = crate::bot_face::sidebar_avatar(&bot.id, &bot.name, face, status.as_ref());
-            let trailing = status.as_ref().map(|mark| mark.trailing(&c, cx));
+            let trailing = status.as_ref().map(|mark| mark.trailing(&bot.id, &c, cx));
             let detail = move_status.unwrap_or_else(|| detail.into_any_element());
             let row = div()
                     .id(SharedString::from(selector.clone()))
@@ -1264,7 +1264,7 @@ impl AreaView {
                 let mark = self.elsewhere_mark(listed, &there, self.now());
                 let detail_color = mark.as_ref().map_or(c.text_muted, |mark| mark.detail_color(&c));
                 let avatar = crate::bot_face::sidebar_avatar(&there.id, &there.name, face, mark.as_ref());
-                let trailing = mark.as_ref().map(|mark| mark.trailing(&c, cx));
+                let trailing = mark.as_ref().map(|mark| mark.trailing(&there.id, &c, cx));
                 let detail = move_status.unwrap_or_else(|| {
                     div().min_w_0().flex().items_center().gap(px(4.))
                         .child({
@@ -1320,7 +1320,11 @@ impl AreaView {
             let target = MoveTarget::new(MoveKind::Group, &group.id);
             let detail = self.moves.as_ref().and_then(|moves| moves.read(cx).row_status(&target, cx));
             let trailing = detail.unwrap_or_else(|| {
-                let unread = group.unread.then(|| div().debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") }).child(crate::dots::Dot::New.row(cx)));
+                let unread = group.unread.then(|| {
+                    div().id(SharedString::from(format!("group-{}-unread-mark", group.id))).debug_selector({ let id = group.id.clone(); move || format!("group-{id}-unread") })
+                        .tooltip(|_, cx| Tooltip::new("New reply").build(cx))
+                        .child(crate::dots::Dot::New.row(cx))
+                });
                 div().flex().items_center().gap(space::S1_5).child(div().debug_selector(move || when_selector).text_role(TextRole::Meta).text_color(c.text_faint).child(when)).children(unread).into_any_element()
             });
             let row = NavRow::new(SharedString::from(selector.clone()), group.name.clone())
@@ -1636,19 +1640,7 @@ pub(crate) fn two_lines(name: impl Into<SharedString>, detail: impl IntoElement,
 
 /// A look's colour, by its name (graphite for one this doesn't know).
 pub fn look_tint(color: &str) -> Hsla {
-    rgb(match color {
-        "mint" => 0x5EC7B8,
-        "sky" => 0x4F9CF5,
-        "indigo" => 0x5C5CF0,
-        "violet" => 0x8A5CF5,
-        "pink" => 0xED70B5,
-        "coral" => 0xF2735C,
-        "orange" => 0xF5993D,
-        "amber" => 0xF2C24F,
-        "lime" => 0x8CCC4F,
-        _ => 0x6E7380,
-    })
-    .into()
+    kuvo_ui::theme::look_tint(color)
 }
 
 /// A bot's face, live (`bot_face`): the creature of the bot `id` in `look`.

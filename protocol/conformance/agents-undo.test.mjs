@@ -717,6 +717,64 @@ exec "$EDIT_REAL_GIT" "$@"
   });
 }
 
+test("Edit and resend: new words alone keep the message's files, pasted part and blocks", { skip: skip || boxBinary().typescript, timeout: 120000 }, async () => {
+  const claude = await scriptedClaude();
+  gitOnFixture(claude);
+  const id = "ses_editKeeps", folder = path.join(claude.home, "project");
+  const ask = (method, route, body) => request(claude.listener, method, claude.route(id) + route, body, headers, 45000);
+  // A 1×1 PNG, the picture the message went with.
+  const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const pasted = "log: build failed at step 3";
+  const review = "\n\n<review-comments>\nComments on lines of the current changes:\n\n[a.txt:1]\n> before\nKeep this line\n</review-comments>";
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    execFileSync("git", ["-C", folder, "init", "-q"], { env: claude.env });
+    fs.writeFileSync(path.join(folder, "a.txt"), "before\n");
+    claude.seed(id, { directory: folder, model: "default" });
+    claude.script("Original", [...streams("$UUID", [{ type: "text", text: "Working." }]), { until: "finish-edit" }, result(["$UUID"])]);
+    claude.script("Replacement", [...streams("$UUID", [{ type: "text", text: "Replaced." }]), result(["$UUID"])]);
+    await claude.start();
+    const words = "Original\n" + pasted;
+    await claude.prompt(id, words + review, {
+      files: [{ uri: picture, name: "screen.png" }],
+      metadata: { kuvo: { parts: { words, pasted: [{ start: 9, end: 9 + pasted.length }], comments: [{ file: "a.txt", line: 1, side: "new", snippet: "before", text: "Keep this line" }] } } },
+    });
+    await until(async () => texts(await claude.rows(id)).includes("Working."), () => claude.log());
+    fs.writeFileSync(path.join(folder, "a.txt"), "after\n");
+    claude.go("finish-edit");
+    await claude.idles(id);
+    const original = (await claude.rows(id)).find(row => row.type === "user");
+    assert.equal(original.files.length, 1, JSON.stringify(original));
+    const saved = path.join(claude.home, "agents/sessions", id, "agent.json");
+    await until(() => {
+      try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[original.id].files); } catch { return false; }
+    }, "Snapshot did not finish.");
+    // Only the new words, as an app sends them; the pasted part is still in them.
+    const edited = await ask("POST", "/edit-resend", { messageID: original.id, id: "msg_kept", text: "Replacement\n" + pasted });
+    assert.equal(edited.status, 200, edited.text);
+    const final = await until(async () => {
+      const rows = await claude.rows(id);
+      return rows.at(-1)?.type === "idle" && texts(rows).includes("Replaced.") && rows;
+    }, () => claude.log(), 30000);
+    const replaced = final.filter(row => row.type === "user");
+    assert.deepEqual(replaced.map(row => row.id), ["msg_kept"]);
+    const [row] = replaced;
+    assert.deepEqual((row.files ?? []).map(file => [file.mime, file.name]), [["image/png", "screen.png"]], "its picture kept");
+    assert.equal(row.text, "Replacement\n" + pasted + review, "its comments' block kept after the new words");
+    const parts = row.metadata.kuvo.parts;
+    assert.equal(parts.words, "Replacement\n" + pasted);
+    assert.deepEqual(parts.pasted, [{ start: 12, end: 12 + pasted.length }], "the pasted part marked where it is now");
+    assert.equal(parts.comments.length, 1);
+    // The agent is handed the picture and the comments with the new words.
+    const handed = JSON.stringify(claude.heard().filter(line => line.type === "user").at(-1));
+    assert.match(handed, /Keep this line/);
+    assert.match(handed, /"type":"image"/);
+    // Asked again with the same words after the message is gone, it's the same edit.
+    const retry = await ask("POST", "/edit-resend", { messageID: original.id, id: "msg_kept", text: "Replacement\n" + pasted });
+    assert.equal(retry.status, 200, retry.text);
+  } finally { await claude.close(); }
+});
+
 for (const afterCut of [false, true]) test("Edit and resend: Codex recovers a crash " + (afterCut ? "after cutting the transcript" : "during restoration") + ", then starts a new native thread", {
   skip: skip || boxBinary().typescript || process.platform === "win32", timeout: 120000,
 }, async () => {

@@ -117,14 +117,14 @@ pub async fn read(ctx: &Context) -> Value {
         })
         .collect::<Vec<_>>();
     entries.sort_by_key(|(a, _)| a.to_lowercase());
-    // Each server that signs in through OpenCode and turned its sign-in down since you last signed
-    // in (as the tools relay found, or as it was added): read off the page's thread.
+    // Each server the box signs in to that turned its sign-in down since you last signed in (as the
+    // tools relay found, or as it was added): read off the page's thread.
     let here = mcp_sign_in::from_app_here(ctx);
     let flows = ctx.settings.mcp_sign_ins.now();
-    let signing = entries.iter().filter_map(|(name, entry)| Some(((*name).clone(), mcp_sign_in::signs_in(name, entry)?))).collect::<Vec<_>>();
+    let signing = entries.iter().filter_map(|(name, entry)| Some(((*name).clone(), mcp_sign_in::signs_in(name, entry)?, entry["url"].as_str()?.to_owned()))).collect::<Vec<_>>();
     let home = ctx.settings.home.clone();
     let wanted = tokio::task::spawn_blocking(move || {
-        signing.into_iter().filter(|(_, integration)| sign_ins::wants_sign_in(&home, integration)).map(|(name, _)| name).collect::<std::collections::HashSet<_>>()
+        signing.into_iter().filter(|(_, integration, url)| sign_ins::wants_sign_in(&home, integration, url)).map(|(name, _, _)| name).collect::<std::collections::HashSet<_>>()
     })
     .await
     .unwrap_or_default();
@@ -132,16 +132,21 @@ pub async fn read(ctx: &Context) -> Value {
     let items=entries.into_iter().map(|(name,entry)|{
         let on=entry["disabled"]!=true;
         let server=known.servers.as_ref().and_then(|s|s.iter().find(|s|s["name"]==name.as_str()));
-        let status=server.and_then(|s|s["status"]["status"].as_str());
+        let signs=mcp_sign_in::signs_in(name,entry).is_some();
+        // (For one the box signs in to, OpenCode's own copy asking for a sign-in says nothing: the
+        // box's sign-in is what agents use.)
+        let status=server.and_then(|s|s["status"]["status"].as_str()).filter(|s|!(signs&&matches!(*s,"needs_auth"|"needs_client_registration")));
         let line=entry["url"].as_str().filter(|s|!s.is_empty()).map(str::to_owned).unwrap_or_else(||command(entry));
         let row=format!("server-{name}");
         let flow=flows.iter().find(|flow|flow.row==row);
-        // It asks for a sign-in, as OpenCode says while it runs, else as it last turned one down.
-        let needs=mcp_sign_in::signs_in(name,entry).is_some()&&(matches!(status,Some("needs_auth"|"needs_client_registration"))||(status!=Some("connected")&&wanted.contains(name.as_str())));
+        // It asks for a sign-in, as it last turned one down since you signed in.
+        let needs=signs&&status!=Some("connected")&&wanted.contains(name.as_str());
         if on&&needs&&flow.is_none(){sign_in.insert(row.clone());}
         let mut item=json!({"id":row,"title":name,"kind":"switch","value":on,"can":true,"actions":[{"id":"edit","title":"Edit…","form":form(&known,Some(name),entry)},{"id":"remove","title":"Remove…","style":"destructive","confirm":{"title":format!("Remove {name}?"),"body":"The agent loses its tools.","button":"Remove"}}]});
         if !line.is_empty(){item["line"]=json!(line);}
-        let badge=if !on{Some(("Off","quiet"))}else if needs&&!matches!(status,Some("connected"|"pending"|"failed")){Some(("Needs sign-in","warning"))}else if known.servers.is_none(){None}else{Some(match status{Some("connected")=>("Connected","good"),Some("pending")=>("Connecting…","busy"),Some("needs_auth"|"needs_client_registration")=>("Needs sign-in","warning"),Some("failed")=>("Couldn’t connect","failed"),Some("disabled")=>("Off","quiet"),_=>("Not started","quiet")})};
+        // (Signed in by the box a moment ago: its tools were listed with the sign-in.)
+        let signed=flow.is_some_and(|flow|flow.state==mcp_sign_in::State::Done);
+        let badge=if !on{Some(("Off","quiet"))}else if signed{Some(("Connected","good"))}else if needs&&!matches!(status,Some("connected"|"pending"|"failed")){Some(("Needs sign-in","warning"))}else if known.servers.is_none(){None}else{Some(match status{Some("connected")=>("Connected","good"),Some("pending")=>("Connecting…","busy"),Some("needs_auth"|"needs_client_registration")=>("Needs sign-in","warning"),Some("failed")=>("Couldn’t connect","failed"),Some("disabled")=>("Off","quiet"),_=>("Not started","quiet")})};
         if let Some((words,tone))=badge{item["badge"]=json!({"words":words,"tone":tone});}
         if on&&status==Some("failed")&&let Some(error)=server.and_then(|s|s["status"]["error"].as_str()).map(str::trim).filter(|s|!s.is_empty()){item["notice"]=json!({"words":error,"tone":"warning"});}
         if let Some(flow)=flow{item["flow"]=mcp_sign_in::drawn(flow,here);}
@@ -449,6 +454,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         }
         write(ctx, vec!["mcp", "servers", name], Value::Null, before).await?;
         mcp_sign_in::cancel(ctx, id).await;
+        mcp_sign_in::forget(&ctx.settings, name, before).await;
         return Ok(());
     }
     if let Some(name) = name
@@ -460,8 +466,8 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         return match action {
             "sign-in" => {
                 let not_asked = || refused(StatusCode::CONFLICT, format!("{name} doesn't ask for a sign-in now."));
-                let integration = mcp_sign_in::signs_in(name, before).ok_or_else(not_asked)?;
-                match mcp_sign_in::start(ctx, id, name, &integration, &known.where_).await {
+                mcp_sign_in::signs_in(name, before).ok_or_else(not_asked)?;
+                match mcp_sign_in::start(ctx, id, name, before, &known.where_).await {
                     Ok(mcp_sign_in::Started::Yes) => Ok(()),
                     Ok(mcp_sign_in::Started::NotAsked) => Err(not_asked()),
                     Err((status, words)) => Err(refused(status, words)),
@@ -511,13 +517,22 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
             // (Added all the same: one that couldn't start says why under its row.)
             if let Some(integration) = mcp_sign_in::signs_in(&id, &checked.entry) {
                 let row = format!("server-{id}");
-                if let Err((_, words)) = mcp_sign_in::start(ctx, &row, &id, &integration, &known.where_).await {
+                if let Err((_, words)) = mcp_sign_in::start(ctx, &row, &id, &checked.entry, &known.where_).await {
                     mcp_sign_in::failed(&ctx.settings, &row, &id, &integration, &words);
                 }
             }
             return Ok(());
         };
-        return write(ctx, vec!["mcp", "servers", name], checked.entry, before).await;
+        let was = mcp_sign_in::signs_in(name, before);
+        let now = mcp_sign_in::signs_in(name, &checked.entry);
+        write(ctx, vec!["mcp", "servers", name], checked.entry, before).await?;
+        // (Set up at another address, or to sign in no more: the old sign-in, and one under way,
+        // go.)
+        if was.is_some() && was != now {
+            mcp_sign_in::cancel(ctx, &format!("server-{name}")).await;
+            mcp_sign_in::forget(&ctx.settings, name, before).await;
+        }
+        return Ok(());
     }
     Err(no_action())
 }

@@ -203,6 +203,12 @@ pub struct Notifier {
     reach: Option<Rc<dyn Fn(&str) -> Option<BoxClient>>>,
     /// The updates started from the bell, by notice, while they're asked after.
     updating: HashMap<String, Task<()>>,
+    /// The agents' updates shown that their computers keep until seen (`pending`), by
+    /// id: never shown twice, however long they stay listed.
+    pending_shown: std::collections::HashSet<String>,
+    /// Those to tell their computers were seen, once the bell has been opened: by id, its
+    /// computer's key and the update notice's own id there.
+    to_acknowledge: HashMap<String, (String, String)>,
     _yours: Subscription,
 }
 
@@ -212,7 +218,7 @@ impl Notifier {
     pub fn new(effects: Effects, cx: &mut Context<Self>) -> Notifier {
         // The Dock's switch turned: its count goes, or comes back.
         let yours = cx.observe_global::<yours::Store>(|this: &mut Notifier, cx| this.update_badge(cx));
-        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), _yours: yours }
+        Notifier { effects, waiting: HashMap::new(), following: None, seen: HashMap::new(), badge: None, in_kuvo: Vec::new(), unseen: 0, reach: None, updating: HashMap::new(), pending_shown: Default::default(), to_acknowledge: HashMap::new(), _yours: yours }
     }
 
     /// How to reach each of your computers' boxes, by key ("" for this Mac's).
@@ -269,12 +275,20 @@ impl Notifier {
     }
 
     /// What a computer told lately: each notice new since its last read is shown, by your
-    /// settings. None of its first read is (it was told before this app was there).
+    /// settings. None of its first read is (it was told before this app was there), but for an
+    /// agent's update its computer keeps until it's seen: that shows once, by its id, whenever.
     pub fn take_notices(&mut self, computer: &str, told: Told, cx: &mut Context<Self>) {
-        let fresh: Vec<ToldNotice> = match self.seen.get(computer) {
-            None => Vec::new(),
-            Some(seen) => told.notices.iter().filter(|notice| !seen.contains_key(&notice.id)).cloned().collect(),
-        };
+        let before = self.seen.get(computer);
+        let fresh: Vec<ToldNotice> = told
+            .notices
+            .iter()
+            .filter(|notice| match before {
+                _ if notice.notice.pending() => !self.pending_shown.contains(&notice.id),
+                None => false,
+                Some(seen) => !seen.contains_key(&notice.id),
+            })
+            .cloned()
+            .collect();
         let seen = self.seen.entry(computer.to_owned()).or_default();
         seen.extend(told.notices.iter().map(|notice| (notice.id.clone(), notice.at)));
         // (A computer lists its last ten minutes of news: what's well older than its newest is
@@ -292,6 +306,12 @@ impl Notifier {
             return;
         }
         for notice in fresh {
+            if notice.notice.pending() {
+                self.pending_shown.insert(notice.id.clone());
+                if let Some(id) = notice.notice.update_notice().filter(|_| notice.notice.in_bell()) {
+                    self.to_acknowledge.insert(notice.id.clone(), (computer.to_owned(), id.to_owned()));
+                }
+            }
             self.show(computer, notice, cx);
         }
     }
@@ -315,12 +335,20 @@ impl Notifier {
         }
         let notice = &told.notice;
         let title = notice.title.clone().unwrap_or_else(|| "Kuvo".to_owned());
-        let title = match notice.subtitle.as_deref().filter(|subtitle| !subtitle.is_empty()) {
+        // (An agent's update names the computer it's on, as its box says it, first on its second
+        // line, where a long title can't cut it off.)
+        let computer_named = notice.is_update().then(|| notice.computer_name()).flatten();
+        let title = match notice.subtitle.as_deref().filter(|subtitle| !subtitle.is_empty() && computer_named.is_none()) {
             Some(subtitle) => format!("{title} · {subtitle}"),
             None => title,
         };
         let open = Open { computer: computer.to_owned(), session: notice.session().map(str::to_owned), item: None };
         let body = notice.body.clone().unwrap_or_default();
+        let body = match computer_named {
+            Some(name) if body.is_empty() => name.to_owned(),
+            Some(name) => format!("{name} · {body}"),
+            None => body,
+        };
         // A conversation's news only as a notification: the bell holds notices.
         if notice.in_bell() {
             self.unlist(&told.id, cx);
@@ -364,6 +392,29 @@ impl Notifier {
             self.unseen = 0;
             self.in_kuvo.retain(|each| !over(each));
             cx.notify();
+        }
+        self.acknowledge(cx);
+    }
+
+    /// Tells each computer which of its agents' updates were seen, so it stops keeping them; one
+    /// that couldn't be told is told the next time the bell is seen.
+    fn acknowledge(&mut self, cx: &mut Context<Self>) {
+        let Some(reach) = self.reach.clone() else { return };
+        let ready: Vec<(String, (String, String), BoxClient)> = self
+            .to_acknowledge
+            .iter()
+            .filter_map(|(id, (computer, notice))| Some((id.clone(), (computer.clone(), notice.clone()), reach(computer)?)))
+            .collect();
+        for (id, kept, client) in ready {
+            self.to_acknowledge.remove(&id);
+            let notice = kept.1.clone();
+            cx.spawn(async move |this, cx| {
+                let told = cx.background_executor().spawn(async move { client.acknowledge_update(&notice) }).await;
+                if told.is_err() {
+                    this.update(cx, |this, _| this.to_acknowledge.insert(id, kept)).ok();
+                }
+            })
+            .detach();
         }
     }
 

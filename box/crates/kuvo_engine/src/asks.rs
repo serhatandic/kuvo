@@ -944,7 +944,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                     loop {
                         tokio::select! {
                             changed = changes.changed() => if changed.is_err() { return; },
-                            changed = sessions.changed() => if !changed { return; },
+                            changed = sessions.changed_beyond_moments() => if !changed { return; },
                             changed = states.changed() => if changed.is_err() { return; },
                             changed = async {
                                 match &mut external {

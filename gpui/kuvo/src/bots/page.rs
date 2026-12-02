@@ -809,7 +809,7 @@ impl BotsView {
             return div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words).into_any_element();
         };
         let label = |words: &'static str| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(words);
-        let dark = cx.theme().appearance.is_dark();
+        let tone = cx.theme().colors.art.bot;
         // The preview is the bot itself (the same creature as its other copies); New Bot's its own.
         let id = self.face_key();
         let colors = looks.colors.iter().map(|color| {
@@ -829,7 +829,11 @@ impl BotsView {
                 .focus_visible(|s| s.border_color(c.accent))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_look(Some(&picked), None, cx)))
-                .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::swatch(color, dark)))
+                .tooltip({
+                    let named = crate::queue::marks::color_name(color);
+                    move |_, cx| kuvo_ui::menu::Tooltip::new(named.clone()).build(cx)
+                })
+                .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::swatch(color, &tone)))
         });
         let colors: Vec<_> = colors.collect();
         let shapes: Vec<_> = looks
@@ -885,7 +889,7 @@ fn profile_face(id: &str, look: &Look, size: gpui::Pixels) -> AnyElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
-            paint_profile_bot(bounds, shape, &color, &pose, cx.theme().appearance.is_dark(), window);
+            paint_profile_bot(bounds, shape, &color, &pose, &cx.theme().colors.art.bot, window);
         },
     )
     .size(size)

@@ -10,22 +10,13 @@ use kuvo_protocol::routes::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, HashSet},
-    io,
-    path::Path,
-};
+use std::{collections::HashSet, io, path::Path};
 
 const DEPTH: usize = 3;
 const MOST: usize = 200;
 const DONE_MOST: usize = 100;
 
-/// Read only the inventory fields the panel uses, from the already-published snapshot.
-#[derive(Default, Deserialize)]
-struct Listing {
-    #[serde(default)]
-    sessions: BTreeMap<String, Row>,
-}
+/// The inventory fields the panel uses, read from the published list only for the rows it shows.
 #[derive(Deserialize)]
 struct Row {
     facts: Facts,
@@ -154,14 +145,8 @@ impl Row {
 }
 impl Listed {
     pub(super) fn subagents(&self, file: &Path, session: &str) -> io::Result<panel::Status200> {
-        let list: Listing = self
-            .sessions
-            .latest_record()
-            .map(|record| Listing::deserialize(&*record))
-            .transpose()
-            .map_err(io::Error::other)?
-            .unwrap_or_default();
-        let listed = &list.sessions;
+        let list = self.sessions.catalog();
+        let listed = |id: &str| list.row(id).and_then(|row| Row::deserialize(row.record()).ok());
         let models = Models::read(self.bots.parent().unwrap_or(&self.bots));
         let background: Vec<_> = super::kept(file)
             .into_values()
@@ -172,7 +157,8 @@ impl Listed {
         let mut active: Vec<Active> = background
             .iter()
             .map(|helper| {
-                let row = listed.get(&helper.id);
+                let row = listed(&helper.id);
+                let row = row.as_ref();
                 Active {
                     session: helper.id.clone(),
                     title: row.map_or_else(|| "Subagent".into(), |row| row.facts.title()),
@@ -188,8 +174,8 @@ impl Listed {
                 .cmp(&a.since.as_u64())
                 .then_with(|| b.session.cmp(&a.session))
         });
-        let mut seen: HashSet<&str> = HashSet::from([session]);
-        let mut above = vec![session];
+        let mut seen: HashSet<String> = HashSet::from([session.to_owned()]);
+        let mut above = vec![session.to_owned()];
         let mut done: Vec<Done> = Vec::new();
         for _ in 0..DEPTH {
             if above.is_empty() || seen.len() > MOST {
@@ -197,24 +183,24 @@ impl Listed {
             }
             let parents = std::mem::take(&mut above);
             for id in parents
-                .into_iter()
-                .filter_map(|parent| listed.get(parent))
-                .flat_map(|parent| parent.facts.subagents.iter().take(100).map(String::as_str))
+                .iter()
+                .filter_map(|parent| listed(parent))
+                .flat_map(|parent| parent.facts.subagents.into_iter().take(100))
             {
                 if seen.len() > MOST {
                     break;
                 }
-                let Some(row) = listed.get(id) else {
+                let Some(row) = listed(&id) else {
                     continue;
                 };
-                if !seen.insert(id) {
+                if !seen.insert(id.clone()) {
                     continue;
                 }
-                above.push(id);
+                above.push(id.clone());
                 let facts = &row.facts;
                 // The inventory keeps children of retired review/engine
                 // sessions without work fields. They are not subagent work.
-                if at_work.contains(id)
+                if at_work.contains(id.as_str())
                     || facts.running
                     || facts.away
                     || facts.review_part
@@ -226,7 +212,7 @@ impl Listed {
                     continue;
                 };
                 done.push(Done {
-                    session: id.into(),
+                    session: id,
                     title: facts.title(),
                     started: facts.created.into(),
                     ended: row.idle().unwrap_or(facts.updated).into(),

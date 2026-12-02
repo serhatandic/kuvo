@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, IntoElement, KeyDownEvent, Render,
-    SharedString, Task, Window, canvas, div, hsla, img, prelude::*, px,
+    SharedString, Task, Window, canvas, div, img, prelude::*, px,
 };
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Look;
@@ -1034,7 +1034,6 @@ impl MarketplaceView {
     /// categories (once the box has said them).
     pub fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let row = |id: SharedString, icon: Option<IconName>, label: String, count: Option<usize>, selected: bool, cx: &mut Context<Self>| {
             div()
                 .id(id.clone())
@@ -1047,9 +1046,9 @@ impl MarketplaceView {
                 .items_center()
                 .gap(space::S2)
                 .when(selected, |d| {
-                    d.bg(if dark { hsla(0., 0., 1., 0.105) } else { c.selected_card })
+                    d.bg(c.card)
                         .border_1()
-                        .border_color(if dark { hsla(0., 0., 1., 0.14) } else { c.selected_edge })
+                        .border_color(c.border)
                         .shadow(cx.theme().selected_shadow())
                 })
                 .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
@@ -1140,7 +1139,7 @@ impl MarketplaceView {
             .h(px(34.))
             .px(space::S3)
             .rounded(radius::NAV)
-            .bg(c.sunken)
+            .bg(c.element)
             .border_1()
             .border_color(c.border)
             .flex()
@@ -1180,7 +1179,6 @@ impl MarketplaceView {
     /// All, then the box's own filters (Kuvo, Yours), as a flat segmented control.
     fn filters(&self, filters: Vec<MarketAction>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let chip = |id: Option<String>, label: String, this: &Self, cx: &mut Context<Self>| {
             let on = this.origin == id;
             let key = id.clone().unwrap_or_else(|| "all".into());
@@ -1197,9 +1195,9 @@ impl MarketplaceView {
                 .when(on, |d| {
                     d.medium()
                         .text_color(c.text)
-                        .bg(if dark { hsla(0., 0., 1., 0.11) } else { hsla(0., 0., 1., 0.96) })
+                        .bg(c.element_raised)
                         .border_1()
-                        .border_color(if dark { hsla(0., 0., 1., 0.14) } else { hsla(0., 0., 0., 0.08) })
+                        .border_color(c.border)
                         .shadow(cx.theme().card_shadow())
                 })
                 .when(!on, |d| d.text_color(c.text_muted).hover(|s| s.text_color(c.text)))
@@ -1214,9 +1212,9 @@ impl MarketplaceView {
         div()
             .flex_none()
             .rounded(radius::NAV)
-            .bg(if dark { hsla(0., 0., 1., 0.04) } else { hsla(0., 0., 0., 0.04) })
+            .bg(c.element)
             .border_1()
-            .border_color(if dark { hsla(0., 0., 1., 0.08) } else { hsla(0., 0., 0., 0.06) })
+            .border_color(c.border)
             .p(px(2.))
             .flex()
             .items_center()
@@ -1235,7 +1233,7 @@ impl MarketplaceView {
             return match self.logo(&route, cx) {
                 Logo::Ready(image) => {
                     let id = item.id.clone();
-                    frame.bg(hsla(0., 0., 1., 1.)).child(div().debug_selector(move || format!("market-logo-{id}")).size(px(size * 0.66)).child(img(image).size_full().object_fit(gpui::ObjectFit::Contain))).into_any_element()
+                    frame.bg(c.art.logo_plate).child(div().debug_selector(move || format!("market-logo-{id}")).size(px(size * 0.66)).child(img(image).size_full().object_fit(gpui::ObjectFit::Contain))).into_any_element()
                 }
                 _ => frame.into_any_element(),
             };
@@ -1662,7 +1660,6 @@ impl MarketplaceView {
     fn form_sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Sheet::Form(sheet)) = &self.sheet else { return None };
         let c = cx.theme().colors.clone();
-        let dark = cx.theme().appearance.is_dark();
         let mut body = Vec::new();
         for field in &sheet.form.fields {
             if field.choices.is_empty() {
@@ -1691,7 +1688,7 @@ impl MarketplaceView {
                         .flex()
                         .items_center()
                         .text_ui(TypeSize::Caption)
-                        .when(on, |d| d.medium().text_color(c.text).bg(if dark { hsla(0., 0., 1., 0.11) } else { hsla(0., 0., 1., 0.96) }).border_1().border_color(if dark { hsla(0., 0., 1., 0.14) } else { hsla(0., 0., 0., 0.08) }))
+                        .when(on, |d| d.medium().text_color(c.text).bg(c.element_raised).border_1().border_color(c.border))
                         .when(!on, |d| d.text_color(c.text_muted))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(Sheet::Form(sheet)) = &mut this.sheet {
@@ -1709,7 +1706,7 @@ impl MarketplaceView {
                     .flex_col()
                     .gap(space::S1)
                     .child(self.label(field.title.clone(), cx))
-                    .child(div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(radius::NAV).bg(if dark { hsla(0., 0., 1., 0.04) } else { hsla(0., 0., 0., 0.04) }).children(choices))
+                    .child(div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(radius::NAV).bg(c.element).children(choices))
                     .into_any_element(),
             );
         }

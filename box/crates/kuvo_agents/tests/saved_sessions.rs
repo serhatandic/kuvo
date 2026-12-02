@@ -1001,3 +1001,42 @@ async fn a_posted_mark_refuses_a_row_whose_metadata_it_cannot_read() {
         json!({"news":1,"posted":mark})
     );
 }
+
+/// The session list's listing follows the folder's watch rather than reading the folder each time
+/// (#5263): while nothing changes it's the same listing, not made again; a conversation made here
+/// is listed at once; one another program writes, or removes, as the watch tells of it.
+#[tokio::test]
+async fn the_lists_listing_follows_the_folder_without_reading_it_again() {
+    use kuvo_agents::session_store::{SessionHeader, SessionStore};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let write = |id: &str| {
+        std::fs::create_dir_all(temp.path().join(id)).unwrap();
+        let header = json!({"id":id,"title":id,"time":{"created":1,"activity":1}});
+        std::fs::write(temp.path().join(id).join("session.json"), header.to_string()).unwrap();
+    };
+    for id in ["ses_0", "ses_1", "ses_2"] {
+        write(id);
+    }
+    let store = SessionStore::new(temp.path().to_path_buf());
+    let ids = |listing: &[SessionHeader]| listing.iter().map(|header| header.id().to_owned()).collect::<Vec<_>>();
+    let first = store.listing().await.unwrap();
+    assert_eq!(ids(&first), ["ses_0", "ses_1", "ses_2"]);
+    assert!(std::sync::Arc::ptr_eq(&first, &store.listing().await.unwrap()), "an unchanged listing was made again");
+
+    std::fs::create_dir(temp.path().join("ses_3")).unwrap();
+    let made = json!({"id":"ses_3","title":"Made here","time":{"created":3,"activity":3}});
+    store.create(made.as_object().unwrap().clone()).await.unwrap();
+    assert_eq!(ids(&store.listing().await.unwrap()), ["ses_0", "ses_1", "ses_2", "ses_3"]);
+
+    write("ses_4");
+    std::fs::remove_dir_all(temp.path().join("ses_0")).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut listed = ids(&store.listing().await.unwrap());
+    while listed != ["ses_1", "ses_2", "ses_3", "ses_4"] && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        listed = ids(&store.listing().await.unwrap());
+    }
+    assert_eq!(listed, ["ses_1", "ses_2", "ses_3", "ses_4"]);
+}

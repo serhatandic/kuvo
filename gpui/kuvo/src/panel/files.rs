@@ -246,7 +246,7 @@ impl FilesView {
 
     fn row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let glass = super::glass(cx);
+        let pill = cx.theme().colors.element;
         let indent = |depth: usize| space::S2 + px(14. * depth as f32);
         match row {
             Row::Folder { path, name, depth, open } => {
@@ -267,7 +267,7 @@ impl FilesView {
                 Self::line(format!("tree-{path}"))
                     .pl(indent(*depth) + px(18.))
                     .cursor_pointer()
-                    .when(selected, |d| d.bg(glass.pill).medium())
+                    .when(selected, |d| d.bg(pill).medium())
                     .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
                     .child(Icon::new(icon).size(IconSize::XSmall).color(c.text_faint))
@@ -345,7 +345,7 @@ impl FilesView {
     /// What the box found for the filter: each file with the folder it's in, best first.
     fn found_list(&self, query: &str, found: &Load<Found>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let glass = super::glass(cx);
+        let pill = cx.theme().colors.element;
         match found {
             Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
             Load::Failed(why) => div()
@@ -379,7 +379,7 @@ impl FilesView {
                     Self::line(format!("found-{}", file.path))
                         .pl(space::S2)
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(glass.pill))
+                        .when(selected, |d| d.bg(pill))
                         .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
                         .child(Icon::new(IconName::File).size(IconSize::XSmall).color(c.text_faint))

@@ -24,7 +24,7 @@ use kuvo_ui::{
     ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
     menu::Tooltip,
     small::spinner,
-    theme::{radius, space},
+    theme::{Viewer, radius, space},
 };
 
 use crate::pictures::{self, Read};
@@ -484,14 +484,15 @@ impl Render for ImageViewer {
         let can_next = session.active + 1 < total;
 
         let theme = cx.theme();
-        let dark = theme.appearance.is_dark();
         let accent = theme.colors.accent;
-        let scrim = if dark { gpui::rgba(0x0B0C0EE8) } else { gpui::rgba(0x121318DE) };
-        let pill_bg = gpui::rgba(0x1E2026EB);
-        let pill_edge = gpui::white().opacity(0.14);
-        let fg = gpui::white().opacity(0.94);
-        let fg_muted = gpui::white().opacity(0.66);
-        let fg_faint = gpui::white().opacity(0.45);
+        // Dark chrome in every theme, so the picture is what you see.
+        let v = theme.colors.viewer.clone();
+        let scrim = v.scrim;
+        let pill_bg = v.pill;
+        let pill_edge = v.ink.opacity(0.14);
+        let fg = v.text;
+        let fg_muted = v.text_muted;
+        let fg_faint = v.text_faint;
 
         let viewport = window.viewport_size();
         let (stage_w, stage_h) = stage_bounds(window, multi);
@@ -544,7 +545,7 @@ impl Render for ImageViewer {
                             .px(px(7.))
                             .py(px(1.))
                             .rounded(radius::PILL)
-                            .bg(gpui::white().opacity(0.10))
+                            .bg(v.ink.opacity(0.10))
                             .text_ui(TypeSize::Caption)
                             .text_color(fg_muted)
                             .child(item.source_tag.clone()),
@@ -596,6 +597,7 @@ impl Render for ImageViewer {
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(stage_action_btn(
                                     "picture-copy",
+                                    &v,
                                     if copied { IconName::Check } else { IconName::Copy },
                                     if copied { "Copied to clipboard" } else { "Copy image" },
                                     if copied { accent } else { fg_muted },
@@ -606,6 +608,7 @@ impl Render for ImageViewer {
                                 ))
                                 .child(stage_action_btn(
                                     "picture-save",
+                                    &v,
                                     IconName::ArrowDown,
                                     "Save copy\u{2026}",
                                     fg_muted,
@@ -617,6 +620,7 @@ impl Render for ImageViewer {
                                 .when(has_local, |d| {
                                     d.child(stage_action_btn(
                                         "picture-open-external",
+                                        &v,
                                         IconName::External,
                                         "Open in default app",
                                         fg_muted,
@@ -636,12 +640,12 @@ impl Render for ImageViewer {
                             .rounded(radius::PILL)
                             .bg(pill_bg)
                             .border_1()
-                            .border_color(gpui::white().opacity(0.22))
+                            .border_color(v.ink.opacity(0.22))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(gpui::rgba(0x2A2D36F2)))
+                            .hover(|s| s.bg(v.pill_hover))
                             .tooltip(|_, cx| Tooltip::new("Close (Esc)").build(cx))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -668,7 +672,7 @@ impl Render for ImageViewer {
                         .rounded(radius::CARD)
                         .overflow_hidden()
                         .border_1()
-                        .border_color(gpui::white().opacity(0.22))
+                        .border_color(v.ink.opacity(0.22))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -696,7 +700,7 @@ impl Render for ImageViewer {
                         .rounded(radius::CARD)
                         .overflow_scroll()
                         .border_1()
-                        .border_color(gpui::white().opacity(0.18))
+                        .border_color(v.ink.opacity(0.18))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
@@ -713,7 +717,7 @@ impl Render for ImageViewer {
                         .rounded(radius::CARD)
                         .overflow_hidden()
                         .border_1()
-                        .border_color(gpui::white().opacity(0.14))
+                        .border_color(v.ink.opacity(0.14))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain))
                         .into_any_element()
@@ -795,6 +799,7 @@ impl Render for ImageViewer {
             .when(multi, |d| {
                 d.child(stage_nav_btn(
                     "picture-prev",
+                    &v,
                     IconName::ChevronLeft,
                     "Previous image (\u{2190})",
                     can_prev,
@@ -824,7 +829,7 @@ impl Render for ImageViewer {
                                 .px(space::S3)
                                 .py(px(3.))
                                 .rounded(radius::PILL)
-                                .bg(gpui::rgba(0x14161ACC))
+                                .bg(v.caption)
                                 .text_ui(TypeSize::Small)
                                 .text_color(fg_muted)
                                 .text_center()
@@ -849,6 +854,7 @@ impl Render for ImageViewer {
             .when(multi, |d| {
                 d.child(stage_nav_btn(
                     "picture-next",
+                    &v,
                     IconName::ChevronRight,
                     "Next image (\u{2192})",
                     can_next,
@@ -886,7 +892,7 @@ impl Render for ImageViewer {
                         }
                         _ => div()
                             .size_full()
-                            .bg(gpui::white().opacity(0.08))
+                            .bg(v.ink.opacity(0.08))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -902,7 +908,7 @@ impl Render for ImageViewer {
                         .rounded(radius::SMALL)
                         .overflow_hidden()
                         .border_2()
-                        .border_color(if selected { accent } else { gpui::white().opacity(0.14) })
+                        .border_color(if selected { accent } else { v.ink.opacity(0.14) })
                         .opacity(if selected { 1.0 } else { 0.62 })
                         .cursor_pointer()
                         .hover(|s| s.opacity(1.0))
@@ -962,6 +968,7 @@ impl Render for ImageViewer {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(stage_action_btn(
                             "picture-zoom-out",
+                            &v,
                             IconName::Minus,
                             "Zoom out (-)",
                             fg_muted,
@@ -981,6 +988,7 @@ impl Render for ImageViewer {
                         )
                         .child(stage_action_btn(
                             "picture-zoom-in",
+                            &v,
                             IconName::Plus,
                             "Zoom in (+)",
                             fg_muted,
@@ -997,9 +1005,9 @@ impl Render for ImageViewer {
                                 .px(space::S1_5)
                                 .py(px(2.))
                                 .rounded(radius::SMALL)
-                                .when(is_custom, |d| d.bg(gpui::white().opacity(0.14)))
+                                .when(is_custom, |d| d.bg(v.ink.opacity(0.14)))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(gpui::white().opacity(0.20)))
+                                .hover(|s| s.bg(v.ink.opacity(0.20)))
                                 .text_ui(TypeSize::Caption)
                                 .text_color(if is_custom { fg } else { fg_muted })
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1153,6 +1161,7 @@ fn filmstrip_range(active: usize, total: usize) -> std::ops::Range<usize> {
 
 fn stage_action_btn(
     id: &'static str,
+    v: &Viewer,
     icon: IconName,
     tooltip: &'static str,
     color: Hsla,
@@ -1167,7 +1176,7 @@ fn stage_action_btn(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|s| s.bg(gpui::white().opacity(0.14)))
+        .hover(|s| s.bg(v.ink.opacity(0.14)))
         .tooltip(move |_, cx| Tooltip::new(tooltip).build(cx))
         .on_click(on_click)
         .child(Icon::new(icon).size(IconSize::Nav).color(color))
@@ -1176,28 +1185,30 @@ fn stage_action_btn(
 
 fn stage_nav_btn(
     id: &'static str,
+    v: &Viewer,
     icon: IconName,
     tooltip: &'static str,
     enabled: bool,
     fg: Hsla,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let pill_pressed = v.pill_pressed;
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
         .flex_none()
         .size(px(40.))
         .rounded(radius::PILL)
-        .bg(gpui::rgba(0x1E2026EB))
+        .bg(v.pill)
         .border_1()
-        .border_color(gpui::white().opacity(if enabled { 0.16 } else { 0.08 }))
+        .border_color(v.ink.opacity(if enabled { 0.16 } else { 0.08 }))
         .opacity(if enabled { 1.0 } else { 0.35 })
         .flex()
         .items_center()
         .justify_center()
         .when(enabled, |d| {
             d.cursor_pointer()
-                .hover(|s| s.bg(gpui::rgba(0x2D303AF2)))
+                .hover(move |s| s.bg(pill_pressed))
                 .tooltip(move |_, cx| Tooltip::new(tooltip).build(cx))
                 .on_click(on_click)
         })

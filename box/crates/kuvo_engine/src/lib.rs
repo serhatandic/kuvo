@@ -60,6 +60,7 @@ pub const FEATURES: &[&str] = &[
     "search",
     "search.setup",
     "sessions.models",
+    "sessions.move",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -73,7 +74,7 @@ pub use agent_models::{
 };
 pub use agent_sessions::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, NotHeard,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, NotHeard,
     AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
@@ -100,7 +101,9 @@ pub use submissions::intent as submission_intent;
 pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
-pub use session_list::{Activity, ActivityState, ArchiveRevision, LocalSessions, SessionCatalog};
+pub use session_list::{
+    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, Revision, SessionCatalog,
+};
 pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
@@ -137,7 +140,7 @@ impl Engine {
         queue::register(self, routes);
         queue::edit::register(self, list.clone(), routes);
         send::register(self, list.clone(), routes);
-        sessions::register(self, routes);
+        sessions::register(self, list.clone(), routes);
         read::register(self, list.clone(), routes);
         start_session::register(self, list.clone(), routes);
         typed::register(self, list.clone(), routes);

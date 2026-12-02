@@ -193,22 +193,36 @@ impl SessionMenu {
     }
 }
 
+/// Where a chat's menu offers to move it besides what its box lists: to another computer (Move
+/// to…). (Into one of its computer's projects is the box's `move` action, where it lists it.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChatMoves {
+    pub elsewhere: bool,
+}
+
+impl From<bool> for ChatMoves {
+    fn from(chat: bool) -> Self {
+        ChatMoves { elsewhere: chat }
+    }
+}
+
 /// Builds text-only [`MenuItem`]s from the box's [`Actions`] in the box's order.
 pub fn build_menu_items(
     actions: &Actions,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: impl Into<ChatMoves>,
 ) -> Vec<MenuItem> {
+    let moves = moves.into();
     let mut items = Vec::new();
     if let Some(held) = &actions.held {
         items.push(MenuItem::Header(held.clone().into()));
     }
     let held = actions.held.is_some();
     let mut lined = false;
-    let mut any_above = move_chat;
-    if move_chat {
+    let mut any_above = moves.elsewhere;
+    if moves.elsewhere {
         let (workspace, session, anchor) = (workspace.clone(), session_id.clone(), anchor.clone());
         items.push(MenuItem::Entry(MenuEntry::new("Move to…").disabled(held).on_select(move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.move_chat_menu(&session, &anchor, window, cx)).ok();
@@ -217,7 +231,7 @@ pub fn build_menu_items(
     for action in &actions.actions {
         let supported = matches!(
             action.id.as_str(),
-            "pin" | "unpin" | "rename" | "archive" | "unarchive" | "delete"
+            "pin" | "unpin" | "rename" | "move" | "archive" | "unarchive" | "delete"
         );
         if !supported {
             continue;
@@ -253,6 +267,8 @@ pub fn build_menu_items(
                         "archive" => workspace.archive_session(&session, true, window, cx),
                         "unarchive" => workspace.archive_session(&session, false, window, cx),
                         "rename" => workspace.start_rename(&session, anchor.clone(), window, cx),
+                        // Into one of its computer's projects, the conversation and all.
+                        "move" => workspace.move_to_project_menu(&session, &anchor, window, cx),
                         "delete" => workspace.run_delete_action(
                             &session,
                             confirm.clone(),
@@ -289,13 +305,13 @@ pub fn menu_from_actions(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: ChatMoves,
     cx: &mut App,
 ) -> Entity<Menu> {
     cx.new(|cx| {
         let mut menu = Menu::new(cx).width(px(208.));
         let items = match result {
-            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, move_chat),
+            Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
             Err(error) => vec![MenuItem::Header(error.to_string().into())],
         };
         menu.set_items(items, cx);
@@ -311,13 +327,13 @@ pub fn open_actions_menu(
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
-    move_chat: bool,
+    moves: ChatMoves,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Menu> {
     if !live {
         let result = client.session_actions(&session_id);
-        return menu_from_actions(result, session_id, anchor, workspace, move_chat, cx);
+        return menu_from_actions(result, session_id, anchor, workspace, moves, cx);
     }
 
     let menu = cx.new(|cx| Menu::new(cx).width(px(208.)).header("Loading…"));
@@ -342,7 +358,7 @@ pub fn open_actions_menu(
             weak_menu
                 .update(cx, |menu, cx| {
                     let items = match result {
-                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, move_chat),
+                        Ok(actions) => build_menu_items(&actions, session_id, anchor, workspace, moves),
                         Err(error) => vec![MenuItem::Header(error.to_string().into())],
                     };
                     menu.set_items(items, cx);
