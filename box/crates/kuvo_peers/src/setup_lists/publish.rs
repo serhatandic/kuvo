@@ -439,7 +439,9 @@ pub(super) async fn publish_round(
             )
             .await;
         }
-        if known.supports(notices::FEATURE) {
+        // Don't replace a peer's good copy with the history from before the
+        // native resident has attached its live (and restoring) requests.
+        if known.supports(notices::FEATURE) && !view.awaiting_live_requests {
             publish_copy(
                 relay,
                 &host,
