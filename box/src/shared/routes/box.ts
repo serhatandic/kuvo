@@ -415,11 +415,12 @@ export type ComputerUpdate = Infer<typeof COMPUTER_UPDATE>;
 /** What a computer's row in the setup's update shows, all the box's: its words, its tone (`done`:
  * up to date or ready; `working`: getting ready; `warning`: it can't update for a reason you can
  * fix; `blocked`: it can't until the next release; `off`) and, where it's `warning`, the few words a
- * narrow place shows (`short`). `phase`: where it is on the way, only ever forward (`getting-ready`,
+ * narrow place shows (`short`). `brief`: the few words of every row, for the right of a list of the
+ * computers ("Up to date", "Switching…", "Getting ready · 62%"), `words` whole on resting there. `phase`: where it is on the way, only ever forward (`getting-ready`,
  * `ready`, `switching`, `done`: up to date, and only then), or `off`; none where it can't update
  * (its tone says). `fill`: how far it is in getting the release ready, 0..1, where known. */
 export const FLEET_LINE = object({
-  words: string, tone: words("done", "working", "warning", "blocked", "off"), "short?": string,
+  words: string, tone: words("done", "working", "warning", "blocked", "off"), "short?": string, "brief?": string,
   "phase?": words("getting-ready", "ready", "switching", "done", "off"), "fill?": number,
 });
 export type FleetLine = Infer<typeof FLEET_LINE>;
@@ -444,11 +445,12 @@ export type FleetUpdate = Infer<typeof FLEET_UPDATE>;
 
 /** The setup's update, in the box's words (`title`, `detail`), and where it is (`phase`: computers
  * getting it ready, all ready, switching, done but for ones that are off, or done), PROTOCOL.md
- * "Updates". */
+ * "Updates". `note`: the quiet line a list of the computers draws under `title` (where it's a
+ * `warning`, how the rest stand, "2 of 3 up to date.": the reason is `detail`, and under its row). */
 export const FLEET_SUMMARY = object({
   target: string, "targetSha256?": string, done: number, updating: number, behind: number, failed: number,
   stage: words("behind", "downloading", "waiting", "switching", "failed", "finished"), dismissed: bool, failures: list(string),
-  "shown?": bool, "title?": string, "detail?": string, "warning?": bool,
+  "shown?": bool, "title?": string, "detail?": string, "note?": string, "warning?": bool,
   "phase?": words("getting-ready", "ready", "switching", "waiting", "done"),
 });
 export type FleetSummary = Infer<typeof FLEET_SUMMARY>;
