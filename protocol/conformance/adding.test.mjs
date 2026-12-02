@@ -777,3 +777,20 @@ test("a computer added over SSH joins with its release record beside its program
   await until(async () => (await ask("GET", "kuvo/setup")).json.computers.some(row => row.key === enrolled.key && row.name === "Workshop"),
     "The main computer did not list the computer that joined.");
 });
+
+test("a computer that can't add another still answers and stops the tries it has", async t => {
+  const { computer } = await bench(t);
+  const main = await computer("Studio");
+  const ask = main.connect(await main.start().ready());
+  const fromMac = { "x-kuvo-from": "mac" };
+  // (No release files of its own here, so it can't add a computer over SSH.)
+  const page = await ask("GET", "kuvo/computers/add", undefined, fromMac);
+  assert.equal(page.status, 200, page.text);
+  assert.equal(page.json.can, false, page.text);
+  const stopped = await ask("DELETE", "kuvo/computers/add/add_gone", undefined, fromMac);
+  assert.equal(stopped.status, 404, stopped.text);
+  assert.equal(stopped.json.message, "There’s no such try.");
+  const answered = await ask("POST", "kuvo/computers/add/add_gone/answer", { answer: "yes", at: 1 }, fromMac);
+  assert.equal(answered.status, 409, answered.text);
+  assert.equal(answered.json.message, "It isn’t asking that now.");
+});

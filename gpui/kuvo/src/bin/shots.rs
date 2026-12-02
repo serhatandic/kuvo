@@ -196,6 +196,11 @@ fn send_menu_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
     composer.update(cx, |composer, cx| composer.open_send_menu(window, cx));
 }
 
+fn send_menu_highlighted(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let composer = workspace.conversation().expect("the conversation").read(cx).composer().clone();
+    composer.update(cx, |composer, cx| composer.open_send_menu_highlighted(window, cx));
+}
+
 /// The model picker open from the composer's chip (#775): on the model's provider, a search typed,
 /// and another provider picked in the rail.
 fn model_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::model_picker::ModelPicker>> {
@@ -354,6 +359,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "edit-sent-hover", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-editing", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "edit-sent-after", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // One of yours with only a picture, the pointer on it: its time and Edit (#5342).
+    Screen { slug: "edit-sent-files", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // An agent's answer before its last tool calls and its closing line, both replies, with its
     // finished thinking and steps done (#5250, #5166).
     Screen { slug: "thinking-replies", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("b", 1)], search: None, walks: 0, attach: &[], panel: None },
@@ -448,6 +455,8 @@ const SCREENS: &[Screen] = &[
     // Yours not yet off this computer, its conversation's computer away: the box's line under each.
     Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_open) },
+    // (#5354) A menu with a highlighted row carrying faint detail and shortcut text.
+    Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(send_menu_highlighted) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
     Screen { slug: "tool-groups", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -604,7 +613,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_quiet) },
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
-    Screen { slug: "bot-new", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
+    Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
+    Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
+    Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-refused", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_refused) },
     Screen { slug: "bot-rename", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_rename) },
     Screen { slug: "bot-job", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_job) },
@@ -883,6 +896,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-new-skill", width: 1280., height: 980., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-loading", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-narrow", width: 820., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Integrations (#5311): only those added, a link and a command being added; and as an older box draws it.
+    Screen { slug: "market-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-add-link", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-add-command", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-older-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings-a-usage", width: 1280., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-many", width: 1140., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
     Screen { slug: "usage-one", width: 920., height: 600., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage) },
@@ -1369,6 +1387,25 @@ fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
+}
+/// New Bot, filled in by hand: a name, a job, its face, a personality and a project.
+fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| {
+        let (name, job) = page.new_fields();
+        let (name, job) = (name.clone(), job.clone());
+        name.update(cx, |field, cx| field.set_text("Bug Watch", cx));
+        job.update(cx, |field, cx| field.set_text("Watch new bug reports in the website project, check whether they reproduce on main, and send a short morning summary with the files likely involved.", cx));
+        page.act(BotAct::FormColor("coral".into()), cx);
+        page.act(BotAct::FormShape("gem".into()), cx);
+        page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
+        page.act(BotAct::FormProject(Some("/Users/sam/Projects/website".into())), cx);
+    });
+}
+/// New Bot, started from a suggestion (Compass).
+fn bot_new_suggestion(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    pick(workspace, Area::Bots, "new", window, cx);
+    bots_page(workspace, cx).update(cx, |page, cx| page.act(BotAct::PickTemplate(Some("brief".into())), cx));
 }
 /// New Bot, turned down by the box (no name).
 fn bot_new_refused(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3701,6 +3738,13 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("edit-sent-") {
                 edit_sent_conversation(&stand_in, screen.slug == "edit-sent-after");
+                if screen.slug == "edit-sent-files" {
+                    stand_in.put_file("/Users/sam/Projects/website/shots/checkout-dark.png", encode_png(checkout_desktop_image(true)));
+                    let files = serde_json::json!([{ "type": "file", "mime": "image/png", "filename": "checkout-dark.png", "url": "file:///Users/sam/Projects/website/shots/checkout-dark.png" }]);
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_d9", "time": { "created": NOW - 2. * 60_000. }, "text": "", "files": files, "canEdit": true }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "assistant", "id": "msg_d10", "time": { "created": NOW - 2. * 60_000. + 1000., "completed": NOW - 90_000. }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "The checkout's dark mode keeps the light card behind the total; I'll give it the dark surface." }] }));
+                    stand_in.add_message("ses_dark", serde_json::json!({ "type": "idle", "id": "msg_d10i", "time": { "created": NOW - 90_000. }, "outcome": "succeeded" }));
+                }
             }
             if screen.slug == "warn-stopped-turn" {
                 stand_in.add_message("ses_dark", serde_json::json!({ "type": "user", "id": "msg_limit_u", "time": { "created": NOW - 60_000. }, "text": "Add rate limits per API key: 100 requests a minute." }));
@@ -3753,6 +3797,10 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+                // (Your Servers and Add Custom are an older box's: one without one Integrations list.)
+                if screen.slug.starts_with("market-servers") || screen.slug == "market-custom" || screen.slug == "market-older-apps" {
+                    stand_in.set_lacks(&[kuvo_box::marketplace::INTEGRATIONS]);
+                }
             }
             match screen.slug {
                 "usage-many" => stand_in.set_usage_sample(UsageSample::Many),
@@ -4992,6 +5040,24 @@ fn main() -> anyhow::Result<()> {
             }
             // Edit under your second message, the pointer on it (its tooltip shown); or the message
             // open in its card, edited.
+            // The pointer on your message with only a file, so its actions show.
+            if screen.slug == "edit-sent-files" {
+                use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                for _ in 0..2 {
+                    cx.update_window(any, |root, window, cx| {
+                        let workspace = root.downcast::<Workspace>().expect("the workspace");
+                        // (Its bubble has no words to find: the pointer goes just over the answer
+                        // under it, at the column's right.)
+                        let answer = spot_of(workspace.read(cx), "The checkout's dark", false, cx);
+                        let position = answer + gpui::point(px(600.), px(-50.));
+                        mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+            }
             if matches!(screen.slug, "edit-sent-hover" | "edit-sent-editing") {
                 use gpui::{Modifiers, MouseMoveEvent, PlatformInput};
                 // (Drawn first, so where its rows are is known.)

@@ -828,10 +828,29 @@ async fn transcript_has(
     target.has_message(engine, session, id).await
 }
 
+/// How long a command waits for the coding agents to find its conversation. Agents only slow to
+/// answer (a busy computer) are said to be, for the client to try again. (Shorter than the
+/// TypeScript box's two asks, 10 s then 20 s, on purpose: Send Now's own deadline comes first
+/// past this, and would say it's still checking the send instead of that the agents are busy.)
+const FINDING: Duration = Duration::from_secs(10);
+
 pub(crate) async fn command_target(engine: &Engine, session: &str) -> Result<Place, Refusal> {
-    Place::agents(engine, session).await?.ok_or_else(|| {
-        Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here.")
-    })
+    let busy = |status, message: &str| Refusal::json(status, json!({ "message": message, "busy": true }));
+    if engine.agent_source().is_none() {
+        return Err(busy(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The coding agents on this computer are still starting. Try again in a moment.",
+        ));
+    }
+    let found = tokio::time::timeout(FINDING, Place::agents(engine, session))
+        .await
+        .map_err(|_| {
+            busy(
+                StatusCode::GATEWAY_TIMEOUT,
+                "This computer is busy: its coding agents didn't answer in time. Try again in a moment.",
+            )
+        })??;
+    found.ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "There's no such conversation here."))
 }
 
 pub(crate) async fn snapshot(
@@ -2690,3 +2709,7 @@ pub(crate) fn sendable(files: &[Value]) -> Vec<Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "queue_tests.rs"]
+mod tests;

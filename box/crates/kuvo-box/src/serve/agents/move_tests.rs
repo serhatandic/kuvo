@@ -225,6 +225,29 @@ fn saved(path: &Path) -> Value {
 }
 
 #[tokio::test]
+async fn retiring_a_moved_conversation_keeps_its_native_transcript_for_rollback() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "ses_movedNative";
+    let native = "11111111-1111-4111-8111-111111111111";
+    files::write_atomic(
+        &home.path().join("agents/accounts.json"),
+        &serde_json::to_vec(&json!([{"kind":"codex","id":"fixture"}])).unwrap(),
+    ).unwrap();
+    seed(home.path(), id, "Moving", None, true);
+    files::write_atomic(
+        &home.path().join("agents/sessions").join(id).join("agent.json"),
+        &serde_json::to_vec(&json!({"threads":{"codex-cli@fixture":{"state":{"codexThread":native}}}})).unwrap(),
+    ).unwrap();
+    let transcript = home.path().join("agents/codex/accounts/fixture/sessions/2026/12/02")
+        .join(format!("rollout-2026-12-02T00-00-00-{native}.jsonl"));
+    files::write_atomic(&transcript, b"native transcript").unwrap();
+    let (engine, _, store) = inventory(home.path(), ExternalAgent::default()).await;
+    engine.agent_move().unwrap().remove_retired(id).await.unwrap();
+    assert!(store.read(id).await.unwrap().is_none());
+    assert_eq!(std::fs::read(transcript).unwrap(), b"native transcript");
+}
+
+#[tokio::test]
 async fn a_saved_local_note_waits_for_agents_to_attach_without_spending_a_retry() {
     tokio::time::timeout(Duration::from_secs(15), async {
         let home = tempfile::tempdir().unwrap();

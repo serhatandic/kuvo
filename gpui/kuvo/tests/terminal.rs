@@ -291,6 +291,35 @@ fn hidden_it_keeps_its_shell_and_reads_what_it_prints(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn low_contrast_terminal_text_is_nudged_to_the_apca_floor(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (view, cx) = open(cx, &stand_in);
+
+    // Bright yellow on a light terminal surface: darkened to meet the terminal APCA floor.
+    stand_in.pty_print("pty_1", b"\x1b[38;2;245;230;99myellow\x1b[0m\r\n");
+    cx.run_until_parked();
+    let light_bg = cx.update(|_, cx| cx.theme().colors.surface);
+    let yellow = view.read_with(cx, |view, cx| view.color_at(0, 0, cx)).expect("cell colour");
+    assert!(
+        kuvo_ui::theme::apca_contrast(yellow, light_bg).abs() >= kuvo_ui::theme::APCA_TERMINAL,
+        "light terminal contrast: {:.1}",
+        kuvo_ui::theme::apca_contrast(yellow, light_bg).abs()
+    );
+
+    // Dark blue on a dark terminal surface: lightened to meet the terminal APCA floor.
+    cx.update(|_, cx| Theme::set_appearance(Appearance::Dark, cx));
+    stand_in.pty_print("pty_1", b"\x1b[38;2;26;42;108mblue\x1b[0m");
+    cx.run_until_parked();
+    let dark_bg = cx.update(|_, cx| cx.theme().colors.surface);
+    let blue = view.read_with(cx, |view, cx| view.color_at(1, 0, cx)).expect("cell colour");
+    assert!(
+        kuvo_ui::theme::apca_contrast(blue, dark_bg).abs() >= kuvo_ui::theme::APCA_TERMINAL,
+        "dark terminal contrast: {:.1}",
+        kuvo_ui::theme::apca_contrast(blue, dark_bg).abs()
+    );
+}
+
+#[gpui::test]
 fn closing_it_ends_its_shell_on_the_box(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (view, cx) = open(cx, &stand_in);

@@ -62,6 +62,14 @@ pub struct Limit {
     pub scope: Scope,
     pub known: bool,
 }
+impl Limit {
+    /// Whether it holds back `provider`: the account, or one of its models.
+    fn holds(&self, provider: &str) -> bool {
+        self.key
+            .strip_prefix(provider)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Saved {
     pub lists: Vec<List>,
@@ -364,13 +372,23 @@ impl Store {
         self.save(&kept)?;
         Ok(kept)
     }
+    /// `provider`'s holds let go (its sign-in changed: another account, or signed in anew), so
+    /// it's tried again. True when it had any.
+    pub fn release(&self, provider: &str, now: i64) -> io::Result<bool> {
+        let _guard = self.locked()?;
+        let mut kept = self.load();
+        if !kept.limits.iter().any(|l| l.until > now && l.holds(provider)) {
+            return Ok(false);
+        }
+        kept.limits.retain(|l| l.until > now && !l.holds(provider));
+        self.save(&kept)?;
+        Ok(true)
+    }
     pub fn clear(&self, provider: Option<&str>, now: i64) -> Result<(), Error> {
         let _guard = self.locked()?;
         let mut kept = self.load();
         if let Some(provider) = provider {
-            kept.limits.retain(|l| {
-                l.until > now && l.key != provider && !l.key.starts_with(&format!("{provider}/"))
-            });
+            kept.limits.retain(|l| l.until > now && !l.holds(provider));
         } else {
             kept.limits.clear();
         }

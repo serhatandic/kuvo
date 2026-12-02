@@ -42,7 +42,7 @@ use crate::{
 use server::Shared;
 
 pub(crate) use asks::elicitation_form;
-pub(crate) use program::fingerprint;
+pub(crate) use program::{codex_home, fingerprint};
 
 /// A reply of Codex's kept from before its directives in its words were read (an older bridge
 /// kept them as words), as it reads now; any other row as it is. Each row is read so as it's

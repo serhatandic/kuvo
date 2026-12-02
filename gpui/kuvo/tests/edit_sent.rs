@@ -200,7 +200,8 @@ fn send_asks_the_box_to_send_the_words_in_the_messages_place_and_the_conversatio
     assert_eq!(body["text"], EDITED);
     let id = body["id"].as_str().expect("the new message's id");
     assert!(!id.is_empty() && id != "msg_edit", "a new id: {id}");
-    // Only the new words: what else it went with (its file) is its box's to keep.
+    // Only the new words: what else it went with (its file) is its box's to keep (and nothing of
+    // what's pasted, none being marked or pasted).
     let mut fields: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort();
     assert_eq!(fields, ["id", "messageID", "text"]);
@@ -295,4 +296,91 @@ fn an_edit_in_a_conversation_on_another_computer_goes_to_that_computer(cx: &mut 
     assert_eq!((asked[0]["messageID"].clone(), asked[0]["text"].clone()), (json!("msg_edit"), json!(EDITED)));
     assert!(asked_edits(&stand_in, ON_DEVBOX).is_empty(), "never of this one's");
     assert_eq!(card_refusal(&view, cx), None);
+}
+
+/// A long paste, as `long_messages.rs` makes one: more lines than a message shows unfolded.
+fn long_paste() -> String {
+    (0..40).map(|n| format!("2026-11-30 03:{n:02}:00 Wake Requests [process=mDNSResponder]")).collect::<Vec<_>>().join("\n")
+}
+
+/// Pastes `text` where you're writing, as ⌘V does.
+fn paste(cx: &mut VisualTestContext, text: &str) {
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+}
+
+/// One of yours with only a picture (no words) has the actions row too: its time and Edit, with
+/// nothing to copy or quote; Edit opens it with no words, and Send goes as it is, its box keeping
+/// the picture (#5342).
+#[gpui::test]
+fn a_message_with_only_files_has_its_actions_row_with_edit(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let files = json!([{ "type": "file", "mime": "image/png", "filename": "toggle.png", "url": "file:///tmp/toggle.png" }]);
+    stand_in.add_message(HERE, json!({ "type": "user", "id": "msg_files", "time": { "created": NOW - 100_000. }, "text": "", "files": files, "canEdit": true }));
+    let (_workspace, view, cx) = open(cx, stand_in.clone(), HERE);
+    hover(cx, "entry-msg_files");
+    assert!(bounds(cx, "message-actions-msg_files").is_some(), "its actions row");
+    assert!(bounds(cx, "message-time-msg_files").is_some(), "its time");
+    assert!(bounds(cx, "message-copy-msg_files").is_none() && bounds(cx, "message-quote-msg_files").is_none(), "nothing to copy or quote");
+    click(cx, "message-edit-msg_files");
+    assert_eq!(card_words(&view, cx), (String::new(), true), "no words, the keyboard there");
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked.len(), 1, "sent with no words");
+    assert_eq!((asked[0]["messageID"].clone(), asked[0]["text"].clone()), (json!("msg_files"), json!("")));
+}
+
+/// Every word of one with a file taken out, Send still asks its box (which keeps the file).
+#[gpui::test]
+fn an_edit_with_every_word_taken_out_still_sends(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, _view, cx) = open(cx, stand_in.clone(), HERE);
+    edit(cx, "msg_edit");
+    cx.simulate_keystrokes("cmd-a backspace");
+    cx.run_until_parked();
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["text"], "");
+}
+
+/// A long paste in the card is marked pasted in what's sent, as in a send (`pasted`, by bytes in
+/// the words); what the message had marked stays marked with it.
+#[gpui::test]
+fn text_pasted_into_the_card_is_sent_marked_pasted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    with_messages(&stand_in, HERE);
+    let (_workspace, _view, cx) = open(cx, stand_in.clone(), HERE);
+    let log = long_paste();
+    edit(cx, "msg_first");
+    rewrite(cx, "The log: ");
+    paste(cx, &log);
+    cx.simulate_input(" Why?");
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked[0]["text"], format!("The log: {log} Why?"));
+    assert_eq!(asked[0]["pasted"], json!([{ "start": 9, "end": 9 + log.len() }]), "marked where it was pasted");
+}
+
+/// A message that had a paste marked: edited around it, all its marks are sent, moved with it.
+#[gpui::test]
+fn what_was_marked_pasted_stays_marked_in_the_edit(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let log = long_paste();
+    let words = format!("See: {log}");
+    let parts = json!({ "words": words, "pasted": [{ "start": 5, "end": words.len() }] });
+    stand_in.add_message(HERE, json!({ "type": "user", "id": "msg_pasted", "time": { "created": NOW - 100_000. }, "text": words, "canEdit": true, "metadata": { "kuvo": { "parts": parts } } }));
+    let (_workspace, _view, cx) = open(cx, stand_in.clone(), HERE);
+    edit(cx, "msg_pasted");
+    // (The caret at the start: two words before it.)
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_input("Look. ");
+    cx.run_until_parked();
+    click(cx, "edit-sent-send");
+    let asked = asked_edits(&stand_in, HERE);
+    assert_eq!(asked[0]["text"], format!("Look. {words}"));
+    assert_eq!(asked[0]["pasted"], json!([{ "start": 11, "end": 6 + words.len() }]));
 }

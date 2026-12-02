@@ -7,6 +7,30 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - New Work Queue items, and changes to them from the app or an agent on any computer, are kept on your main computer, and every computer keeps a copy to list and read from, so the Work Queue still opens while the main is away. A change made while it's away shows at once, marked "Waiting for" the main, and is made there once it's back; an agent whose change it then turns down is told, and so is the bell. The queue's badge counts every item that needs you, not only the first 100. After the update, each computer's own older items, with their attachments and conversation links, go to the main once and keep their numbers (a computer that's off sends its items when it's back), so the Work Queue is one list on every computer; handing an item to a conversation on another computer, and changing an item kept on another one, work like any other change. A conversation moves between computers without its items, which stay on the main; one with items on a computer that hasn't updated yet moves once that computer has.
+- After you sign an agent account in again, Custom Auto tries it again at once instead of waiting for the held reset time.
+- A coding agent's model that's no longer offered is named by its name, not its id, in the composer and on the model button.
+- Use a Reset says to try again later while the maker is turning requests away, instead of offering a reset that might not go through; Always Allow shows as the computer with the account's sign-in has it.
+- An agent sign-in that fails no longer reads as a computer that can't be reached, and says which agent can't take a key.
+- Insights that can't be read says "Insights is unavailable on this computer." instead of an internal error.
+- Waiting messages no longer vanish for a moment from the queue while the coding agents can't be read, on this computer or another.
+- Resume, Send Now, Steer and Reorder say the coding agents are too busy to answer (try again) instead of saying the conversation doesn't exist.
+- Changing the main computer gives a plain reason when it can't, never an internal error.
+- The Move menu greys out every computer with the reason when a group chat can't be read, instead of failing; a move asked while this computer is offline says to try again once it's back online.
+- A failed or waiting attempt to add a computer over SSH can be stopped or answered even when this computer can't add another.
+- Settings › Storage has Show in Finder for Kuvo's folder and for worktrees kept outside it, on the Mac you're using.
+- The model choices in Settings › Agents and Custom Auto list models that came since they were last read.
+- Bots are told again when a personality they have changes.
+- Marketplace never restores a skill under a name another tool's skill already has, and never edits a skill that came from GitHub.
+- Agents on a Mac can download and use the built-in browser without opening the desktop app.
+
+- The Library keeps its own copies of images so removing the original files need not break them.
+- Marketplace › Integrations lists every integration in one list: the catalog’s, links you added and commands you added on each of your computers, with their status. Filter chips under Search pick a category or only what’s added, and Add Integration takes a link or a command in one field, suggests a name and asks which computer a command runs on.
+
+- Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
+
+- A message you sent with only a picture or file shows its time and Edit. Long text pasted while editing a sent message is marked as pasted, as in a new one.
+- Deleting a conversation or bot also removes its coding agent’s own conversation files when Kuvo can identify them safely.
+
 - Cursor uses its newer SDK, keeps streaming shell output, and finishes a running conversation before moving it to the new SDK.
 
 - Updated the Outlook and Microsoft 365, Todoist, Other Calendars and Chrome DevTools integrations. Todoist keeps your existing API token.
@@ -18,11 +42,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace lists catalog integrations, added web integrations and local commands together, with an Added filter and the computer each command runs on. A link or command can be pasted to add an integration.
 
 - When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
+- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality, computer and folder sit in one row, each with a default, and suggestions below fill everything in with one click.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.
 
 - The composer is simpler: its rounded box holds only what you write, with Send inside; + for files, the model and its effort, the mode, and a status spot sit on a row under it. The status spot spins while the agent works, and when it's idle shows a ring of how full the conversation is. Every attachment is the same tile with a preview (a picture, a PDF's first page, a file's first lines, a sheet's first cells) and its kind and size, and each is named in your words by its file name ("[crash.log]"), as the agent reads it. Warnings about a conversation ("isn't answering", what couldn't stop or go) are said in one place over the composer, the most important first; a warning no longer hides "isn't answering". The same composer is used in sessions, bots' conversations, group chats, subagents and the side chat.
+- Updates preserve agents when Kuvo Helper renews, keep prepared computers ready, and show computers that are away as waiting. Older OpenCode conversations appear without waiting for a database migration, agent holders work in long home paths, and SSH respects configured known-hosts files.
+
 - Editing a sent message resolves newly typed agent names, keeps pasted text and attachment types, and allows an attachment without words. A conversation on an unreachable computer no longer offers Edit, and marking a bot seen includes the answer that just finished.
 
 - Linked Work Queue items move back to In progress on each new working turn, and to In review when the turn ends, with just one end-of-turn note per linked session. Items you have moved to In review yourself, or that are Needs you, Done or Canceled, stay put. Agents work from the queue by default; hiding the queue, turning off its setup-wide setting, or asking a conversation not to use it opts out.
@@ -42,7 +69,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - An agent's update waiting on one of your computers shows in the bell even if it came before Kuvo Code opened, once, named with its computer, and that computer stops keeping it once you've seen it.
 - A message an agent tried to send with a mistake in it (so nothing was sent) no longer shows as a red "Not delivered" with the tool's raw text: it's one quiet line among its steps. "Not delivered" is only for a message that was sent and didn't arrive, in Kuvo's own words.
 - Remove Project's confirm has Also delete the source folder, which moves the project's folder to the Trash as it's removed (on Linux, to Kuvo Code's trash folder); where that can't be done now (an agent still working there, say), it says why.
-- Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, and what waits on you is one amber everywhere.
+- Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, what waits on you is one amber everywhere, and text on highlighted rows, diffs and the terminal adjusts automatically to stay readable against its background.
 - Colour themes: Settings › Appearance picks a theme for light and one for dark, from Kuvo Light and Dark, Paper, Dusk and High Contrast Light and Dark. Pointing at a theme shows the whole app in it at once, and Esc puts back yours. Follow System switches between your two as the system turns light or dark, and your choice is kept on this device.
 - In the Work Queue, each status's count is of the items drawn in it, sub-items under a parent in another status counted with their parent. A sub-item stays where it is when you fold or open a status, and an open sub-item of a Done or Canceled item is listed in its own status, where it's seen.
 - When the app hides the Work Queue on a computer, agents there are told to use it only when asked, including on their next turn in an existing conversation.

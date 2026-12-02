@@ -2097,7 +2097,7 @@ test("a member keeps its signed switching row during a quiet relay restart", { t
   await offline(5_000, "Seen just now", true);
 });
 
-test("a quiet member keeps preparing or shows its staged release switching", { timeout: 60000 }, async t => {
+test("an away member waits or shows its staged release switching", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   if (binary.typescript) return t.skip("Uses the Rust fleet worker.");
   const { main, member } = await pairedUpdateComputers(t);
@@ -2136,7 +2136,9 @@ test("a quiet member keeps preparing or shows its staged release switching", { t
     const row = await rowIn(first, "getting-ready");
     return row.targetSha256 === hash && row;
   }, "the member's preparing row must name the signed target");
-  assert.deepEqual(await rowIn(await quiet(5_000), "getting-ready"), preparing);
+  const off = await rowIn(await quiet(5_000), "off");
+  assert.deepEqual([off.current, off.target, off.targetSha256, off.line.phase],
+    [preparing.current, preparing.target, preparing.targetSha256, "off"]);
 
   // Resume with the normal preparation receipt already written, before any trial.
   const release = path.join(member.home, `versions/${version}-${hash.slice(0, 12)}`);
@@ -2152,6 +2154,25 @@ test("a quiet member keeps preparing or shows its staged release switching", { t
   assert.deepEqual([ready.current, ready.target, ready.targetSha256], [installed, version, hash]);
   assert.deepEqual(facts().staged, { version, sha256: hash });
   assert.equal(facts().switching, undefined);
+
+  // The main is restarting, but the member's already prepared pack has not
+  // disappeared. On a cold member restart, mark the main as away before the
+  // fleet worker reads its kept choice; readiness must not go backwards.
+  const mainKey = (await request(await observer.ready(), "GET", "kuvo/setup")).json.you.key;
+  await sender.stop();
+  await observer.stop();
+  write(path.join(member.home, "run/peer-reach.json"), encode({ [mainKey]: Date.now() }));
+  sender = member.start(binary, updateEnv);
+  const waiting = await sender.ready();
+  const stillReady = await until(async () => {
+    const answer = await request(waiting, "GET", "kuvo/computers");
+    const local = answer.json?.computers?.find(computer => computer.here)?.fleetUpdate;
+    return local?.state === "ready" && local;
+  }, "a prepared member must stay Ready while its main is restarting", 5000);
+  assert.deepEqual(stillReady, ready);
+  observer = main.start(binary, updateEnv);
+  await observer.ready();
+
   const switching = await rowIn(await quiet(3 * 60_000), "updating");
   assert.deepEqual([switching.current, switching.target, switching.targetSha256, switching.stage, switching.canRetry],
     [installed, version, hash, "switching", false]);
@@ -3527,6 +3548,8 @@ Buffer.from = function (value, encoding, ...args) {
         }, "the summary must count the updated and offline computers");
         assert.deepEqual([waiting.shown, waiting.title, waiting.detail],
           [true, `${version} · 2 of 3 up to date`, "Away updates when it’s back."]);
+        assert.deepEqual(waiting.waiting.computers, ["Away"]);
+        assert.equal(waiting.waiting.still - waiting.waiting.since, 60_000);
       }
     }
     t.diagnostic(`online member confirmed ${Math.round(performance.now() - released)} ms after its download resumed`);

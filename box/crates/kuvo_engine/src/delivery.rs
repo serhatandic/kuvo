@@ -1584,16 +1584,32 @@ impl Delivery {
         session: &str,
         target: &Target,
     ) -> Result<Value, Refusal> {
+        self.queue_kept(engine, session, target, &mut None).await
+    }
+
+    /// The same, for a follow: `kept` holds what the agents listed last, so while they can't be
+    /// read (`items: null`) that stands, and nothing waiting there blinks out.
+    async fn queue_kept(
+        &self,
+        engine: Option<&Engine>,
+        session: &str,
+        target: &Target,
+        kept: &mut Option<Vec<Value>>,
+    ) -> Result<Value, Refusal> {
         let engine = engine.filter(|_| target.owner == "here");
         let mut shown = if let Some(engine) = engine {
             queue::snapshot(engine, session, true).await?
         } else {
             json!({"paused":false,"held":[],"items":[]})
         };
-        let mut items = shown["items"]
-            .as_array_mut()
-            .map(std::mem::take)
-            .unwrap_or_default();
+        let mut items = match shown["items"].as_array_mut() {
+            Some(listed) => {
+                let listed = std::mem::take(listed);
+                *kept = Some(listed.clone());
+                listed
+            }
+            None => kept.clone().unwrap_or_default(),
+        };
         let ids = items
             .iter()
             .filter_map(|row| row["id"].as_str().map(str::to_owned))
@@ -2113,6 +2129,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let _following = following.drop_guard();
                 let mut fresh = store.queue(None, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
                 let mut last = Value::Null;
+                let mut listed = None;
                 // The first line remains the durable queue, then the current local engine queue.
                 let mut initial = true;
                 let mut retry = false;
@@ -2147,7 +2164,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                             () = call.cancel.cancelled() => break,
                         }
                     }
-                    match store.queue(Some(&here), &session, &target).await {
+                    match store.queue_kept(Some(&here), &session, &target, &mut listed).await {
                         Ok(queue) => {
                             fresh = owner_queue::merged(queue, owner.as_ref().and_then(|owner| owner.borrow().clone()).as_ref());
                             retry = false;

@@ -76,7 +76,7 @@ fn executable(env: &Environment) -> Option<kuvo_os::platform::Executable> {
 }
 
 /// Its home (GROK_HOME): an added account's own folder, else yours.
-fn grok_home(env: &Environment, managed: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn grok_home(env: &Environment, managed: Option<&Path>) -> Option<PathBuf> {
     if let Some(home) = managed {
         return Some(home.to_owned());
     }

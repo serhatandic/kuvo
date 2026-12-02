@@ -38,6 +38,11 @@ pub async fn run(
     helper_ended: Option<tokio::sync::oneshot::Receiver<()>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let renewal = helper_ended
+        .is_some()
+        .then(|| kuvo_keeper::mac_helper::Renewal::observe(home))
+        .flatten();
     let began = std::time::Instant::now();
     let Some(resident) = Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
@@ -574,7 +579,7 @@ pub async fn run(
             }
         })
     };
-    browser.register_view(&mut routes, kind == ComputerKind::Mac);
+    browser.register_view(&mut routes);
     let browser_sites =
         kuvo_services::browser::manager::Sites::new(home.to_owned(), browser.clone());
     browser_sites.register(&mut routes);
@@ -742,6 +747,15 @@ pub async fn run(
     };
     kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
     let bots_settled = bots.settle_at_start();
+    // Bots are told again what their personality is when you change one, here or elsewhere.
+    let bots_retold = {
+        let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
+        tokio::spawn(async move {
+            while changes.changed().await {
+                bots.freshen_all().await;
+            }
+        })
+    };
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
@@ -1093,13 +1107,16 @@ pub async fn run(
     }
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
-            let helper = async {
-                if let Some(ended) = helper_ended {
-                    let _ = ended.await;
-                } else {
-                    std::future::pending::<()>().await;
+            let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
+                #[cfg(target_os = "macos")]
+                {
+                    renewal.as_ref().is_some_and(|renewal| renewal.replacing())
                 }
-            };
+                #[cfg(not(target_os = "macos"))]
+                {
+                    false
+                }
+            });
             tokio::select! {
                 () = shutdown => {},
                 () = finishing.wait_for_local_wipe() => {},
@@ -1155,6 +1172,7 @@ pub async fn run(
     }
     firing.stop().await;
     bots_settled.abort();
+    bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
     insights_watch.abort();

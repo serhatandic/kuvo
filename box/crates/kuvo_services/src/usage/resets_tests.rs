@@ -163,4 +163,165 @@ mod admission_tests {
         assert!(!done.1, "{:?}", done);
         assert_eq!(maker.used.load(Ordering::SeqCst), 1);
     }
+
+    /// A limits service on a scratch home, for a computer named Fixture.
+    async fn limits_at(home: &std::path::Path) -> Service {
+        let setup = kuvo_setup::SetupRuntime::prepare(home, "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let prefs = settings::Service::new(home.to_owned(), setup.handle());
+        Service::new(
+            home.to_owned(),
+            prefs,
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        )
+    }
+
+    /// A Codex account's facts: one reset left, which refills its five-hour window.
+    fn with_a_reset(at: u64) -> Facts {
+        Facts {
+            checked: Some(at),
+            extras: vec![Extra::Resets {
+                id: "resets".into(),
+                name: "Rate Limit Resets".into(),
+                count: 1,
+                expiries: vec![at + 3600000],
+                refills: vec!["primary".into()],
+                usable: true,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn five_hours(at: u64) -> Window {
+        Window {
+            id: "primary".into(),
+            used: 1.0,
+            minutes: Some(300),
+            resets_at: Some(at + 3600000),
+            model: None,
+            name: None,
+            amount: None,
+            read: at,
+            source: Source::Usage,
+        }
+    }
+
+    /// What was asked, as given (a refusal fails the case, with its status).
+    fn granted<T>(answer: std::result::Result<T, Refusal>) -> T {
+        answer.unwrap_or_else(|refusal| panic!("Refused: {}", refusal.status()))
+    }
+
+    async fn message(refusal: Refusal) -> String {
+        use http_body_util::BodyExt;
+        let body = refusal.reply().body.collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&body).unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// While its maker turns requests away, a reset is neither offered nor asked of it: an offer
+    /// made before then spends nothing, and isn't left to read as maybe used.
+    #[tokio::test]
+    pub(super) async fn a_maker_turning_requests_away_is_offered_nothing_and_asked_nothing() {
+        use crate::usage::plan_facts::{Problem, ProblemKind};
+        let home = tempfile::tempdir().unwrap();
+        let limits = limits_at(home.path()).await;
+        let account = Account {
+            provider: "codex-cli".into(),
+            service: Provider::Codex,
+            account: Some("default".into()),
+            label: None,
+            identity: Some("0123456789abcdef".into()),
+            sign_in: "fixture".into(),
+            login: None,
+            notice_card: None,
+        };
+        let row = account.row("fixture-local");
+        let at = now();
+        limits
+            .observe_facts(account.clone(), vec![five_hours(at)], Some(with_a_reset(at)), at)
+            .unwrap();
+        let maker = Arc::new(Maker::default());
+        let resets = Resets::new(home.path(), limits.clone(), maker.clone());
+        let offered = granted(resets.offer(&row).await);
+        let confirm = offered["confirm"].as_str().unwrap().to_owned();
+        let mut problem = Problem::new(ProblemKind::RateLimited, "Too many requests.");
+        problem.until = Some(at + 600_000);
+        let held = Facts {
+            checked: Some(at),
+            next: Some(at + 600_000),
+            problem: Some(problem),
+            ..Default::default()
+        };
+        limits.observe_facts(account, vec![], Some(held), at).unwrap();
+        let refused = resets.offer(&row).await.unwrap_err();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            message(refused).await,
+            "Its maker is turning requests away for now: try again later."
+        );
+        let done = granted(resets.spend(&row, &confirm, None, false).await);
+        assert_eq!(done["outcome"], json!(Outcome::NotNow), "{done}");
+        assert_eq!(maker.chose.load(Ordering::SeqCst), 0);
+        assert_eq!(maker.used.load(Ordering::SeqCst), 0);
+    }
+
+    /// An offer for an account held on another computer carries that computer's Always Allow,
+    /// unless it was turned off here.
+    #[tokio::test]
+    pub(super) async fn an_offer_held_elsewhere_carries_the_holders_always_allow() {
+        use crate::usage::limits_peers::{AccountMail, Reading};
+        let home = tempfile::tempdir().unwrap();
+        let limits = limits_at(home.path()).await;
+        let at = now();
+        limits.peer_roster(
+            &std::collections::BTreeMap::from([("fixture-peer".into(), "Studio".into())]),
+            None,
+            at,
+        );
+        let held = AccountMail {
+            provider: "codex-cli".into(),
+            service: Provider::Codex,
+            account: Some("default".into()),
+            agent: Some(Provider::Codex),
+            identity: Some("0123456789abcdef".into()),
+            label: None,
+            facts: with_a_reset(at),
+            windows: vec![five_hours(at)],
+            notices: vec![],
+            notice_state: Default::default(),
+            agents_reset: true,
+        };
+        let reading = Reading {
+            at,
+            accounts: vec![held],
+            ask: false,
+            refresh: vec![],
+            notice_setup: None,
+        };
+        let reading = Reading::from(&reading.wire(), at, None).unwrap();
+        limits.take_peer("fixture-peer", "Studio", reading, at);
+        let row = limits.answer(at)["data"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == "codex-cli")
+            .and_then(|row| row["id"].as_str())
+            .unwrap()
+            .to_owned();
+        let directory = Arc::new(Directory(AtomicBool::new(true)));
+        let resets = Resets::new(home.path(), limits, Arc::new(Maker::default()))
+            .with_peers(directory);
+        let offered = granted(resets.offer(&row).await);
+        assert_eq!(offered["on"]["key"], "fixture-peer", "{offered}");
+        assert_eq!(offered["always"], true, "{offered}");
+        granted(resets.always(Some(&row), None, false).await);
+        assert_eq!(granted(resets.offer(&row).await)["always"], false);
+    }
 }

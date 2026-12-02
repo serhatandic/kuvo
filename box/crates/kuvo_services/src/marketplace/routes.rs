@@ -712,6 +712,8 @@ impl MarketplaceService {
         if removal_for(&state, id).is_some() { return no(404, MISSING); }
         let (_, _, folders) = self.discover_skills().await;
         let Some(f) = folders.into_iter().find(|x| x.id == id && x.folder == self.skills.skills_dir.join(id)) else { return no(404, MISSING); };
+        // As Settings has it: one from GitHub is as it came, not edited.
+        if self.skills.skill_sources().contains_key(id) { return no(409, &format!("{id} came from GitHub, so it isn’t edited here.")); }
         if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
         let (Some(desc), Some(instr)) = (opt(body, "description").filter(|d| !d.trim().is_empty()), opt(body, "instructions")) else {
             return no(400, "Give the skill a description and instructions.");
@@ -754,14 +756,13 @@ impl MarketplaceService {
             } else { None };
             return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
         }
-        let Some(parsed) = skill_trash_entry(id) else { return no(400, "That isn’t an entry in Recently Deleted."); };
-        let away = self.skills.trash_dir.join(id);
-        if !std::fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return (404, json!({})); }
-        let back = self.skills.skills_dir.join(&parsed.folder);
-        if back.exists() { return no(409, &format!("There’s a skill called {} now. Delete it first to restore this one.", parsed.folder)); }
-        match std::fs::create_dir_all(&self.skills.skills_dir).and_then(|()| std::fs::rename(&away, &back)) {
-            Ok(()) => (200, json!({})),
-            Err(e) => no(502, &e.to_string()),
+        // (A setup-wide one whose record can't be read isn't put back as a plain folder skill.)
+        if skill_trash_entry(id).is_some() && self.skills.trash_record_path(id).exists() {
+            return no(409, "This skill’s record in Recently Deleted can’t be read, so it can’t be restored.");
+        }
+        match self.skills.restore_trashed(id).await {
+            Ok(_) => (200, json!({})),
+            Err((status, body)) => (status.as_u16(), body),
         }
     }
 }

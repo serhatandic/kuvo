@@ -212,19 +212,7 @@ impl Program {
     }
 
     pub fn config_home(&self, directory: &Path) -> Option<PathBuf> {
-        let env: Environment = std::env::vars_os().collect();
-        let platform = Platform::current();
-        if let Some(managed) = &self.managed {
-            return Some(managed.clone());
-        }
-        if let Some(config) =
-            env_value(platform, &env, "CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty())
-        {
-            return Some(directory.join(config));
-        }
-        let account = kuvo_os::platform::Account::current().ok()?;
-        let personal = account.home_folder(platform, &env).ok()?;
-        Some(personal.join(".claude"))
+        config_home(directory, self.managed.as_deref())
     }
 
     /// The files `local_status` reads. (On a Mac the sign-in itself is in the Keychain, and
@@ -633,4 +621,21 @@ fn command(
         .join()
         .map_err(|_| io::Error::other("Claude account reader stopped."))??;
     Ok((status.success(), bytes))
+}
+
+/// Resolve the native transcript home exactly as Claude Code is launched.
+pub(crate) fn config_home(directory: &Path, managed: Option<&Path>) -> Option<PathBuf> {
+    let env: Environment = std::env::vars_os().collect();
+    let platform = Platform::current();
+    if let Some(managed) = managed {
+        return Some(managed.to_owned());
+    }
+    if let Some(config) =
+        env_value(platform, &env, "CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty())
+    {
+        return Some(directory.join(config));
+    }
+    let account = kuvo_os::platform::Account::current().ok()?;
+    let personal = account.home_folder(platform, &env).ok()?;
+    Some(personal.join(".claude"))
 }

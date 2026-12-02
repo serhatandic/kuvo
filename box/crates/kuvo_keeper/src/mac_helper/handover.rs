@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     os::unix::fs::MetadataExt as _,
+    path::{Path, PathBuf},
     process::Command,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -83,16 +84,54 @@ pub(super) fn status(home: &Home) -> io::Result<serde_json::Value> {
     Ok(serde_json::to_value(Receipt::read(home)?)?)
 }
 
-pub fn watch_handover(home: Home) -> Option<JoinHandle<()>> {
-    let (agent, real) = tools(&home).ok()??;
-    drop(agent);
+/// The older Helper may still be supervising the newly selected resident. Capture its
+/// actual executable's bundle (not the moving bin link), so closing the launch pipe
+/// during its own renewal can be distinguished from an ordinary AppKit Quit.
+pub struct Renewal {
+    seal: String,
+    selected: PathBuf,
+    updating: PathBuf,
+}
+
+impl Renewal {
+    pub fn observe(home: &Path) -> Option<Self> {
+        let helper = parent_helper()?;
+        let program = helper.executable_path().ok()??;
+        let bundle = program.parent()?.parent()?.parent()?;
+        if bundle.file_name()? != HELPER || program != bundle.join(HELPER_PROGRAM) {
+            return None;
+        }
+        Self::from_bundle(bundle, home.join("bin").join(HELPER))
+    }
+
+    fn from_bundle(running: &Path, selected: PathBuf) -> Option<Self> {
+        let (seal, _) = bundle_build(running).ok()??;
+        let updating = selected.parent()?.parent()?.join("run/.updating");
+        Some(Self { seal, selected, updating })
+    }
+
+    pub fn replacing(&self) -> bool {
+        !self.updating.exists() && bundle_build(&self.selected)
+            .ok()
+            .flatten()
+            .is_some_and(|(seal, _)| self.seal != seal)
+    }
+}
+
+fn parent_helper() -> Option<ProcessIdentity> {
     let myself = std::process::id().to_string();
     let parent = output(Command::new("/bin/ps").args(["-o", "ppid=", "-p", &myself])).ok()?;
     let pid = String::from_utf8_lossy(&parent.stdout)
         .trim()
         .parse()
         .ok()?;
-    let helper = ProcessIdentity::read(pid).ok()??;
+    ProcessIdentity::read(pid).ok()?
+}
+
+pub fn watch_handover(home: Home) -> Option<JoinHandle<()>> {
+    let (agent, real) = tools(&home).ok()??;
+    drop(agent);
+    let helper = parent_helper()?;
     let shorter = (!real)
         .then(|| {
             std::env::var("KUVO_TEST_CODE_EVERY")
@@ -326,7 +365,10 @@ fn tools(home: &Home) -> io::Result<Option<(LaunchAgent, bool)>> {
 }
 
 fn build(home: &Home) -> io::Result<Option<(String, u64)>> {
-    let bundle = home.bin().join(HELPER);
+    bundle_build(&home.bin().join(HELPER))
+}
+
+fn bundle_build(bundle: &Path) -> io::Result<Option<(String, u64)>> {
     let mut seal = Sha256::new();
     let mut copy = None;
     for part in [
@@ -413,4 +455,34 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_helper_started_before_the_switch_recognizes_only_a_different_bundle_build() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = folder.path().join("old").join(HELPER);
+        let new = folder.path().join("new").join(HELPER);
+        for bundle in [&old, &new] {
+            for part in [
+                HELPER_PROGRAM,
+                "Contents/Info.plist",
+                "Contents/_CodeSignature/CodeResources",
+            ] {
+                let path = bundle.join(part);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"same build").unwrap();
+            }
+        }
+        // By its contents, not the inode: another copy of the same Helper isn't a renewal.
+        let renewal = Renewal::from_bundle(&old, new.clone()).unwrap();
+        assert!(!renewal.replacing());
+        fs::write(new.join("Contents/Info.plist"), b"new build").unwrap();
+        assert!(renewal.replacing());
+        fs::create_dir_all(folder.path().join("run/.updating")).unwrap();
+        assert!(!renewal.replacing(), "a temporary selection must not be mistaken for renewal");
+    }
 }

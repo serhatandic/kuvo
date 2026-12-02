@@ -348,6 +348,30 @@ pub fn node_error_kind(error: &io::Error) -> io::ErrorKind {
     error.kind()
 }
 
+/// The code Node gives an error (`error.code`, "EACCES"), for the errors reading a file meets.
+pub fn node_error_code(error: &io::Error) -> Option<&'static str> {
+    Some(match error.raw_os_error()? {
+        libc::EACCES => "EACCES",
+        libc::EPERM => "EPERM",
+        libc::ENOENT => "ENOENT",
+        libc::EISDIR => "EISDIR",
+        libc::ENOTDIR => "ENOTDIR",
+        libc::ELOOP => "ELOOP",
+        libc::ENAMETOOLONG => "ENAMETOOLONG",
+        libc::EMFILE => "EMFILE",
+        libc::ENFILE => "ENFILE",
+        libc::EIO => "EIO",
+        libc::EBUSY => "EBUSY",
+        libc::EAGAIN => "EAGAIN",
+        libc::EINVAL => "EINVAL",
+        libc::ENOMEM => "ENOMEM",
+        libc::ENXIO => "ENXIO",
+        libc::EOVERFLOW => "EOVERFLOW",
+        libc::ETIMEDOUT => "ETIMEDOUT",
+        _ => return None,
+    })
+}
+
 /// libuv's message for an error number (`uv_strerror`), as Node's errors carry it.
 pub fn libuv_words(error: &std::io::Error) -> Option<&'static str> {
     Some(match error.raw_os_error()? {
@@ -397,4 +421,59 @@ pub fn disk_space(folder: &Path) -> io::Result<super::DiskSpace> {
         available: stats.f_bavail.saturating_mul(unit),
         total: stats.f_blocks.saturating_mul(unit),
     })
+}
+
+/// Remove an exact entry beneath a trusted directory, opening each intermediate
+/// directory without following links. A replacement symlink cannot redirect the
+/// removal between discovery and deletion.
+pub fn remove_plain_beneath(anchor: &Path, relative: &Path, directory: bool) -> io::Result<()> {
+    use rustix::{
+        fd::AsFd,
+        fs::{self as rfs, AtFlags, FileType, Mode, OFlags},
+    };
+    use std::path::Component;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut parent = rfs::open(anchor, flags, Mode::empty())?;
+    let mut parts = relative.components().peekable();
+    loop {
+        let Some(Component::Normal(name)) = parts.next() else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if parts.peek().is_some() {
+            parent = rfs::openat(&parent, name, flags, Mode::empty())?;
+            continue;
+        }
+        let stat = rfs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let kind = FileType::from_raw_mode(stat.st_mode);
+        if directory && kind == FileType::Directory {
+            fn clear(fd: impl AsFd) -> io::Result<()> {
+                let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                for entry in rfs::Dir::read_from(&fd)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    if matches!(name.to_bytes(), b"." | b"..") {
+                        continue;
+                    }
+                    let stat = rfs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                    if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+                        let child = rfs::openat(&fd, name, flags, Mode::empty())?;
+                        clear(&child)?;
+                        rfs::unlinkat(&fd, name, AtFlags::REMOVEDIR)?;
+                    } else {
+                        // unlinkat removes a link itself, never its target.
+                        rfs::unlinkat(&fd, name, AtFlags::empty())?;
+                    }
+                }
+                Ok(())
+            }
+            let child = rfs::openat(&parent, name, flags, Mode::empty())?;
+            clear(&child)?;
+            rfs::unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+        } else if !directory && kind == FileType::RegularFile {
+            rfs::unlinkat(&parent, name, AtFlags::empty())?;
+        } else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        return Ok(());
+    }
 }

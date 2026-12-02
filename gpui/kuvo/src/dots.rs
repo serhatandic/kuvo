@@ -3,7 +3,7 @@
 //! count. What each one means is the box's to say; this only draws them.
 
 use gpui::{AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, div, px};
-use kuvo_ui::{ActiveTheme, theme::radius};
+use kuvo_ui::{ActiveTheme, theme::{APCA_MARK, ensure_minimum_contrast, radius}};
 
 /// A dot in a row: beside a session, a bot, a group chat or a project.
 const ROW: Pixels = px(6.);
@@ -42,6 +42,12 @@ impl Dot {
     /// A row's dot.
     pub fn row(self, cx: &App) -> AnyElement {
         let color = self.color(cx);
+        div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
+    }
+
+    /// A row's dot over a varying background (selected or hovered), nudged to the mark floor.
+    pub fn row_on(self, behind: Hsla, cx: &App) -> AnyElement {
+        let color = ensure_minimum_contrast(self.color(cx), behind, APCA_MARK);
         div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
     }
 

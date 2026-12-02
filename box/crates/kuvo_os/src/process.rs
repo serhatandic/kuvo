@@ -62,6 +62,16 @@ impl ProcessIdentity {
         Ok(receive)
     }
 
+    /// The executable of this exact live process, not one that reused its PID.
+    #[cfg(target_os = "macos")]
+    pub fn executable_path(&self) -> io::Result<Option<PathBuf>> {
+        if self.state() != ProcessState::Live {
+            return Ok(None);
+        }
+        let path = sys::executable(self.pid)?;
+        Ok((self.state() == ProcessState::Live).then_some(path))
+    }
+
     pub fn state(&self) -> ProcessState {
         if self.start_identity.is_empty() {
             return ProcessState::Unknown;
