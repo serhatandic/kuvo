@@ -308,6 +308,95 @@ test("session note writers share older lock paths and remove only stale locks", 
   assert.equal(fs.existsSync(live), false);
 });
 
+test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther";
+  const { here } = await onAgents(t, "attachment-retention", [original, other], { start: false });
+  const stored = id => path.join(here.home, "attachments", id, "copy", "notes.txt");
+  for (const id of [original, branch, other, "ses_alreadyDeleted", "ses_recentlyMoved"]) write(stored(id), "stored");
+  write(path.join(here.home, "run", "moves", "moved.json"), JSON.stringify([
+    { session: "ses_recentlyMoved", key: "other", at: Date.now() },
+  ]));
+  here.agents.seed(branch, {
+    directory: here.home,
+    metadata: { kuvo: { branchedFrom: original } },
+    messages: [{ type: "user", text: stored(original) }],
+  });
+  const record = await here.start().ready();
+  const remove = async id => {
+    const reply = await request(record, "DELETE", "kuvo/sessions/" + id, undefined, desktop);
+    assert.equal(reply.status, 200, reply.text);
+  };
+  await remove(other);
+  assert.equal(fs.existsSync(stored(other)), false, "a deleted conversation's files go with it");
+  assert.equal(fs.existsSync(stored("ses_alreadyDeleted")), false, "files left before the resident started are swept");
+  assert.equal(fs.readFileSync(stored("ses_recentlyMoved"), "utf8"), "stored", "a move still protects attachments");
+  await remove(original);
+  assert.equal(fs.readFileSync(stored(original), "utf8"), "stored", "a branch still shows the original's file");
+  await remove(branch);
+  assert.equal(fs.existsSync(stored(branch)), false);
+  assert.equal(fs.existsSync(stored(original)), false, "the original's files go when its last reference is deleted");
+});
+
+test("OpenCode's older parts and the saved copy both keep attachments visible", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const branch = "ses_overlap", deleted = "ses_deleteTrigger", previous = "ses_previous";
+  const { here } = await onAgents(t, "attachment-retention-opencode", [branch, deleted], { start: false });
+  const original = path.join(here.home, "attachments", previous, "notes.txt");
+  const removed = path.join(here.home, "attachments", deleted, "notes.txt");
+  write(original, "retained in old part");
+  write(removed, "no longer shown");
+  const dbPath = path.join(here.home, "data", "opencode", "opencode.db");
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, project_id TEXT, directory TEXT, title TEXT, " +
+    "metadata TEXT, permission TEXT, agent TEXT, model TEXT, cost REAL, tokens_input INTEGER, tokens_output INTEGER, " +
+    "tokens_reasoning INTEGER, tokens_cache_read INTEGER, tokens_cache_write INTEGER, idle_outcome TEXT, " +
+    "time_created INTEGER, time_updated INTEGER, time_busy INTEGER, time_idle INTEGER, time_viewed INTEGER, " +
+    "time_compacting INTEGER, time_archived INTEGER); " +
+    "CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT); " +
+    "CREATE TABLE session_part(message_id TEXT, session_id TEXT, data TEXT)");
+  db.prepare("INSERT INTO session_v2(id, metadata) VALUES (?, ?)").run(branch, JSON.stringify({ kuvo: { branchedFrom: previous } }));
+  db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run("msg_older", branch, "user", 1, "{}");
+  db.prepare("INSERT INTO session_part VALUES (?, ?, ?)").run("msg_older", branch, JSON.stringify({ type: "text", text: original }));
+  db.close();
+  const record = await here.start().ready();
+  const reply = await request(record, "DELETE", "kuvo/sessions/" + deleted, undefined, desktop);
+  assert.equal(reply.status, 200, reply.text);
+  assert.equal(fs.readFileSync(original, "utf8"), "retained in old part");
+  assert.equal(fs.existsSync(removed), false);
+});
+
+test("unreadable conversation data keeps attachments until it can be accounted for", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const owner = "ses_unreadableOwner", heldOwner = "ses_unreadableHeldOwner";
+  const { here } = await onAgents(t, "attachment-retention-unreadable", [owner, heldOwner], { start: false });
+  const unknown = path.join(here.home, "attachments", "ses_maybeReferenced", "notes.txt");
+  const own = path.join(here.home, "attachments", owner, "notes.txt");
+  const held = path.join(here.home, "attachments", heldOwner, "notes.txt");
+  const corrupt = path.join(here.home, "agents", "sessions", "ses_unreadable", "session.json");
+  write(corrupt, "not valid JSON");
+  write(unknown, "still needed");
+  write(own, "stored");
+  write(held, "held");
+  const record = await here.start().ready();
+  const removed = await request(record, "DELETE", "kuvo/sessions/" + owner, undefined, desktop);
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(fs.readFileSync(unknown, "utf8"), "still needed");
+  assert.equal(fs.readFileSync(own, "utf8"), "stored");
+  assert.equal(fs.readFileSync(corrupt, "utf8"), "not valid JSON");
+  fs.rmSync(path.dirname(corrupt), { recursive: true });
+  const holder = path.join(here.home, "run", "agents", "hold", "0123456789ab.json");
+  write(holder, "unreadable holder");
+  try {
+    const removedHeld = await request(record, "DELETE", "kuvo/sessions/" + heldOwner, undefined, desktop);
+    assert.equal(removedHeld.status, 200, removedHeld.text);
+    assert.equal(fs.readFileSync(held, "utf8"), "held");
+    assert.equal(fs.readFileSync(holder, "utf8"), "unreadable holder");
+  } finally {
+    // The bench's shutdown reads holder records to stop the actual test processes.
+    // This fixture deliberately isn't one, so take it away after the assertions.
+    fs.rmSync(holder, { force: true });
+  }
+});
+
 test("Delete with an earlier revision refuses a session changed since", { timeout: 45000 }, async t => {
   const session = "ses_delete";
   const { record } = await onAgents(t, "engine-delete-revision", [[session, { title: "A saved conversation", metadata: { "kuvo.archived": true } }]]);
@@ -1442,7 +1531,10 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
   const settled = entry => !entry.message.content.some(part => part.type === "tool" && ["running", "pending"].includes(part.state?.status));
   const cases = fixture.cases.filter(entry => entry.message.type === "assistant" && settled(entry)).map((entry, index) => {
     const id = `msg_words${index}`;
-    return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id } };
+    // (The native box types every finished Kuvo send; one saved without a result reads as sent.)
+    const sent = step => !boxBinary().typescript && step.name === "kuvo-browser_send_message" && step.state?.status === "completed"
+      ? { ...step, sendResult: { outcome: "sent", target: step.state.input.to, words: "Sent." } } : step;
+    return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id, ...(entry.read.content && { content: entry.read.content.map(sent) }) } };
   });
   const call = (name, input) => ({ type: "tool", name, state: { status: "completed", input } });
   const extra = [call("my-server-two_getIssue", {}), call("kuvo-browser_some_new_tool", {}),
@@ -1456,6 +1548,11 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
     boxBinary().typescript ? ["Asked to run a command outside the sandbox", "Asking to run a command outside the sandbox"] : ["Asked to run a command", "Asking to run a command"],
     ["Jira and Confluence · List issues", "Jira and Confluence · List issues"],
   ];
+  if (!boxBinary().typescript) {
+    const stop = { ...call("functions.TaskStop", {}), state: { status: "completed", input: {}, metadata: { task_type: "local_agent" } } };
+    extra.push(stop);
+    expected.push(["Stopped a subagent", "Stopping a subagent"]);
+  }
   cases.push({ name: "tool catalogs and the longest configured prefix", message: { type: "assistant", id: "msg_extra", content: extra },
     read: { type: "assistant", id: "msg_extra", content: extra.map((step, index) => ({ ...step, title: expected[index][0], doing: expected[index][1] })) } });
   const failures = [
@@ -1513,7 +1610,7 @@ test("a conversation's summary is titled on its message page", { timeout: 45000 
 const expiresAll = boxBinary().typescript && "The reference's send to a coding agent expires moves' and transcripts' files too.";
 test("attachment expiry leaves fresh files and files retained for moves and transcripts", { timeout: 45000, skip: expiresAll }, async t => {
   const session = "ses_now";
-  const { here } = await onAgents(t, "agent-attachment-expiry", [session], { start: false });
+  const { here } = await onAgents(t, "agent-attachment-expiry", [session, "ses_old", "ses_move", "ses_transcript"], { start: false });
   const attachments = path.join(here.home, "attachments");
   const old = new Date(Date.now() - 15 * 86400000);
   for (const folder of ["oldflat", "ses_old/copies", "ses_move/move-mov_kept", "ses_transcript/transcript-pictures"]) {

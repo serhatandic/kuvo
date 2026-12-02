@@ -56,6 +56,10 @@ pub async fn run(
     } else {
         ComputerKind::Machine
     };
+    // Migrate computer settings independently of whether OpenCode ever starts.
+    if let Err(error) = kuvo_store::settings::initialize(home, kind == ComputerKind::Mac) {
+        eprintln!("Kuvo could not read the computer's settings: {error}");
+    }
     #[cfg(target_os = "macos")]
     let helper_watch =
         if kind == ComputerKind::Mac && helper_ended.is_some() && !vault_launch.helper_renews() {
@@ -241,7 +245,6 @@ pub async fn run(
     let agent_settings_feed = resident_agents
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
-    let mut agent_rows = None;
     let mut agent_handover = None;
     let mut carrying = None;
     let mut side_questions = None;
@@ -266,6 +269,19 @@ pub async fn run(
             .map(|(executable, env)| kuvo_agents::acp::OpenCodeProgram { executable, env }),
         sessions.clone(),
     ).with_server(opencode.clone());
+    let engine = engine.with_attachment_source(
+        Arc::new(agents::sessions::AttachmentInventory {
+            store: sessions.clone(),
+            opencode: opencode_history.clone(),
+            home: home.to_owned(),
+        }),
+        std::env::var_os("KUVO_MAC_ATTACHMENTS")
+            .filter(|root| !root.is_empty())
+            .map(std::path::PathBuf::from),
+    );
+    if let Err(error) = engine.reconcile_attachments().await {
+        eprintln!("Kuvo could not reconcile conversation attachments: {error}");
+    }
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
@@ -329,7 +345,6 @@ pub async fn run(
             events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
-        agent_rows = Some(rows.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
@@ -456,7 +471,7 @@ pub async fn run(
     );
     work_queue.serve_library(library_artifacts.library());
     let library_reader = library_artifacts.clone();
-    let memory_reads = memory.serve(move |_, read| {
+    let memory_reads = memory.serve(move |from, read| {
         let owner = read_owner.clone();
         let queues = queue_reads.clone();
         let engine = search_engine.clone();
@@ -467,6 +482,7 @@ pub async fn run(
                 Some("ownership") => owner.answer(read).await,
                 Some("search") => super::setup_search::answer(engine, read).await,
                 Some("library") => library_reader.answer_library_read(read).await,
+                Some("outputs") => library_reader.answer_outputs_read(from, read).await,
                 _ => queues.answer(read).await,
             }
         }
@@ -520,12 +536,14 @@ pub async fn run(
     kuvo_work::session_mentions::register(
         &mut routes, home.to_owned(), places, sessions.clone(), peers.reader(),
     );
+    let project_computer = peers.reader();
     kuvo_services::git::register(
         &mut routes,
         home.to_owned(),
         kind == ComputerKind::Mac,
         engine.clone(),
         account.clone(),
+        move || project_computer.view().roster.local().name,
     );
     kuvo_services::terminals::register(&mut routes, home);
     kuvo_services::programs::register(&mut routes, account.clone());
@@ -670,29 +688,26 @@ pub async fn run(
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
-    let (told_peers, told_run) = (peers.clone(), home.join("run"));
+    let told_peers = peers.clone();
     work.notices.attach_told(Arc::new(move || {
-        let (peers, run) = (told_peers.clone(), told_run.clone());
+        let peers = told_peers.clone();
         // (Every computer's box tells its news: there's no separate bridge to wait for.)
         tokio::spawn(async move {
-            peers
-                .notices(kuvo_peers::notices::load(&run, true))
-                .await
+            peers.refresh_notices().await
         });
     }));
     // A model held back at its account answers again once that account changes, and update
-    // decisions become news for the bell. Subscribe before catching up on kept update decisions.
+    // notices are served from their durable pending list. Subscribe before refreshing that list.
     if let Some(feed) = &agent_settings_feed {
         let (mut heard, work) = (feed.subscribe(), work.clone());
+        let peers = peers.clone();
         tokio::spawn(async move {
-            if let Some(rows) = &agent_rows {
-                agents::rows::replay_updates(rows, &work.notices);
-            }
+            peers.refresh_notices().await;
             loop {
                 match heard.recv().await {
                     Ok(event) => {
-                        if event.kind == "kuvo.updates.notice" {
-                            agents::rows::tell_update(&work.notices, &event.data);
+                        if event.kind == "kuvo.updates.notices.updated" {
+                            peers.refresh_notices().await;
                         }
                         let event = kuvo_engine::EngineEvent {
                             kind: event.kind,
@@ -702,16 +717,14 @@ pub async fn run(
                         work.unanswering.follow(&event, None).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if let Some(rows) = &agent_rows {
-                            agents::rows::replay_updates(rows, &work.notices);
-                        }
+                        peers.refresh_notices().await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
         });
     }
-    if let Some(source) = engine.agent_source() {
+    let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
         ));
@@ -722,8 +735,12 @@ pub async fn run(
             home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
         peers.bind_group_moves(Arc::new(groups.clone()));
-        kuvo_work::groups::routes::register(&mut routes, groups);
-    }
+        kuvo_work::groups::routes::register(&mut routes, groups.clone());
+        Some(groups)
+    } else {
+        None
+    };
+    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
     let bots_settled = bots.settle_at_start();
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
@@ -904,6 +921,31 @@ pub async fn run(
         Some(work_queue.queue_review()),
     );
     let removal = setup.handle();
+    // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who
+    // keeps the records. The peers' view isn't told again for those. Each is followed while it
+    // lasts.)
+    let (computers_told, computers_changes) = tokio::sync::watch::channel(0u64);
+    tokio::spawn({
+        let mut limits = Some(limits.subscribe());
+        let mut setup = Some(setup.handle());
+        async move {
+            while limits.is_some() || setup.is_some() {
+                let changed = tokio::select! {
+                    changed = async { limits.as_mut()?.changed().await.ok() }, if limits.is_some() => {
+                        if changed.is_none() { limits = None; }
+                        changed.is_some()
+                    }
+                    changed = async { setup.as_mut()?.changed().await.then_some(()) }, if setup.is_some() => {
+                        if changed.is_none() { setup = None; }
+                        changed.is_some()
+                    }
+                };
+                if changed {
+                    computers_told.send_modify(|told| *told = told.wrapping_add(1));
+                }
+            }
+        }
+    });
     let follows = kuvo_peers::session_follow::Follows::new(
         peers.reader(),
         peers.relay_handle(),
@@ -918,7 +960,7 @@ pub async fn run(
         Some(kuvo_peers::routes::ComputerLimits::new({
             let limits = limits.clone();
             move || limits.computer_services()
-        }, limits.subscribe())),
+        }, computers_changes)),
     );
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
@@ -1035,6 +1077,7 @@ pub async fn run(
         });
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
+    let list_kept = sessions.clone();
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1064,6 +1107,8 @@ pub async fn run(
             }
         })
         .await;
+    // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
         analytics::finish(analytics).await;
     }
@@ -1263,13 +1308,14 @@ async fn publish_local_sessions(
     let mut settle: Option<tokio::time::Instant> = None;
     let mut due: Option<tokio::time::Instant> = None;
     let mut wakes_open = true;
+    // (The list as last handed over: followed again, only its changed rows are read, #5263.)
+    let mut followed: Option<kuvo_peers::lists::LocalList> = None;
     loop {
         let mut handed = false;
         if list_changed {
             list_changed = false;
-            if let Some(record) = sessions.latest_record()
-                && let Ok(list) = serde::Deserialize::deserialize(&*record)
-            {
+            if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
+                followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));

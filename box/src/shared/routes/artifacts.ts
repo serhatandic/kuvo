@@ -79,10 +79,16 @@ export const SETUP_OUTPUTS = object({ ...PENDING_COMPUTERS,
     ...OUTPUT_FIELDS, artifactId: string, computer: object({ id: string, name: string, "here?": bool }), away: bool, "lastSeen?": number,
   })),
   next: nullable(string),
+  /** Each computer asked and how it answered (`state`: `here`, `there`, or `away`, `older`,
+   * `failed` for one that should have and didn't, saying so in `message`; none of its outputs are
+   * listed). (A string, not words: words here would rename other routes' generated types.) */
+  "computers?": list(object({ id: string, name: string, "here?": bool, state: string, "message?": string })),
 });
 
 export const ARTIFACT_ROUTES: RouteShape[] = [
-  // Outputs of the conversation and delegated sessions on this setup, from kept owner copies.
+  // Outputs of the conversation and delegated sessions on this setup (`session`), or every output
+  // with the words in its path (`q`), or both; page with `before`. Each other computer is asked for
+  // its page as it is now (`outputs.pages`); nothing is copied ahead.
   { route: "GET kuvo/setup/outputs", feature: "line.merged-outputs", answers: { 200: SETUP_OUTPUTS } },
 
   { route: "GET kuvo/setup/outputs/events", feature: "line.merged-outputs", answers: { 200: SETUP_OUTPUTS } },

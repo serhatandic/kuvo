@@ -424,6 +424,29 @@ pub enum LetterDelivery {
     Queued(String),
 }
 
+/// What is known about acceptance when an attempt cannot finish. A failure
+/// before writing is not a delivery failure; neither is a lost confirmation
+/// after an inbox or queue has accepted the letter.
+pub enum LetterDeliveryError {
+    Before(Refusal),
+    Uncertain(Refusal),
+    Accepted(Refusal),
+}
+
+impl From<Refusal> for LetterDeliveryError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Before(refusal)
+    }
+}
+
+impl LetterDeliveryError {
+    fn refusal(self) -> Refusal {
+        match self {
+            Self::Before(refusal) | Self::Uncertain(refusal) | Self::Accepted(refusal) => refusal,
+        }
+    }
+}
+
 impl fmt::Display for MoveEngineError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -485,16 +508,36 @@ impl Engine {
         session: &str,
         letter: LetterPrompt,
     ) -> Result<LetterDelivery, Refusal> {
+        self.deliver_letter_checked(session, letter)
+            .await
+            .map_err(LetterDeliveryError::refusal)
+    }
+
+    /// The caller of send_message needs the acceptance boundary, not just the
+    /// HTTP refusal. Other callers keep their existing same-ID retry protocol.
+    pub async fn deliver_letter_checked(
+        &self,
+        session: &str,
+        letter: LetterPrompt,
+    ) -> Result<LetterDelivery, LetterDeliveryError> {
         let _turn = self.turn(session).await;
         let _admitted = admit(self, session, None).await?;
         kuvo_telemetry::origins::mark(session, kuvo_telemetry::catalog::StartedBy::Agent);
         let place = queue::command_target(self, session).await?;
         let target = place.target();
         let queue = self.queues.get(session).await.map_err(fence_failure)?;
+        let saved_here = queue.contains(&letter.id);
         let running = target
             .is_running(self, session)
             .await
-            .map_err(fence_failure)?;
+            .map_err(|error| {
+                let refusal = fence_failure(error);
+                if saved_here {
+                    LetterDeliveryError::Accepted(refusal)
+                } else {
+                    LetterDeliveryError::Before(refusal)
+                }
+            })?;
         let now = letter.timing == LetterTiming::Now;
         let outcome = || match letter.timing {
             LetterTiming::Legacy { .. } => LetterDelivery::Accepted,
@@ -502,10 +545,13 @@ impl Engine {
             LetterTiming::Now => LetterDelivery::Steered,
             _ => LetterDelivery::Queued(queue.letter_wait_reason(&self.home)),
         };
-        if queue.contains(&letter.id) {
+        if saved_here {
             if now && running {
-                queue::advance(self, target, session, &letter.id, queue::Advance::Now).await?;
-                let saved = self.queues.get(session).await.map_err(fence_failure)?;
+                queue::advance(self, target, session, &letter.id, queue::Advance::Now)
+                    .await
+                    .map_err(LetterDeliveryError::Accepted)?;
+                let saved = self.queues.get(session).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
                 if !saved.contains(&letter.id) {
                     return Ok(outcome());
                 }
@@ -528,7 +574,9 @@ impl Engine {
             .any(|item| item.id == letter.id)
         {
             if now {
-                queue::advance(self, target, session, &letter.id, queue::Advance::Now).await?;
+                queue::advance(self, target, session, &letter.id, queue::Advance::Now)
+                    .await
+                    .map_err(LetterDeliveryError::Accepted)?;
             }
             return Ok(outcome());
         }
@@ -554,11 +602,14 @@ impl Engine {
                 None,
             )
             .await
-            .map_err(fence_failure)?;
+            .map_err(|error| LetterDeliveryError::Uncertain(fence_failure(error)))?;
         if kept {
             if now && running {
-                queue::advance(self, target, session, &prompt.id, queue::Advance::Now).await?;
-                let saved = self.queues.get(session).await.map_err(fence_failure)?;
+                queue::advance(self, target, session, &prompt.id, queue::Advance::Now)
+                    .await
+                    .map_err(LetterDeliveryError::Accepted)?;
+                let saved = self.queues.get(session).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
                 if !saved.contains(&prompt.id) {
                     return Ok(outcome());
                 }
@@ -578,10 +629,14 @@ impl Engine {
         ) {
             prompt.delivery = queue::Delivery::Steer;
         }
-        crate::send::post(self, target, session, &prompt).await?;
+        crate::send::post(self, target, session, &prompt)
+            .await
+            .map_err(LetterDeliveryError::Uncertain)?;
         self.queues.notify();
         if now {
-            queue::advance(self, target, session, &prompt.id, queue::Advance::Now).await?;
+            queue::advance(self, target, session, &prompt.id, queue::Advance::Now)
+                .await
+                .map_err(LetterDeliveryError::Accepted)?;
         }
         Ok(outcome())
     }

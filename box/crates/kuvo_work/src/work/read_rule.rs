@@ -89,8 +89,7 @@ impl super::Work {
                 && told.notice.data.get("session").and_then(Value::as_str) == Some(id)
                 && told.at as f64 > viewed
         });
-        let record = self.sessions.latest_record().unwrap_or_default();
-        let asks = record["sessions"][id]["facts"].get("asked").is_some();
+        let asks = self.sessions.catalog().row(id).is_some_and(|row| row.fact("asked").is_some());
         if sent || asks {
             return;
         }

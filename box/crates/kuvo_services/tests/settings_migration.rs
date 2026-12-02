@@ -1,0 +1,191 @@
+//! Settings survive the old OpenCode config and are then independent of it.
+use kuvo_services::config::{ConfigPaths, SettingsChanged, SettingsRead};
+use serde_json::json;
+use std::fs;
+
+#[test]
+fn changing_migrated_settings_does_not_change_opencode() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("config/opencode/opencode.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    let before = br#"{"branch_prefix":"old/","permissions":[{"action":"shell","resource":"*","effect":"deny"}]}"#;
+    fs::write(&legacy, before).unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    let SettingsRead::Ok(settings) = paths.read_settings() else {
+        panic!("migration did not read settings")
+    };
+    assert_eq!(settings["branch_prefix"], "old/");
+    assert!(matches!(
+        paths.change_settings(&json!([{"path":["branch_prefix"],"value":"new/"}])),
+        SettingsChanged::Ok(_)
+    ));
+    assert_eq!(fs::read(&legacy).unwrap(), before);
+    fs::write(&legacy, b"{}").unwrap();
+    let SettingsRead::Ok(settings) = ConfigPaths::for_home(home.path(), true).read_settings()
+    else {
+        panic!("settings lost")
+    };
+    assert_eq!(settings["branch_prefix"], "new/");
+    assert_eq!(settings["permissions"][0]["effect"], "deny");
+}
+
+#[test]
+fn corrupt_legacy_settings_are_refused_and_never_overwritten() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("config/opencode/opencode.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, b"{bad").unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    assert!(matches!(paths.read_settings(), SettingsRead::Problem(_)));
+    assert!(matches!(
+        paths.change_settings(&json!([{"path":["branch_prefix"],"value":"new/"}])),
+        SettingsChanged::Err { .. }
+    ));
+    assert_eq!(fs::read(&legacy).unwrap(), b"{bad");
+    assert!(!home.path().join("box/kuvo-settings-v1.json").exists());
+    assert!(!home.path().join("box/kuvo-settings-v1-migrated").exists());
+    fs::write(&legacy, br#"{"branch_prefix":"recovered/"}"#).unwrap();
+    let SettingsRead::Ok(settings) = ConfigPaths::for_home(home.path(), true).read_settings()
+    else {
+        panic!("corrected file should migrate")
+    };
+    assert_eq!(settings["branch_prefix"], "recovered/");
+    assert!(home.path().join("box/kuvo-settings-v1.json").is_file());
+    assert!(home.path().join("box/kuvo-settings-v1-migrated").is_file());
+}
+
+#[test]
+fn projection_at_open_code_start_uses_the_current_settings_and_only_native_fields() {
+    use kuvo_store::settings::{FILE, project_opencode};
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("config/opencode/opencode.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, br#"{"branch_prefix":"old/","model":"test/model","permissions":[{"action":"shell","resource":"*","effect":"deny"}]}"#).unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    assert!(matches!(paths.change_settings(&json!([{"path":["mcp","servers","sample"],"value":{"type":"local","command":["sample"]}}])), SettingsChanged::Ok(_)));
+    let before = fs::read(home.path().join(FILE)).unwrap();
+    project_opencode(home.path()).unwrap();
+    let got: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+    assert_eq!(
+        got,
+        json!({"model":"test/model","permissions":[{"action":"shell","resource":"*","effect":"deny"}],"mcp":{"servers":{"sample":{"type":"local","command":["sample"]}}}})
+    );
+    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), before);
+}
+
+#[test]
+fn a_fresh_computers_later_opencode_config_is_not_imported() {
+    let home = tempfile::tempdir().unwrap();
+    kuvo_store::settings::initialize(home.path(), true).unwrap();
+    let legacy = home.path().join("config/opencode/opencode.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, br#"{"branch_prefix":"opencode-only/"}"#).unwrap();
+    let SettingsRead::Ok(settings) = ConfigPaths::for_home(home.path(), true).read_settings()
+    else {
+        panic!("fresh settings")
+    };
+    assert!(settings.is_empty());
+}
+
+#[test]
+fn layered_settings_keep_blocks_and_replace_mcp_servers_whole() {
+    use kuvo_store::settings::{FILE, project_opencode};
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("config/opencode/opencode.json");
+    let comments = legacy.with_extension("jsonc");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(&legacy, br#"{"policies":[{"name":"No secrets","effect":"deny"}],"mcp":{"servers":{"same":{"type":"remote","url":"https://old.invalid","headers":{"Authorization":"old"}}}}}"#).unwrap();
+    fs::write(
+        &comments,
+        r#"{
+      // overrides the earlier remote definition entirely
+      "policies":[{"action":"tool.use","resource":"shell:make","effect":"deny"}],
+      "mcp":{"servers":{"same":{"type":"local","command":["make"]}}},
+      "provider":{"one":{}},
+    }"#,
+    )
+    .unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    let SettingsRead::Ok(settings) = paths.read_settings() else {
+        panic!("couldn't migrate JSONC")
+    };
+    assert_eq!(settings["policies"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        settings["mcp"]["servers"]["same"],
+        json!({"type":"local","command":["make"]})
+    );
+    project_opencode(home.path()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&comments).unwrap()).unwrap(),
+        json!({"provider":{"one":{}}})
+    );
+    assert!(matches!(
+        paths.change_settings(&json!([{"path":["mcp","servers","same"],"value":null}])),
+        SettingsChanged::Ok(_)
+    ));
+    // Independent OpenCode config edits survive the next start.
+    fs::write(&legacy,br#"{"model":"other/model","provider":{"other":{}},"mcp":{"servers":{"same":{"type":"remote","url":"https://old.invalid"}}}}"#).unwrap();
+    let before = fs::read(home.path().join(FILE)).unwrap();
+    project_opencode(home.path()).unwrap();
+    let projected: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+    assert_eq!(projected["model"], "other/model");
+    assert_eq!(projected["provider"], json!({"other":{}}));
+    assert!(projected["mcp"]["servers"].get("same").is_none());
+    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), before);
+}
+
+#[test]
+fn the_opencode_projection_keeps_relative_file_references_pointing_at_the_same_file() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    let server = json!({"type":"remote","url":"https://example.invalid/mcp","headers":{"Authorization":"Bearer {file:token.txt}"}});
+    assert!(matches!(
+        paths.change_settings(&json!([{"path":["mcp","servers","sample"],"value":server}])),
+        SettingsChanged::Ok(_)
+    ));
+    let own = home.path().join(kuvo_store::settings::FILE);
+    let before = fs::read(&own).unwrap();
+    kuvo_store::settings::project_opencode(home.path()).unwrap();
+    let projected: serde_json::Value = serde_json::from_slice(
+        &fs::read(home.path().join("config/opencode/opencode.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        projected["mcp"]["servers"]["sample"]["headers"]["Authorization"],
+        format!(
+            "Bearer {{file:{}}}",
+            home.path().join("box/token.txt").display()
+        )
+    );
+    assert_eq!(fs::read(&own).unwrap(), before);
+}
+
+#[test]
+fn the_legacy_worktree_directory_string_survives_as_given() {
+    let home = tempfile::tempdir().unwrap();
+    let legacy = home.path().join("box/opencode.json");
+    fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    fs::write(
+        &legacy,
+        br#"{"worktree":"/legacy/worktree","branch_prefix":"kept/"}"#,
+    )
+    .unwrap();
+    let paths = ConfigPaths::for_home(home.path(), false);
+    let SettingsRead::Ok(settings) = paths.read_settings() else {
+        panic!("the legacy directory was refused")
+    };
+    assert_eq!(settings["worktree"], "/legacy/worktree");
+    assert!(matches!(
+        paths.change_settings(&json!([{"path":["branch_prefix"],"value":"updated/"}])),
+        SettingsChanged::Ok(_)
+    ));
+    let SettingsRead::Ok(settings) = paths.read_settings() else {
+        panic!("settings could not be read")
+    };
+    assert_eq!(settings["worktree"], "/legacy/worktree");
+    assert_eq!(settings["branch_prefix"], "updated/");
+    assert_eq!(
+        fs::read(&legacy).unwrap(),
+        br#"{"worktree":"/legacy/worktree","branch_prefix":"kept/"}"#
+    );
+}

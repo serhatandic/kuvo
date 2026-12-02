@@ -358,9 +358,9 @@ impl ApprovalService {
 
     /// The newest conversations a client made that still wait for their approval, each adopted.
     async fn adopt_pending(&self, engine: &BotEngine) -> std::io::Result<()> {
-        let listed = newest_first(engine).await;
-        let top = listed.iter().filter(|data| data["parentID"].is_null()).take(20);
-        for data in top {
+        // (Only the twenty latest copied, not every conversation each time the list changes.)
+        let top = engine.newest_roots(20).await;
+        for data in &top {
             let Some(id) = data["id"].as_str() else {
                 continue;
             };
@@ -400,7 +400,7 @@ impl ApprovalService {
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
             files.set_files(vec![
                 service.approvals.home.join(kuvo_store::new_sessions::APPROVALS),
-                service.approvals.settings.clone(),
+                service.approvals.home.join(kuvo_store::settings::FILE),
             ]);
             loop {
                 let mut retry = false;
@@ -438,7 +438,7 @@ impl ApprovalService {
                 }
                 tokio::select! {
                     changed = states.changed() => if changed.is_err() { return },
-                    changed = sessions.changed() => if !changed { return },
+                    changed = sessions.changed_beyond_moments() => if !changed { return },
                     _ = files.changed() => {},
                     _ = timer_fires::sleep(Timer::ApprovalRetry, RETRY), if retry => {},
                 }

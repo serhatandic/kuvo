@@ -457,7 +457,10 @@ impl Writer {
 
     async fn member_tool(&self, body: Value) -> Reply {
         let agent = &body["agent"];
-        let (Some(name), Some(session)) = (body["name"].as_str(), agent["session"].as_str().filter(|id| store::session_id(id))) else {
+        let (Some(name), Some(session)) = (
+            body["name"].as_str().filter(|name| matches!(*name, "queue_add" | "queue_update" | "queue_remove" | "queue_hand")),
+            agent["session"].as_str().filter(|id| store::session_id(id)),
+        ) else {
             return Reply { status: 400, value: json!({"message":"That isn't a Work Queue write."}) };
         };
         let caller = ActiveTool {
@@ -473,7 +476,9 @@ impl Writer {
         if !carried(&args["files"]) {
             return Reply { status: 200, value: tools::refused("Files from another computer come with the call itself.") };
         }
-        let value = match self.run_tool(name, args, caller, operation, &self.engine).await {
+        // (Only writes come here: the Work Queue preference shapes what the reads say, and a read is
+        // answered on the computer that asked.)
+        let value = match self.run_tool(name, args, caller, operation, &self.engine, false).await {
             Ok(answer) => answer,
             Err(error) => {
                 let reply = error.reply();

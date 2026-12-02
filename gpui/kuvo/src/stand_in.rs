@@ -109,11 +109,17 @@ struct State {
     lacks: Vec<String>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
+    /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
+    folders_kept: Option<String>,
+    /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
+    reads_refused: Option<String>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
+    news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -140,6 +146,8 @@ struct State {
     sends_fail: bool,
     /// What it says, refusing every message sent (a 4xx: asking again gives the same answer).
     sends_refused: Option<String>,
+    /// What it says turning an edited message down (`edit-resend`), while it does.
+    edits_refused: Option<String>,
     /// Files on its computer that `kuvo/file` serves, by path.
     files: HashMap<String, Vec<u8>>,
     /// Its copy of a message sent leaves out the files that came with it (a box that lost them).
@@ -199,6 +207,8 @@ struct State {
     bots: bots::Bots,
     wakes: HashMap<String, Value>,
     outputs: HashMap<String, Vec<Value>>,
+    /// How each computer answered for a conversation's outputs (`computers`), where set.
+    output_computers: HashMap<String, Value>,
     output_bytes: HashMap<String, Vec<u8>>,
     /// Its Work Queue.
     queue: queue::Queue,
@@ -615,6 +625,31 @@ impl StandIn {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// It has a reply you haven't read in `session` (its row's blue dot), since `at`.
+    pub fn unread(&self, session: &str, at: f64) {
+        let mut state = self.state();
+        if let Some(facts) = state.sessions.get_mut(session) {
+            facts["unread"] = json!(at);
+        }
+        state.list_changed();
+    }
+
+    /// It refuses Mark All as Read, in these words (its conversations can't be read now).
+    pub fn refuse_reads(&self, why: &str) {
+        self.state().reads_refused = Some(why.to_owned());
+    }
+
+    /// Whether `session` has a reply you haven't read, as its box has it.
+    pub fn is_unread(&self, session: &str) -> bool {
+        self.state().sessions.get(session).is_some_and(|facts| facts.get("unread").is_some_and(|at| !at.is_null()))
+    }
+
+    /// Remove Project's choice to delete the folder too can't be picked, for this reason (an agent
+    /// still working there, say), as its box says it.
+    pub fn keep_project_folders(&self, why: &str) {
+        self.state().folders_kept = Some(why.to_owned());
+    }
+
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
     /// would), though its `kuvo/info` says it has them: or answers them again.
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
@@ -835,6 +870,11 @@ impl StandIn {
         self.fleet_update(summary, rows);
     }
 
+    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
+    pub fn news_for(&self, version: &str) {
+        self.state().news_version = Some(version.to_owned());
+    }
+
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
     pub fn retry_refused(&self, words: &str) {
         self.state().areas.retry_refused = Some(words.to_owned());
@@ -1027,6 +1067,14 @@ impl StandIn {
             state.bots.add(id, name, json!({ "color": color, "shape": shape, "face": "calm" }), now);
         }
         state.sync_bots();
+    }
+
+    /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
+    pub fn library_receiving(&self, name: Option<&str>) {
+        let mut state = self.state();
+        state.library.receiving = name.map(str::to_owned);
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
     }
 
     /// The Marketplace's sample: nothing added yet, or a setup in use (a second computer too).
@@ -1235,6 +1283,14 @@ impl StandIn {
         let version = artifact["latest"]["n"].as_u64().expect("artifact version");
         state.output_bytes.insert(format!("kuvo/artifacts/{id}/versions/{version}"), bytes.to_vec());
         state.outputs.entry(session.to_owned()).or_default().push(artifact);
+        state.told(session, Followed::Outputs);
+    }
+
+    /// From now on `session`'s outputs say how each computer answered (`computers`, as a box words
+    /// it: one that didn't answer with its `message`).
+    pub fn set_output_computers(&self, session: &str, computers: Value) {
+        let mut state = self.state();
+        state.output_computers.insert(session.to_owned(), computers);
         state.told(session, Followed::Outputs);
     }
 
@@ -1556,6 +1612,12 @@ impl StandIn {
     /// with Retry and Edit, rather than waiting for it.
     pub fn refuse_sends(&self, words: &str) {
         self.state().sends_refused = Some(words.to_owned());
+    }
+
+    /// From now on, it turns every edited message down (`edit-resend`, `409`) in these words; `None`
+    /// takes them again.
+    pub fn refuse_edits(&self, words: Option<&str>) {
+        self.state().edits_refused = words.map(str::to_owned);
     }
 
     /// From now on, messages sent go again (after `fail_sends` or `refuse_sends`).
@@ -2156,11 +2218,20 @@ impl State {
         self.wakes.get(session).cloned().unwrap_or_else(|| json!({ "wakes": [], "watches": [], "paused": false }))
     }
 
+    /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
+    fn outputs_of(&self, session: &str) -> Value {
+        let mut page = json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null });
+        if let Some(computers) = self.output_computers.get(session) {
+            page["computers"] = computers.clone();
+        }
+        page
+    }
+
     /// A conversation's asks, queue, or wake-ups, as its follower reads them.
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
-            Followed::Outputs => json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null }),
+            Followed::Outputs => self.outputs_of(session),
             Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
             Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session), "deliveryLine": self.delivery_line(session) }),
         }
@@ -2325,6 +2396,11 @@ impl State {
         } else {
             actions.push(if pinned { json!({ "id": "unpin", "label": "Unpin" }) } else { json!({ "id": "pin", "label": "Pin" }) });
             actions.push(json!({ "id": "rename", "label": "Rename" }));
+            // Into a project, as the box offers it: a chat of its own, not held, of an agent that
+            // can move one (a coding agent's keeps its folder).
+            if facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session) {
+                actions.push(json!({ "id": "move", "label": "Move to Project…" }));
+            }
             actions.push(json!({ "id": "archive", "label": "Archive" }));
             actions.push(delete);
         }
@@ -2559,7 +2635,7 @@ impl StandIn {
         // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
         if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
-            return answer(200, json!({ "artifacts": state.outputs.get(&session).cloned().unwrap_or_default(), "next": null }));
+            return answer(200, state.outputs_of(&session));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
@@ -2671,6 +2747,97 @@ impl StandIn {
             }
             return answer(status, value);
         }
+        // The box's projects, each with its folders (`GET kuvo/projects`).
+        if (method, route) == ("GET", "kuvo/projects") {
+            let projects: Vec<Value> = state.projects.iter().map(|(directory, project)| {
+                let mut listed = json!({ "directory": directory, "folders": project.get("folders").cloned().unwrap_or_else(|| json!([])) });
+                if let Some(name) = project.get("name") {
+                    listed["name"] = name.clone();
+                }
+                listed
+            }).collect();
+            return answer(200, json!({ "projects": projects, "worktrees": {} }));
+        }
+        // An agent's update notice seen: no longer pending on this computer (`agents.updates.notices`).
+        if method == "DELETE" && route.starts_with("kuvo/agents/api/kuvo/updates/notices/") {
+            return answer(200, json!({}));
+        }
+        // Mark All as Read (`sessions.read`): every conversation here read, or one project's
+        // (`?project=`, `sessions.read.project`); asks still wait.
+        if (method, route) == ("POST", "kuvo/sessions/read") {
+            if let Some(why) = &state.reads_refused {
+                return answer(503, json!({ "message": why }));
+            }
+            let project = query(path, "project").map(decoded);
+            let mut read = 0;
+            for facts in state.sessions.values_mut() {
+                let of_it = project.as_ref().is_none_or(|project| facts["project"] == json!(project));
+                if of_it && facts.get("unread").is_some_and(|at| !at.is_null()) {
+                    if let Some(fields) = facts.as_object_mut() {
+                        fields.remove("unread");
+                    }
+                    read += 1;
+                }
+            }
+            state.list_changed();
+            return answer(200, json!({ "read": read }));
+        }
+        // What Remove Project asks first, in the box's words (`projects.remove`): its confirm, and
+        // the choice to move the folder to the Trash too.
+        if (method, route) == ("GET", "kuvo/projects/remove") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let computer = state.name();
+            let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
+                .unwrap_or_else(|| directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
+            let mut choice = json!({
+                "directory": directory,
+                "label": "Also delete the source folder",
+                "button": "Remove and Delete Folder",
+                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                "can": true,
+            });
+            if let Some(why) = &state.folders_kept {
+                choice["can"] = json!(false);
+                choice["message"] = json!(why);
+            }
+            return answer(200, json!({
+                "confirm": {
+                    "title": format!("Remove {name}?"),
+                    "body": format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+                    "button": "Remove",
+                },
+                "deleteFolder": choice,
+            }));
+        }
+        // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
+        // project off the list; nothing on disk is touched (its folder, picked, is only said to go
+        // to the Trash, where it's exactly the project's own and can go).
+        if (method, route) == ("DELETE", "kuvo/projects") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            if let Some(folder) = body.get("deleteFolder") {
+                if folder.as_str() != Some(directory.as_str()) {
+                    return answer(400, json!({ "message": "Confirm the project’s exact source folder before deleting it." }));
+                }
+                if let Some(why) = &state.folders_kept {
+                    return answer(400, json!({ "message": why }));
+                }
+            }
+            let mut archived = Vec::new();
+            for (id, facts) in state.sessions.iter_mut() {
+                if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
+                    facts["archived"] = json!(true);
+                    archived.push(id.clone());
+                }
+            }
+            archived.sort();
+            state.projects.remove(&directory);
+            state.list_changed();
+            return answer(200, json!({ "archived": archived.len(), "sessions": archived }));
+        }
         // A folder kept as a project, as the box's `PUT kuvo/projects` keeps it (one kept stays).
         if (method, route) == ("PUT", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
@@ -2756,7 +2923,7 @@ impl StandIn {
                     "docs": "https://www.kuvo.run/code/docs/",
                     "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
                 },
-                "news": { "version": "0.8.0", "show": false, "highlights": [
+                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
                     { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
                     { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
                     { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
@@ -2766,7 +2933,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                 ]);
@@ -3064,6 +3231,26 @@ impl StandIn {
                 let info = facts.clone();
                 state.list_changed();
                 answer(200, json!({ "session": session, "info": info }))
+            }
+            // A conversation moved into a project here, its conversation and all (`sessions.move`).
+            ("POST", ["kuvo", "sessions", session, "move"]) => {
+                let session = (*session).to_owned();
+                let directory = body.get("directory").and_then(Value::as_str).unwrap_or_default().to_owned();
+                if !directory.starts_with('/') {
+                    return answer(400, json!({ "message": "Say where it goes (directory, a full path)." }));
+                }
+                let Some(facts) = state.sessions.get_mut(&session) else {
+                    return answer(404, json!({ "message": "That conversation isn't here." }));
+                };
+                if State::is_subagent(facts) {
+                    return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
+                }
+                facts["kind"] = json!("project");
+                facts["project"] = json!(directory);
+                facts["directory"] = json!(directory);
+                let info = facts.clone();
+                state.list_changed();
+                answer(200, json!({ "session": session, "directory": directory, "info": info }))
             }
             ("POST", ["kuvo", "sessions", session, "archive"]) => {
                 let session = (*session).to_owned();
@@ -3419,6 +3606,46 @@ impl StandIn {
                 }
                 state.list_changed();
                 answer(200, json!({ "data": { "state": "compacting" } }))
+            }
+            // Your message `messageID` edited, as a box takes it (`agents.edit-resend`): it and all
+            // after it out, the edited words in their place as a new turn, with the files and parts
+            // it went with. Nothing says so.
+            ("POST", ["kuvo", "agents", "api", "session", session, "edit-resend"]) => {
+                if let Some(words) = state.edits_refused.clone() {
+                    return answer(409, json!({ "message": words }));
+                }
+                let body = request.body.clone().unwrap_or(Value::Null);
+                let (Some(message), Some(id)) = (body["messageID"].as_str(), body["id"].as_str()) else {
+                    return answer(400, json!({ "message": "Say which message to edit." }));
+                };
+                let text = body["text"].as_str().unwrap_or_default().to_owned();
+                if text.trim().is_empty() && body["files"].as_array().is_none_or(Vec::is_empty) {
+                    return answer(400, json!({ "message": "Give the edited message." }));
+                }
+                let session = (*session).to_owned();
+                let Some(at) = state.messages.get(&session).and_then(|messages| messages.iter().position(|each| each["id"] == json!(message) && each["type"] == "user")) else {
+                    return answer(404, json!({ "message": "That message isn’t in the conversation any more." }));
+                };
+                let now = state.made.unwrap_or_else(now_ms);
+                let original = state.messages[&session][at].clone();
+                let mut row = json!({ "type": "user", "id": id, "time": { "created": now }, "text": text, "canEdit": true });
+                for field in ["files", "metadata"] {
+                    row[field] = if body[field].is_null() { original[field].clone() } else { body[field].clone() };
+                }
+                if body["metadata"].is_null() && row["metadata"]["kuvo"]["parts"].is_object() {
+                    row["metadata"]["kuvo"]["parts"]["words"] = json!(text);
+                }
+                let messages = state.messages.entry(session.clone()).or_default();
+                messages.truncate(at);
+                messages.push(row);
+                state.running.remove(&session);
+                state.emit("session.revert.committed", json!({ "sessionID": session, "to": message }));
+                state.list_changed();
+                drop(state);
+                if self.inner.replies == Replies::Live {
+                    self.reply(session, text);
+                }
+                answer(200, json!({ "data": { "id": id } }))
             }
             ("POST", ["api", "session", session, "model"]) | ("POST", ["kuvo", "agents", "api", "session", session, "model"]) => {
                 let session = (*session).to_owned();

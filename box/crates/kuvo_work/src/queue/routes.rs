@@ -147,6 +147,7 @@ pub async fn register(
     );
     let runtime = items::register(
         registry,
+        home,
         setup,
         engine,
         relay,

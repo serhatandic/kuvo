@@ -1,12 +1,13 @@
 //! The computer's MCP servers for a conversation's folder (Settings › MCP
 //! Servers and Settings › Integrations, a project's own), read from the same
-//! settings files OpenCode reads, in its order, with your sign-ins from its
-//! database: OpenCode isn't started to list them. Kuvo Code's own tools aren't
+//! settings files OpenCode reads, in its order, with the box's own sign-ins
+//! (`mcp_oauth`): OpenCode isn't started to list them. Kuvo Code's own tools aren't
 //! among them (each agent is given those anyway), nor those turned off, nor a
 //! marketplace app the folder's scope leaves out.
 
 use super::sign_ins::integration_id;
-use super::{ComputerServer, ComputerServers, Launch, ServerHost, ServerKind, places::TOOL_SERVER_NAME};
+use crate::mcp_oauth::{Access, McpSignIns};
+use super::{ComputerServer, ComputerServers, ServerHost, ServerKind, places::TOOL_SERVER_NAME};
 use crate::permissions::{settings_object, turn::project_layers};
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
@@ -15,18 +16,15 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
-/// OpenCode's API while it runs, for a server sign-in only (renewing or
-/// connecting one again): its JSON answer, or why there's none.
+/// OpenCode's API while it runs (never started for it), for connecting a server again in
+/// OpenCode itself: its JSON answer, or why there's none.
 pub trait EngineApi: Send + Sync + 'static {
     fn call<'a>(&'a self, method: Method, path: &'a str, body: Option<Value>, wait: Duration)
     -> BoxFuture<'a, Result<Value, String>>;
 }
-
-/// What a command's server runs as while there's no sandbox for it.
-pub type Sandbox = Arc<dyn Fn(&Launch, &Path) -> Result<Option<Launch>, String> + Send + Sync>;
 
 /// The servers for each folder, read again at most every few seconds (each
 /// agent's turn asks) or at once (a sign-in ran out); the last ones known
@@ -35,20 +33,20 @@ pub struct SettingsServers {
     home: PathBuf,
     engine: Arc<dyn EngineApi>,
     read: Mutex<HashMap<PathBuf, (Instant, ComputerServers)>>,
-    /// The servers each folder signs in to through OpenCode: their sign-ins' names, by server.
-    signing: Mutex<HashMap<PathBuf, HashMap<String, String>>>,
-    sandbox: Option<Sandbox>,
+    /// The servers each folder signs in to: their sign-ins' names and addresses, by server.
+    signing: Mutex<HashMap<PathBuf, HashMap<String, (String, String)>>>,
+    sign_ins: Arc<McpSignIns>,
 }
 
 const MARKETPLACE_SCOPE: &str = ".kuvo-marketplace.json";
 const MARKETPLACE_PREFIX: &str = "marketplace-";
 const READ_AGAIN: Duration = Duration::from_secs(5);
-const WAIT: Duration = Duration::from_secs(10);
 
 impl SettingsServers {
-    /// `home`: the box's. `sandbox` runs a command's server in the box's sandbox while it's on.
-    pub fn new(home: PathBuf, engine: Arc<dyn EngineApi>, sandbox: Option<Sandbox>) -> Self {
-        Self { home, engine, read: Mutex::default(), signing: Mutex::default(), sandbox }
+    /// `home`: the box's.
+    pub fn new(home: PathBuf, engine: Arc<dyn EngineApi>) -> Self {
+        let sign_ins = McpSignIns::for_home(&home);
+        Self { home, engine, read: Mutex::default(), signing: Mutex::default(), sign_ins }
     }
 
     async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
@@ -64,10 +62,9 @@ impl SettingsServers {
         Ok(ComputerServers { servers, key })
     }
 
-    /// A URL's server you signed in to in Settings (its maker's sign-in,
-    /// which OpenCode keeps and renews): its sign-in added, unless its
-    /// settings give one of their own. One that ran out is renewed first,
-    /// which starts OpenCode (a sign-in).
+    /// A URL's server you signed in to (the box's own sign-in, which it keeps and refreshes): its
+    /// token added, unless its settings give one of their own. One that runs out within a minute
+    /// is refreshed first. OpenCode isn't asked.
     async fn sign_in(&self, servers: Vec<&mut ComputerServer>, directory: &Path) {
         let mut signing = HashMap::new();
         for server in servers {
@@ -76,30 +73,14 @@ impl SettingsServers {
                 continue;
             }
             let integration = integration_id(&server.name, url);
-            signing.insert(server.name.clone(), integration.clone());
-            let mut value = self.access(&integration).await;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as f64;
-            if value.as_ref().is_some_and(|(_, expires)| *expires > 0.0 && *expires < now + 60_000.0) {
-                // (Briefly: an agent may be waiting for it to start.)
-                let connect = located(&format!("/api/experimental/mcp/{}/connect", encode(&server.name)), directory);
-                let _ = self.engine.call(Method::POST, &connect, Some(json!({})), WAIT).await;
-                value = self.access(&integration).await;
-            }
-            let Some((access, expires)) = value else { continue };
+            signing.insert(server.name.clone(), (integration.clone(), url.clone()));
+            let Access::Token { access, expires } = self.sign_ins.access(&integration, url, false).await else { continue };
             headers.push(("Authorization".into(), format!("Bearer {access}")));
-            if expires > 0.0 {
-                *until = Some(UNIX_EPOCH + Duration::from_millis(expires as u64));
+            if let Some(expires) = expires {
+                *until = Some(UNIX_EPOCH + Duration::from_millis(expires));
             }
         }
         self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(directory.to_owned(), signing);
-    }
-
-    /// The access token of an integration's active sign-in and when it runs
-    /// out (ms), from OpenCode's database, read only.
-    async fn access(&self, integration: &str) -> Option<(String, f64)> {
-        let (home, integration) = (self.home.clone(), integration.to_owned());
-        let (value, _) = tokio::task::spawn_blocking(move || super::sign_ins::active(&home, &integration)).await.ok()??;
-        Some((value["access"].as_str()?.to_owned(), value["expires"].as_f64().unwrap_or(0.0)))
     }
 }
 
@@ -128,15 +109,16 @@ impl ServerHost for SettingsServers {
         .boxed()
     }
 
-    /// For the conversation's folder and OpenCode's own: it renews your
-    /// sign-in if it can, or finds it can't (and Settings › Integrations
-    /// says it needs signing in again). One you sign in to through OpenCode
-    /// is kept as having turned its sign-in down, so Your Servers offers a
-    /// Sign In for it unless it's renewed.
+    /// A server that turned its sign-in down: refreshed now where it can be; where it's refused (or
+    /// there's none), kept as having turned it down, so Your Servers offers a Sign In for it. (OpenCode, where it runs as
+    /// an agent, connects its own again; it isn't started for it.)
     fn reconnect<'a>(&'a self, directory: &'a Path, name: &'a str) -> BoxFuture<'a, ()> {
         async move {
-            let integration = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).and_then(|named| named.get(name)).cloned();
-            if let Some(integration) = integration {
+            let signing = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).and_then(|named| named.get(name)).cloned();
+            // (One whose sign-in couldn't be refreshed just now is asked again on its next call.)
+            if let Some((integration, url)) = signing
+                && matches!(self.sign_ins.access(&integration, &url, true).await, Access::Refused | Access::None)
+            {
                 let home = self.home.clone();
                 let _ = tokio::task::spawn_blocking(move || super::sign_ins::mark_turned_down(&home, &integration)).await;
             }
@@ -149,22 +131,23 @@ impl ServerHost for SettingsServers {
         .boxed()
     }
 
-    fn sandboxed(&self, launch: &Launch, directory: &Path) -> Result<Option<Launch>, String> {
-        self.sandbox.as_ref().map_or(Ok(None), |sandbox| sandbox(launch, directory))
+    fn signs_in(&self, directory: &Path, name: &str) -> bool {
+        self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).is_some_and(|named| named.contains_key(name))
     }
 }
 
-/// The settings OpenCode reads for a folder, in its order: this computer's
-/// (`config/opencode`, then on a machine the file the box hands it), then the
+/// The computer’s own settings, then the
 /// project's, from its repository's top down. Each `mcp.servers`.
 fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
-    let mut files = vec![home.join("config/opencode/opencode.json"), home.join("config/opencode/opencode.jsonc")];
-    let mac = std::fs::read_to_string(home.join("box/kind")).is_ok_and(|kind| kind.trim() == "mac");
-    if !mac {
-        files.extend(["box/opencode.json", "keys/settings.json"].map(|file| home.join(file)).into_iter().find(|file| file.is_file()));
-    }
-    files.extend(project_layers(folder));
     let mut layers = Vec::new();
+    let mac = kuvo_store::settings::is_mac(home);
+    if let Some(settings) = kuvo_store::settings::load(home, mac).map_err(|error| error.to_string())? {
+        let text = serde_json::to_string(&settings).map_err(|error| error.to_string())?;
+        let text = substitute(&text, &home.join("box"))?;
+        let settings = settings_object(text.as_bytes()).map_err(str::to_owned)?;
+        layers.push(settings["mcp"]["servers"].clone());
+    }
+    let files = project_layers(folder);
     for file in files {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

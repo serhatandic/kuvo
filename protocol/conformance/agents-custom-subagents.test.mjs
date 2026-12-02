@@ -9,7 +9,7 @@ import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 
 const skip = boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
-const settings = (home, subagent_model, agents) => write(path.join(home, "box/opencode.json"), JSON.stringify({ subagent_model, agents }));
+const settings = (home, subagent_model, agents) => write(path.join(home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), JSON.stringify({ subagent_model, agents }));
 const definition = (description, system, extra = {}) => ({ mode: "subagent", description, system, ...extra });
 
 function startFor(claude, text) {

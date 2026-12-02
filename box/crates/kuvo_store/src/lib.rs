@@ -15,6 +15,7 @@ pub mod sqlite;
 pub mod time_labels;
 pub mod new_sessions;
 pub mod your_instructions;
+pub mod queue_preferences;
 
 /// Milliseconds since 1970 on this computer's clock.
 pub fn now_ms() -> i64 {
@@ -22,3 +23,5 @@ pub fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
 }
+
+pub mod settings;

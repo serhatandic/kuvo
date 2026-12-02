@@ -1,5 +1,5 @@
 //! A terminal's colours, from the app's theme: its 16 ANSI colours are the theme's own calm colours
-//! for light and dark (no palette of the terminal's own), its text the theme's text, and its
+//! (`Colors::ansi`, no palette of the terminal's own), its text the theme's text, and its
 //! background the panel's surface, left unpainted so the terminal is part of the panel rather than a
 //! slab in it. The 256-colour cube, its greys and true colour are what the program asked for.
 
@@ -25,30 +25,8 @@ pub(crate) struct Palette {
 impl Palette {
     pub fn of(theme: &Theme) -> Palette {
         let c = &theme.colors;
-        let s = &c.syntax;
-        let dark = theme.appearance.is_dark();
-        // Black is the theme's text on light; on dark, a step above the surface, so a block drawn
-        // in it still shows. White is the muted text on light (white on white wouldn't read).
-        let (black, white, bright_white) = if dark { (c.border_strong, c.text, c.text) } else { (c.text, c.text_muted, c.text_faint) };
         Palette {
-            ansi: [
-                black,
-                c.diff_removed,
-                c.diff_added,
-                c.warning,
-                s.function,
-                s.keyword,
-                s.property,
-                white,
-                c.text_faint,
-                c.danger,
-                c.success,
-                s.number,
-                c.accent,
-                s.type_name,
-                s.property,
-                bright_white,
-            ],
+            ansi: c.ansi,
             foreground: c.text,
             background: c.surface,
             cursor: c.accent,

@@ -167,9 +167,8 @@ pub(in crate::serve) struct Listed {
 impl Listed {
     fn session(&self, file: &Path, session: &str) -> Value {
         let (commands, subagents) = read_session(file, session);
-        let list = self.sessions.latest_record().unwrap_or_default();
-        let facts = |id: &str| &list["sessions"][id]["facts"];
-        let bot = facts(session)["bot"].as_str().filter(|bot| {
+        let list = self.sessions.catalog();
+        let bot = list.row(session).and_then(|row| row.text("bot")).filter(|bot| {
             kuvo_work::bots::here::BotHere::read(&self.bots, bot)
                 .is_some_and(|here| here.session == session)
         });
@@ -180,11 +179,11 @@ impl Listed {
         let subagents: Vec<Value> = subagents
             .into_iter()
             .map(|mut row| {
-                let facts = facts(row["session"].as_str().unwrap_or_default());
-                if let Some(title) = facts["title"].as_str().filter(|title| !title.is_empty()) {
+                let listed = list.row(row["session"].as_str().unwrap_or_default());
+                if let Some(title) = listed.and_then(|listed| listed.title()) {
                     row["title"] = json!(title);
                 }
-                if facts.get("asked").is_some() {
+                if listed.is_some_and(|listed| listed.fact("asked").is_some()) {
                     row["asking"] = json!(true);
                 }
                 row
@@ -325,8 +324,11 @@ where
 async fn listed_change(listed: &mut Option<Listed>, activity: bool) -> bool {
     let Some(listed) = listed else { return std::future::pending().await; };
     tokio::select! {
-        changed = listed.sessions.changed() => changed,
-        changed = listed.peers.changed(), if activity => changed.is_ok(),
+        changed = listed.sessions.changed_beyond_moments() => changed,
+        changed = listed.peers.changed(), if activity => {
+            timer_fires::fired(Timer::WakeBackgroundForPeers);
+            changed.is_ok()
+        }
     }
 }
 
