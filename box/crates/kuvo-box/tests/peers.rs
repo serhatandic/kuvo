@@ -1244,8 +1244,9 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
 /// SIGUSR1, as `protocol/conformance/idle-counter.mjs` asks. None from a release build.
 #[cfg(unix)]
 async fn counted(home: &Path, pid: u32) -> Option<Value> {
-    // (A debug box makes the folder as it starts.)
+    // (A debug box makes the folder as it starts; a release one counts nothing.)
     if !home.join("run/timer-fires").is_dir() {
+        assert!(std::env::var_os("KUVO_TEST_BIN").is_some() || !cfg!(debug_assertions), "a debug box reports what it counted");
         return None;
     }
     let report = home.join(format!("run/timer-fires/{pid}.json"));
@@ -1368,12 +1369,13 @@ async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
         let unchanged = cpu_seconds(pid) - unchanged;
         if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
             let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
-            // (The minute's beat is still told, and may fall in these seconds.)
-            let beats = more("peers.copy-heartbeat");
-            eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats; {unchanged:.2}s of processor time",
+            // (The minute's beat is still told, and may fall in these seconds, as may a change of
+            // this computer's own lists, handed over at once.)
+            let (beats, handed) = (more("peers.copy-heartbeat"), more("peers.view-handed"));
+            eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats, {handed} hand-overs; {unchanged:.2}s of processor time",
                 more("peers.view-told"), more("agents.background-peers-wake"));
             assert!(more("peers.view-told") <= beats, "the view is told only when it changed");
-            assert!(more("agents.background-peers-wake") <= beats, "the open conversation sleeps through it");
+            assert!(more("agents.background-peers-wake") <= beats + handed, "the open conversation sleeps through it");
         }
         // Ten mails a second for ten seconds, each the other computer's own list again with a
         // conversation's new title: nothing this computer has changes.
