@@ -883,6 +883,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "library-images", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "library-empty", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted-list", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    Screen { slug: "library-deleted-menu", width: 1240., height: 860., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-apps", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-category", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "market-connect", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -3794,6 +3797,9 @@ fn main() -> anyhow::Result<()> {
             }
             if screen.slug.starts_with("library-") {
                 stand_in.library_sample(screen.slug == "library-empty");
+                if screen.slug.starts_with("library-deleted") {
+                    stand_in.library_deleted(&["lib_04"], false);
+                }
             }
             if screen.slug.starts_with("market-") {
                 stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
@@ -4732,7 +4738,7 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
-            if screen.slug == "library-menu" {
+            if screen.slug == "library-menu" || screen.slug == "library-deleted-menu" {
                 cx.update_window(any, |root, window, cx| {
                     let workspace = root.downcast::<Workspace>().expect("the workspace");
                     workspace.read(cx).library().clone().update(cx, |view, cx| view.open_sample_menu(window, cx));

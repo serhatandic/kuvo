@@ -60,6 +60,15 @@ pub struct LibraryItem {
     pub media_type: String,
     pub how: Handed,
     pub path: String,
+    /// Where the file was handed over from, when `path` is the Library's own copy of it.
+    #[serde(default, rename = "originalPath")]
+    pub original_path: Option<String>,
+    /// Its file was deleted and the Library has no copy (said by newer boxes only).
+    #[serde(default)]
+    pub missing: Option<bool>,
+    /// The Library keeps its own copy of it.
+    #[serde(default)]
+    pub stored: Option<bool>,
     #[serde(default)]
     pub bot: Option<String>,
     #[serde(default)]
@@ -84,6 +93,17 @@ impl LibraryItem {
     /// On this computer (the window's box), not another of yours.
     pub fn is_here(&self) -> bool {
         self.computer.as_ref().is_none_or(|computer| computer.here)
+    }
+
+    /// Its file was deleted, with no copy kept: there's nothing to show or open. (An older box
+    /// doesn't say, and its items are drawn as they always were.)
+    pub fn is_deleted(&self) -> bool {
+        self.missing == Some(true)
+    }
+
+    /// Where it came from, when the box says: the file it was handed over as.
+    pub fn came_from(&self) -> Option<&str> {
+        self.original_path.as_deref().or_else(|| self.is_deleted().then_some(self.path.as_str()))
     }
 
     /// Its route on the box that gathers the Library (`suffix`: `/file`, `/thumbnail`, `/hide`).
@@ -240,6 +260,21 @@ mod tests {
         .unwrap();
         assert!(!item.is_here());
         assert_eq!(item.route("/file"), "kuvo/library/lib_1/file?computer=k%2F1");
+    }
+
+    #[test]
+    fn a_deleted_file_and_where_it_came_from_are_as_the_box_says_and_an_older_box_says_neither() {
+        let item = |extra: serde_json::Value| -> LibraryItem {
+            let mut value = serde_json::json!({ "id": "lib_1", "name": "a.png", "kind": "image", "type": "image/png", "how": "shown", "path": "/w/a.png", "at": 1.0, "there": false, "thumbnail": true });
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let older = item(serde_json::json!({}));
+        assert_eq!((older.is_deleted(), older.came_from()), (false, None));
+        let deleted = item(serde_json::json!({ "missing": true }));
+        assert_eq!((deleted.is_deleted(), deleted.came_from()), (true, Some("/w/a.png")));
+        let kept = item(serde_json::json!({ "missing": false, "there": true, "path": "/k/library/images/ab.png", "originalPath": "/w/a.png", "stored": true }));
+        assert_eq!((kept.is_deleted(), kept.came_from(), kept.stored), (false, Some("/w/a.png"), Some(true)));
     }
 
     #[test]
