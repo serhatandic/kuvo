@@ -38,6 +38,9 @@ pub const WORK_QUEUE_PAGES: &str = "work-queue.pages";
 /// A computer that keeps the Work Queue on the main computer: as the main, it takes every write and
 /// sends each change on; otherwise it keeps a read copy and writes through the main (#5340).
 pub const WORK_QUEUE_MAIN: &str = "work-queue.main";
+/// A computer that moves its own older Work Queue items to the main once, and takes another's
+/// move as the main (#5340).
+pub const WORK_QUEUE_MOVE: &str = "work-queue.move";
 /// A computer whose bots answer group chats held elsewhere in their own conversations (earlier
 /// ones made each a separate seat).
 pub const GROUPS_OWN_TURNS: &str = "groups.own";

@@ -7,6 +7,8 @@ mod hand;
 mod importing;
 mod main_writes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
+mod moving;
+pub(in crate::queue) use moving::{FEATURE as MOVE_FEATURE, moved_path};
 mod offline;
 mod peer_actions;
 mod review;
@@ -121,6 +123,8 @@ struct Writer {
     /// The computer each conversation that wrote from another computer is on.
     session_computers: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
     sending_waiting: Arc<std::sync::atomic::AtomicBool>,
+    /// The one-time move of a computer's own older items to the main.
+    moving: Arc<moving::Moving>,
 }
 
 pub(super) fn register(
@@ -146,6 +150,7 @@ pub(super) fn register(
         copies,
         waiting_changed: Default::default(),
         sending_waiting: Default::default(),
+        moving: Default::default(),
         main_acts: Default::default(),
         session_computers: Default::default(),
         retell,
@@ -485,6 +490,16 @@ impl Writer {
                 earlier(&mut next, now.saturating_add(5_000));
             }
         }
+        if let Some(relay) = relay {
+            match self.move_round(relay).await {
+                Ok(Some(at)) => earlier(&mut next, at),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!("Work Queue move to the main: {error}");
+                    earlier(&mut next, now.saturating_add(5_000));
+                }
+            }
+        }
         self.send_waiting_soon();
         if fs::read_dir(self.store.root.join("to-main")).is_ok_and(|mut entries| entries.next().is_some()) {
             earlier(&mut next, now.saturating_add(5_000));
@@ -541,7 +556,7 @@ impl Writer {
         else {
             return Ok(());
         };
-        if self.copies.received(*key, queue).await? {
+        if self.move_received(relay, *key, queue).await? || self.copies.received(*key, queue).await? {
             return Ok(());
         }
         let by = kuvo_wire::keys::encode(key);
@@ -1322,7 +1337,7 @@ pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bo
         view.roster.members.iter().map(|member| {
             let caps = [
                 told::FEATURE, "data.offline-edits", "data.queued-device-authority",
-                hand::MOVE_FEATURE, "data.forward-evidence", super::copies::FEATURE,
+                hand::MOVE_FEATURE, "data.forward-evidence", super::copies::FEATURE, MOVE_FEATURE,
             ].map(|feature| view.advertises(&member.key, feature));
             (member.key, member.address, member.name.clone(), member.kind,
                 view.away(&member.key), view.standing(member.key, now),

@@ -4,5 +4,6 @@ outputs.pages
 projects.remove
 sessions.read.project
 work-queue.main
+work-queue.move
 work-queue.pages
 work-queue.preferences

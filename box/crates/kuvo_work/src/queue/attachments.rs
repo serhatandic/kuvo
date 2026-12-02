@@ -87,6 +87,25 @@ pub(super) fn place_handoff(
     Ok(())
 }
 
+/// An attachment that came from another computer, beside its item's other files; one already
+/// there by that name is kept.
+pub(super) fn add_file(store: &Store, item: &str, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if !super::store::item_id(item) || !file_name(name) {
+        return Ok(());
+    }
+    let parent = move_files_root(store, true)?.expect("created attachment root");
+    let folder = parent.join(item);
+    files::create_private_dirs(&folder)?;
+    let metadata = open(&folder, true)?.metadata()?;
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Err(io::Error::other("Invalid Work Queue attachment directory."));
+    }
+    match files::write_new(&folder.join(name), bytes) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn remove(store: &Store, id: &str, names: &[String]) -> io::Result<()> {
     if names.is_empty() {
         return Ok(());
