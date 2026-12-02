@@ -3021,8 +3021,9 @@ pub fn card(cx: &App) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(space::S2)
+        // (One inset on every side, so an attachment's tile sits as far from the left as from the
+        // top: #5384. The field's words start further in, on their own line.)
         .p(space::S2)
-        .pl(space::S4)
         .rounded(radius::CARD)
         .bg(c.surface)
         .border_1()
@@ -3043,7 +3044,7 @@ pub fn field_line(field: impl IntoElement, send: impl IntoIterator<Item = AnyEle
         .flex()
         .items_end()
         .gap(space::S1)
-        .child(div().flex_1().min_w_0().py(px(6.)).child(field))
+        .child(div().flex_1().min_w_0().py(px(6.)).pl(space::S2).child(field))
         .child(div().flex_none().flex().items_center().gap(space::S1).children(send))
 }
 

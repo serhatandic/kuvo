@@ -232,6 +232,13 @@ fn whats_new_shows_titled_highlights_under_their_groups(cx: &mut TestAppContext)
     for ix in 0..4 {
         assert!(bounds(cx, &format!("whats-new-title-{ix}")).is_some(), "highlight {ix} has its title");
     }
+    // No icons, though the box names one for two of them (#5384): every title starts on one line,
+    // with its group's heading.
+    let left = |cx: &mut VisualTestContext, selector: &str| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")).left();
+    let heading = left(cx, "whats-new-group-Your computers");
+    for ix in 0..4 {
+        assert_eq!(left(cx, &format!("whats-new-title-{ix}")), heading, "highlight {ix} starts with the headings");
+    }
     let (computers, conversations, queue) = (at(cx, "whats-new-group-Your computers"), at(cx, "whats-new-group-Conversations"), at(cx, "whats-new-group-Work Queue"));
     assert!(computers < at(cx, "whats-new-highlight-0") && at(cx, "whats-new-highlight-1") < conversations);
     assert!(conversations < at(cx, "whats-new-highlight-2") && at(cx, "whats-new-highlight-2") < queue && queue < at(cx, "whats-new-highlight-3"));

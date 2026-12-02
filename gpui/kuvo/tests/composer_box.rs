@@ -120,6 +120,24 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     assert_eq!(at(cx, "model-chip"), model, "the model chip stays put");
 }
 
+/// An attachment's tile sits as far in from the box's left as from its top (#5384: the left was
+/// twice the top), and the words you type still start where they did.
+#[gpui::test]
+fn an_attachments_tile_is_inset_alike_on_every_side(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    let field = at(cx, "composer-field-line");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("notes.txt");
+    std::fs::write(&path, b"notes").unwrap();
+    composer.update(cx, |composer, cx| composer.attach(vec![path], cx));
+    cx.run_until_parked();
+    let (card, tiles) = (at(cx, "composer-card"), at(cx, "attachments"));
+    assert_eq!(tiles.left() - card.left(), tiles.top() - card.top(), "the tile's inset: {tiles:?} in {card:?}");
+    assert_eq!(at(cx, "composer-field-line").left(), field.left(), "the field line didn't move");
+}
+
 /// Every attachment is the same tile in the box, over the field: a preview its box made (a
 /// picture, a code file's and a log's first lines, a sheet's cells, else its kind's mark), its name
 /// and its box's words for its kind and size; each named in the words by its file name.
