@@ -1865,6 +1865,54 @@ function heldCodex(home) {
   }).find((record) => record.meta?.provider === provider && record.meta?.kind === "codex");
 }
 
+test("a resident adopts a signed-in Codex holder from before sign-in identity was recorded", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+  const binary = boxBinary();
+  const root = scratch();
+  const home = path.join(root, "box");
+  const relay = await localRelay();
+  let holder, resident;
+  try {
+    privateHome(home);
+    const base = isolatedEnv(root);
+    const bin = standInCodex(base.HOME);
+    const system = process.platform === "win32" ? [path.join(base.SystemRoot, "System32"), path.dirname(binary.file)] : ["/usr/bin:/bin"];
+    const env = { ...base, KUVO_TEST_PATH_ONLY: "1", KUVO_CODEX_ROOT: base.HOME, PATH: [bin, ...system].join(path.delimiter) };
+    write(path.join(home, "folder-version.json"), '{"version":23}\n');
+    const folder = path.join(home, "run", "agents", "hold");
+    const worker = path.join(root, "already-initialized.mjs");
+    // The holder's welcome (not only its saved record) has the beta.55 shape.
+    // A real holder talks to a stand-in for the already initialized app-server.
+    write(worker, 'import { createInterface } from "node:readline";\nfor await (const line of createInterface({input:process.stdin})) { const request=JSON.parse(line); if (request.id !== undefined) console.log(JSON.stringify({id:request.id,result:{data:[]}})); }\n');
+    holder = boxCommand(binary, home, env, relay, ["hold", folder, "0123456789ab", "jsonrpc"]);
+    holder.child.stdin.end(JSON.stringify({ key: "fixture-only-key", spec: {
+      command: [process.execPath, worker], cwd: home, bridge: process.pid, orphan: 45000,
+      meta: { kind: "codex", provider, initialized: true, compaction: "400000", turns: {} },
+    } }));
+    const initial = await until(() => heldCodex(home), () => holder.log());
+    assert.equal(Object.hasOwn(initial.meta, "signInIdentity"), false);
+    resident = boxCommand(binary, home, env, relay, ["serve"]);
+    const ready = await until(async () => {
+      if (resident.child.exitCode !== null || resident.child.signalCode !== null) {
+        throw new Error(`Resident exited adopting the old holder: ${resident.log()}`);
+      }
+      try {
+        const record = JSON.parse(fs.readFileSync(path.join(home, "run", "serve.json"), "utf8"));
+        const info = await request(record, "GET", "kuvo/info", undefined, headers, 1000);
+        return info.status === 200 && record;
+      } catch { return undefined; }
+    }, () => resident.log(), 25000);
+    assert.equal(ready.pid, resident.child.pid);
+    const after = heldCodex(home);
+    assert.deepEqual([after.pid, after.child, after.generation], [initial.pid, initial.child, initial.generation + 1]);
+  } finally {
+    await resident?.stop();
+    await holder?.stop();
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
 for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex background terminals" : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
   { timeout: 90000 }, async (t) => {
     const binary = boxBinary();
@@ -1954,15 +2002,24 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
         await control(["select", next]);
         const second = await keptListener(home, keeper, first.pid);
         residents.push(second.pid);
+        await until(() => !fs.existsSync(path.join(home, "run", "previous")) &&
+          fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === next,
+          "The keeper must confirm this release with the older holder still running.");
+        assert.equal(fs.existsSync(path.join(home, "run", "update-cannot")), false);
         const again = await until(async () => {
           const answer = await request(second, "GET", route + "/permission", undefined, headers);
           return answer.json?.data?.[0];
         }, () => "The ask didn't come again. " + keeper.log().slice(-4000));
         assert.equal(again.id, asked.id);
-        assert.equal(await until(() => askedAt(second), "The replacement did not list the ask."), beforeAskTime,
-          "The session list keeps when the agent first asked, even through a resident switch.");
-        assert.equal(asked.time?.created, beforeAskTime);
-        assert.equal(again.time?.created, beforeAskTime, "A pending ask keeps when the agent first asked.");
+        const afterAskTime = await until(() => askedAt(second), "The replacement did not list the ask.");
+        // Older releases did not expose/preserve the ask's own timestamp (the
+        // list used a separately sampled time). On those releases prove the
+        // same ask survives; on releases with the timestamp also prove its age.
+        assert.equal(again.time?.created, afterAskTime);
+        if (asked.time?.created !== undefined || !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) {
+          assert.equal(afterAskTime, beforeAskTime, "The session list keeps when the agent first asked, even through a resident switch.");
+          assert.equal(asked.time?.created, beforeAskTime);
+        }
         const replied = await request(second, "POST", `${route}/permission/${again.id}/reply`, { decision: "once" }, headers);
         assert.ok(replied.status < 300, replied.text);
         let last;
