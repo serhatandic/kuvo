@@ -543,7 +543,7 @@ pub(crate) fn action(do_what: &str, label: &str, help: impl AsRef<str>) -> Value
     json!({ "do": do_what, "label": label, "help": help.as_ref() })
 }
 
-fn agent_provider(provider: &str) -> bool {
+pub(crate) fn agent_provider(provider: &str) -> bool {
     provider == "auto"
         || matches!(
             provider.split('@').next(),
@@ -654,6 +654,27 @@ pub struct SettingsModel {
     pub name: String,
 }
 
+/// A passive read can cross the server's idle deadline. Use its saved list if that
+/// run ended, but do not disguise a failed read from a server that is still running.
+async fn catalog_for(
+    engine: &Engine,
+    lease: Option<&Lease>,
+    directory: &str,
+    refresh: bool,
+) -> Option<std::sync::Arc<Catalog>> {
+    if let Some(lease) = lease {
+        if let Some(catalog) = engine.catalogs.get(engine, lease, directory, refresh).await {
+            return Some(catalog);
+        }
+        if engine.opencode(Demand::Passive).await
+            .is_some_and(|now| now.run == lease.run)
+        {
+            return None;
+        }
+    }
+    Catalog::kept(engine).await.map(std::sync::Arc::new)
+}
+
 impl Engine {
     /// A successful credentials change must be visible to the next picker, even before
     /// OpenCode's asynchronous events reach us. Keep the confirmed list for when it stops.
@@ -687,10 +708,11 @@ impl Engine {
     /// runs, else as it's kept from its last run (the picker's). Reading Settings never starts it;
     /// none where it never ran here.
     pub async fn settings_models(&self) -> Option<Vec<SettingsModel>> {
-        let catalog = match self.opencode(Demand::Passive).await {
-            Some(lease) => self.catalogs.get(self, &lease, "", false).await,
-            None => Some(std::sync::Arc::new(Catalog::kept(self).await?)),
-        };
+        let lease = self.opencode(Demand::Passive).await;
+        let catalog = catalog_for(self, lease.as_ref(), "", false).await;
+        if lease.is_none() && catalog.is_none() {
+            return None;
+        }
         Some(
             catalog
                 .as_ref()
@@ -718,7 +740,7 @@ impl Engine {
 
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.
     pub async fn offered_models(&self) -> OfferedModels {
-        self.offered_models_with(Demand::Existing).await
+        self.offered_models_with(Demand::Passive).await
     }
 
     /// Settings uses the same catalog but does not prolong an idle engine.
@@ -728,12 +750,7 @@ impl Engine {
 
     async fn offered_models_with(&self, demand: Demand) -> OfferedModels {
         let lease = self.opencode(demand).await;
-        let read_engine = async {
-            match lease.as_ref() {
-                Some(lease) => self.catalogs.get(self, lease, "", false).await,
-                None => Catalog::kept(self).await.map(std::sync::Arc::new),
-            }
-        };
+        let read_engine = catalog_for(self, lease.as_ref(), "", false);
         let read_agents = async { self.agent_models.as_ref()?.catalog(false).await.ok() };
         let (catalog, agents) = tokio::join!(read_engine, read_agents);
         let engine_models = catalog.as_deref().map(Catalog::offered).unwrap_or_default();
@@ -778,7 +795,7 @@ async fn picker(
     list: &LocalSessions,
     path: &str,
 ) -> Result<RouteReply<offered::Spec>, Refusal> {
-    let (answer, providers) = offer(engine, list, path, Demand::Existing).await?;
+    let (answer, providers) = offer(engine, list, path, Demand::Passive).await?;
     // Existing clients read the account detail carried beside a provider's base wire fields.
     RouteReply::json_with::<200>(sessions::typed(answer)?, [("providers", providers)]).map_err(
         |_| {
@@ -814,7 +831,7 @@ impl Engine {
         let demand = if start {
             Demand::Start
         } else {
-            Demand::Existing
+            Demand::Passive
         };
         let (mut answer, providers) = offer(self, list, &path, demand).await.ok()?;
         answer["providers"] = providers;
@@ -856,12 +873,7 @@ async fn offer(
         Some(folder) => folder,
         None => folder.as_deref().and_then(Path::to_str).unwrap_or_default(),
     };
-    let read_engine = async {
-        match lease.as_ref() {
-            Some(lease) => engine.catalogs.get(engine, lease, directory, refresh).await,
-            None => Catalog::kept(engine).await.map(std::sync::Arc::new),
-        }
-    };
+    let read_engine = catalog_for(engine, lease.as_ref(), directory, refresh);
     let read_agents = async { engine.agent_models.as_ref()?.catalog(refresh).await.ok() };
     let (catalog, agents, starred, speeds) = tokio::join!(
         read_engine,
@@ -1032,19 +1044,11 @@ pub(crate) async fn starting_here(
     lease: Option<&Lease>,
     directory: &str,
 ) -> Option<Option<Value>> {
-    match lease {
-        Some(lease) => engine.catalogs.get(engine, lease, directory, false).await,
-        None => Catalog::kept(engine).await.map(std::sync::Arc::new),
-    }?
-    .starting_model()
+    catalog_for(engine, lease, directory, false).await?.starting_model()
 }
 
 pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &Session) -> Option<Value> {
-    let catalog = match lease {
-        Some(lease) => engine.catalogs.get(engine, lease, session.directory(), false).await?,
-        // (OpenCode not running: as its kept list says.)
-        None => std::sync::Arc::new(Catalog::kept(engine).await?),
-    };
+    let catalog = catalog_for(engine, lease, session.directory(), false).await?;
     let model = session
         .extra
         .get("model")

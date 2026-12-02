@@ -410,15 +410,18 @@ impl SignIn {
     /// Every account Accounts lists here, each side read once: OpenCode's providers (with GitHub
     /// for Work Queue) and the coding agents'. A side that can't be read is left out, saying why.
     async fn catalog(&self, asked: &kuvo_server::DispatchRequest, dispatcher: kuvo_server::Dispatcher) -> Value {
-        let (mut engine, agents, computer) = self.sides(asked, dispatcher).await;
-        let ended = match self.ended_sign_ins().await {
-            Ok(ended) => ended,
-            Err(why) => {
-                engine = Err(said(why.reply()).await.1);
-                Default::default()
+        let agents_only = query(&asked.path, "agents").as_deref() == Some("1");
+        let (mut engine, agents, computer) = self.sides(asked, dispatcher, agents_only).await;
+        let ended = if agents_only { Default::default() } else {
+            match self.ended_sign_ins().await {
+                Ok(ended) => ended,
+                Err(why) => {
+                    engine = Err(said(why.reply()).await.1);
+                    Default::default()
+                }
             }
         };
-        let ended_subscriptions = self.ended_subscriptions().await;
+        let ended_subscriptions = if agents_only { Default::default() } else { self.ended_subscriptions().await };
         let rows = |side: &Result<Vec<Value>, Value>, agents: bool| -> Vec<Value> {
             let listed = side.as_ref().map(Vec::as_slice).unwrap_or_default();
             super::account_facts::describe(listed, agents, &ended, &computer, &ended_subscriptions)
@@ -507,10 +510,11 @@ impl SignIn {
         &self,
         asked: &kuvo_server::DispatchRequest,
         dispatcher: kuvo_server::Dispatcher,
+        agents_only: bool,
     ) -> (Result<Vec<Value>, Value>, Result<Vec<Value>, Value>, String) {
         let computer = self.computer(&asked.caller);
         let (engine, agents) = tokio::join!(
-            self.engine_accounts(),
+            async { if agents_only { Ok(Vec::new()) } else { self.engine_accounts().await } },
             agents_accounts(asked, dispatcher),
         );
         (engine, agents, computer)

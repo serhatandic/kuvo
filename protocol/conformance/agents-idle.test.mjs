@@ -146,7 +146,7 @@ for (const acp of [false, true]) {
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 test("OpenCode's shared server releases only after the last conversation, and is reused in the grace", {
   skip: skip || (!pinned && "Set KUVO_CONFORMANCE_OPENCODE to the pinned OpenCode."),
-  timeout: 90000,
+  timeout: 120000,
 }, async () => {
   const { default: fs } = await import("node:fs");
   const { scratch, privateHome, isolatedEnv, startBox, localRelay, readJSON, request } = await import("./adapter.mjs");
@@ -154,7 +154,7 @@ test("OpenCode's shared server releases only after the last conversation, and is
   const { headers, stopFixtureHolders } = await import("./claude.mjs");
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   const script = [], model = await standInModel(script), relay = await localRelay();
-  let box;
+  let box, events;
   try {
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
@@ -186,11 +186,35 @@ test("OpenCode's shared server releases only after the last conversation, and is
     };
     const record = path.join(home, "run", "agents", "opencode", "server.json");
     const running = () => { try { return readJSON(record); } catch (e) { if (e.code === "ENOENT") return undefined; throw e; } };
+    // Ordinary client reads must not start OpenCode, or keep it alive after a turn.
+    const normalReads = async () => {
+      for (const route of ["kuvo/info", "kuvo/sessions/list", "kuvo/models/offered",
+        "kuvo/settings/agents", "kuvo/settings/mcp", "kuvo/setup/ready",
+        "kuvo/sign-in/accounts?agents=1", "kuvo/accounts/catalog?agents=1", "kuvo/agents/api/kuvo/limits",
+        "kuvo/agents/api/kuvo/usage?zone=UTC", "kuvo/marketplace", "api/session/active"]) {
+        const answer = await call("GET", route);
+        assert.equal(answer.status, 200, `${route}: ${answer.text}`);
+      }
+    };
+    await normalReads();
+    assert.equal(running(), undefined, "Ordinary reads started OpenCode.");
     const first = await begin(), second = await begin();
     script.push({ text: "First answer." }, { text: "Second answer.", wait: "finish-second" });
     await prompt(first, 1);
     await done(first, 1);
     const initial = await until(running, "OpenCode's server was never recorded.");
+    if (process.platform !== "win32") {
+      const { execFileSync } = await import("node:child_process");
+      console.log("OpenCode while used (PID, RSS KiB, CPU %): " +
+        execFileSync("ps", ["-p", String(initial.pid), "-o", "pid=,rss=,%cpu="], { encoding: "utf8" }).trim());
+    }
+    // A formerly released client's open event stream must not pin the server either.
+    events = new AbortController();
+    const feed = await fetch(`http://127.0.0.1:${listener.port}/api/event`, {
+      headers: { ...headers, authorization: "Basic " + Buffer.from(`opencode:${listener.password}`).toString("base64"), "x-kuvo-route-version": "1" },
+      signal: events.signal,
+    });
+    assert.equal(feed.status, 200);
     await prompt(second, 2);
     await until(() => model.requests.filter(each => each.tools?.length).length >= 2, "OpenCode did not start the second turn.");
     const pastGrace = Date.now() + 7500;
@@ -207,7 +231,30 @@ test("OpenCode's shared server releases only after the last conversation, and is
     await prompt(first, 3);
     await done(first, 2);
     assert.equal(running()?.pid, initial.pid);
-    await until(() => !alive(initial.pid) && !running(), "OpenCode stayed running after the last thread released it.", 20000);
+    await until(async () => { await call("GET", "api/session/active"); await call("GET", "kuvo/models/offered"); return !alive(initial.pid) && !running(); }, "OpenCode stayed running after the last thread released it despite only passive reads.", 20000, 100);
+    await normalReads();
+    assert.equal(running(), undefined, "Ordinary reads restarted the parked server.");
+
+    // A released Mac can still send a raw OpenCode turn with no Rust thread
+    // holding the server. Its active work, not an open event feed, keeps it alive.
+    const mac = { "x-kuvo-from": "mac", "x-opencode-directory": encodeURIComponent(work) };
+    const made = await request(listener, "POST", "api/session",
+      { title: "Legacy", location: { directory: work }, agent: "build", model: STAND_IN }, mac, 30000);
+    assert.equal(made.status, 200, made.text);
+    const native = (made.json.data ?? made.json).id;
+    const count = model.requests.filter(each => each.tools?.length).length;
+    script.push({ text: "Legacy answer.", wait: "finish-legacy" });
+    const sent = await request(listener, "POST", `api/session/${native}/prompt`,
+      { id: "msg_legacyIdle", text: "Continue.", delivery: "steer" }, mac, 30000);
+    assert.equal(sent.status, 200, sent.text);
+    await until(() => model.requests.filter(each => each.tools?.length).length > count, "Legacy turn never started.");
+    const legacy = await until(running, "Legacy turn did not start OpenCode.");
+    const pastLegacyGrace = Date.now() + 7500;
+    await until(() => Date.now() >= pastLegacyGrace || !alive(legacy.pid), "The legacy release grace did not pass.", 10000);
+    assert.ok(alive(legacy.pid), "The server parked during a released Mac's active turn.");
+    model.open("finish-legacy");
+    await until(() => !alive(legacy.pid) && !running(), "The legacy turn kept OpenCode running after it ended.", 20000);
+
     if (process.platform === "win32") {
       // An outright resident kill must leave the recoverable server running.
       script.push({ text: "Before the resident crashes." });
@@ -228,7 +275,9 @@ test("OpenCode's shared server releases only after the last conversation, and is
   } catch (error) {
     throw new Error([error.message, box?.log()].join("\n"), { cause: error });
   } finally {
+    events?.abort();
     model.open("finish-second");
+    model.open("finish-legacy");
     await box?.stop();
     await stopFixtureHolders(home);
     await relay.close();
