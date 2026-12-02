@@ -36,6 +36,9 @@ const boxModules = fileURLToPath(new URL("../node_modules", import.meta.url));
 /** The stand-in in `root`'s `.local/bin`, and the SDK in the bridge's `agents` folder: the folder to
  * put first on the bridge's PATH. */
 export function standInClaude({ root, agents, stands = "opus", signedIn = true, catalog, turns = false, authMethod = "claude.ai", nativeInstall = false, nativeHistory = false }) {
+  if (agents && !fs.existsSync(path.join(boxModules, "@anthropic-ai", "claude-agent-sdk", "package.json"))) {
+    throw new Error("The TypeScript Claude fixture needs the locked test dependencies: run bun install --frozen-lockfile in box/ (build-built.sh installs only production dependencies).");
+  }
   const bin = nativeInstall ? path.join(root, ".local", "share", "claude", "bin") : path.join(root, ".local", "bin");
   fs.mkdirSync(bin, { recursive: true });
   const named = { opus: "Opus 5.5", sonnet: "Sonnet 5.5" };

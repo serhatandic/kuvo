@@ -188,7 +188,7 @@
         { "send": "GET kuvo/setup/judge", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/attached", "why": "Kuvo Code on this computer saying it attached to this box is a POST.", "expect": { "status": 405 } },
         { "send": "GET kuvo/setup/welcomed", "why": "A client saying the first run is done is a POST.", "expect": { "status": 405 } },
-        { "send": "GET kuvo/setup/ready", "why": "OpenCode's side can't say until OpenCode has run here, so none is ready yet. The Rust box's run has the scripted Grok signed in, whose models run.", "expect": { "status": 200, "json": { "ready": false, "runs": false, "needsYou": [], "pending": { "<includes>": ["engine"] } }, "rust": { "status": 200, "json": { "ready": false, "runs": true, "needsYou": [], "pending": { "<includes>": ["engine"] } } } } },
+        { "send": "GET kuvo/setup/ready", "why": "The reference needs its engine. In Rust, OpenCode is optional; the signed-in scripted Grok has a runnable model and can make first run ready even while agents finish listing their models.", "expect": { "status": 200, "json": { "ready": false, "runs": false, "needsYou": [], "pending": { "<includes>": ["engine"] } }, "rust": { "status": 200, "json": { "ready": true, "runs": true, "needsYou": [], "pending": { "<excludes>": ["engine"] } } } } },
         { "send": "POST kuvo/setup/ready", "body": {}, "why": "Whether a first run has anything to ask is read.", "expect": { "status": 405 } },
         { "send": "POST kuvo/setup/welcomed", "body": {}, "why": "It says whether the first run is done, as welcomed.", "expect": { "status": 400 } }
       ]
@@ -209,7 +209,7 @@
         { "send": "GET kuvo/update", "expect": { "status": 200, "json": { "setUp": "<bool>", "updating": null } } },
         { "send": "PATCH kuvo/update", "body": { "auto": false }, "expect": { "status": 405 } },
         { "send": "POST kuvo/update", "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/engine/start", "expect": { "status": 409, "json": { "message": "<string>" } } },
+        { "send": "POST kuvo/engine/start", "why": "Rust accepts the start even without optional OpenCode installed; it only starts OpenCode if installed.", "expect": { "status": 409, "json": { "message": "<string>" }, "rust": { "status": 202, "whole": true, "json": {} } } },
         { "send": "GET kuvo/engine/start", "expect": { "status": 405 } }
       ]
     },
