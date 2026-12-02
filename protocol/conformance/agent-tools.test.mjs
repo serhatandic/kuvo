@@ -125,10 +125,20 @@ test("a start cut short and sent again makes one session, given its task once; s
 
 test("a message cut short and sent again reaches its conversation once; sent again after, it says the same", { timeout: 60000 }, async t => {
   const lab = await labWith(t, [["ses_lead", "Lead"], ["ses_target", "Target"]]);
-  const record = await lab.start().ready();
+  const resident = lab.start();
+  const record = await resident.ready();
   const ask = lab.connect(record);
   const args = { to: "ses_target", text: "Look at this." };
   const send = (operation, given = args) => ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: given, session: "ses_lead", operation });
+  if (native) {
+    // Serve readiness precedes recovery of the saved lines. The idle actor's
+    // reply proves recovery is finished; otherwise the artificial unreadable
+    // inbox could retire the conversation at startup instead of cutting a send.
+    const ready = await ask("POST", "kuvo/agents/api/session/ses_target/interrupt", {}, { "x-kuvo-from": "app" });
+    assert.equal(ready.status, 200, ready.text);
+    assert.equal(ready.json.interrupted, false);
+    await lab.agents.rows(record, "ses_target"); // finish its deferred transcript repair too
+  }
   // Its delivery isn't confirmed the first time: the call is to be sent again.
   const unblock = native ? blockInbox(lab, "ses_target") : () => { lab.engine.refusePrompt = undefined; };
   if (!native) lab.engine.refusePrompt = { any: true, status: 503 };
@@ -140,7 +150,11 @@ test("a message cut short and sent again reaches its conversation once; sent aga
   const message = native ? readJSON(progress(lab, "message-cut-1")).message : undefined;
   if (native) assert.ok(message);
   const again = await send("message-cut-1");
-  assert.equal(again.status, 200, again.text);
+  if (again.status !== 200) {
+    const file = path.join(lab.home, "agents", "sessions", "ses_target", "agent.json");
+    const inbox = fs.existsSync(file) && fs.statSync(file).isFile() ? readJSON(file) : null;
+    assert.fail(again.text + "\nTarget state: " + JSON.stringify(inbox) + "\n" + resident.log());
+  }
   assert.equal(again.json.isError, false, again.json.text);
   assert.match(again.json.text, /^Sent to Target\./);
   const enginePrompts = () => lab.engine.asked.filter(each => each.method === "POST" && each.path === "/api/session/ses_target/prompt");
@@ -286,4 +300,96 @@ test("list_sessions names a session in a project kept without a name by the proj
   }, () => `The lead's list never came: ${last?.status} ${last?.text}`, 25000);
   assert.deepEqual(response.json, { isError: false, text: "Your sessions, the latest first:\n- Build (address ses_build), in api: idle" + (native ? " · grok-cli/acp-test" : "") });
   assert.equal((await ask("GET", "kuvo/info")).status, 200, "the computer is still up");
+});
+
+// The real relay supplies an operation ID. A malformed send and a failed
+// preflight were never delivered, but the latter can be retried with the same ID.
+test("a refused send stays not sent and a retry reaches its target once", { timeout: 60000, skip: !native }, async t => {
+  const lab = await labWith(t, [["ses_lead", "Lead"], ["ses_target", "Planning"]]);
+  const record = await lab.start().ready();
+  const ask = lab.connect(record);
+  const send = async (args, operation) => {
+    // The running native tool block is replaced by the agent's completed block.
+    // Its box-authored outcome must survive that replacement on the message route.
+    await lab.agents.holdTurn("ses_lead", { name: "send_message", args });
+    const reply = await ask("POST", "kuvo/agent-tools", { name: "send_message", arguments: args, session: "ses_lead", operation });
+    await lab.agents.finishTurn("ses_lead");
+    const rows = await lab.agents.rows(record, "ses_lead");
+    const step = rows.flatMap(row => row.content ?? []).filter(part => part.name === "kuvo-browser_send_message").at(-1);
+    assert.deepEqual(step?.sendResult, reply.json.sendResult);
+    assert.equal(step?.failure, undefined);
+    return reply;
+  };
+  const refused = await send({ to: "Planning", message: "Check it." }, "malformed-send");
+  assert.equal(refused.status, 200, refused.text);
+  assert.equal(refused.json.isError, true);
+  assert.deepEqual(refused.json.sendResult, { outcome: "refused", target: "Planning", words: "It had no text." });
+
+  const args = { to: "Planning", text: "Check it." };
+  await lab.agents.rows(record, "ses_target");
+  const unblock = blockInbox(lab, "ses_target");
+  let notSent;
+  try {
+    notSent = await send(args, "send-once");
+    assert.equal(notSent.status, 503, notSent.text);
+    assert.equal(notSent.json.retryToolCall, true);
+    assert.deepEqual(notSent.json.sendResult, { outcome: "refused", target: "Planning", words: "It couldn't be sent." });
+
+    // The reserved ID survived a cut before the prior write's outcome could
+    // be saved. A failed preflight on retry cannot disprove prior acceptance.
+    const file = progress(lab, "send-once");
+    const kept = readJSON(file);
+    delete kept.sendResult;
+    write(file, JSON.stringify(kept));
+    const uncertain = await send(args, "send-once");
+    assert.equal(uncertain.status, 503, uncertain.text);
+    assert.equal(uncertain.json.retryToolCall, true);
+    assert.deepEqual(uncertain.json.sendResult, {
+      outcome: "sent", target: "Planning", words: "Its delivery couldn't be confirmed.",
+    });
+  } finally { unblock(); }
+
+  const sent = await send(args, "send-once");
+  assert.equal(sent.status, 200, sent.text);
+  assert.equal(sent.json.isError, false);
+  assert.deepEqual(sent.json.sendResult, { outcome: "sent", target: "Planning", words: "Sent." });
+  const delivered = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_target");
+    return rows.some(row => row.type === "user" && row.text.includes("Check it.")) &&
+      rows.some(row => row.type === "idle") && rows;
+  }, "The accepted letter did not reach Planning");
+  assert.equal(delivered.filter(row => row.type === "user" && row.text.includes("Check it.")).length, 1);
+
+  // Some native agents publish the tool block after the call returns. Its
+  // accepted/refused facts must still join that exact call (not the next retry).
+  const lateArgs = { to: "Planning", text: "The native step arrives late." };
+  const restore = blockInbox(lab, "ses_target");
+  let late;
+  try {
+    late = await ask("POST", "kuvo/agent-tools", {
+      name: "send_message", arguments: lateArgs, session: "ses_lead", operation: "late-send",
+    });
+  } finally { restore(); }
+  assert.equal(late.status, 503, late.text);
+  assert.deepEqual(late.json.sendResult, notSent.json.sendResult);
+  const turn = "Project the late reply";
+  lab.agents.script(turn, [
+    { update: { sessionUpdate: "tool_call", toolCallId: "late-send", kind: "other",
+      title: "mcp__kuvo-browser__send_message", status: "in_progress", rawInput: lateArgs } },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "late-send", status: "failed",
+      rawOutput: late.json.message + "\nSchema: developer words shouldn't be on a card." } },
+  ]);
+  const prompt = await ask("POST", "kuvo/agents/api/session/ses_lead/prompt",
+    { id: "msg_lateSend", text: turn }, { "x-kuvo-from": "app" });
+  assert.equal(prompt.status, 200, prompt.text);
+  const projected = await until(async () => {
+    const rows = await lab.agents.rows(record, "ses_lead");
+    const start = rows.findLastIndex(row => row.type === "user" && row.text?.includes(turn));
+    if (start < 0 || !rows.slice(start + 1).some(row => row.type === "idle")) return false;
+    return rows.slice(start + 1).flatMap(row => row.content ?? [])
+      .find(part => part.name === "kuvo-browser_send_message" && part.state.status === "error");
+  }, "The late native send step didn't appear");
+  assert.deepEqual(projected.sendResult, late.json.sendResult);
+  assert.equal(projected.state.error, "It couldn't be sent.");
+  assert.ok(!JSON.stringify(projected).includes("Schema:"));
 });

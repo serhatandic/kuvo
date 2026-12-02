@@ -72,6 +72,15 @@ impl ArtifactIndex {
         Ok(())
     }
 
+    /// Drop an artifact and its scope rows by their keys, without scanning the scope table.
+    pub fn drop_artifact(&self, artifact: &Artifact) -> io::Result<()> {
+        self.db.execute("DELETE FROM artifact WHERE id = ?", [&artifact.id]).map_err(io::Error::other)?;
+        let mut remove = self.db.prepare_cached("DELETE FROM scope WHERE kind = ? AND name = ? AND id = ?").map_err(io::Error::other)?;
+        for s in &artifact.where_.sessions { remove.execute(params!["session", s, artifact.id]).map_err(io::Error::other)?; }
+        for b in &artifact.where_.bots { remove.execute(params!["bot", b, artifact.id]).map_err(io::Error::other)?; }
+        Ok(())
+    }
+
     pub fn values(&self, scope: &Scope, ordered: bool) -> Vec<Artifact> {
         let order = if ordered { " ORDER BY pinned DESC, updated DESC, artifact.id DESC" } else { "" };
         let (filter, args): (&str, Vec<&str>) = match (scope.session.as_deref(), scope.bot.as_deref()) {
@@ -177,4 +186,48 @@ fn ensure_private_file(file: &Path) -> io::Result<()> {
 
 fn file_stamp_parts(meta: &fs::Metadata) -> (u64, u64, i128) {
     (kuvo_os::files::inode(meta), meta.len(), kuvo_os::files::modified_ns(meta))
+}
+
+impl ArtifactIndex {
+    /// The records in `sessions` (all, without), latest changed first (pinned before), from the
+    /// first at or below `from` (pinned, `updated`), each with every one of `words` in its path
+    /// (in ASCII any case); given to `take` one at a time while it wants more. A page of a long
+    /// list reads only as far as it shows, not the whole record.
+    pub fn ordered(
+        &self,
+        sessions: Option<&[String]>,
+        words: &[String],
+        from: Option<(i64, &str)>,
+        mut take: impl FnMut(Artifact) -> bool,
+    ) -> io::Result<()> {
+        let mut clauses = Vec::new();
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(sessions) = sessions {
+            clauses.push(format!(
+                "artifact.id IN (SELECT id FROM scope WHERE kind = 'session' AND name IN ({}))",
+                vec!["?"; sessions.len()].join(", ")
+            ));
+            args.extend(sessions.iter().map(|s| s.clone().into()));
+        }
+        for word in words.iter().filter(|word| word.is_ascii()) {
+            let escaped = word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            clauses.push("json_extract(body, '$.path') LIKE ? ESCAPE '\\'".to_owned());
+            args.push(format!("%{escaped}%").into());
+        }
+        if let Some((pinned, updated)) = from {
+            clauses.push("(pinned < ? OR (pinned = ? AND updated <= ?))".to_owned());
+            args.extend([i64::from(pinned > 0).into(), i64::from(pinned > 0).into(), updated.to_owned().into()]);
+        }
+        let filter = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
+        let mut statement = self.db
+            .prepare(&format!("SELECT body FROM artifact{filter} ORDER BY pinned DESC, updated DESC, artifact.id DESC"))
+            .map_err(io::Error::other)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(args)).map_err(io::Error::other)?;
+        while let Some(row) = rows.next().map_err(io::Error::other)? {
+            let body: String = row.get(0).map_err(io::Error::other)?;
+            let Ok(artifact) = serde_json::from_str::<Artifact>(&body) else { continue };
+            if !take(artifact) { break; }
+        }
+        Ok(())
+    }
 }
