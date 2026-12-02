@@ -117,12 +117,19 @@ fn fixture_roster(home: &Path, url: &str, key: u8, members: &[u8]) {
 /// A computer in `home`, with a user folder of its own (`support::box_command`): what it reads of
 /// the coding agents' own logs (`~/.claude`, `~/.codex`) is the test's, never this account's.
 async fn start(home: &Path) -> (Child, Value) {
+    start_with(home, &[]).await
+}
+
+/// As `start`, with `env` set for the box too.
+async fn start_with(home: &Path, env: &[(&str, &str)]) -> (Child, Value) {
     let marker = home.join(kuvo_store::layout::FILE);
     if !marker.exists() {
         kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_path_buf()).unwrap())
             .unwrap();
     }
-    let mut child = Command::from(support::box_command(home))
+    let mut command = support::box_command(home);
+    command.envs(env.iter().copied());
+    let mut child = Command::from(command)
         .arg("serve")
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -1233,6 +1240,35 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
     .expect("the computer started and was measured");
 }
 
+/// What a box started with `KUVO_TEST_TIMER_REPORT` has counted so far, by name: asked with
+/// SIGUSR1, as `protocol/conformance/idle-counter.mjs` asks. None from a release build.
+#[cfg(unix)]
+async fn counted(home: &Path, pid: u32) -> Option<Value> {
+    // (A debug box makes the folder as it starts.)
+    if !home.join("run/timer-fires").is_dir() {
+        return None;
+    }
+    let report = home.join(format!("run/timer-fires/{pid}.json"));
+    let sequence = |report: &Path| {
+        fs::read(report).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .map(|read| (read["sequence"].as_u64().unwrap_or(0), read["timers"].clone()))
+    };
+    let before = sequence(&report).map_or(0, |(sequence, _)| sequence);
+    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    files.set_files(vec![report.clone()]);
+    let asked = std::process::Command::new("kill").args(["-USR1", &pid.to_string()]).status().unwrap();
+    assert!(asked.success(), "the box was asked for its counts");
+    let waited = time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some((_, timers)) = sequence(&report).filter(|(sequence, _)| *sequence > before) {
+                return timers;
+            }
+            files.changed().await;
+        }
+    });
+    Some(waited.await.expect("the box reported its counts"))
+}
+
 /// A computer that has worked a while, as the Mini had on 11-30: thousands of conversations and a
 /// coordinator's Work Queue of a thousand items, each with notes and events.
 fn busy_computer(home: &Path, conversations: usize, items: usize) {
@@ -1281,7 +1317,7 @@ async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
         busy_computer(home.path(), 2000, 1000);
         outputs_journal(home.path(), 50_000);
         let _relay = run_relay(listener);
-        let (resident, record) = start(home.path()).await;
+        let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
         let pid = resident.id().unwrap();
         let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let watching = tokio::spawn({
@@ -1319,6 +1355,26 @@ async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
         let quiet = cpu_seconds(pid);
         time::sleep(Duration::from_secs(5)).await;
         let quiet = cpu_seconds(pid) - quiet;
+        // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
+        // view isn't told again, and the conversation open in the app doesn't wake for it. It
+        // woke for every one (#5276).
+        let before = counted(home.path(), pid).await;
+        let unchanged = cpu_seconds(pid);
+        for _ in 0..50 {
+            peer.sender.mail(host(1), announce(at)).await.unwrap();
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        time::sleep(Duration::from_secs(1)).await;
+        let unchanged = cpu_seconds(pid) - unchanged;
+        if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
+            let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
+            // (The minute's beat is still told, and may fall in these seconds.)
+            let beats = more("peers.copy-heartbeat");
+            eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats; {unchanged:.2}s of processor time",
+                more("peers.view-told"), more("agents.background-peers-wake"));
+            assert!(more("peers.view-told") <= beats, "the view is told only when it changed");
+            assert!(more("agents.background-peers-wake") <= beats, "the open conversation sleeps through it");
+        }
         // Ten mails a second for ten seconds, each the other computer's own list again with a
         // conversation's new title: nothing this computer has changes.
         eprintln!("mail to {pid} from now");
