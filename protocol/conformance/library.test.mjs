@@ -708,6 +708,28 @@ test("marketplace, programs and mcp catalog routes match across boxes", async t 
   });
 });
 
+test("Marketplace's Restore never brings a skill back beside one the engine finds elsewhere by its name", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("SkillRestore");
+  mkdirSync(path.join(box.home, "box"), { recursive: true });
+  writeFileSync(path.join(box.home, boxBinary().typescript ? "box/opencode.json" : "box/kuvo-settings-v1.json"), "{}\n");
+  // A folder skill put in Recently Deleted, and another tool's skill of the same name.
+  const entry = `notes-${Math.floor(Date.now() / 1000)}`;
+  const away = path.join(box.home, "trash", "skills", entry);
+  mkdirSync(away, { recursive: true });
+  writeFileSync(path.join(away, "SKILL.md"), "---\nname: notes\ndescription: Take notes\n---\nWrite it down.\n");
+  const account = box.env.HOME ?? box.env.USERPROFILE;
+  const other = path.join(account, ".claude", "skills", "notes");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(path.join(other, "SKILL.md"), "---\nname: notes\ndescription: Another tool's\n---\nIts own words.\n");
+  box.engine.skills = [{ id: "notes", name: "notes", description: "Another tool's", path: path.join(other, "SKILL.md") }];
+  const ready = await box.start().ready();
+  const restored = await request(ready, "POST", "kuvo/marketplace/skills/restore", { id: entry }, { "x-kuvo-from": "app" });
+  assert.equal(restored.status, 409, restored.text);
+  assert.equal(restored.json.message, "There’s a skill called notes in ~/.claude/skills, so this one can’t be restored under that name.");
+  assert.ok(existsSync(path.join(away, "SKILL.md")), "It stays in Recently Deleted, to restore later.");
+});
+
 test("Marketplace never edits a folder skill that came from GitHub", async t => {
   const { computer } = await bench(t);
   const box = await computer("SkillEdit");
