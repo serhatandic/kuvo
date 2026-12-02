@@ -74,6 +74,14 @@ impl Attempt for Command {
         self.status.borrow().clone()
     }
 
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        let mut status = self.status.clone();
+        Box::pin(async move {
+            let ended = status.wait_for(|status| !matches!(status, Status::Pending { .. })).await.map_err(|_| over())?;
+            Ok(ended.clone())
+        })
+    }
+
     fn submit_code(&self, code: String) -> AdapterCall<'_, ()> {
         Box::pin(async move {
             let code = code.trim();

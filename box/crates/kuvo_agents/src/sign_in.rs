@@ -6,7 +6,8 @@ pub(crate) mod outside;
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
 use serde::Serialize;
-use tokio::time::Instant;
+use tokio::{sync::{Notify, OnceCell}, time::Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::{accounts::Provider, runtime::AdapterCall};
 
@@ -83,8 +84,34 @@ impl Time {
 pub trait Attempt: Send + Sync {
     /// A page may arrive after the program has been downloaded and launched.
     fn status(&self) -> Status;
+    /// Finish without a client having to poll. Native adapters notify when their attempt ends.
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        Box::pin(std::future::pending())
+    }
     fn submit_code(&self, code: String) -> AdapterCall<'_, ()>;
     fn cancel(&self);
+}
+
+/// Wait for a status stored under a lock, without missing a notification
+/// between the read and parking the future.
+pub(crate) async fn wait_for_terminal(changed: &Notify, status: impl Fn() -> Status) -> io::Result<Status> {
+    loop {
+        let wake = changed.notified();
+        tokio::pin!(wake);
+        wake.as_mut().enable();
+        let now = status();
+        if !matches!(now, Status::Pending { .. }) {
+            return Ok(now);
+        }
+        wake.await;
+    }
+}
+
+/// Status requests and the resident's completion watcher share one processing gate.
+#[derive(Clone, Default)]
+pub(crate) struct Completion {
+    pub(crate) stop: CancellationToken,
+    pub(crate) processed: Arc<OnceCell<()>>,
 }
 
 struct Pending {
@@ -92,6 +119,13 @@ struct Pending {
     method: Method,
     deadline: Instant,
     attempt: Arc<dyn Attempt>,
+    completion: Completion,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.completion.stop.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -118,9 +152,14 @@ impl SignIns {
                 method,
                 deadline: now + LIFETIME,
                 attempt,
+                completion: Completion::default(),
             },
         );
         Ok(id)
+    }
+
+    pub(crate) fn completion(&self, provider: &Provider, id: &str) -> Option<Completion> {
+        self.attempts.get(id).filter(|entry| entry.provider == *provider).map(|entry| entry.completion.clone())
     }
 
     pub fn waiting(&self, now: Instant) -> bool {

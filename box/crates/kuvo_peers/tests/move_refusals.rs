@@ -214,7 +214,7 @@ async fn a_group_chat_that_cant_be_read_greys_every_computer_with_the_reason() {
     assert_eq!(places[0]["key"], keys::encode(&here.peer));
     assert_eq!(places[0]["ok"], false);
     assert_eq!(places[0]["why"], UNREAD);
-    assert!(places[0]["note"].as_str().is_some_and(|note| !note.is_empty()));
+    assert_eq!(places[0]["note"], "Can’t be read now");
     let to = keys::encode(&here.peer);
     let (status, said) = here
         .ask(

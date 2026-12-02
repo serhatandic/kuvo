@@ -174,8 +174,8 @@ pub struct SettingsView {
     confirm_you: Option<crate::confirm_you::ConfirmYou>,
     /// The theme it's drawn in: the page is built again when the theme changes (System follows the Mac).
     theme: &'static str,
-    /// The page open, followed as it changes (where the app runs against a box that streams).
-    follow: Option<(String, Follow<Followed<Page>>)>,
+    /// Followed sections of the page open (where the app runs against a box that streams).
+    follow: HashMap<String, Follow<Followed<Page>>>,
     search: Entity<TextField>,
     query: String,
     /// What the search found on each of your computers, as each answered.
@@ -373,7 +373,7 @@ impl SettingsView {
             pages: HashMap::new(),
             confirm_you: crate::confirm_you::ConfirmYou::of(cx),
             theme: cx.theme().id,
-            follow: None,
+            follow: HashMap::new(),
             search,
             query: String::new(),
             searches: Default::default(),
@@ -547,7 +547,7 @@ impl SettingsView {
             self.standing = standing;
             if !same {
                 self.client = client;
-                self.follow = None;
+                self.follow.clear();
                 self.tasks.clear();
                 self.reading_sections = false;
             }
@@ -661,7 +661,7 @@ impl SettingsView {
         self.busy.clear();
         self.replacing.clear();
         self.tasks.clear();
-        self.follow = None;
+        self.follow.clear();
         self.problem = None;
         self.confirm = None;
         self.rename_account = None;
@@ -772,10 +772,7 @@ impl SettingsView {
             // (Each page opens where it was scrolled to as it was left, once it's drawn again.)
             self.list.scroll_to(gpui::ListOffset::default());
             self.scroll_back = self.scrolled.get(&self.place()).copied().filter(|offset| offset.item_ix > 0 || offset.offset_in_item > px(0.));
-            if self.follow.as_ref().is_some_and(|(of, _)| self.followed().as_deref() != Some(of.as_str())) {
-                self.follow = None;
-                self.tasks.remove("follow");
-            }
+            self.stop_unshown_follows();
         }
         if !self.refreshing_accounts() {
             self.stop_account_refresh();
@@ -1397,6 +1394,7 @@ impl SettingsView {
 
     /// Reads the sections of the page open.
     fn read_shown(&mut self, cx: &mut Context<Self>) {
+        self.stop_unshown_follows();
         let open = self.section().to_owned();
         if let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == open) {
             for section in entry.sections {
@@ -1405,11 +1403,24 @@ impl SettingsView {
         }
     }
 
-    /// The section of the page open its box is followed for, as it changes: its first described.
-    fn followed(&self) -> Option<String> {
-        let open = self.section();
-        let entry = self.entries(self.side).into_iter().find(|entry| entry.id == open)?;
-        entry.sections.into_iter().find(|section| section.drawn == Drawn::Described).map(|section| section.id)
+    /// Follow the first described section, and Custom Auto when it shares a tab with others:
+    /// its holds can change while an agent works or signs in.
+    fn followed(&self) -> Vec<String> {
+        let Some(entry) = self.entries(self.side).into_iter().find(|entry| entry.id == self.section()) else { return Vec::new() };
+        let mut described = entry.sections.into_iter().filter(|section| section.drawn == Drawn::Described);
+        described.next().into_iter().chain(described.filter(|section| section.id == "custom-auto")).map(|section| section.id).collect()
+    }
+
+    /// Don't keep a follow whose section is no longer shown, including after its box relists
+    /// the sections on this tab.
+    fn stop_unshown_follows(&mut self) {
+        let followed = self.followed();
+        let tasks = &mut self.tasks;
+        self.follow.retain(|section, _| {
+            let keep = followed.contains(section);
+            if !keep { tasks.remove(&format!("follow-{section}")); }
+            keep
+        });
     }
 
     /// Reads the section `id` of the computer shown (one it hasn't, nothing).
@@ -1511,13 +1522,13 @@ impl SettingsView {
     fn read_page(&mut self, section: &str, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let id = section.to_owned();
-        if self.live && client.streams() && self.followed().as_deref() == Some(section) {
-            if self.follow.as_ref().is_some_and(|(of, _)| of == section) {
+        if self.live && client.streams() && self.followed().iter().any(|id| id == section) {
+            if self.follow.contains_key(section) {
                 return;
             }
             let follow = client.follow_settings_page(section);
             let updates = follow.updates().clone();
-            self.follow = Some((id.clone(), follow));
+            self.follow.insert(id.clone(), follow);
             let task = cx.spawn(async move |this, cx| {
                 while let Ok(update) = updates.recv().await {
                     let read = match update {
@@ -1533,7 +1544,7 @@ impl SettingsView {
                     }
                 }
             });
-            self.tasks.insert("follow".into(), task);
+            self.tasks.insert(format!("follow-{section}"), task);
             return;
         }
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, _| this.take_page(&id, read), cx);

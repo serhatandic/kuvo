@@ -17,6 +17,7 @@ mod foreground;
 pub mod hold;
 pub mod inbox;
 pub mod live_asks;
+pub mod login_path;
 pub mod opencode;
 pub mod permissions;
 mod pictures;

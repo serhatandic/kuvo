@@ -122,6 +122,7 @@ impl Account {
                         self.signed_in(shared, server).await;
                     }
                     *lock(&login.status) = status;
+                    login.finished.notify_waiters();
                 }
                 Heard::Taken
             }
@@ -320,6 +321,7 @@ impl Account {
             id: id.clone(),
             server: server.clone(),
             status: Plain::new(Status::Pending { page }),
+            finished: tokio::sync::Notify::new(),
             account: Arc::downgrade(shared),
         });
         lock(&self.logins).insert(id, login.clone());
@@ -732,12 +734,17 @@ struct Login {
     id: String,
     server: Arc<Server>,
     status: Plain<Status>,
+    finished: tokio::sync::Notify,
     account: std::sync::Weak<Shared>,
 }
 
 impl Attempt for Login {
     fn status(&self) -> Status {
         lock(&self.status).clone()
+    }
+
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        Box::pin(crate::sign_in::wait_for_terminal(&self.finished, || self.status()))
     }
 
     fn submit_code(&self, _code: String) -> AdapterCall<'_, ()> {

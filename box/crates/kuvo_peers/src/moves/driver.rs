@@ -393,7 +393,7 @@ impl Driver {
             folder_refusal,
         } = subject;
         if let Some(reason) = project_refusal {
-            return Err(Refusal::new(StatusCode::CONFLICT, reason));
+            return Err(Refusal::new(StatusCode::CONFLICT, reason.words()));
         }
         if request.kind != Kind::Group
             && let Some(reason) = background::refusal(self.run_dir(), [root.as_str()], &name, self.reader.now())
@@ -3788,13 +3788,40 @@ pub(super) fn in_project(name: &str) -> String {
     )
 }
 
+/// A local subject that cannot move, shared by the menu and the actual move.
+pub(super) enum SubjectRefusal {
+    GroupUnread,
+    GroupReview,
+    GroupMoving,
+    Project(String),
+}
+
+impl SubjectRefusal {
+    pub(super) fn words(&self) -> String {
+        match self {
+            Self::GroupUnread => GROUP_UNREAD.into(),
+            Self::GroupReview => "Review the recovered group work before starting this chat.".into(),
+            Self::GroupMoving => "That chat is moving.".into(),
+            Self::Project(name) => in_project(name),
+        }
+    }
+
+    pub(super) fn note(&self) -> &'static str {
+        match self {
+            Self::GroupUnread => "Can’t be read now",
+            Self::GroupReview | Self::GroupMoving => "Moving already",
+            Self::Project(_) => "Works in a project",
+        }
+    }
+}
+
 /// One local subject lookup for both the offer and the confirmation page.
 pub(super) struct Subject {
     pub root: String,
     pub name: String,
     pub lane: bool,
     pub model: Option<Model>,
-    pub project_refusal: Option<String>,
+    pub project_refusal: Option<SubjectRefusal>,
     pub group_members: Option<Vec<String>>,
     pub folder_refusal: Option<super::wake_archive::Odd>,
 }
@@ -3820,7 +3847,7 @@ async fn subject(
                     name: "This group chat".into(),
                     lane: false,
                     model: None,
-                    project_refusal: Some(GROUP_UNREAD.into()),
+                    project_refusal: Some(SubjectRefusal::GroupUnread),
                     group_members: None,
                     folder_refusal: None,
                 });
@@ -3828,9 +3855,9 @@ async fn subject(
         };
         let name = listing::plain_name(&group.name);
         let reason = if group.review {
-            Some("Review the recovered group work before starting this chat.".into())
+            Some(SubjectRefusal::GroupReview)
         } else if group.held {
-            Some("That chat is moving.".into())
+            Some(SubjectRefusal::GroupMoving)
         } else {
             None
         };
@@ -3865,7 +3892,7 @@ async fn subject(
     let project_refusal = bot
         .as_ref()
         .filter(|bot| bot.project)
-        .map(|bot| in_project(&bot.name));
+        .map(|bot| SubjectRefusal::Project(bot.name.clone()));
     let header = match agents {
         Some(agents) => agents
             .sessions
