@@ -35,6 +35,40 @@ pub struct Actions {
     pub held: Option<String>,
 }
 
+/// The feature of a box that words Remove Project's confirm and offers to delete the folder.
+pub const REMOVE_PREVIEW: &str = "projects.remove";
+
+/// What Remove Project asks first, all in the box's words: its confirm, and the choice to delete
+/// the project's folder too.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Removal {
+    pub confirm: RemovalConfirm,
+    #[serde(rename = "deleteFolder")]
+    pub delete_folder: DeleteFolder,
+}
+
+/// Remove Project's question, what it comes to (the files kept), and its button.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RemovalConfirm {
+    pub title: String,
+    pub body: String,
+    pub button: String,
+}
+
+/// The choice to move the project's folder to the Trash as it's removed: the folder (sent back
+/// as it is, to say which), the choice's words, what it comes to and its button, and whether it
+/// can be picked now (`message`: why not).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeleteFolder {
+    pub directory: String,
+    pub label: String,
+    pub body: String,
+    pub button: String,
+    pub can: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// The session as its box has it after a change (as the engine or the coding agents' bridge lists
 /// it).
 #[derive(Debug, Clone, Deserialize)]
@@ -85,11 +119,28 @@ impl BoxClient {
         Ok(())
     }
 
+    /// What Remove Project asks first, in the box's words (`GET kuvo/projects/remove`): none from
+    /// a box without it (`projects.remove`), whose client words it.
+    pub fn project_removal(&self, directory: &str) -> Result<Option<Removal>> {
+        if !self.has_feature(REMOVE_PREVIEW)? {
+            return Ok(None);
+        }
+        self.get(&format!("kuvo/projects/remove?directory={}", crate::paths::query_value(directory))).map(Some)
+    }
+
     /// Remove Project (`DELETE kuvo/projects`): off the box's list, its sessions archived, its
-    /// settings kept; its folders and their files stay on disk. The box archives the sessions of
-    /// the folders it's given, so the project's other folders go with it, as the box lists them.
-    /// One with a session that couldn't be archived stays, and the box says why.
-    pub fn remove_project(&self, directory: &str) -> Result<()> {
+    /// settings kept. Its folder and files stay on disk, unless `delete_folder` is the folder its
+    /// confirm offered to delete ([`DeleteFolder::directory`]), picked: the box moves that to the
+    /// Trash. A box with [`REMOVE_PREVIEW`] finds the project's other folders itself; an older
+    /// one archives the sessions of the folders it's given, as it lists them. One with a session
+    /// that couldn't be archived stays, and the box says why.
+    pub fn remove_project(&self, directory: &str, delete_folder: Option<&str>) -> Result<()> {
+        let route = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
+        if self.has_feature(REMOVE_PREVIEW)? {
+            let body = delete_folder.map_or_else(|| json!({}), |folder| json!({ "deleteFolder": folder }));
+            let _: Value = self.value(&Request { body: Some(body), ..Request::delete(route) })?;
+            return Ok(());
+        }
         let listed: Value = self.get("kuvo/projects")?;
         let folders: Vec<Value> = listed["projects"]
             .as_array()
@@ -98,7 +149,6 @@ impl BoxClient {
             .find(|project| project["directory"] == directory)
             .and_then(|project| project["folders"].as_array().cloned())
             .unwrap_or_default();
-        let route = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
         let request = Request { body: Some(json!({ "folders": folders })), ..Request::delete(route) };
         let _: Value = self.value(&request)?;
         Ok(())

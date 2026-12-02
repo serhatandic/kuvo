@@ -1104,7 +1104,23 @@ pub(crate) struct ConfirmIds {
 pub(crate) fn confirm_card(
     ids: ConfirmIds,
     focus: &gpui::FocusHandle,
+    words: (String, String, String),
+    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
+    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    confirm_card_with(ids, focus, words, None, cancel, escape, go, cx)
+}
+
+/// A confirm (as [`confirm_card`]) with a choice of its own between what it comes to and its
+/// buttons (a checkbox the box offers, say).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn confirm_card_with(
+    ids: ConfirmIds,
+    focus: &gpui::FocusHandle,
     (title, message, label): (String, String, String),
+    choice: Option<AnyElement>,
     cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
     go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -1129,6 +1145,7 @@ pub(crate) fn confirm_card(
         .shadow(cx.theme().elevated_shadow())
         .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
         .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message))
+        .children(choice)
         .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child(Button::new(ids.go, label).destructive().on_click(go)))
         .into_any_element()
 }
