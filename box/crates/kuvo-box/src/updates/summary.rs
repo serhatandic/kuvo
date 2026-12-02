@@ -57,6 +57,7 @@ impl History {
         let warning = !counts.fixable.is_empty();
         let shown = self.shown(release.version(), phase, warning, now);
         let (title, detail) = counts.words(short(release.version()), phase);
+        let note = counts.note(detail.as_deref());
         Summary {
             target: release.version().into(),
             target_sha256,
@@ -69,6 +70,7 @@ impl History {
             stage: counts.stage(),
             title: Some(title),
             detail: detail.filter(|_| shown),
+            note: note.filter(|_| shown),
             warning: Some(warning),
             dismissed: false,
             failures: vec![],
@@ -166,6 +168,15 @@ impl<'a> Counts<'a> {
         if in_progress {
             self.running.insert(current);
         }
+    }
+
+    /// The quiet line a list of the computers draws under the title: where one can't update, how
+    /// the rest stand (its reason is said under its row); else the summary's own line.
+    fn note(&self, detail: Option<&str>) -> Option<String> {
+        if self.fixable.is_empty() {
+            return detail.map(str::to_owned);
+        }
+        Some(format!("{} of {} up to date.", self.done, self.total()))
     }
 
     fn total(&self) -> usize {
@@ -267,4 +278,33 @@ fn one_version<'a>(versions: &BTreeSet<Option<&'a str>>) -> Option<&'a str> {
         return None;
     }
     versions.first().copied().flatten().map(short)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn under_a_warning_the_quiet_line_says_how_the_rest_stand() {
+        let counts = Counts {
+            done: 2,
+            failed: 1,
+            fixable: vec![("lokum", "There isn’t room.")],
+            ..Counts::default()
+        };
+        let (title, detail) = counts.words("beta.42", counts.phase());
+        assert_eq!(title, "lokum can’t update to beta.42");
+        assert_eq!(detail.as_deref(), Some("lokum: There isn’t room."));
+        assert_eq!(counts.note(detail.as_deref()).as_deref(), Some("2 of 3 up to date."));
+
+        let waiting = Counts {
+            done: 2,
+            off: vec!["lokum"],
+            ..Counts::default()
+        };
+        let (title, detail) = waiting.words("beta.42", waiting.phase());
+        assert_eq!(title, "beta.42 · 2 of 3 up to date");
+        assert_eq!(waiting.note(detail.as_deref()), detail, "else the summary's own line");
+        assert_eq!(detail.as_deref(), Some("lokum updates when it’s back."));
+    }
 }
