@@ -25,14 +25,27 @@ const REPLY: &str = r#"{"id":17,"result":{"allow":true}}"#;
 #[test]
 fn replacing_a_crashed_controller_keeps_the_live_turn_and_agent_pid() {
     let root = scratch();
+    replace_controller(root.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_home_keeps_an_agent_running_across_controller_replacement() {
+    let root = scratch();
+    let home = root.path().join("a".repeat(100)).join(".kuvo-code");
+    fs::create_dir_all(&home).unwrap();
+    replace_controller(&home);
+}
+
+fn replace_controller(root: &Path) {
     #[cfg(windows)]
     kuvo_store::files::write_atomic(
-        &root.path().join("run/socket.key"),
+        &root.join("run/socket.key"),
         "ab".repeat(32).as_bytes(),
     )
     .unwrap();
-    let old_release = root.path().join("old");
-    let new_release = root.path().join("new");
+    let old_release = root.join("old");
+    let new_release = root.join("new");
     fs::create_dir_all(&old_release).unwrap();
     fs::create_dir_all(&new_release).unwrap();
     let binary = env::var_os("KUVO_HOLDER_TEST_BOX").map_or_else(
@@ -52,7 +65,7 @@ fn replacing_a_crashed_controller_keeps_the_live_turn_and_agent_pid() {
 
     let mut original = probe(
         &driver,
-        root.path(),
+        root,
         "controller_probe",
         "original",
         &old_holder,
@@ -67,7 +80,7 @@ fn replacing_a_crashed_controller_keeps_the_live_turn_and_agent_pid() {
     // Rust holder without access to the original controller's in-memory state.
     let mut successor = probe(
         &new_driver,
-        root.path(),
+        root,
         "controller_probe",
         "successor",
         &old_holder,

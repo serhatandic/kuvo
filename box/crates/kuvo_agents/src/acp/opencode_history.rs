@@ -101,9 +101,10 @@ impl OpenCodeHistory {
             let Some(db) = open(&database)? else {
                 return Ok(Vec::new());
             };
+            let columns = header_columns(&db).map_err(io::Error::other)?;
             let mut query = db
                 .prepare(&format!(
-                    "SELECT {COLUMNS} FROM session_v2 ORDER BY time_created, id"
+                    "SELECT {columns} FROM session_v2 ORDER BY time_created, id"
                 ))
                 .map_err(io::Error::other)?;
             let rows = query
@@ -155,8 +156,9 @@ impl OpenCodeHistory {
             let Some(db) = open(&database)? else {
                 return Ok(None);
             };
+            let columns = header_columns(&db).map_err(io::Error::other)?;
             db.query_row(
-                &format!("SELECT {COLUMNS} FROM session_v2 WHERE id = ?1"),
+                &format!("SELECT {columns} FROM session_v2 WHERE id = ?1"),
                 [&id],
                 header,
             )
@@ -319,6 +321,22 @@ fn unreadable() -> io::Error {
         io::ErrorKind::InvalidData,
         "OpenCode’s export couldn’t be read.",
     )
+}
+
+/// A released OpenCode 2.0.32 database has all these header columns except
+/// time_busy. Its migration runs only once OpenCode starts. Read the old shape
+/// without changing it or waiting for that migration; the field is optional.
+fn header_columns(db: &Connection) -> rusqlite::Result<std::borrow::Cow<'static, str>> {
+    let has_busy: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_v2') WHERE name = 'time_busy')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(if has_busy {
+        COLUMNS.into()
+    } else {
+        COLUMNS.replace("time_busy", "NULL AS time_busy").into()
+    })
 }
 
 /// Its database, read-only; none where it has none (or none of today's sessions).

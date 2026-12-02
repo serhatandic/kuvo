@@ -948,6 +948,12 @@ impl Fleet {
                 }
             }
             let main_offer = candidate.as_ref().map(|chosen| chosen.version().to_owned()).or(main_runs);
+            // Do not drop an already prepared signed release when the main's
+            // announcement is temporarily absent during its own switch. This
+            // keeps readiness visible without authorizing a member to switch.
+            if candidate.is_none() {
+                candidate = Candidate::prepared_while_waiting(&self.home, &self.key, &version)?;
+            }
             self.member_feed(&version, main_offer.as_deref()).await;
         }
 

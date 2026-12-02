@@ -83,6 +83,17 @@ fn run() -> Outcome {
                 ))?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::SshKnownHosts => {
+            let path = named_home()?.root().join("ssh/known_hosts");
+            match std::fs::File::open(path) {
+                Ok(mut file) => {
+                    io::copy(&mut file, &mut io::stdout().lock())?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Bun(args) => {
             let home = named_home()?;
             let environment = env::vars_os().collect();
