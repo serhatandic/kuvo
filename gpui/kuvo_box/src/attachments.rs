@@ -148,7 +148,7 @@ pub fn reference_without_box(name: &str, taken: &[String]) -> String {
         return name.to_owned();
     }
     let (stem, extension) = match name.rfind('.') {
-        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        Some(at) if at > 0 && at + 1 < name.len() => (&name[..at], &name[at..]),
         _ => (name, ""),
     };
     (2..).map(|n| format!("{stem} ({n}){extension}")).find(|candidate| !taken.contains(candidate)).unwrap_or_else(|| name.to_owned())
@@ -178,5 +178,7 @@ mod tests {
         assert_eq!(reference_without_box("notes.md", &taken), "notes (3).md");
         assert_eq!(reference_without_box("Makefile", &taken), "Makefile (2)");
         assert_eq!(reference_without_box("a.png", &taken), "a.png");
+        // (As the box names one ending in a dot.)
+        assert_eq!(reference_without_box("notes.", &["notes.".to_owned()]), "notes. (2)");
     }
 }
