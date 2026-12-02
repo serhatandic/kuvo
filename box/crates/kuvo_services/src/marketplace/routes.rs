@@ -756,15 +756,9 @@ impl MarketplaceService {
             } else { None };
             return self.save("restore-skill", json!({ "id": arch.name, "key": arch.key, "files": files }), &[]).await;
         }
-        // Nor beside one the agents find by its name in another tool's folder, which it would hide.
-        if let Some(entry) = skill_trash_entry(id) {
-            let (builtins, _, folders) = self.discover_skills().await;
-            let mine = self.skills.skills_dir.join(&entry.folder);
-            let elsewhere = folders.iter().find(|f| f.id == entry.folder && f.folder != mine).map(|f| f.folder.join("SKILL.md").to_string_lossy().into_owned())
-                .or_else(|| builtins.iter().any(|b| b.skill.id == entry.folder).then(|| format!("/builtin/{}/SKILL.md", entry.folder)));
-            if let Some(file) = elsewhere {
-                return no(409, &format!("There’s a skill called {} {}, so this one can’t be restored under that name.", entry.folder, self.skills.skill_place(Some(&file))));
-            }
+        // (A setup-wide one whose record can't be read isn't put back as a plain folder skill.)
+        if skill_trash_entry(id).is_some() && self.skills.trash_record_path(id).exists() {
+            return no(409, "This skill’s record in Recently Deleted can’t be read, so it can’t be restored.");
         }
         match self.skills.restore_trashed(id).await {
             Ok(_) => (200, json!({})),

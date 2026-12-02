@@ -263,8 +263,9 @@ impl SkillStore {
     }
 
     /// A folder skill from Recently Deleted (`id`, its entry) put back under its name: never over
-    /// one by that name now, nor beside one the engine finds elsewhere by it, which it would hide
-    /// (the one put away, which the engine can list a moment longer, doesn't count).
+    /// one by that name now, nor beside one found elsewhere by it, which it would hide: one the
+    /// engine lists (the one put away, which it can list a moment longer, doesn't count), or one
+    /// in a folder every agent reads skills from, which is how they're found while it's stopped.
     pub async fn restore_trashed(&self, id: &str) -> Result<String, (StatusCode, Value)> {
         let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
         let away = self.trash_dir.join(id);
@@ -275,6 +276,13 @@ impl SkillStore {
         let prefix = format!("{}{}", self.skills_dir.display(), std::path::MAIN_SEPARATOR);
         if let Some(other) = self.engine_skills().await.into_iter().find(|e| e.id == name && !e.path.as_deref().is_some_and(|p| p.starts_with(&prefix))) {
             return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(other.path.as_deref()))));
+        }
+        let found = crate::marketplace::skill_sources::global_skill_roots(&self.home, &self.account_home).into_iter()
+            .filter(|root| !root.starts_with(&self.skills_dir))
+            .map(|root| root.join(&name).join("SKILL.md"))
+            .find(|file| file.is_file());
+        if let Some(file) = found {
+            return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(file.to_str()))));
         }
         fs::create_dir_all(&self.skills_dir).and_then(|()| fs::rename(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
         Ok(name)
