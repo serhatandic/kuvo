@@ -146,3 +146,140 @@ fn an_older_computer_isnt_asked_to_read_one_project(cx: &mut TestAppContext) {
     assert!(devbox.is_unread("ses_invoices"));
     assert_eq!(said(&workspace, cx).as_deref(), Some("devbox can’t mark one project as read until it’s updated."));
 }
+
+
+#[gpui::test]
+fn mark_all_as_read_also_reads_an_older_computers_conversations(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
+    devbox.unread_before_import("ses_invoices");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    assert!(!devbox.is_unread("ses_invoices"), "the older computer's conversation stays unread");
+    assert!(reads(&devbox).is_empty(), "never send an unsupported bulk route");
+    assert!(!stand_in.is_unread("ses_signup"));
+    assert_eq!(said(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn opening_an_older_computers_unimported_conversation_marks_it_read(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
+    devbox.unread_before_import("ses_invoices");
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "session-project-ses_invoices");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.opened().map(str::to_owned)), Some("ses_invoices".into()));
+    assert!(!devbox.is_unread("ses_invoices"), "opening the conversation must clear its unread mark on its computer");
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_none())));
+}
+
+#[gpui::test]
+fn a_bare_refusal_names_the_computer_without_a_status_code(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    let (workspace, cx) = open(cx, stand_in);
+    for body in [b"{}".as_slice(), b"405 Method Not Allowed", br#"{"message":""}"#] {
+        devbox.refuse_reads_as(405, body);
+        from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+        let words = said(&workspace, cx).expect("the refused read is reported");
+        assert!(words.contains("devbox") && !words.contains("405"), "{words}");
+        click(cx, "dismiss-session-error");
+    }
+}
+
+
+#[gpui::test]
+fn an_older_computer_reads_its_bots_and_group_chats_as_well(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    stand_in.set_lacks(&["sessions.read", "sessions.read.project"]);
+    stand_in.set_bot_now("bot_mira", serde_json::json!({"state": "done", "since": NOW - MINUTE}));
+    // Archive a conversation: Mark All leaves archived conversations alone.
+    stand_in.set_engine_archived("ses_webhook", true);
+    stand_in.unread("ses_docs", NOW - MINUTE);
+    stand_in.set_engine_archived("ses_docs", true);
+    stand_in.set_bot_now("bot_release", serde_json::json!({"state": "done", "since": NOW - MINUTE}));
+    stand_in.hold_session("ses_release", Some("Moving it to another computer."));
+    let (_, cx) = open(cx, stand_in.clone());
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    let client = BoxClient::new(stand_in.clone());
+    assert!(!stand_in.is_unread("ses_signup"));
+    assert!(stand_in.is_unread("ses_webhook"), "archived conversation is left alone");
+    assert!(!devbox.is_unread("ses_invoices"));
+    assert!(client.groups().unwrap().iter().all(|group| !group.unread));
+    let bots = client.bots_said().unwrap().bots;
+    let state = |id: &str| bots.iter().find(|bot| bot.id == id).unwrap().now.state;
+    assert_eq!(state("bot_mira"), kuvo_box::areas::BotState::Idle);
+    assert_eq!(state("bot_docs"), kuvo_box::areas::BotState::Done, "the archived bot's old seen route must not be used");
+    assert_eq!(state("bot_release"), kuvo_box::areas::BotState::Done, "a moving bot must not be marked seen");
+    assert!(stand_in.is_unread("ses_docs"));
+}
+
+
+#[gpui::test]
+fn an_older_computers_confirmed_single_read_clears_a_stale_dot(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
+    devbox.stale_after_read("ses_invoices");
+    let (workspace, cx) = open(cx, stand_in);
+    click(cx, "session-project-ses_invoices");
+    assert!(!devbox.is_unread("ses_invoices"), "the older computer confirmed the read");
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_none())), "an old inventory must not bring back a mark the computer confirmed was read");
+    // A later turn is a new mark, not covered by the old confirmation.
+    click(cx, "session-project-ses_signup");
+    devbox.unread("ses_invoices", NOW);
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").and_then(|facts| facts.unread)), Some(NOW));
+}
+
+#[gpui::test]
+fn mark_all_as_read_does_not_bring_back_stale_dots_from_an_older_computer(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
+    devbox.stale_after_read("ses_invoices");
+    let (workspace, cx) = open(cx, stand_in);
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    assert!(!devbox.is_unread("ses_invoices"));
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| workspace.listing().facts("ses_invoices").is_some_and(|facts| facts.unread.is_none())));
+}
+
+
+#[gpui::test]
+fn a_confirmation_on_one_computer_never_clears_a_new_owners_mark(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project"]);
+    devbox.stale_after_read("ses_invoices");
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "session-project-ses_invoices");
+    assert!(!devbox.is_unread("ses_invoices"));
+    click(cx, "session-project-ses_signup");
+    // The latest setup list identifies a different owner for the same id and timestamp.
+    stand_in.forget_peers();
+    stand_in.setup_kept(vec![serde_json::json!({
+        "id": "ses_invoices", "computer": {"id": "key_other", "name": "Other"},
+        "away": true, "actions": [],
+        "facts": {"kind": "chat", "directory": "/home/sam/chats", "created": NOW - 2.0 * MINUTE,
+                  "updated": NOW - MINUTE, "unread": NOW - MINUTE}
+    })]);
+    workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |workspace, _| {
+        workspace.listing().facts("ses_invoices").is_some_and(|facts|
+            facts.on.as_ref().is_some_and(|on| on.id == "key_other") && facts.unread == Some(NOW - MINUTE))
+    }));
+}
+
+#[gpui::test]
+fn a_computer_without_either_read_capability_is_named_for_an_update(cx: &mut TestAppContext) {
+    let (stand_in, devbox) = two_unread();
+    devbox.set_lacks(&["sessions.read", "sessions.read.project", "sessions.actions"]);
+    let (workspace, cx) = open(cx, stand_in);
+    from_menu(cx, "header-Projects", "projects-more", "Mark All as Read");
+    assert!(devbox.is_unread("ses_invoices"));
+    assert_eq!(said(&workspace, cx).as_deref(), Some("devbox needs a newer Kuvo Code to mark conversations as read. It catches up by itself."));
+}

@@ -629,14 +629,27 @@ read raw tool output or schema to interpret either result. Older boxes may omit 
   A client with a conversation open follows `kuvo.carriedTo` when it's archived: the new
   conversation takes its place, draft and all.
 - **Read state is the box's.** A session is unread while `time.idle` is later than `time.viewed`.
-  `POST …/view {idle}` keeps the later value and tells every client `session.viewed`. A session
-  that another conversation started and leads is read for you as each turn ends, unless the turn
+  Clients use `POST kuvo/sessions/<id>/read` (returns `{"read":bool}`) to mark the latest
+  turn read. The older engine's `POST …/view {idle}` keeps the later value; a read tells
+  every client `session.viewed`. A session that another conversation started and leads
+  is read for you as each turn ends, unless the turn
   has news for you or asks you something. `POST kuvo/sessions/read` marks one computer's sessions,
   subagents, bots and group chats read, returning `{"read":number}`; asks still wait.
   With `sessions.read.project`, `?project=<local directory key>` scopes the read to a single
   project, including its bots and descendants. Group chats aren't filed under projects; they
   are included only with no scope. Call the route on each relevant computer for the whole setup.
   Never send the project scope to a computer without that capability: it would mark everything read.
+  Without `sessions.read`, use the computer's own `GET kuvo/sessions/list` and
+  `POST kuvo/sessions/<id>/read` (`sessions.actions`) for unread conversations, plus its
+  bot and group seen routes if supported. The individual route reads up to the latest turn
+  at the time of each request; it doesn't accept the earlier list's idle timestamp.
+  The older bot seen route also reads its own conversation, so skip it for archived or
+  moving conversations. On older Rust computers a listed OpenCode conversation
+  may not have been imported yet: if its individual read returns 404, read its transcript
+  (`GET kuvo/agents/api/session/<id>/message?limit=1&order=desc`) there, then retry the read.
+  A successful individual read confirms the latest turn as read, even if such an older
+  computer's list still shows its previous unread turn. Draw that confirmation only for
+  the exact turn and owner asked, until the list changes.
 
 ### What waits on you
 
