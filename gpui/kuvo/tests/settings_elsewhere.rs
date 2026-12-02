@@ -47,7 +47,8 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     let two = TwoComputers::start();
     // An agent of B's own, on B alone.
     std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    std::fs::write(two.b.home.join("box/opencode.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    // A started box reads its own settings file (#5211).
+    std::fs::write(two.b.home.join("box/kuvo-settings-v1.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
     let b = two.b_from_a();
     harness::until("B's Agents to list its agent", Duration::from_secs(30), || b.settings_page("agents").ok().filter(|page| format!("{page:?}").contains("Reviews changes on the second computer.")));
     cx.update(|cx| {
