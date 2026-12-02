@@ -1969,7 +1969,7 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   const replay = await ask("POST", route, { name: "queue_add", arguments: add, session: session.id, operation: "agent-ordinary-create" });
   assert.deepEqual(replay.json, added.json);
 
-  const status = boxBinary().typescript ? "In progress" : "In review";
+  const status = "In progress";
   if (!boxBinary().typescript) {
     const ended = await until(async () => {
       const item = (await ask("GET", "kuvo/work-queue/items/" + number)).json?.item;
@@ -1977,11 +1977,18 @@ test("a running agent adds, lists and reads its numbered work with an attachment
     }, "The finished turn didn't reach the Work Queue.");
     assert.equal(ended.notes.at(-1).text, 'Session "Author" ended its turn.');
   }
-  const listed = await call("queue_list", { query: "decision text", status });
+  // These tool calls start another turn, so the reviewed item is working again.
+  const callWhileWorking = async (name, args) => {
+    await lab.agents.holdTurn(session.id, { name, args });
+    await until(async () => (await ask("GET", "kuvo/work-queue/items/" + number)).json?.item?.status === "in-progress",
+      "The next working turn didn't return the item to In progress.");
+    return ask("POST", route, { name, arguments: args, session: session.id });
+  };
+  const listed = await callWhileWorking("queue_list", { query: "decision text", status });
   assert.equal(listed.status, 200, listed.text);
   assert.equal(listed.json.isError, false, listed.text);
   assert.match(listed.json.text, new RegExp(`^Work Queue \\(1 open\\):\n\n${status}:\n- #\\d+ "Write down the decision" · High · .*Reviewing the draft 50% · updated just now$`));
-  const read = await call("queue_show", { item: Number(number) });
+  const read = await callWhileWorking("queue_show", { item: Number(number) });
   assert.equal(read.status, 200, read.text);
   assert.equal(read.json.isError, false, read.text);
   assert.match(read.json.text, new RegExp(`^#\\d+ "Write down the decision" · ${status} · High\nAdded just now by Author; updated just now\\.`));

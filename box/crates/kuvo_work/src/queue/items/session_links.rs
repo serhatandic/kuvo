@@ -214,9 +214,55 @@ pub(super) fn activity_status(item: &Item, session: &str, working: bool) -> Opti
             && event["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
     });
     match (working, item.status.as_str()) {
-        (true, "todo" | "backlog" | "waiting" | "in-progress") if !started => Some("in-progress"),
+        (true, "todo" | "backlog" | "waiting") => Some("in-progress"),
+        (true, "in-progress") if !started => Some("in-progress"),
+        (true, "in-review") if automatic_review(item) => Some("in-progress"),
         (false, "in-progress") => Some("in-review"),
         _ => None,
+    }
+}
+
+// Older boxes wrote the end note and the status event together, without marking
+// the event. Recognize those writes too, even if the conversation was renamed.
+fn end_note(note: &Value, session: &str) -> bool {
+    note["by"]["session"] == session
+        && note["text"].as_str().is_some_and(|text| {
+            text.starts_with("Session \"") && text.ends_with("\" ended its turn.")
+        })
+}
+
+fn automatic_review(item: &Item) -> bool {
+    // The newest real status move, not a reorder, decides. The durable flag
+    // remains after the bounded history has dropped that move.
+    let automatic = item.saved.get("reviewedAutomatically").unwrap_or(&Value::Null);
+    let Some(event) = item.events.iter().rev().find(|event| {
+        event["kind"] == "moved" && event["to"] == "in-review" && event["from"] != event["to"]
+    }) else {
+        return automatic["at"].is_number() && automatic["session"].is_string();
+    };
+    (automatic["at"] == event["at"] && automatic["session"] == event["by"]["session"])
+        || event["by"]["session"].as_str().is_some_and(|session| {
+        item.notes.iter().any(|note| {
+            note["at"] == event["at"] && end_note(note, session)
+        })
+    })
+}
+
+/// The main checks this against its own row, not a potentially older read copy.
+pub(super) fn has_end_note(item: &Item, session: &str) -> bool {
+    item.sessions.iter().find(|link| link["session"] == session).is_some_and(|link| {
+        link["endNoted"] == true || item.notes.iter().any(|note| {
+            note["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
+                && end_note(note, session)
+        })
+    })
+}
+
+pub(super) fn mark_end_noted(row: &mut Value, session: &str) {
+    if let Some(link) = row["sessions"].as_array_mut()
+        .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
+    {
+        link["endNoted"] = true.into();
     }
 }
 
@@ -244,10 +290,7 @@ impl StartLink {
                     // read copy hasn't received yet. It checks both in its lock.
                     let linked = item.sessions.iter().any(|row| row["session"] == session_id);
                     let pending_link = known.contains(&item.id) && !linked;
-                    let pending_start = !working && linked && matches!(item.status.as_str(), "todo" | "backlog" | "waiting");
-                    (item.on_main && item.removed.is_none()
-                        && (pending_link || pending_start)
-                        && matches!(item.status.as_str(), "todo" | "backlog" | "waiting" | "in-progress"))
+                    (item.on_main && item.removed.is_none() && (pending_link || linked))
                         .then_some(if working { "in-progress" } else { "in-review" })
                 })?;
                 Some((item.id, status))
@@ -299,8 +342,8 @@ impl Writer {
     }
 }
 
-/// A link's first working turn has been seen. Keep it with the link, so later
-/// unrelated turns don't silently undo a user's or agent's move back to Waiting.
+/// A link's first working turn has been seen. Avoid rewriting an already
+/// In progress item on subsequent starts.
 pub(super) fn mark_first_turn(row: &mut Value, session: &str) {
     if let Some(link) = row["sessions"].as_array_mut()
         .and_then(|links| links.iter_mut().find(|link| link["session"] == session))

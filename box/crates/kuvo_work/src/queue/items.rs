@@ -1506,6 +1506,12 @@ pub(super) fn edited_event(before: &Value, after: &Value, fields: &[&str], now: 
 }
 
 pub(super) fn append_event(item: &mut Value, event: Value) {
+    // The latest real move's review provenance must outlive the bounded history.
+    if event["kind"] == "done" || (event["kind"] == "moved" && event["from"] != event["to"]) {
+        if let Some(fields) = item.as_object_mut() {
+            fields.remove("reviewedAutomatically");
+        }
+    }
     let mut events = store::array(item.get("events")).to_vec();
     let last = events.last_mut();
     let reorder = |event: &Value| event["kind"] == "moved" && event["from"] == event["to"];
