@@ -15,7 +15,7 @@ impl SessionStore {
         let source = id.to_owned();
         let before = before.to_owned();
         let root = self.root.clone();
-        self.mutate_existing_with(id, move |folder| {
+        let made = self.mutate_existing_with(id, move |folder| {
             let header = read_header(folder, &source)?.ok_or_else(missing_session)?;
             if header.parent().is_some() {
                 return Err(io::Error::new(
@@ -68,7 +68,12 @@ impl SessionStore {
             if destination.try_exists()? { return Err(ErrorKind::AlreadyExists.into()); }
             files::replace_synced(stage.path(), &destination)?;
             Ok(Value::Object(made))
-        }).await?.ok_or_else(missing_session)
+        }).await?.ok_or_else(missing_session)?;
+        // (Listed again at once, not only once the folder's watch tells of it.)
+        if let Some(made) = made["id"].as_str() {
+            self.listed.written(made);
+        }
+        Ok(made)
     }
 }
 fn missing_session() -> io::Error {

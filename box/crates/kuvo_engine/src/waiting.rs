@@ -223,15 +223,15 @@ impl Engine {
         &self,
         list: &mut LocalSessions,
         cancel: &CancellationToken,
-    ) -> (Option<std::sync::Arc<Value>>, read::Status200) {
+    ) -> (crate::SessionCatalog, read::Status200) {
         let snapshot = self.waiting_list(list, cancel).await;
         let peers = self
             .peer_waiting
             .as_ref()
             .map(|activity| activity.borrow().clone())
             .unwrap_or_default();
-        let record = snapshot.as_ref().and_then(|snapshot| snapshot.record());
-        (record, counts(&self.home, snapshot, &peers).await)
+        let catalog = crate::SessionCatalog::of(snapshot.clone());
+        (catalog, counts(&self.home, snapshot, &peers).await)
     }
 }
 
@@ -280,7 +280,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                         last = Some(current);
                     }
                     tokio::select! {
-                        changed = list.changed() => if !changed { break; },
+                        changed = list.changed_beyond_moments() => if !changed { break; },
                         changed = async {
                             match &mut activity {
                                 Some(activity) => activity.changed().await,

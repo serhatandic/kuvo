@@ -168,7 +168,8 @@ impl LocalSession {
 pub struct LocalList {
     pub epoch: String,
     pub seq: u64,
-    pub sessions: BTreeMap<String, LocalSession>,
+    /// (Each row shared: a list followed again copies only the rows that changed.)
+    pub sessions: BTreeMap<String, std::sync::Arc<LocalSession>>,
     pub projects: BTreeMap<String, ProjectFacts>,
     #[serde(default)]
     pub gone: BTreeMap<String, serde_json::Value>,
@@ -177,6 +178,52 @@ pub struct LocalList {
 }
 
 impl LocalList {
+    /// This computer's list as `catalog` has it, from `previous`: only the rows changed since it
+    /// was read, rather than every row again from the list as JSON (#5263). `None` before the
+    /// list is read.
+    pub fn follow(previous: Option<&LocalList>, catalog: &kuvo_engine::SessionCatalog) -> Option<LocalList> {
+        let revision = catalog.revision()?;
+        let since = previous.filter(|list| {
+            list.epoch == revision.epoch && (revision.floor..=revision.seq).contains(&list.seq)
+        });
+        let mut list = match since {
+            Some(previous) => previous.clone(),
+            None => LocalList { epoch: revision.epoch.to_owned(), ..LocalList::default() },
+        };
+        let since = since.map(|list| list.seq);
+        for (id, row) in catalog.rows_since(since) {
+            match serde_json::from_value::<LocalSession>(row.record()) {
+                Ok(session) => {
+                    list.sessions.insert(id.to_owned(), std::sync::Arc::new(session));
+                }
+                // (A row its readers can't read is left out, as a list that couldn't be read was.)
+                Err(_) => {
+                    list.sessions.remove(id);
+                }
+            }
+        }
+        for (id, seq, at) in catalog.gone_since(since) {
+            list.sessions.remove(id);
+            list.gone.insert(id.to_owned(), serde_json::json!({"seq": seq, "at": at}));
+        }
+        list.gone.retain(|id, _| !list.sessions.contains_key(id));
+        if since.is_some() && list.gone.len() > catalog.gone_since(None).count() {
+            // (Gone long enough ago that the list forgot it.)
+            let kept: BTreeSet<&str> = catalog.gone_since(None).map(|(id, _, _)| id).collect();
+            list.gone.retain(|id, _| kept.contains(id.as_str()));
+        }
+        list.seq = revision.seq;
+        list.projects = catalog
+            .projects()
+            .filter_map(|(id, row)| Some((id.to_owned(), serde_json::from_value(row.clone()).ok()?)))
+            .collect();
+        list.needs_you = catalog
+            .needs_you()
+            .map(|rows| rows.iter().filter_map(|row| serde_json::from_value(row.clone()).ok()).collect());
+        list.pending = Some(catalog.pending().to_vec()).filter(|pending| !pending.is_empty());
+        Some(list)
+    }
+
     fn visible(&self) -> impl Iterator<Item = (&String, &Facts)> {
         self.sessions
             .iter()
