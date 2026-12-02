@@ -35,18 +35,6 @@ impl Directory {
         }
     }
 
-    /// Whether this path can support the holder transport. The caller can choose an
-    /// unheld process at an old Unix home that exceeds the socket path limit.
-    pub fn available(&self) -> bool {
-        #[cfg(unix)]
-        {
-            let capacity = if cfg!(target_os = "macos") { 104 } else { 108 };
-            self.folder.as_os_str().as_encoded_bytes().len() + 18 < capacity
-        }
-        #[cfg(windows)]
-        true
-    }
-
     pub async fn records(&self) -> io::Result<Vec<Record>> {
         let folder = self.folder.clone();
         tokio::task::spawn_blocking(move || records(&folder, false)).await?
@@ -94,10 +82,6 @@ impl Directory {
         options: Start,
         cancelled: impl Future<Output = ()> + Send,
     ) -> io::Result<Controller> {
-        if !self.available() {
-            return Err(invalid("The holder socket path is too long"));
-        }
-
         // The holder remains responsive at normal priority; defer its new agent before
         // starting the holder's readiness deadline, not while carrying an existing turn.
         if !kuvo_os::process::wait_for_background_memory_or_cancel(cancelled).await {

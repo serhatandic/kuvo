@@ -25,7 +25,7 @@ pub mod windows;
 pub use readiness::resident_info;
 pub use release::Release;
 pub use retirement::lease_running_release;
-pub use worker::{next_resident_coming, spent_next_resident, wait_for_stop};
+pub use worker::{next_resident_coming, spent_next_resident, wait_for_helper, wait_for_stop};
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
