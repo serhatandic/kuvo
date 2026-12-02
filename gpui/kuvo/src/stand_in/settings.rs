@@ -140,16 +140,16 @@ pub fn described_pages(measuring: bool) -> Vec<(Value, Value)> {
     ] });
     let size = |bytes: u64| -> Value { let unit = if bytes >= 1_000_000_000 { ("GB", 1_000_000_000) } else { ("MB", 1_000_000) }; json!({ "name": unit.0, "factor": unit.1, "decimals": 1, "rounding": "nearest" }) };
     let part = |id: &str, title: &str, value: u64, words: &str| json!({ "id": id, "title": title, "value": value, "words": words });
-    let mut other = part("other", "Other", 1_840_000_000, "1.8 GB");
+    let mut other = part("other", "Other", 1_200_000_000, "1.2 GB");
     other["parts"] = json!([
-        { "title": "The engine", "value": 820_000_000_u64, "words": "820 MB" }, { "title": "Coding agents", "value": 610_000_000_u64, "words": "610 MB" },
+        { "title": "The engine", "value": 180_000_000_u64, "words": "180 MB" }, { "title": "Coding agents", "value": 610_000_000_u64, "words": "610 MB" },
         { "title": "Tools", "value": 240_000_000_u64, "words": "240 MB" }, { "title": "Deleted, kept a while", "value": 130_000_000_u64, "words": "130 MB" }, { "title": "Caches", "value": 40_000_000_u64, "words": "40 MB" },
     ]);
     let used = if measuring {
         json!({ "id": "used", "title": "Measuring what Kuvo keeps…", "kind": "meter", "busy": "Measuring…", "actions": [{ "id": "refresh", "title": "Refresh" }] })
     } else {
         json!({ "id": "used", "title": "9.4 GB used by Kuvo", "kind": "meter", "actions": [{ "id": "refresh", "title": "Refresh" }], "parts": [
-            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
+            part("sessions", "Sessions", 1_210_000_000, "1.2 GB"), part("worktrees", "Worktrees", 5_630_000_000, "5.6 GB"), part("made", "What agents made", 420_000_000, "420 MB"), part("browser", "Browser", 300_000_000, "300 MB"), part("library", "Library", 640_000_000, "640 MB of 5.4 GB"), part("logs", "Logs", 47_000_000, "47 MB"), other,
         ] })
     };
     let suggestions: Vec<Value> = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0].iter().map(|gb: &f64| json!({ "value": (gb * 1e9) as u64, "title": format!("{gb} GB") })).collect();

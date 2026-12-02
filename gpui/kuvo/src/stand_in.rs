@@ -1094,6 +1094,16 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// From now on the Library says these items' files were deleted, with no copy kept; `older`:
+    /// it answers as a box from before it kept copies, which doesn't say so.
+    pub fn library_deleted(&self, ids: &[&str], older: bool) {
+        let mut state = self.state();
+        state.library.deleted = ids.iter().map(|id| (*id).to_owned()).collect();
+        state.library.older = older;
+        let now = state.made.unwrap_or_else(now_ms);
+        state.library.tell(now);
+    }
+
     /// From now on the Library says `name`'s first copy is still arriving (or, with `None`, not).
     pub fn library_receiving(&self, name: Option<&str>) {
         let mut state = self.state();
