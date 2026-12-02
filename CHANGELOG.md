@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The built-in browser updates to Chrome for Testing 158, with the latest available security fixes and refreshed Linux libraries.
+
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - Editing a sent message resolves newly typed agent names, keeps pasted text and attachment types, and allows an attachment without words. A conversation on an unreachable computer no longer offers Edit, and marking a bot seen includes the answer that just finished.
 
