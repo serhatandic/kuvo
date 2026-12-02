@@ -634,9 +634,9 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
 
 // MARK: Nothing in another computer's Work Queue is cut (#5334)
 
-/// B keeps 300 Done items labelled X and 2,000 open ones. The app on A lists every one of the Done
-/// ones in X's list, a page at a time as it's scrolled (asked of B, filtered and sorted there,
-/// never a copy of B's whole queue), and its counts are B's real ones: 300 Done, 2,000 open.
+/// B kept 300 Done items labelled X and 2,000 open ones before the update. Once B has sent them to
+/// A, the main (#5340), the app on A lists every one of the Done ones in X's list, a page at a time
+/// as it's scrolled, never cut (#5334), and its counts are the real ones: 300 Done, 2,000 open.
 #[test]
 fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     use std::collections::HashSet;
@@ -653,8 +653,6 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
         let done = at < 300;
         let mut item = json!({
             "id": format!("wqi_{at:020}"), "owner": "usr_you", "number": 5_001 + at,
-            // (Long titles: more than B's summary for your other computers holds, so what A lists
-            // of them is asked of B.)
             "title": format!("{} item {at} {}", if done { "Done" } else { "Open" }, "of a long list ".repeat(11)),
             "status": if done { "done" } else { "todo" }, "priority": "normal", "order": at,
             "labels": if done { json!([label]) } else { json!([]) },
@@ -671,7 +669,8 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     two.start_box("B");
 
     let app = two.app();
-    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.computer.as_ref().is_some_and(|there| there.key == two.b.key)).count();
+    // (B's items, sent to A and kept there.)
+    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.id.starts_with("wqi_000") && item.computer.is_none()).count();
     // The whole queue on A: B's open items counted whole, though the first page lists 100.
     let mut last = None;
     let whole = until("A to count B's queue", Duration::from_secs(120), || {
