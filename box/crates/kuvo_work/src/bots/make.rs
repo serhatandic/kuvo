@@ -19,8 +19,8 @@ use tokio::sync::{Mutex, watch};
 
 use super::{
     AGENTS_DOWN, Bots,
-    here::{DESCRIPTION, js_string, plain_name_of},
-    job::{first_message_of, stamp},
+    here::{DESCRIPTION, js_string, plain_name, plain_name_of},
+    job::{Job, first_message_of, job_line, stamp, trimmed},
     kit::{JobText, NO_KIT},
     reach,
     tell::{digest, note_told, permission},
@@ -239,25 +239,14 @@ impl Bots {
             },
             None => None,
         };
-        let shared = given
-            .get("job")
-            .and_then(Value::as_object)
-            .filter(|job| {
-                job.get("line").is_some_and(Value::is_string)
-                    || job.get("details").is_some_and(Value::is_string)
-            })
-            .map(|job| {
-                first_message_of(
-                    job.get("line").and_then(Value::as_str).unwrap_or_default(),
-                    job.get("details")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                )
-            })
-            .filter(|message| !message.is_empty());
+        // An explicitly supplied job is the edited field, even if it was emptied. Keep it
+        // independently of the template, which supplies the other defaults.
+        let typed = match given.get("job").map(typed_job).transpose() {
+            Ok(typed) => typed.flatten(),
+            Err(message) => return no(400, message),
+        };
         let personality_id = given
             .get("personality")
-            .filter(|personality| !personality.is_null())
             .or_else(|| template.as_ref()?.get("personality"))
             .cloned()
             .unwrap_or(Value::Null);
@@ -352,6 +341,7 @@ impl Bots {
                     personality: personality
                         .as_ref()
                         .map(|each| (each.id.as_str(), each.instruction.as_str())),
+                    job: typed.as_ref().map(|(job, _)| job),
                     setup,
                 },
                 &mut session,
@@ -365,10 +355,11 @@ impl Bots {
             return no(503, &format!("The bot couldn’t be made: {error}"));
         }
         let session = session.expect("made");
-        // Without a template's or a shared bot's job for you to send, it writes first.
-        let first = template
-            .as_ref()
-            .map(|template| {
+        // The explicit field also fills the composer, as a shared job did before. A request
+        // from an older client with only a template still gets its original first message.
+        let first = match typed {
+            Some((_, first)) => Some(first),
+            None => template.as_ref().map(|template| {
                 first_message_of(
                     template
                         .get("job")
@@ -379,9 +370,9 @@ impl Bots {
                         .and_then(Value::as_str)
                         .unwrap_or_default(),
                 )
-            })
-            .filter(|message| !message.is_empty())
-            .or(shared);
+            }),
+        }
+        .filter(|message| !message.is_empty());
         if first.is_none() && !made_for {
             kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::Bot);
             engine
@@ -408,6 +399,7 @@ impl Bots {
             model,
             look,
             personality,
+            job,
             setup,
         } = making;
         let fail = |error: std::io::Error| error.to_string();
@@ -426,11 +418,13 @@ impl Bots {
             Some(Setup { job, prepare }) => {
                 self.zone_files().write(folder).map_err(fail)?;
                 prepare(folder, Path::new(directory)).map_err(fail)?;
-                super::job::project_job(folder, &job).map_err(fail)?;
                 Some(job)
             }
-            None => None,
+            None => job.cloned(),
         };
+        if let Some(job) = &job {
+            super::job::project_job(folder, job).map_err(fail)?;
+        }
         let own = Rule::new(
             "external_directory",
             &folder.join("*").display().to_string(),
@@ -600,7 +594,45 @@ struct Making<'a> {
     model: &'a Value,
     look: &'a Value,
     personality: Option<(&'a str, &'a str)>,
+    job: Option<&'a Job>,
     setup: Option<Setup>,
+}
+
+/// The entered job, kept as a short line plus the full details. Keep the previous composer
+/// wording for callers supplying a line; a details-only input is sent without a generated label.
+fn typed_job(given: &Value) -> Result<Option<(Job, String)>, &'static str> {
+    let (line, details) = if let Some(details) = given.as_str() {
+        ("", details)
+    } else {
+        let line = given.get("line").and_then(Value::as_str);
+        let details = given.get("details").and_then(Value::as_str);
+        if line.is_none() && details.is_none() {
+            return Ok(None);
+        }
+        (line.unwrap_or_default(), details.unwrap_or_default())
+    };
+    let first = first_message_of(line, details);
+    let details = trimmed(details).to_owned();
+    if details.chars().count() > 8_000 {
+        return Err("That job is too long to keep: shorten its details.");
+    }
+    let line = if trimmed(line).is_empty() {
+        let first_line = details
+            .lines()
+            .find(|line| !trimmed(line).is_empty())
+            .unwrap_or_default();
+        job_line(&plain_name(first_line))
+            .chars()
+            .take(200)
+            .collect()
+    } else {
+        let line = job_line(&plain_name(line));
+        if line.chars().count() > 200 {
+            return Err("Say what it does in a few words: that line is too long.");
+        }
+        line
+    };
+    Ok(Some((Job { line, details }, first)))
 }
 
 /// Whether a value counts as given, as JavaScript tests it.

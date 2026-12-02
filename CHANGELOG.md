@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
+
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.
 
