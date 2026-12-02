@@ -653,6 +653,7 @@ impl Inner {
         getrandom::fill(&mut token).map_err(io::Error::other)?;
         let password = format!("kuvo-{}", hex::encode(token));
         let mut env = self.program.env.clone();
+        crate::login_path::apply(&mut env);
         // The shared program updater owns versioned downloads; OpenCode must not replace itself.
         env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "1".into());
         for key in ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"] {

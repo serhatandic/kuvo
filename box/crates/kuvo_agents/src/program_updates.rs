@@ -339,7 +339,10 @@ async fn resolve_updater(definition: &Definition) -> Updater {
         } else {
             "npm".into()
         };
-        let path = std::env::var("PATH").unwrap_or_default();
+        let path = crate::login_path::environment()
+            .get(std::ffi::OsStr::new("PATH"))
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
         return Updater {
             command: Some(vec![
                 npm,
@@ -433,7 +436,7 @@ async fn homebrew(keg: &versions::Keg) -> Option<Updater> {
 }
 
 fn which(name: &str) -> Option<PathBuf> {
-    let env: kuvo_os::platform::Environment = std::env::vars_os().collect();
+    let env: kuvo_os::platform::Environment = crate::login_path::environment();
     kuvo_os::platform::which(name.as_ref(), &env, &[]).map(|found| found.path().to_owned())
 }
 
@@ -452,7 +455,7 @@ async fn run(
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> Option<Ran> {
-    let mut environment: kuvo_os::platform::Environment = std::env::vars_os().collect();
+    let mut environment: kuvo_os::platform::Environment = crate::login_path::environment();
     for (name, value) in env {
         environment.insert(name.into(), value.into());
     }

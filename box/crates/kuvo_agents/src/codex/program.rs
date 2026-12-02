@@ -83,7 +83,7 @@ impl Program {
     }
 
     pub fn environment(&self) -> Environment {
-        let mut env: Environment = std::env::vars_os().collect();
+        let mut env: Environment = crate::login_path::environment();
         env.entry("CODEX_INTERNAL_ORIGINATOR_OVERRIDE".into())
             .or_insert_with(|| "kuvo-code".into());
         if let Some(home) = &self.managed {
@@ -392,7 +392,7 @@ fn keychain_account(home: &Path) -> String {
     format!("cli|{}", &hex::encode(digest)[..16])
 }
 fn keychain(account: &str) -> Option<Value> {
-    let env: Environment = std::env::vars_os().collect();
+    let env: Environment = crate::login_path::environment();
     // Tests never read the computer's Keychain.
     if env_value(Platform::current(), &env, "KUVO_TEST_PATH_ONLY") == Some(OsStr::new("1")) {
         return None;

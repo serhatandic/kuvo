@@ -279,6 +279,7 @@ pub async fn call_oneshot(
 
 pub struct LoginAttempt {
     status: Arc<Plain<Status>>,
+    finished: Arc<tokio::sync::Notify>,
     cancel: Arc<Plain<Option<Box<dyn FnOnce() + Send>>>>,
 }
 
@@ -289,6 +290,10 @@ impl Attempt for LoginAttempt {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    fn terminal(&self) -> AdapterCall<'_, Status> {
+        Box::pin(crate::sign_in::wait_for_terminal(&self.finished, || self.status()))
+    }
+
     fn submit_code(&self, _: String) -> AdapterCall<'_, ()> {
         Box::pin(async {
             Err(io::Error::new(
@@ -306,6 +311,7 @@ impl Attempt for LoginAttempt {
             *s = Status::Failed {
                 message: "Cancelled.".into(),
             };
+            self.finished.notify_waiters();
         }
     }
 }
@@ -346,6 +352,8 @@ pub async fn start_login(
     );
     let (url_tx, url_rx) = oneshot::channel::<Result<String, String>>();
     let (status_bg, child_bg, stdin_bg) = (status.clone(), child_slot.clone(), stdin_slot.clone());
+    let finished = Arc::new(tokio::sync::Notify::new());
+    let finished_bg = finished.clone();
 
     std::thread::spawn(move || {
         std::thread::spawn(move || {
@@ -410,6 +418,7 @@ pub async fn start_login(
         let mut s = status_bg.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*s, Status::Pending { .. }) {
             *s = final_status;
+            finished_bg.notify_waiters();
         }
         drop(stdin_bg.lock().unwrap_or_else(|e| e.into_inner()).take());
         if let Some(mut c) = child_bg.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -449,6 +458,7 @@ pub async fn start_login(
     });
     Ok(Arc::new(LoginAttempt {
         status,
+        finished,
         cancel: Arc::new(Plain::new(Some(cancel))),
     }))
 }

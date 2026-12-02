@@ -284,12 +284,68 @@ describe("Codex's account and models", { skip }, () => {
   test("signed in again as another account: Custom Auto lets go of its holds on it, and keeps the others", { timeout: 60000, skip: outside }, async () => {
     await withCodex({}, async (codex) => {
       assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
-      const file = path.join(codex.home, "agents/auto.json"), later = Date.now() + 3_600_000;
-      const held = (key) => ({ key, until: later, scope: key.includes("/") ? "model" : "provider", known: true });
-      write(file, JSON.stringify({ lists: [{ id: "auto", name: "Custom Auto", entries: [] }], limits: [held(provider), held(`${provider}/gpt-test`), held("cursor")] }));
+      const limits = seedHolds(codex);
       seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
-      await seen(async () => await account(codex.listener) === "other@example.test · ChatGPT Plus", "The new sign-in wasn't seen.");
-      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).limits.map((limit) => limit.key), ["cursor"]);
+      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The outside sign-in did not release the holds.");
+    });
+  });
+
+  const seedHolds = (codex) => {
+    const file = path.join(codex.home, "agents/auto.json"), later = Date.now() + 3_600_000;
+    const held = (key) => ({ key, until: later, scope: key.includes("/") ? "model" : "provider", known: true });
+    write(file, JSON.stringify({ ...JSON.parse(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : '{"lists":[]}'), limits: [held(provider), held(`${provider}/gpt-test`), held("cursor")] }));
+    return () => (JSON.parse(fs.readFileSync(file, "utf8")).limits ?? []).map((limit) => limit.key);
+  };
+
+  test("a key sign-in releases Custom Auto's holds without asking for the accounts", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      await account(codex.listener); // Record the signed-out account before its new sign-in.
+      const limits = seedHolds(codex);
+      const answer = await request(codex.listener, "POST", `kuvo/agents/api/integration/${provider}/connect/key`, { key: "sk-fixture" }, headers, 20000);
+      assert.equal(answer.status, 200, answer.text);
+      assert.deepEqual(limits(), ["cursor"]);
+    });
+  });
+
+  test("a completed browser sign-in releases Custom Auto's holds without asking for the accounts", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({ signedIn: false }, async (codex) => {
+      await account(codex.listener);
+      const limits = seedHolds(codex);
+      const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      codex.go("codex-login-complete");
+      await until(async () => (await request(codex.listener, "GET", `${oauth}/${started.json.data.attemptID}`, undefined, headers)).json?.data?.status === "complete",
+        "The Codex sign-in never finished.");
+      assert.deepEqual(limits(), ["cursor"]);
+    });
+  });
+
+  test("signing into the same account in the browser releases holds even without a client polling the sign-in", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Plus");
+      const limits = seedHolds(codex);
+      const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
+      assert.equal(started.status, 200, started.text);
+      codex.go("codex-login-complete");
+      // Nobody asks for the account or the sign-in status: the box hears completion itself.
+      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The completed sign-in did not release the holds.");
+      const checked = await request(codex.listener, "GET", `${oauth}/${started.json.data.attemptID}`, undefined, headers);
+      assert.equal(checked.json?.data?.status, "complete");
+    }, codex => seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "you@example.test", planType: "plus" }));
+  });
+
+  test("a sign-in outside Kuvo while it is off releases Custom Auto's holds after restart", { timeout: 60000, skip: outside }, async () => {
+    await withCodex({}, async (codex) => {
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      const limits = seedHolds(codex);
+      await codex.stop();
+      await codex.start();
+      assert.equal(await account(codex.listener), "you@example.test · ChatGPT Pro");
+      assert.deepEqual(limits(), [provider, `${provider}/gpt-test`, "cursor"], "Restart with the same sign-in must keep the limits");
+      await codex.stop();
+      seedCodexAuth(path.join(codex.root, ".codex"), { type: "chatgpt", email: "other@example.test", planType: "plus" });
+      await codex.start();
+      await seen(() => JSON.stringify(limits()) === '["cursor"]', "The new sign-in did not release the holds after restart.");
     });
   });
 
