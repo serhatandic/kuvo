@@ -118,6 +118,8 @@ struct State {
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
+    news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -864,6 +866,11 @@ impl StandIn {
         if let Some(detail) = detail { summary["detail"] = json!(detail); }
         self.more_computers(0);
         self.fleet_update(summary, rows);
+    }
+
+    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
+    pub fn news_for(&self, version: &str) {
+        self.state().news_version = Some(version.to_owned());
     }
 
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
@@ -2889,7 +2896,7 @@ impl StandIn {
                     "docs": "https://www.kuvo.run/code/docs/",
                     "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
                 },
-                "news": { "version": "0.8.0", "show": false, "highlights": [
+                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
                     { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
                     { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
                     { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },

@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Resting on a usage ring shows a simpler card: one line per limit, with its bar, what's left and when it resets. With several accounts, each is one row named by its own name with its computer beside it, closed until you click it; one that's running low or used up shows in its colour and is named at the foot, with when it runs out. Old readings are drawn muted.
+- While your computers update, the title bar shows only a spinner (a warning if one can't update, a check when all are done). Its menu lists each computer with its state, the reason only under one that needs you, with Try Again beside it, and what's new once all are done.
 - Mark All as Read: the ••• on the sidebar's Projects header (or a right-click on it) marks every conversation read on each of your computers, and a project's ••• has Mark as Read for just that project. A computer that didn't answer is named.
 - An agent's update waiting on one of your computers shows in the bell even if it came before Kuvo Code opened, once, named with its computer, and that computer stops keeping it once you've seen it.
 - A message an agent tried to send with a mistake in it (so nothing was sent) no longer shows as a red "Not delivered" with the tool's raw text: it's one quiet line among its steps. "Not delivered" is only for a message that was sent and didn't arrive, in Kuvo's own words.

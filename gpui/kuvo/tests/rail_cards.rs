@@ -77,23 +77,66 @@ fn each_rings_card_shows_only_its_own_account_and_no_ring_carries_a_dot(cx: &mut
 }
 
 /// The user, looking at the rail (#5076): "why is the claude accounts listed seperately? shouldnt it
-/// be grouped together like agy". Two accounts are one ring, drawn as an agent's many are: their
-/// count beside it, the one closest to its limit leading, each in the card's strip.
+/// be grouped together like agy". Two accounts are one ring, its card the Ledger (#5283): a row
+/// each, named by its own name, all closed ("there could be 5 accounts and all could be in use at
+/// the same time": no "in use", no check); a click opens one in place with its windows under it,
+/// again closes it.
 #[gpui::test]
-fn an_agents_two_accounts_are_one_ring_with_both_in_its_card(cx: &mut TestAppContext) {
+fn several_accounts_start_closed_and_a_row_opens_in_place(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     assert!(shown(cx, "ring-0-count"), "its count beside it, as Antigravity's many");
     rest_on(cx, "ring-0");
-    assert!(shown(cx, "ring-card-aside"), "how many are fine");
-    assert!(shown(cx, "ring-strip-0") && shown(cx, "ring-strip-1") && !shown(cx, "ring-strip-2"));
-    // The used-up $20 in full, as closest to its limit; resting on Max shows Max instead.
-    assert!(shown(cx, "card-claude-$20-line-five_hour") && !shown(cx, "card-claude-Max-line-five_hour"));
+    assert!(shown(cx, "ledger-claude-$20-closed") && shown(cx, "ledger-claude-Max-closed"), "both closed");
+    assert!(!shown(cx, "card-claude-$20-line-five_hour") && !shown(cx, "card-claude-Max-line-five_hour"), "no windows until one is opened");
+    assert!(!shown(cx, "ring-card-aside"), "nothing beside the name");
+    let max_row = bounds(cx, "ledger-claude-Max").unwrap();
+    assert_eq!(max_row.size.height, px(32.), "one line");
     assert!(!shown(cx, "ring-card-resets"), "Claude has no reset to use");
-    let max = bounds(cx, "ring-strip-1").unwrap().center();
-    cx.simulate_mouse_move(max, None, Modifiers::default());
-    cx.run_until_parked();
-    assert!(shown(cx, "card-claude-Max-line-five_hour") && shown(cx, "card-claude-Max-line-seven_day"));
+
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "ledger-claude-Max-open") && shown(cx, "ledger-claude-$20-closed"), "Max alone opens");
+    let five = bounds(cx, "card-claude-Max-line-five_hour").expect("its 5-hour");
+    let week = bounds(cx, "card-claude-Max-line-seven_day").expect("its week");
+    let max_row = bounds(cx, "ledger-claude-Max").unwrap();
+    assert!(max_row.bottom() <= five.top() && five.bottom() <= week.top(), "under its row, in place");
     assert!(!shown(cx, "card-claude-$20-line-five_hour"));
+
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"), "again closes it");
+}
+
+/// One account's card starts open: its windows, one line each, nothing to click first.
+#[gpui::test]
+fn a_single_account_starts_open(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-1");
+    assert!(!shown(cx, "ledger-codex-closed") && !shown(cx, "ledger-codex-open"), "no account row of its one");
+    for window in ["primary", "secondary"] {
+        let line = bounds(cx, &format!("card-codex-line-{window}")).unwrap();
+        assert_eq!(line.size.height, px(32.), "{window}: one line");
+        assert!(shown(cx, &format!("card-codex-line-{window}-percent-calm")));
+    }
+    assert!(!shown(cx, "ledger-foot"), "nothing needs you, nothing at the foot");
+}
+
+/// A row that needs attention shows it in its own colour, closed, and the foot names it, with the
+/// box's estimate, by its account's name: $20 used up, Max on pace to run out.
+#[gpui::test]
+fn an_account_that_needs_you_is_coloured_and_named_at_the_foot(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ledger-claude-$20-percent-danger"), "used up, in its colour");
+    assert!(shown(cx, "ledger-claude-Max-percent-warning"), "running out, in its colour");
+    let foot = bounds(cx, "ledger-foot").expect("the foot");
+    for named in ["ledger-foot-claude-$20-five_hour", "ledger-foot-claude-Max-five_hour"] {
+        let line = bounds(cx, named).unwrap_or_else(|| panic!("{named}"));
+        assert!(foot.contains(&line.center()), "{named} at the foot");
+    }
+    assert!(foot.top() >= bounds(cx, "ledger-claude-Max").unwrap().bottom(), "under the rows");
+    // (Estimates go on the foot only: the rows say what's left and when it resets.)
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "card-claude-Max-line-five_hour-percent-warning"));
+    assert_eq!(bounds(cx, "card-claude-Max-line-five_hour").unwrap().size.height, px(32.));
 }
 
 /// The user's card (#977): "Use a reset" asked in a popover half over the card, and pressing its
@@ -153,19 +196,16 @@ fn no_reset_offered_means_no_footer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn an_agents_many_accounts_are_one_ring_and_its_card_shows_each_in_a_strip(cx: &mut TestAppContext) {
+fn an_agents_many_accounts_are_one_ring_and_its_card_a_row_each(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
     // Claude's two, Codex, and Antigravity's twenty as one ring with their count.
     assert!(shown(cx, "ring-2") && shown(cx, "ring-2-count") && !shown(cx, "ring-3"));
     rest_on(cx, "ring-2");
-    assert!(shown(cx, "ring-card-aside"), "how many are fine");
-    assert!((0..20).all(|ix| shown(cx, &format!("ring-strip-{ix}"))) && !shown(cx, "ring-strip-20"));
-    // The one in use in full; resting on another shows that one instead.
-    assert!(shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
-    let first = bounds(cx, "ring-strip-0").unwrap().center();
-    cx.simulate_mouse_move(first, None, Modifiers::default());
-    cx.run_until_parked();
-    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h"), "the emptiest, Lab 07, rested on");
+    // All closed, the one in use too.
+    assert!(shown(cx, "ledger-antigravity-Lab 07-closed") && shown(cx, "ledger-antigravity-Lab 12-closed"));
+    assert!(!shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
+    click(cx, "ledger-antigravity-Lab 07");
+    assert!(shown(cx, "card-antigravity-Lab 07-line-gemini-5h"), "the emptiest, Lab 07, opened");
     assert!(!shown(cx, "card-antigravity-Lab 12-line-gemini-5h"));
 }
 
@@ -174,7 +214,7 @@ fn a_card_whose_numbers_arent_current_keeps_them_and_says_as_of_when(cx: &mut Te
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsAsOf);
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-antigravity-line-gemini-5h") && shown(cx, "card-antigravity-line-gemini-weekly"), "its last numbers, never an empty card");
-    assert!(shown(cx, "ring-card-aside"), "as of when");
+    assert!(shown(cx, "ring-card-aside"), "when they're from, a bare time at its head");
 }
 
 /// Codex "as of 11:11" looked bright green at 19:22 (#5298). Readings the box says are all old
@@ -192,6 +232,7 @@ fn old_readings_are_drawn_muted_and_current_ones_in_their_colour(cx: &mut TestAp
 
     rest_on(cx, "ring-0");
     assert!(shown(cx, "card-antigravity-line-gemini-5h-muted") && shown(cx, "card-antigravity-line-gemini-weekly-muted"));
+    assert!(shown(cx, "card-antigravity-line-gemini-5h-percent-muted") && !shown(cx, "card-antigravity-line-gemini-5h-percent-calm"), "its % muted too");
     assert!(shown(cx, "ring-card-aside"), "when they're from, at its head");
     cx.simulate_mouse_move(gpui::point(px(900.), px(800.)), None, Modifiers::default());
     cx.executor().advance_clock(kuvo::rail::CARD_GRACE * 3);
@@ -213,18 +254,16 @@ fn without_the_box_word_nothing_is_muted(cx: &mut TestAppContext) {
     assert!(!shown(cx, "card-codex-line-secondary-muted"));
 }
 
-/// An agent's many accounts: one whose readings are all old has its mark in the strip muted; the
-/// others keep their colour.
+/// An agent's many accounts: one whose readings are all old has its row muted, closed; the others
+/// keep their colour. Opened, its windows are muted, and resting on it says when they're from.
 #[gpui::test]
-fn an_old_account_in_a_strip_is_muted_and_the_rest_keep_their_colour(cx: &mut TestAppContext) {
+fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut TestAppContext) {
     let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsFew);
     rest_on(cx, "ring-0");
-    let muted: Vec<usize> = (0..4).filter(|ix| shown(cx, &format!("ring-strip-{ix}-muted"))).collect();
-    let toned: Vec<usize> = (0..4).filter(|ix| shown(cx, &format!("ring-strip-{ix}-toned"))).collect();
-    assert_eq!((muted.len(), toned.len()), (1, 3), "Studio alone is old: {muted:?} / {toned:?}");
-    // Resting on it shows its lines muted, with when they're from.
-    let studio = bounds(cx, &format!("ring-strip-{}", muted[0])).unwrap().center();
-    cx.simulate_mouse_move(studio, None, Modifiers::default());
-    cx.run_until_parked();
-    assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "ring-card-as-of"));
+    assert!(shown(cx, "ledger-antigravity-Studio-muted") && shown(cx, "ledger-antigravity-Studio-percent-muted"));
+    for name in ["Lab 07", "Lab 12", "Personal"] {
+        assert!(shown(cx, &format!("ledger-antigravity-{name}-toned")) && !shown(cx, &format!("ledger-antigravity-{name}-muted")), "{name}");
+    }
+    click(cx, "ledger-antigravity-Studio");
+    assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "card-antigravity-Studio-line-gemini-weekly-muted"));
 }
