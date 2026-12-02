@@ -21,9 +21,9 @@ pub(super) fn advertised(
         kuvo_setup::INSTRUCTIONS_FEATURE,
         super::found::FEATURE,
     ];
+    features.push("browser");
+    features.push("browser.view");
     if !is_mac {
-        features.push("browser");
-        features.push("browser.view");
         features.push("engine.start");
     }
     features.extend_from_slice(kuvo_peers::routes::FEATURES);
