@@ -4,7 +4,7 @@ Kuvo Code is built on other projects, and keeps up with them. **The lead (Kuvo F
 
 ## Integrations' servers
 
-`box/src/shared/integrations/table.ts` names each integration's server: official URLs, and npm packages pinned to a version (mcp-server-apple-events, @softeria/ms-365-mcp-server, caldav-mcp, @doist/todoist-mcp; and chrome-devtools-mcp in `servers.ts` beside it). A box's release carries them as its catalogs (`scripts/box-release.sh`). Check the packages on npm (`https://registry.npmjs.org/<package>/latest`) and move the pins, reading their changes for new keys or settings; check that the official URLs still answer, and whether a service now has its maker's own server (move it off the browser or an open-source package when it does).
+`box/src/shared/integrations/table.ts` names each integration's server: official URLs, and npm packages pinned to a version (mcp-server-apple-events, @softeria/ms-365-mcp-server, caldav-mcp, @todoist/mcp (formerly @doist/todoist-mcp); and chrome-devtools-mcp in `servers.ts` beside it). A box's release carries them as its catalogs (`scripts/box-release.sh`). Check the packages on npm (`https://registry.npmjs.org/<package>/latest`) and move the pins, reading their changes for new keys or settings; check that the official URLs still answer, and whether a service now has its maker's own server (move it off the browser or an open-source package when it does).
 
 ## Code copied from other projects
 
