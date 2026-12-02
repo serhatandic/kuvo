@@ -29,6 +29,8 @@ const SESSION: &str = "ses_handoff";
 struct LostAnswers {
     line: Mutex<Vec<Value>>,
     took: AtomicUsize,
+    /// Its line can't be read just now.
+    unreadable: std::sync::atomic::AtomicBool,
 }
 
 impl AgentSessionSource for LostAnswers {
@@ -48,7 +50,12 @@ impl AgentSessionSource for LostAnswers {
     }
 
     fn line<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
-        Box::pin(async move { Ok((id == SESSION).then(|| self.line.lock().unwrap().clone())) })
+        Box::pin(async move {
+            if self.unreadable.load(Ordering::SeqCst) {
+                return Err(io::Error::other("The agents can't be read just now."));
+            }
+            Ok((id == SESSION).then(|| self.line.lock().unwrap().clone()))
+        })
     }
 
     fn put_in_line<'a>(&'a self, _: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
@@ -593,4 +600,28 @@ async fn messages_waiting_on_the_conversations_computer_stay_listed_while_its_ag
     owner.send(json!({ "paused": true, "held": [], "items": null })).unwrap();
     let shown = feed.until("saying the queue is paused", |line| line["paused"] == true).await;
     assert_eq!(shown["items"], json!([waiting]), "the waiting message dropped out of the queue");
+}
+
+/// A conversation on this computer whose agents can't be read for a moment: what waits in its
+/// line stays in the queue a client here follows, rather than blinking out until they can be read
+/// again (#5228).
+#[tokio::test]
+async fn messages_waiting_here_stay_listed_while_the_agents_cant_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(LostAnswers::default());
+    agents.line.lock().unwrap().push(json!({ "id": "msg_waitsHere", "type": "user", "delivery": "queue",
+        "payload": { "text": "Run the tests after this", "files": [] } }));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events")).await;
+    let ids = |line: &Value| line["items"].as_array().map(|items| items.iter().map(|item| item["id"].clone()).collect::<Vec<_>>());
+    let shown = feed.until("listing the waiting message", |line| ids(line).is_some_and(|ids| !ids.is_empty())).await;
+    assert_eq!(ids(&shown), Some(vec![json!("msg_waitsHere")]));
+    // Its agents can't be read just now; meanwhile the queue is paused, which the follow says.
+    agents.unreadable.store(true, Ordering::SeqCst);
+    assert!(engine.pause_for_user(SESSION, false).await.is_ok(), "the queue could not be paused");
+    let shown = feed.until("saying the queue is paused", |line| line["paused"] == true).await;
+    assert_eq!(ids(&shown), Some(vec![json!("msg_waitsHere")]), "the waiting message dropped out of the queue");
 }
