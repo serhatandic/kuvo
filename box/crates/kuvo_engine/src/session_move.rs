@@ -546,7 +546,13 @@ impl Engine {
             _ => LetterDelivery::Queued(queue.letter_wait_reason(&self.home)),
         };
         if saved_here {
-            if now && running {
+            if queue::limit::release_ready(self, target, session, &queue).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))? {
+                let saved = self.queues.get(session).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+                return Ok(if saved.contains(&letter.id) { LetterDelivery::Queued(saved.letter_wait_reason(&self.home)) } else { outcome() });
+            }
+            if now && running && !queue.has_limit_stop() {
                 queue::advance(self, target, session, &letter.id, queue::Advance::Now)
                     .await
                     .map_err(LetterDeliveryError::Accepted)?;
@@ -557,7 +563,9 @@ impl Engine {
                 }
                 return Ok(LetterDelivery::Queued(saved.letter_wait_reason(&self.home)));
             }
-            return Ok(LetterDelivery::Queued(queue.letter_wait_reason(&self.home)));
+            let saved = self.queues.get(session).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+            return Ok(LetterDelivery::Queued(saved.letter_wait_reason(&self.home)));
         }
         if target
             .has_message(self, session, &letter.id)
@@ -573,6 +581,16 @@ impl Engine {
             .iter()
             .any(|item| item.id == letter.id)
         {
+            if queue.has_limit_stop() {
+                queue::limit::release_ready(self, target, session, &queue).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+                let saved = self.queues.get(session).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+                if saved.is_paused() || target.inbox(self, session).await.map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?.iter().any(|item| item.id == letter.id) {
+                    return Ok(LetterDelivery::Queued(saved.letter_wait_reason(&self.home)));
+                }
+                return Ok(outcome());
+            }
             if now {
                 queue::advance(self, target, session, &letter.id, queue::Advance::Now)
                     .await
@@ -604,7 +622,15 @@ impl Engine {
             .await
             .map_err(|error| LetterDeliveryError::Uncertain(fence_failure(error)))?;
         if kept {
-            if now && running {
+            let saved = self.queues.get(session).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+            if queue::limit::release_ready(self, target, session, &saved).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))? {
+                let saved = self.queues.get(session).await
+                    .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+                return Ok(if saved.contains(&prompt.id) { LetterDelivery::Queued(saved.letter_wait_reason(&self.home)) } else { outcome() });
+            }
+            if now && running && !saved.has_limit_stop() {
                 queue::advance(self, target, session, &prompt.id, queue::Advance::Now)
                     .await
                     .map_err(LetterDeliveryError::Accepted)?;
