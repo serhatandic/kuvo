@@ -975,9 +975,15 @@ What a client must know that the routes don't say.
   one row from any box: the latest reading wins for each window, a `problem` shows only when every
   box has one, and a peer unheard for 25 minutes is `away`. One computer reads each account; another
   takes over once its next read is two minutes overdue. The box supplies `level` (`calm`, `near`,
-  `over`) and the words; a client sets no threshold. `rail` has one item per account up to two of
-  an agent, then one shared item. `card.name` names the account, independently of the computer
-  suffixes in row titles. `rows[].card.stale: true` accompanies `asOf`
+  `over`) and the words; a client sets no threshold. `rail` has one item for an agent's one account,
+  and one shared item from two (its `strip`, a row each). `card.name` names the account, independently of the computer
+  suffixes in row titles. The box decides what a card says, and a client draws it, absent on older
+  boxes: `card.line` (copied to `strip[].line`) is the window a closed row shows; `card.insights`
+  (a shared item's `insights`, each naming its account and `row`) is what needs you, at most two,
+  the most pressing first; `card.tip` is a row's tooltip; `card.action` is Sign In where a sign-in
+  expired (a client opens its own Accounts; the tooltip names the computers holding the account);
+  `lines[].resets` is the reset written short, a word whose `as` is `in` (how long from now, "2h
+  10m", "12d") under a day or from six days, else `time` ("Sat 08:00"). `rows[].card.stale: true` accompanies `asOf`
   when all shown window readings are more than 30 minutes old. `card.lines[].stale: true` marks
   an individual old reading, even on a card with another current window. The flags are absent
   otherwise (and on older boxes). A reset is spent once, journalled first under the maker's request id.
