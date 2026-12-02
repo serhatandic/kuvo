@@ -442,6 +442,8 @@ impl SideChatView {
             .accent()
             .pill()
             .disabled(!written || self.asking)
+            // (While it's asked, on Send itself: its row has no spinner, #5381.)
+            .loading(self.asking)
             .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
             .into_any_element();
         let attach = div().debug_selector(|| "side-chat-attach".into()).child(crate::composer::attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element();
