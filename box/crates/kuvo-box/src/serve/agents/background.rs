@@ -161,7 +161,8 @@ const SETTLE: u64 = 1_000;
 
 /// The commands one reader of a conversation's list has been shown: each listed once it has run
 /// for [`SETTLE`], and kept for as long again after it ends. A single read has seen none before,
-/// so it lists only those that have run long enough.
+/// so it lists only those that have run long enough. (A command kept after it ended is listed as
+/// it was, its uptime still counting, for that second.)
 #[derive(Default)]
 struct Settled {
     /// Each command shown, by id: its row, and when it was first seen ended.

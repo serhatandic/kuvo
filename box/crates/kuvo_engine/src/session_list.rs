@@ -819,6 +819,17 @@ impl Checkpoint {
 mod checkpoint_tests {
     use super::*;
 
+    /// A row's provider is its mark's, never the account a coding agent's id names (#5380): rows
+    /// from another computer carry it to this one.
+    #[test]
+    fn a_rows_provider_leaves_out_its_account() {
+        let of = |id: Value| provider_of(&json!({ "providerID": id, "id": "opus" }));
+        assert_eq!(of(json!("claude-code@work")).as_deref(), Some("claude-code"));
+        assert_eq!(of(json!("openai")).as_deref(), Some("openai"));
+        assert_eq!(of(json!(" ")), None);
+        assert_eq!(provider_of(&json!({ "id": "opus" })), None);
+    }
+
     #[test]
     fn catalog_reads_match_the_kept_list_at_two_thousand_conversations() {
         #[derive(Deserialize)]
@@ -1810,6 +1821,14 @@ impl<'a> Filing<'a> {
     }
 }
 
+/// The provider or coding agent a session's `model` is from, without the account a coding agent's
+/// id names after `@` (`claude-code@work` is `claude-code`): what its mark is, never its account.
+fn provider_of(model: &Value) -> Option<String> {
+    let id = model.get("providerID")?.as_str()?;
+    let provider = id.split('@').next().unwrap_or(id).trim();
+    (!provider.is_empty()).then(|| provider.to_owned())
+}
+
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -1854,8 +1873,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .unwrap_or_default(),
         extra: BTreeMap::new(),
         work: work::listed_work(session),
-        provider: session.extra.get("model").and_then(|model| model.get("providerID")).and_then(Value::as_str)
-            .map(str::trim).filter(|provider| !provider.is_empty()).map(str::to_owned),
+        provider: session.extra.get("model").and_then(provider_of),
         turn,
         asking_message: None,
         waiting_for_ask_news: false,
