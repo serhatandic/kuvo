@@ -43,6 +43,8 @@ pub(super) struct EditSent {
     sending: bool,
     /// Its box took it: the card stays until the conversation is read without the message.
     sent: bool,
+    /// The message had words marked pasted.
+    had_pasted: bool,
     _events: [Subscription; 2],
 }
 
@@ -80,12 +82,19 @@ impl ConversationView {
             return;
         };
         self.close_edit_sent(cx);
-        let words = user.parts().words;
+        let parts = user.parts();
+        // (What's pasted long is marked, as in the composer: what was, and what's pasted here. Its
+        // marks are taken only where the field holds its words as they are; else its box moves
+        // them itself, nothing being said of them unless something's pasted.)
         let field = cx.new(|cx| {
-            let mut field = TextField::new(cx).multi_line(1, 10).bare().submits_on_enter(returns(cx));
-            field.set_text(words, cx);
+            let mut field = TextField::new(cx).multi_line(1, 10).bare().submits_on_enter(returns(cx)).marks_pastes(kuvo_box::parts::is_long_paste);
+            field.set_text(parts.words.clone(), cx);
+            if field.text() == parts.words {
+                field.set_pasted(parts.pasted.iter().map(|pasted| pasted.range()));
+            }
             field
         });
+        let had_pasted = !field.read(cx).pasted().is_empty();
         let events = cx.subscribe_in(&field, window, |this: &mut ConversationView, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Submit(_) => this.send_edit_sent(cx),
             TextFieldEvent::Cancel => this.cancel_edit_sent(window, cx),
@@ -99,7 +108,7 @@ impl ConversationView {
             }
         });
         window.focus(&field.focus_handle(cx), cx);
-        self.edit_sent = Some(EditSent { id: id.to_owned(), field, last: None, sending: false, sent: false, _events: [events, setting] });
+        self.edit_sent = Some(EditSent { id: id.to_owned(), field, last: None, sending: false, sent: false, had_pasted, _events: [events, setting] });
         self.edited_row_changed(cx);
     }
 
@@ -117,9 +126,12 @@ impl ConversationView {
     pub fn send_edit_sent(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.edit_sent.as_mut().filter(|edit| !edit.busy()) else { return };
         let text = edit.field.read(cx).text().to_owned();
+        // (All that's marked pasted now, where anything is or was.)
+        let pasted: Vec<_> = edit.field.read(cx).pasted().into_iter().map(|range| kuvo_box::parts::Pasted { start: range.start, end: range.end }).collect();
+        let pasted = (!pasted.is_empty() || edit.had_pasted).then_some(pasted);
         let edited = match &edit.last {
-            Some(last) if last.text == text => last.clone(),
-            _ => EditResend { id: kuvo_box::BoxClient::new_id(), text },
+            Some(last) if last.text == text && last.pasted == pasted => last.clone(),
+            _ => EditResend { id: kuvo_box::BoxClient::new_id(), text, pasted },
         };
         edit.last = Some(edited.clone());
         edit.sending = true;

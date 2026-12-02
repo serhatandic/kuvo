@@ -6,6 +6,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
+
+- A message you sent with only a picture or file shows its time and Edit. Long text pasted while editing a sent message is marked as pasted, as in a new one.
+
 - Cursor uses its newer SDK, keeps streaming shell output, and finishes a running conversation before moving it to the new SDK.
 
 - Updated the Outlook and Microsoft 365, Todoist, Other Calendars and Chrome DevTools integrations. Todoist keeps your existing API token.

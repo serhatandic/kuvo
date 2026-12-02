@@ -192,6 +192,9 @@ pub struct SettingsView {
     config: Reading<Config>,
     /// The anonymous usage switch, as the window's computer has it for all yours.
     analytics: Reading<kuvo_box::settings::Analytics>,
+    /// The Work Queue's choices, as the window's computer has them (whether sessions work from it
+    /// is for all yours).
+    queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
     offered: Reading<Offered>,
     usage: Reading<UsageSettings>,
     /// The coding agents' state, where the last read of the limits, or of the usage notices, was
@@ -382,6 +385,7 @@ impl SettingsView {
             providers_tries: 0,
             config: Reading::NotYet,
             analytics: Reading::NotYet,
+            queue_preferences: Reading::NotYet,
             offered: Reading::NotYet,
             usage: Reading::NotYet,
             agents_usage: None,
@@ -896,7 +900,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
@@ -1078,7 +1082,10 @@ impl SettingsView {
                 {
                     items.push(Item::Note { key: "page-line".into(), words: line, busy: false, warning: false });
                 }
-                for blocks in [self.blocks(&entry), self.shared_blocks(&entry)] {
+                // (Agents: your instructions first, then what sessions work from.)
+                let (own, shared) = (self.blocks(&entry), self.shared_blocks(&entry));
+                let blocks = if entry.id == "agents" { [shared, own] } else { [own, shared] };
+                for blocks in blocks {
                     for block in blocks {
                         match block {
                             Block::Group(label, words, rows) => {
@@ -1369,6 +1376,10 @@ impl SettingsView {
         if self.side == Side::Yours && self.yours == "privacy" {
             let home = self.home.clone();
             self.run_on(home, "read-analytics", |client| client.analytics(), |this, read, _| this.analytics = reading(read, &this.analytics), cx);
+        }
+        if self.side == Side::Yours && self.yours == "agents" {
+            let home = self.home.clone();
+            self.run_on(home, "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
         }
         let shares = self.side == Side::Yours && layout::shared_on(&self.yours).next().is_some();
         if (self.side != Side::Computer && !shares) || self.held() {
@@ -1714,6 +1725,21 @@ impl SettingsView {
                     this.done("row-share-usage");
                     match done {
                         Ok(analytics) => this.analytics = Reading::Ready(analytics),
+                        Err(error) => this.problem = Some(said(&error)),
+                    }
+                }, cx);
+            }
+            Act::UseWorkQueue(on) => {
+                // (One change at a time: a click while one's on its way is let go.)
+                if self.busy.iter().any(|(busy, _)| busy == rows::USE_WORK_QUEUE) {
+                    return;
+                }
+                let home = self.home.clone();
+                self.set_busy(rows::USE_WORK_QUEUE, if on { "Turning on…" } else { "Turning off…" });
+                self.run_on(home, "use-work-queue", move |client| client.set_use_work_queue(on), |this, done, _| {
+                    this.done(rows::USE_WORK_QUEUE);
+                    match done {
+                        Ok(preferences) => this.queue_preferences = Reading::Ready(preferences),
                         Err(error) => this.problem = Some(said(&error)),
                     }
                 }, cx);

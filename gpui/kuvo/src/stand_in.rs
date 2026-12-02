@@ -671,6 +671,17 @@ impl StandIn {
         }
     }
 
+    /// Its Work Queue's choices say nothing of `useWorkQueue`, as a box's from before it kept it.
+    pub fn work_queue_use_unsaid(&self) {
+        self.state().queue.use_work_queue = None;
+    }
+
+    /// Whether its sessions work from the Work Queue, as `kuvo/work-queue/preferences` says (none:
+    /// it doesn't say).
+    pub fn uses_work_queue(&self) -> Option<bool> {
+        self.state().queue.use_work_queue
+    }
+
     /// Whether its Work Queue can be read (else 503).
     pub fn queue_readable(&self, readable: bool) {
         self.state().queue.down = !readable;
