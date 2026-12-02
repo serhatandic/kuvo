@@ -455,10 +455,11 @@ fn a_chat_of_one_bot_keeps_the_same_width(cx: &mut TestAppContext) {
 fn deleting_the_last_chat_picks_the_one_above_and_none_left_picks_none(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
     let listed = |cx: &mut VisualTestContext| -> Vec<String> {
         workspace.read_with(cx, |workspace, cx| match workspace.area_view(Area::Bots).unwrap().read(cx).bots() {
             kuvo::areas::Reading::Ready(bots) => bots.groups.iter().map(|group| group.id.clone()).collect(),
-            _ => Vec::new(),
+            _ => panic!("the chats have not loaded"),
         })
     };
     let selected = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).unwrap().read(cx).selected().map(str::to_owned));

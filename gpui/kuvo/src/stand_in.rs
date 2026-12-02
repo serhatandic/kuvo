@@ -2004,7 +2004,7 @@ fn signup(now: f64) -> Vec<Value> {
         // A wake-up of its own, as its box marks it on the page.
         json!({ "type": "user", "id": "msg_s3c", "time": { "created": t + 100_000.0 }, "text": "[Wake-up] Check the preview deploy: open its URL, sign up with a taken email, and say whether the form keeps what was typed.\n\nIf it's still building, schedule another wake-up in 10 minutes.", "metadata": { "kuvo": {
             "wake": { "summary": "Check the preview deploy", "note": "Check the preview deploy: open its URL, sign up with a taken email, and say whether the form keeps what was typed.\n\nIf it's still building, schedule another wake-up in 10 minutes." } } } }),
-        user("msg_s4", t + 120_000.0, "Keep what they typed, and say which field is wrong", Some("/plan")),
+        user("msg_s4", t + 120_000.0, "Keep what they typed, and say which field is wrong", None),
         json!({ "type": "assistant", "id": "msg_s5", "time": { "created": t + 121_000.0 }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "content": [
             // Kuvo Code's own tool, by the title its box gives it.
             json!({ "type": "tool", "id": "call_k1", "name": "kuvo-browser_read_conversation", "title": "Read Check the other forms’s conversation", "doing": "Reading Check the other forms’s conversation", "state": { "status": "completed", "input": { "of": "Check the other forms" } } }),

@@ -1,0 +1,11 @@
+//! Intentional additions to the frozen TypeScript route export.
+//! None names a whole Rust-only route; Some names an added status on a shared route.
+
+pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
+    ("GET kuvo/file/preview", None),
+    ("GET kuvo/projects/remove", None),
+    ("GET kuvo/work-queue/preferences", None),
+    ("PATCH kuvo/work-queue/preferences", None),
+    ("POST kuvo/agent-tools", Some(503)),
+    ("POST kuvo/agents/api/session/:id/edit-resend", None),
+];
