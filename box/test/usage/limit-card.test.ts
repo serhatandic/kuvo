@@ -111,9 +111,8 @@ test("each card shows only its own account, named among its agent's others", asy
   expect(cards[0]!.lines.map((line) => read_(line.words))).toEqual(["38% left · resets {+120m}"])
   expect(cards[1]!.lines.map((line) => read_(line.words))).toEqual(["Back at {+480m}"])
   expect(cards.map((card) => card.dot)).toEqual([undefined, "danger"])
-  // Two accounts of an agent: one ring, a row each, emptiest first.
-  expect(rail.map((item) => item.title)).toEqual(["Claude"])
-  expect(rail[0]!.strip!.map((each) => each.name)).toEqual(["$20", "Max"])
+  // Two accounts of an agent: a ring each.
+  expect(rail.map((item) => item.title)).toEqual(["Claude · Max", "Claude · $20"])
 })
 
 /** Codex, holding `count` reset credits expiring after `days`. */

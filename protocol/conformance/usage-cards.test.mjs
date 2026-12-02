@@ -50,8 +50,10 @@ async function reference(t, specs) {
   assert.equal((await process.exited).code,0,process.log());
   return JSON.parse(output);
 }
-for (const count of [1,2,3]) test(`usage cards: ${count === 1 ? 'one account keeps its own ring' : `${count} accounts share one ring`}`, async t => {
+// The Rust box puts an agent's accounts on one ring from two; the frozen reference, from three.
+for (const count of [1,2,3]) test(`usage cards: ${count} account${count === 1 ? '' : 's'}, one ring each or one shared`, async t => {
   const specs = [{id:'default',used:.6},{id:'a1',label:'Work',used:.8},{id:'a2',label:'Home',used:.3}].slice(0,count);
+  const groupFrom = boxBinary().typescript ? 3 : 2;
   let data;
   if (boxBinary().typescript) data = await reference(t,specs);
   else {
@@ -63,11 +65,12 @@ for (const count of [1,2,3]) test(`usage cards: ${count === 1 ? 'one account kee
   const rows = data.rows.filter(r => r.agent === 'codex');
   const rail = data.rail.filter(r => r.key === 'codex');
   assert.equal(rows.length,count);
-  assert.equal(rail.length,1);
-  if (count === 1) {
-    assert.deepEqual(rail[0].rows,[rows[0].id]);
-    assert.ok(rail[0].strip === undefined && rail[0].count === undefined);
+  if (count < groupFrom) {
+    assert.equal(rail.length,count);
+    assert.deepEqual(rail.map(r => r.rows),rows.map(r => [r.id]));
+    assert.ok(rail.every(r => r.strip === undefined && r.count === undefined));
   } else {
+    assert.equal(rail.length,1);
     assert.equal(rail[0].count,count);
     assert.equal(rail[0].ring,rows.find(r => r.provider === 'codex-cli@a1').id);
     assert.equal(rail[0].strip.length,count);

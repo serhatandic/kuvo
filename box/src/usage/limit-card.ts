@@ -82,8 +82,8 @@ const percent = (share: number) => `${Math.round(Math.max(0, Math.min(1, share))
 const IN_USE_FOR = 30 * 60_000
 /** Numbers read longer ago than this aren't current: the card says as of when, and predicts nothing. */
 export const CURRENT_FOR = 30 * 60_000
-/** An agent's accounts share one ring from this many: two are one ring with a row each. */
-export const GROUP_FROM = 2
+/** An agent's accounts share one ring from this many. */
+export const GROUP_FROM = 3
 
 /** Where a window's readings are kept: the account and the limit, the same from any of your computers. */
 export const paceKey = (row: { id: string }, window: Pick<LimitWindow, "id" | "model" | "name" | "minutes">) => `${row.id}|${limitOf(window)}`
@@ -214,8 +214,8 @@ export const railKey = (row: Pick<LimitRow, "agent" | "service">) => row.agent ?
 const WORST: Record<CardTone, number> = { danger: 0, warning: 1, calm: 2, unknown: 3 }
 
 /**
- * The rail's rings, in the rows' order (PROTOCOL.md, "Plan limits", `rail`): an account a ring, for
- * one of an agent; from two, one ring for the agent, drawn as its emptiest account, and its card
+ * The rail's rings, in the rows' order (PROTOCOL.md, "Plan limits", `rail`): an account a ring, up to
+ * two of an agent; from three, one ring for the agent, drawn as its emptiest account, and its card
  * a strip of every account, emptiest first, with the one in use shown in full.
  */
 export function railOf(rows: LimitRow[]): RailItem[] {
