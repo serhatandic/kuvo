@@ -1682,7 +1682,7 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
             .devices;
         let mut routes = Registry::new();
         let follows = kuvo_peers::session_follow::Follows::new(resident.reader(), resident.relay_handle(), resident.reach_again());
-        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, None);
+        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, None, None);
         let dispatcher = routes.build(LineTiming::default());
         let line = dispatcher
             .dispatch(

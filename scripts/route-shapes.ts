@@ -24,7 +24,8 @@ const unordered = ([["FEATURES", FEATURES], ["MAC_FEATURES", MAC_FEATURES], ["MA
 for (const [name] of unordered) console.error(`${name} isn't one of each name, in order (box/src/shared): put it in order, each name once.`);
 if (unordered.length) process.exit(1);
 
-const advertised = new Set<string>([...FEATURES, ...MAC_FEATURES]);
+const rustFeatures = fs.readFileSync(path.join(root, "box/crates/kuvo_protocol/FEATURES"), "utf8").trim().split(/\r?\n/);
+const advertised = new Set<string>([...FEATURES, ...MAC_FEATURES, ...rustFeatures]);
 const missing = ROUTES.filter(route => !advertised.has(route.feature));
 for (const route of missing) console.error(`${route.route}: name an advertised feature for this route (box/src/shared/routes).`);
 if (missing.length) process.exit(1);
