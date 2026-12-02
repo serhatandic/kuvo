@@ -979,6 +979,11 @@ struct Listed {
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<bool>,
+    /// The provider and time first observed at work, beside public list facts.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "workProvider")]
+    work_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "workSince")]
+    work_since: Option<u64>,
     /// The news message for the pending direct ask, beside the public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "askingMessage")]
     asking_message: Option<String>,
@@ -1021,6 +1026,8 @@ struct Facts {
     /// so the kept list has it.)
     #[serde(skip)]
     turn: bool,
+    #[serde(skip)]
+    work_provider: Option<String>,
     #[serde(skip)]
     asking_message: Option<String>,
     #[serde(skip)]
@@ -1326,11 +1333,16 @@ impl Snapshot {
             } else {
                 self.marked.remove(&id);
             }
+            let work_since = facts.flag("running").then(|| {
+                self.sessions.get(&id).and_then(|row| row.work_since).unwrap_or_else(crate::disk::now)
+            });
             self.sessions.insert(
                 id,
                 Arc::new(Listed {
                     work: facts.work.clone(),
                     turn: Some(facts.turn),
+                    work_provider: facts.work_provider.clone(),
+                    work_since,
                     asking_message: facts.asking_message.clone(),
                     waiting_for_ask_news: facts.waiting_for_ask_news,
                     facts,
@@ -1841,6 +1853,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         extra: BTreeMap::new(),
         work: work::listed_work(session),
         turn,
+        work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
         asking_message: None,
         waiting_for_ask_news: false,
     };

@@ -870,14 +870,16 @@ test("the computers list counts a computer on the chosen release only once it ru
   const listed = state => until(async () => {
     const answer = await request(resident, "GET", "kuvo/computers");
     const row = seen = answer.json?.computers?.find(computer => !computer.here)?.fleetUpdate;
-    return row?.state === state && row.current === body.version && { row, summary: answer.json.fleetUpdate };
+    return row?.state === state && row.current === body.version && { row, summary: answer.json.fleetUpdate, setupUpdate: answer.json.setupUpdate };
   }, `the other computer must be listed ${state}`).catch(error => {
     throw new Error(`${error.message}; it was listed ${JSON.stringify(seen)}`);
   });
 
   // The TypeScript box on the compatibility step: the release's version, not its build.
   peer.announce({ kuvo: body.version, installedSha256: compatibility.sha256 });
-  const { row: stepping, summary: switching } = await listed("getting-ready");
+  const { row: stepping, summary: switching, setupUpdate: setupSwitching } = await listed("getting-ready");
+  assert.equal(setupSwitching.state, "updating");
+  assert.equal(setupSwitching.behind.length, 1);
   assert.equal(stepping.currentSha256, compatibility.sha256);
   assert.deepEqual([switching.phase, switching.done, switching.title, switching.detail],
     ["switching", 1, `Switching to ${body.version} · 1 of 2 done`, "1 still to switch."]);
@@ -891,7 +893,9 @@ test("the computers list counts a computer on the chosen release only once it ru
   }, "the other computer's build must be listed").then(row => assert.notEqual(row.state, "up-to-date"));
 
   peer.announce({ kuvo: body.version, releaseTarget: other, installedSha256: packs[other].sha256 });
-  const { summary: done } = await listed("up-to-date");
+  const { summary: done, setupUpdate: setupDone } = await listed("up-to-date");
+  assert.equal(setupDone.state, "up-to-date");
+  assert.deepEqual(setupDone.behind, []);
   assert.deepEqual([done.phase, done.done, done.title], ["done", 2, `All 2 on ${body.version}`]);
 });
 
@@ -2807,6 +2811,7 @@ async function releaseMailPeer(t, relay, observer, seed) {
     assert.fail("the expected signed peer mail did not arrive");
   }
   return {
+    leave: () => wire.leave(),
     ready: () => until(() => relay.has(address), "the resident must connect"),
     offline: () => until(() => !relay.has(address), "the earlier resident must disconnect"),
 
@@ -5968,10 +5973,10 @@ test("the Helper menu counts local turns, asks and background work and follows c
 test("the Helper menu uses authenticated peer facts, and omits unknown and away counts", { timeout: 45000 }, async t => {
   // (On the Rust box the conversations are the coding agents', on the scripted Grok.)
   const rust = !boxBinary().typescript;
-  const { computer, relay } = await bench(t, { agents: rust });
+  const { computer, relay } = await bench(t, { agents: rust, presenceEvents: rust });
   const here = await computer("Helper peer facts");
   const { main, member, spare } = seedPeerSetup(here.home, relay.url, 1, 3);
-  const peer = await releaseMailPeer(t, relay, main, 2);
+  let peer = await releaseMailPeer(t, relay, main, 2);
   await releaseMailPeer(t, relay, main, 3);
   const local = sessionOf({ id: "ses_local", title: "Local work", directory: here.home });
   const bot = "bot_menu", folder = path.join(here.home, "bots", bot);
@@ -6016,17 +6021,37 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
   peer.activity([]);
   await until(async () => (await menu()).waiting.bots === 0, "the remote ask to clear");
   const announced = await peer.receiveComputer(facts => facts.working === 1 && facts.waiting === 0);
-  assert.deepEqual(announced.atWork, [{ id: local.id, title: "Local work" }]);
+  if (rust) {
+    assert.equal(announced.atWork[0].id, local.id);
+    assert.equal(announced.atWork[0].title, "Local work");
+    assert.equal(announced.atWork[0].agent, "Grok");
+    assert.ok(Number.isFinite(announced.atWork[0].since));
+  } else {
+    assert.deepEqual(announced.atWork, [{ id: local.id, title: "Local work" }]);
+  }
   assert.deepEqual(announced.asking, []);
-  write(path.join(here.home, "run/peer-reach.json"), JSON.stringify({ [member.key]: Date.now() }));
+  if (rust) peer.leave();
+  else write(path.join(here.home, "run/peer-reach.json"), JSON.stringify({ [member.key]: Date.now() }));
   const away = await until(async () => (await read()).find(row => row.key === member.key && row.reach === "away"), "the peer should be found away");
   assert.equal(away.working, undefined);
   assert.equal(away.waiting, undefined);
   assert.deepEqual(away.sessions, []);
   assert.deepEqual(away.asking, []);
+  if (rust) {
+    const {computers, row} = await until(async () => {
+      const computers = (await request(resident, "GET", "kuvo/computers")).json;
+      const row = computers.computers.find(row => row.key === member.key);
+      return row?.reach === "away" && {computers, row};
+    }, "the Computers list must hear the relay departure");
+    assert.ok(Number.isFinite(row.lastSeen));
+    assert.equal(row.atWork[0].id, "ses_one");
+    assert.equal(row.atWork[0].waiting, true);
+    assert.ok(computers.setupUpdate.away.some(row => row.key === member.key));
+  }
   write(path.join(here.home, "run/reach-again.json"), JSON.stringify({ [member.key]: Date.now() }));
   const connecting = await until(async () => (await read()).find(row => row.key === member.key && row.reach === "connecting"), "the active Connect request should be visible");
   assert.equal(connecting.working, undefined);
+  if (rust) peer = await releaseMailPeer(t, relay, main, 2);
   peer.announce({ working: 1, atWork: [{ id: "ses_back" }], waiting: 0, asking: [] });
   const back = await until(async () => (await read()).find(row => row.key === member.key && row.working === 1 && row.reach === "connected"), "the returning peer should be heard");
   assert.deepEqual(back.sessions, [{ id: "ses_back" }]);
