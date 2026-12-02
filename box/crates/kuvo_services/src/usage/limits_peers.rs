@@ -40,6 +40,10 @@ pub struct AccountMail {
     pub agents_reset: bool,
 }
 impl AccountMail {
+    fn trail_key(&self, computer: &str) -> String {
+        format!("{}/{}", self.row(computer), self.provider)
+    }
+
     pub fn account(&self) -> Account {
         Account {
             provider: self.provider.clone(),
@@ -234,7 +238,12 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
             p
         });
     let go_entitlement = (service == Provider::Opencode)
-        .then(|| serde_json::from_value::<super::plan_facts::GoEntitlement>(value["goEntitlement"].clone()).ok())
+        .then(|| {
+            serde_json::from_value::<super::plan_facts::GoEntitlement>(
+                value["goEntitlement"].clone(),
+            )
+            .ok()
+        })
         .flatten()
         .filter(|entitlement| entitlement.at > 0)
         .map(|mut entitlement| {
@@ -249,6 +258,8 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         balance,
         extras,
         problem,
+        hold_until: time(&value["holdUntil"])
+            .map(|t| (i128::from(t) + offset).clamp(0, i128::from(u64::MAX)) as u64),
         checked: time(&value["checked"]).map(|t| clock(t, offset, now)),
         values_read: time(&value["valuesRead"]).map(|t| clock(t, offset, now)),
         next: time(&value["next"])
@@ -406,6 +417,22 @@ pub struct Kept {
     #[serde(default)]
     pub trails: BTreeMap<String, BTreeMap<String, Trail>>,
 }
+impl Kept {
+    pub(super) fn trails_for(
+        &self,
+        key: &str,
+        account: &AccountMail,
+    ) -> Option<&BTreeMap<String, Trail>> {
+        self.trails.get(&account.trail_key(key)).or_else(|| {
+            let row = account.row(key);
+            // The previous cache keyed by row, losing duplicate sign-ins.
+            // In that case use each sign-in's own saved windows instead.
+            (self.accounts.iter().filter(|a| a.row(key) == row).count() == 1)
+                .then(|| self.trails.get(&row))
+                .flatten()
+        })
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Book {
     pub peers: BTreeMap<String, Kept>,
@@ -426,22 +453,24 @@ impl Book {
     }
     /// Only a successful maker observation from a currently admitted peer
     /// stands in for our own fetch. Borrowed local rows have no checked time.
-    pub fn freshest(&self, account: &Account) -> Option<&AccountMail> {
+    pub fn freshest(&self, account: &Account, now: u64) -> Option<&AccountMail> {
         let identity = account.identity.as_ref()?;
         self.peers
             .iter()
             .filter(|(key, peer)| {
-                self.roster.contains_key(*key) && self.scope.is_some() && peer.setup == self.scope
+                self.roster.contains_key(*key)
+                    && self.scope.is_some()
+                    && peer.setup == self.scope
+                    && now.saturating_sub(peer.heard) <= AWAY
             })
             .flat_map(|(_, peer)| &peer.accounts)
             .filter(|other| {
                 other.service == account.service
                     && other.identity.as_ref() == Some(identity)
                     && other.facts.problem.is_none()
-                    && other
-                        .facts
-                        .checked
-                        .is_some_and(|at| at > 0 && other.windows.iter().all(|w| w.fresh(at)))
+                    && other.facts.checked.is_some_and(|at| {
+                        at > 0 && at <= now && other.windows.iter().all(|w| w.fresh(now))
+                    })
             })
             .max_by_key(|other| other.facts.checked)
     }
@@ -570,7 +599,7 @@ impl Book {
             let row = account.row(key);
             let mut trail = prior
                 .as_ref()
-                .and_then(|p| p.trails.get(&row))
+                .and_then(|p| p.trails_for(key, account))
                 .cloned()
                 .unwrap_or_default();
             // Only complete current windows participate in the row. A false refill or an
@@ -580,7 +609,7 @@ impl Book {
                     .as_ref()
                     .into_iter()
                     .flat_map(|p| p.accounts.iter())
-                    .filter(|a| a.row(key) == row)
+                    .filter(|a| a.row(key) == row && a.provider == account.provider)
                     .flat_map(|a| &a.windows)
                 {
                     if let Some(t) = Trail::new(window.clone()) {
@@ -663,7 +692,7 @@ impl Book {
                     .filter(|n| !seen.contains(&n.id))
                     .cloned(),
             );
-            trails.insert(row, trail);
+            trails.insert(account.trail_key(key), trail);
         }
         self.peers.insert(
             key.into(),
@@ -751,12 +780,12 @@ mod parity_corpus {
         let read = Reading::from(&raw(NOW), NOW, Some("set_fixture")).unwrap();
         let account = read.accounts[0].account();
         book.take(&key, &name, read, NOW);
-        assert!(book.freshest(&account).is_some());
+        assert!(book.freshest(&account, NOW).is_some());
         book.store(&file).unwrap();
         let mut book = Book::read(&file).unwrap();
-        assert!(book.freshest(&account).is_none());
+        assert!(book.freshest(&account, NOW).is_none());
         book.roster(&names, Some("set_fixture"));
-        assert_eq!(book.freshest(&account).unwrap().windows[0].used, 0.35);
+        assert_eq!(book.freshest(&account, NOW).unwrap().windows[0].used, 0.35);
         assert_eq!(
             book.fresh(Provider::Claude, "abcdefabcdefabcd", NOW + AWAY + 1),
             None
