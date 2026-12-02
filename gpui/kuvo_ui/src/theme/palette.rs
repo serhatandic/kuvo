@@ -65,7 +65,7 @@ pub struct Palette {
     // The accent.
     /// Fills: badges, dots, switches that are on, the caret.
     pub accent: Hsla,
-    /// Links and the accent's words, readable as text (4.5:1).
+    /// Links and the accent's words, readable as text (APCA muted floor).
     pub accent_text: Hsla,
     pub focus_ring: Hsla,
     /// Behind selected text.
@@ -271,7 +271,7 @@ pub fn paper() -> Palette {
         border_strong: hex(0xD4CDC0),
         text: hex(0x2A2722),
         text_muted: hex(0x5F594F),
-        text_faint: hex(0x827B70),
+        text_faint: hex(0x857E72),
         text_on_primary: hex(0xFCFBF8),
         text_on_accent: hex(0xFFFFFF),
         icon: hex(0x7A7367),
@@ -329,7 +329,7 @@ pub fn dusk() -> Palette {
         icon: hex(0x8E96A3),
         icon_on: hex(0xCDD2DB),
         hover: hexa(0xFFFFFF0A),
-        selected: hexa(0xFFFFFF10),
+        selected: hexa(0xFFFFFF14),
         pressed: hexa(0xFFFFFF1F),
         primary: hex(0xE3E6EC),
         accent: hex(0x4670D9),
@@ -359,7 +359,7 @@ pub fn dusk() -> Palette {
     }
 }
 
-/// High Contrast Light: black text, borders you can see, stronger washes, faint text over 5:1.
+/// High Contrast Light: black text, borders you can see, stronger washes, crisp faint text.
 pub fn high_contrast_light() -> Palette {
     Palette {
         background: hex(0xEBEBEB),
@@ -410,7 +410,7 @@ pub fn high_contrast_light() -> Palette {
     }
 }
 
-/// High Contrast Dark: black, white text, visible borders, stronger washes, faint text over 6:1.
+/// High Contrast Dark: black, white text, visible borders, stronger washes, crisp faint text.
 pub fn high_contrast_dark() -> Palette {
     Palette {
         background: hex(0x000000),

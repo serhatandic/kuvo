@@ -14,7 +14,7 @@ use kuvo_box::find::{FILES_FIND, Found};
 use kuvo_box::folders::{FileText, Folder, Unreadable};
 use kuvo_ui::code_block::CodeBlock;
 use kuvo_ui::text_field::TextFieldEvent;
-use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{APCA_FAINT, ensure_minimum_contrast, radius, space}};
 
 use super::changes::empty;
 use super::{Load, Place, run};
@@ -263,6 +263,11 @@ impl FilesView {
             Row::File { path, name, depth } => {
                 let opened = path.clone();
                 let selected = self.selected.as_ref() == Some(path);
+                let icon_color = if selected {
+                    ensure_minimum_contrast(c.text_faint, c.surface.blend(pill), APCA_FAINT)
+                } else {
+                    c.text_faint
+                };
                 let icon = if crate::image_viewer::is_image_path(name) { IconName::Image } else { IconName::File };
                 Self::line(format!("tree-{path}"))
                     .pl(indent(*depth) + px(18.))
@@ -270,7 +275,7 @@ impl FilesView {
                     .when(selected, |d| d.bg(pill).medium())
                     .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
-                    .child(Icon::new(icon).size(IconSize::XSmall).color(c.text_faint))
+                    .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
                     .child(div().min_w_0().truncate().child(name.clone()))
                     .into_any_element()
             }
@@ -376,15 +381,32 @@ impl FilesView {
                 .children(found.files.iter().map(|file| {
                     let opened = file.path.clone();
                     let selected = self.selected.as_ref() == Some(&file.path);
+                    let faint_color = if selected {
+                        ensure_minimum_contrast(c.text_faint, c.surface.blend(pill), APCA_FAINT)
+                    } else {
+                        c.text_faint
+                    };
+                    let hover_faint = ensure_minimum_contrast(c.text_faint, c.surface.blend(c.hover), APCA_FAINT);
+                    let row_group: SharedString = format!("found-row-{}", file.path).into();
                     Self::line(format!("found-{}", file.path))
+                        .group(row_group.clone())
                         .pl(space::S2)
                         .cursor_pointer()
                         .when(selected, |d| d.bg(pill))
                         .when(!selected, |d| d.hover(move |s| s.bg(c.hover)))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenFile(opened.clone()))))
-                        .child(Icon::new(IconName::File).size(IconSize::XSmall).color(c.text_faint))
+                        .child(Icon::new(IconName::File).size(IconSize::XSmall).color(faint_color))
                         .child(div().flex_none().max_w(px(160.)).truncate().child(file.name.clone()))
-                        .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(file.folder.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_ui(TypeSize::Caption)
+                                .text_color(faint_color)
+                                .when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group, move |s| s.text_color(hover_faint)))
+                                .child(file.folder.clone()),
+                        )
                 }))
                 .into_any_element(),
         }

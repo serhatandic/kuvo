@@ -471,7 +471,7 @@ pub fn keys_said(keys: SharedString) -> SharedString {
 }
 
 /// A small keycap, like the Return hint on a dialog's main button.
-pub fn keycap(keys: SharedString, border: Hsla, color: Hsla) -> impl IntoElement {
+pub fn keycap(keys: SharedString, border: Hsla, color: Hsla) -> gpui::Div {
     let keys = keys_said(keys);
     div()
         .flex()

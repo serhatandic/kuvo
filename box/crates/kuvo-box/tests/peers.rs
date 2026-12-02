@@ -1286,6 +1286,106 @@ async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_whil
     .expect("the computer started, shared its Library and was measured");
 }
 
+/// The other computer reads the handed-over picture from the originating computer's Library,
+/// rather than the worktree that has since been removed.
+#[tokio::test]
+async fn a_library_picture_opens_on_another_computer_after_its_original_is_deleted() {
+    use kuvo_services::library::LibraryStore;
+    time::timeout(Duration::from_secs(120), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b) = (temp.path().join("a"), temp.path().join("b"));
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+
+        // A real PNG with uncompressed pixel data, big enough to need multiple
+        // peer read replies but still a valid input for macOS's thumbnail maker.
+        let bytes = {
+            use std::io::Write as _;
+            fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+                out.extend((data.len() as u32).to_be_bytes());
+                let mut crc = flate2::Crc::new();
+                crc.update(kind);
+                crc.update(data);
+                out.extend(kind);
+                out.extend(data);
+                out.extend(crc.sum().to_be_bytes());
+            }
+            let side = 1400u32;
+            let mut header = Vec::new();
+            header.extend(side.to_be_bytes());
+            header.extend(side.to_be_bytes());
+            header.extend([8, 2, 0, 0, 0]);
+            let mut row = vec![0];
+            for _ in 0..side { row.extend([40, 120, 200]); }
+            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+            for _ in 0..side { zlib.write_all(&row).unwrap(); }
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            chunk(&mut png, b"IHDR", &header);
+            chunk(&mut png, b"IDAT", &zlib.finish().unwrap());
+            chunk(&mut png, b"IEND", &[]);
+            assert!(png.len() > 5 * 1024 * 1024);
+            png
+        };
+        let original = a.join("worktree/screenshot.png");
+        fs::create_dir_all(original.parent().unwrap()).unwrap();
+        fs::write(&original, &bytes).unwrap();
+        let id = LibraryStore::id_of(&original.to_string_lossy());
+        fs::create_dir_all(a.join("library")).unwrap();
+        // The old box saved only the path. The resident migrates it on startup.
+        let legacy = json!({
+            "id": id, "path": original, "name": "screenshot.png", "kind": "image",
+            "type": "image/png", "how": "shown", "session": "ses_peer_picture",
+            "at": "2026-11-01T10:00:00.000Z", "formatVersion": 1,
+        });
+        fs::write(a.join("library/log.jsonl"), format!("{legacy}\n")).unwrap();
+
+        let _relay = run_relay(listener);
+        let (_a, _) = start(&a).await;
+        let (_b, record) = start(&b).await;
+        let key = encode(&public(1));
+        let (status, mut states) = request_start(&record, "GET", "kuvo/setup/library/events", None, true).await;
+        assert_eq!(status, 200);
+        loop {
+            let state = next_line(&mut states).await;
+            let Some(remote) = state["items"].as_array().unwrap().iter()
+                .find(|i| i["id"] == id && i["computer"]["key"] == key && i["originalPath"].is_string())
+            else { continue };
+            // The announcement may come before the other computer is marked reachable.
+            if state["computers"].as_array().unwrap().iter()
+                .any(|c| c["key"] == key && c["state"] == "there")
+            {
+                assert_eq!(remote["there"], true);
+                assert_eq!(remote["thumbnail"], true);
+                assert_eq!(remote["missing"], false);
+                assert_eq!(remote["originalPath"], original.to_string_lossy().as_ref());
+                let computer = state["computers"].as_array().unwrap().iter().find(|c| c["key"] == key).unwrap();
+                assert_eq!(computer["storeBytes"], bytes.len());
+                break;
+            }
+        }
+        fs::remove_file(&original).unwrap();
+        let (status, remote) = request(&record, "GET", &format!("kuvo/library/{id}?computer={key}"), None, true).await;
+        assert_eq!(status, 200);
+        assert_eq!(remote["there"], true);
+        assert_eq!(remote["missing"], false);
+        let route = format!("kuvo/library/{id}/file?computer={key}");
+        let (status, mut reply) = request_start(&record, "GET", &route, None, true).await;
+        assert_eq!(status, 200);
+        let mut opened = Vec::new();
+        reply.read_to_end(&mut opened).await.unwrap();
+        assert_eq!(opened, bytes);
+
+        let route = format!("kuvo/library/{id}/thumbnail?computer={key}");
+        let (status, mut reply) = request_start(&record, "GET", &route, None, true).await;
+        assert_eq!(status, 200);
+        let mut thumbnail = Vec::new();
+        reply.read_to_end(&mut thumbnail).await.unwrap();
+        assert!(thumbnail.starts_with(b"\x89PNG\r\n\x1a\n"), "the remote thumbnail is a PNG");
+    }).await.expect("the other computer can see and open the Library picture");
+}
+
 /// A Library too large for one mail reaches your other computer whole, in parts: it was never
 /// sent, and the other computer showed the few items it had kept from long before (#5172).
 #[tokio::test]

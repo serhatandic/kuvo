@@ -13,7 +13,7 @@ use kuvo_box::work_queue::ItemChange;
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, StyledType, TextFieldEvent, TypeSize,
     small::spinner,
-    theme::{radius, space},
+    theme::{APCA_BODY, APCA_FAINT, ensure_minimum_contrast, radius, space},
 };
 
 use super::marks::{label_dot, priority_mark, status_mark, who_mark};
@@ -491,11 +491,15 @@ impl QueueView {
             .map(|(ix, pick)| {
                 let selector = format!("pick-{}", pick.key);
                 let on = picker.at == ix;
+                let row_bg = on.then(|| c.elevated.blend(c.hover));
+                let label_color = row_bg.map_or(c.text, |bg| ensure_minimum_contrast(c.text, bg, APCA_BODY));
+                let faint_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
+                let icon_color = row_bg.map_or(c.icon, |bg| ensure_minimum_contrast(c.icon, bg, APCA_FAINT));
                 let mark: AnyElement = match &pick.mark {
                     Mark::Status(id) => status_mark(id, cx),
                     Mark::Priority(id) => priority_mark(id, cx),
                     Mark::Who(look, id, name) => who_mark(look.as_ref(), id, name, px(16.), cx),
-                    Mark::Icon(icon) => div().flex().flex_none().items_center().justify_center().size(px(16.)).child(Icon::new(*icon).color(c.icon)).into_any_element(),
+                    Mark::Icon(icon) => div().flex().flex_none().items_center().justify_center().size(px(16.)).child(Icon::new(*icon).color(icon_color)).into_any_element(),
                     Mark::Dot(color) => div().flex().flex_none().items_center().justify_center().size(px(16.)).child(label_dot(color)).into_any_element(),
                 };
                 let value = pick.value.clone();
@@ -511,7 +515,7 @@ impl QueueView {
                     .rounded(radius::NAV)
                     .cursor_pointer()
                     .text_ui(TypeSize::Small)
-                    .text_color(c.text)
+                    .text_color(label_color)
                     .when(on, |d| d.bg(c.hover))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if let (true, Some(picker)) = (*hovered, &mut this.picker)
@@ -524,13 +528,13 @@ impl QueueView {
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(value.clone(), cx)))
                     .child(mark)
                     .child(div().flex_1().min_w_0().truncate().child(pick.label.clone()))
-                    .children(pick.detail.clone().map(|detail| div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(detail)))
+                    .children(pick.detail.clone().map(|detail| div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(detail)))
                     .when(pick.checked, |d| {
                         let selector = format!("pick-{}-on", pick.key);
-                        d.child(div().debug_selector(move || selector).flex_none().child(Icon::new(IconName::Check).color(c.text)))
+                        d.child(div().debug_selector(move || selector).flex_none().child(Icon::new(IconName::Check).color(label_color)))
                     })
                     // The number that picks it, beside each of the first nine.
-                    .child(div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(c.text_faint).children((ix < 9).then(|| (ix + 1).to_string())));
+                    .child(div().flex_none().w(px(10.)).text_right().text_ui(TypeSize::Caption).text_color(faint_color).children((ix < 9).then(|| (ix + 1).to_string())));
                 match pick.header {
                     Some(header) => div().flex().flex_none().flex_col().child(div().px(space::S2).pt(space::S2).pb(space::S1).text_ui(TypeSize::Caption).text_color(c.text_faint).child(header)).child(row).into_any_element(),
                     None => row.into_any_element(),
