@@ -202,6 +202,7 @@ impl Service {
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         set(&db, "rust-local-scan", &json!(now))?;
+        self.remember_counted(now);
         self.changed_index();
         Ok(())
     }
