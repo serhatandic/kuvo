@@ -1265,7 +1265,9 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
             format!("{stem} {n}{extension}")
         });
         if !target.exists() {
-            if let Err(error) = fs::rename(folder.join(guid), &target) {
+            let source = folder.join(guid);
+            if let Err(error) = kuvo_store::files::seal_file(&source)
+                .and_then(|()| kuvo_store::files::replace_synced(&source, &target)) {
                 eprintln!("Couldn't keep a completed browser download: {error}");
                 return None;
             }
