@@ -14,3 +14,14 @@ fn a_settings_file_that_cant_be_read_names_the_reason_by_its_code() {
     };
     assert_eq!(problem, "It couldn't be read, so Kuvo Code leaves it alone (EISDIR).");
 }
+
+#[test]
+fn invalid_utf8_in_engine_settings_is_reported_in_plain_words() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("opencode.json");
+    std::fs::write(&file, [0xff]).unwrap();
+    let SettingsRead::Problem(problem) = read_settings_file(&file) else {
+        panic!("invalid settings");
+    };
+    assert_eq!(problem, "It isn't plain JSON, so Kuvo Code leaves it alone. (Comments aren't supported here.)");
+}
