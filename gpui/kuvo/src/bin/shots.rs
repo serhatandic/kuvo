@@ -569,6 +569,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
     Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
+    // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
+    Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
     Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
     Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1047,6 +1049,12 @@ fn queue_item_related(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 /// Remove Project's confirm for Website.
 fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.ask_remove_project(&format!("{}/Projects/website", kuvo::stand_in::HOME), window, cx);
+}
+
+/// Remove Project's confirm for Website, its folder to go to the Trash too.
+fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    remove_project_confirm(workspace, window, cx);
+    workspace.pick_delete_folder(true, cx);
 }
 
 /// Settings › Appearance with the Work Queue and Insights hidden from the rail.

@@ -109,6 +109,8 @@ struct State {
     lacks: Vec<String>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
+    /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
+    folders_kept: Option<String>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
@@ -615,6 +617,12 @@ impl StandIn {
     /// Leaves these out of what its `kuvo/info` says it has: a box behind on them, used as it is.
     pub fn set_lacks(&self, lacks: &[&str]) {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
+    }
+
+    /// Remove Project's choice to delete the folder too can't be picked, for this reason (an agent
+    /// still working there, say), as its box says it.
+    pub fn keep_project_folders(&self, why: &str) {
+        self.state().folders_kept = Some(why.to_owned());
     }
 
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
@@ -2690,12 +2698,50 @@ impl StandIn {
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
         }
+        // What Remove Project asks first, in the box's words (`projects.remove`): its confirm, and
+        // the choice to move the folder to the Trash too.
+        if (method, route) == ("GET", "kuvo/projects/remove") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let computer = state.name();
+            let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
+                .unwrap_or_else(|| directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
+            let mut choice = json!({
+                "directory": directory,
+                "label": "Also delete the source folder",
+                "button": "Remove and Delete Folder",
+                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                "can": true,
+            });
+            if let Some(why) = &state.folders_kept {
+                choice["can"] = json!(false);
+                choice["message"] = json!(why);
+            }
+            return answer(200, json!({
+                "confirm": {
+                    "title": format!("Remove {name}?"),
+                    "body": format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+                    "button": "Remove",
+                },
+                "deleteFolder": choice,
+            }));
+        }
         // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
-        // project off the list; nothing on disk is touched.
+        // project off the list; nothing on disk is touched (its folder, picked, is only said to go
+        // to the Trash, where it's exactly the project's own and can go).
         if (method, route) == ("DELETE", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
+            if let Some(folder) = body.get("deleteFolder") {
+                if folder.as_str() != Some(directory.as_str()) {
+                    return answer(400, json!({ "message": "Confirm the project’s exact source folder before deleting it." }));
+                }
+                if let Some(why) = &state.folders_kept {
+                    return answer(400, json!({ "message": why }));
+                }
+            }
             let mut archived = Vec::new();
             for (id, facts) in state.sessions.iter_mut() {
                 if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
@@ -2803,7 +2849,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                 ]);

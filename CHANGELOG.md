@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Remove Project's confirm has Also delete the source folder, which moves the project's folder to the Trash as it's removed; where that can't be done now (an agent still working there, say), it says why.
 - Light and dark read better: faint words (times, section labels, placeholders) and links are easier to read, the accent is a calmer blue, the sidebar's search field and other fields show on every surface, the usage rings are quieter in dark and clearer in light, and what waits on you is one amber everywhere.
 - Colour themes: Settings › Appearance picks a theme for light and one for dark, from Kuvo Light and Dark, Paper, Dusk and High Contrast Light and Dark. Pointing at a theme shows the whole app in it at once, and Esc puts back yours. Follow System switches between your two as the system turns light or dark, and your choice is kept on this device.
 - When the app hides the Work Queue on a computer, agents there are told to use it only when asked, including on their next turn in an existing conversation.
