@@ -20,7 +20,10 @@ use crate::{
     button::keycap,
     icon::{Icon, IconName, IconSize},
     small::spinner,
-    theme::{ActiveTheme, StyledType, TypeSize, radius, space},
+    theme::{
+        APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, ActiveTheme, StyledType, TypeSize,
+        ensure_minimum_contrast, radius, space,
+    },
 };
 
 actions!(menu, [SelectNext, SelectPrevious, Confirm, Dismiss]);
@@ -400,18 +403,30 @@ impl Render for Menu {
                     .into_any_element(),
                 MenuItem::Entry(entry) => {
                     let selected = self.selected == Some(ix);
-                    let color = if entry.loading {
-                        c.text_muted
-                    } else if entry.disabled {
-                        c.text_faint
-                    } else if entry.muted {
-                        c.text_muted
-                    } else if entry.destructive {
-                        c.danger
-                    } else {
-                        c.text
+                    let row_bg = selected.then(|| c.elevated.blend(c.hover));
+                    let on_row = |fg: Hsla, min: f32| match row_bg {
+                        Some(bg) => ensure_minimum_contrast(fg, bg, min),
+                        None => fg,
                     };
-                    let icon_color = if entry.disabled { c.text_faint } else if entry.destructive { c.danger } else { c.text_muted };
+                    let (raw_color, label_floor) = if entry.loading {
+                        (c.text_muted, APCA_MUTED)
+                    } else if entry.disabled {
+                        (c.text_faint, APCA_FAINT)
+                    } else if entry.muted {
+                        (c.text_muted, APCA_MUTED)
+                    } else if entry.destructive {
+                        (c.danger, APCA_MUTED)
+                    } else {
+                        (c.text, APCA_BODY)
+                    };
+                    let color = on_row(raw_color, label_floor);
+                    let icon_color = on_row(
+                        if entry.disabled { c.text_faint } else if entry.destructive { c.danger } else { c.text_muted },
+                        if entry.disabled { APCA_FAINT } else { APCA_MUTED },
+                    );
+                    let description_color = on_row(c.text_muted, APCA_MUTED);
+                    let faint_color = on_row(c.text_faint, APCA_FAINT);
+                    let check_color = on_row(c.accent, APCA_MARK);
                     let selector = format!("menu-item-{}", entry.label);
                     let description_selector = format!("{selector}-description");
                     let (check_selector, mark_selector) = (format!("{selector}-check"), format!("{selector}-mark"));
@@ -443,7 +458,7 @@ impl Render for Menu {
                         })
                         .when(has_leading, |d| {
                             let leading: Option<AnyElement> = if entry.checked && !check_at_end {
-                                Some(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent).into_any_element())
+                                Some(Icon::new(IconName::Check).size(IconSize::Nav).color(check_color).into_any_element())
                             } else if let Some(swatch) = entry.swatch {
                                 Some(swatch_drawn(swatch).into_any_element())
                             } else if let Some(mark) = mark(entry) {
@@ -452,23 +467,23 @@ impl Render for Menu {
                                 entry.icon.map(|i| Icon::new(i).size(IconSize::Nav).color(icon_color).into_any_element())
                             };
                             d.child(div().flex().w(IconSize::Nav.pixels()).flex_none()
-                                .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, c.text_muted)))
+                                .children(entry.loading.then(|| spinner(("menu-loading", ix), IconSize::Nav, description_color)))
                                 .children(leading.filter(|_| !entry.loading)))
                         })
                         .child(div().flex_1().min_w_0().flex().flex_col()
                             .child(div().min_w_0().when(entry.description.is_none(), |d| d.truncate()).child(entry.label.clone()))
                             .children(entry.description.clone().map(|words| {
-                                div().min_w_0().debug_selector(move || description_selector).text_color(c.text_muted).child(words)
+                                div().min_w_0().debug_selector(move || description_selector).text_color(description_color).child(words)
                             })))
                         // (A long detail gives way too, so neither pushes the other out of the menu.)
-                        .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(c.text_faint).child(d)))
+                        .children(entry.detail.clone().map(|d| div().min_w_0().max_w(gpui::relative(0.6)).truncate().text_color(faint_color).child(d)))
                         .children(entry.shortcut.clone().map(|k| {
-                            div().flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(crate::button::keys_said(k))
+                            div().flex_none().text_ui(TypeSize::Caption).text_color(faint_color).child(crate::button::keys_said(k))
                         }))
                         // (A column at the end, so the labels keep their width whichever is checked.)
                         .when(check_at_end, |d| {
                             d.child(div().flex().w(IconSize::Nav.pixels()).flex_none().children(entry.checked.then(|| {
-                                div().debug_selector(move || check_selector).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.accent))
+                                div().debug_selector(move || check_selector).child(Icon::new(IconName::Check).size(IconSize::Nav).color(check_color))
                             })))
                         })
                         .into_any_element()

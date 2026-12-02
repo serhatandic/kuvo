@@ -15,7 +15,7 @@ use kuvo_ui::{
     menu::{Menu, MenuEntry, PopoverMenu},
     row::{NavRow, SectionHeader},
     small::{Switch, spinner},
-    theme::{radius, space},
+    theme::{APCA_FAINT, APCA_MARK, ensure_minimum_contrast, radius, space},
 };
 
 use super::rows::{Act, Control, FlowDrawn, Layout, Leading, Levels, Meter, Part, Push, Row, Tone};
@@ -36,7 +36,7 @@ impl SettingsView {
         let mut rows: Vec<AnyElement> = Vec::new();
         let nav = |selector: String, row: NavRow, open: bool| -> AnyElement {
             // The open one under the theme's own selected wash (not a raised card, #723).
-            div().debug_selector(move || selector).pb(space::S0_5).child(div().rounded(radius::NAV).when(open, |d| d.bg(c.selected)).child(row)).into_any_element()
+            div().debug_selector(move || selector).pb(space::S0_5).child(row.selected(open)).into_any_element()
         };
         for entry in self.entries(Side::Yours) {
             let selector = format!("setting-{}", entry.id);
@@ -57,28 +57,33 @@ impl SettingsView {
         for computer in computers {
             let key = (!computer.here).then(|| computer.key.clone());
             let is_shown = shown.as_ref() == Some(&key);
+            let open = is_shown && !searching;
+            let row_bg = open.then(|| c.sidebar.blend(c.selected));
             let reached = computer.here || computer.reach == "connected" && !computer.is_older();
             let name = if computer.here { here.clone() } else { computer.name.clone() };
             let selector = format!("settings-computer-{}", if computer.here { "here" } else { computer.key.as_str() });
             let place = box_key(key.as_deref().unwrap_or_default(), "");
             // (What its dot means on hover, as the computer's own dot says it.)
             let words = crate::computers::dot_words(&computer);
+            let dot_color = if reached { c.success } else { c.text_faint };
+            let dot_color = row_bg.map_or(dot_color, |bg| ensure_minimum_contrast(dot_color, bg, APCA_MARK));
+            let away_color = row_bg.map_or(c.text_faint, |bg| ensure_minimum_contrast(c.text_faint, bg, APCA_FAINT));
             let dot = div()
                 .id(SharedString::from(format!("{selector}-dot-mark")))
                 .debug_selector({ let selector = selector.clone(); move || format!("{selector}-dot") })
                 .size(px(7.))
                 .rounded(radius::PILL)
-                .bg(if reached { c.success } else { c.text_faint })
+                .bg(dot_color)
                 .when(!words.is_empty(), |dot| dot.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(words.clone()).build(cx)));
             let row = NavRow::new(SharedString::from(selector.clone()), name)
                 .icon(if computer.is_mac() { IconName::Computer } else { IconName::Terminal })
                 .muted(!reached)
-                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(c.text_faint).child("away"))).child(dot))
+                .trailing(div().flex().items_center().gap(space::S2).when(!reached, |d| d.child(div().text_role(TextRole::Meta).text_color(away_color).child("away"))).child(dot))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_search(cx);
                     cx.emit(Pick { place: place.clone(), record: true });
                 }));
-            rows.push(nav(selector, row, is_shown && !searching));
+            rows.push(nav(selector, row, open));
         }
         let add = NavRow::new("settings-add-machine", "Add a Machine…").icon(IconName::Plus).muted(true).on_click(cx.listener(|_, _, _, cx| cx.emit(AddMachine)));
         rows.push(div().debug_selector(|| "settings-add-machine".into()).child(add).into_any_element());

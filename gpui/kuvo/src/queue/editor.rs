@@ -1,7 +1,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui::{AnyElement, App, Context, Focusable as _, InteractiveElement, IntoElement, KeyBinding, ParentElement, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder as _, px};
-use kuvo_ui::{ActiveTheme, StyledType, TypeSize, text_field::InlineBlock, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, StyledType, TypeSize, text_field::InlineBlock, theme::{APCA_BODY, APCA_MUTED, ensure_minimum_contrast, radius, space}};
 
 use super::{QueueView, attachments, references};
 
@@ -47,12 +47,16 @@ impl QueueView {
         div().mx(space::S5).mb(space::S2).p(space::S1).rounded(radius::NAV).bg(colors.elevated)
             .border_1().border_color(colors.border).shadow(cx.theme().card_shadow())
             .children(suggestions.into_iter().enumerate().map(|(at, (number, title))| {
+                let on = at == selected;
+                let row_bg = on.then(|| colors.elevated.blend(colors.hover));
+                let number_color = row_bg.map_or(colors.text_muted, |bg| ensure_minimum_contrast(colors.text_muted, bg, APCA_MUTED));
+                let title_color = row_bg.map_or(colors.text, |bg| ensure_minimum_contrast(colors.text, bg, APCA_BODY));
                 div().id(("reference-choice", at)).debug_selector(move || format!("reference-choice-{number}"))
                     .min_w_0().px(space::S2).py(space::S0_5).flex().items_center().gap(space::S2).rounded(radius::NAV)
-                    .cursor_pointer().hover(|d| d.bg(colors.hover)).when(at == selected, |d| d.bg(colors.hover))
+                    .cursor_pointer().hover(|d| d.bg(colors.hover)).when(on, |d| d.bg(colors.hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.take_suggestion(number, cx)))
-                    .child(div().flex_none().text_ui(TypeSize::Caption).text_color(colors.text_muted).child(format!("#{number}")))
-                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(colors.text).child(title))
+                    .child(div().flex_none().text_ui(TypeSize::Caption).text_color(number_color).child(format!("#{number}")))
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(title_color).child(title))
             })).into_any_element()
     }
 
