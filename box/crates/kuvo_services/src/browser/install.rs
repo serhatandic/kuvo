@@ -15,7 +15,10 @@ use sha2::{Digest, Sha256};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -273,21 +276,29 @@ struct Setup {
     home: PathBuf,
     folder: PathBuf,
     pin: Result<Pin, String>,
-    mac: bool,
     downloads: bool,
+    foreground: AtomicBool,
+    retry_unit_ms: i64,
     source: Option<String>,
     client: reqwest::Client,
     install_turn: tokio::sync::Mutex<()>,
     staged: Arc<tokio::sync::Notify>,
 }
 impl Setup {
-    fn new(home: PathBuf, mac: bool) -> io::Result<Self> {
+    fn new(home: PathBuf) -> io::Result<Self> {
         let real = real_home(&home);
         let source = (!real)
             .then(|| std::env::var("KUVO_BROWSER_SOURCE").ok())
             .flatten()
             .filter(|s| !s.is_empty());
         let downloads = real || source.is_some();
+        // Only our loopback source fixtures may shorten retry intervals.
+        let retry_unit_ms = source
+            .as_ref()
+            .and_then(|_| std::env::var("KUVO_TEST_BROWSER_RETRY_MS").ok())
+            .and_then(|v| v.parse::<i64>().ok())
+            .filter(|v| (1..=60_000).contains(v))
+            .unwrap_or(60_000);
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .read_timeout(Duration::from_secs(60))
@@ -297,8 +308,9 @@ impl Setup {
             folder: home.join("browser"),
             home,
             pin: Pin::read(real),
-            mac,
             downloads,
+            foreground: AtomicBool::new(false),
+            retry_unit_ms,
             source,
             client,
             install_turn: tokio::sync::Mutex::new(()),
@@ -333,6 +345,7 @@ impl Setup {
         if let Some(step @ (Step::Checking | Step::Downloading | Step::Installing)) = record.state {
             if active {
                 status.state = step;
+                status.message = Some("Getting the browser ready…".into());
                 if step == Step::Downloading {
                     status.progress = Some(record.progress.unwrap_or(0.0));
                 }
@@ -441,7 +454,6 @@ pub(super) struct Installer {
     home: PathBuf,
     requests: mpsc::Sender<Request>,
     status: watch::Receiver<Status>,
-    prepare_on_use: bool,
     staged: Arc<tokio::sync::Notify>,
 }
 pub struct InstallTask {
@@ -451,10 +463,9 @@ pub struct InstallTask {
     stable_task: Option<JoinHandle<()>>,
 }
 impl InstallTask {
-    pub fn start(home: PathBuf, mac: bool) -> io::Result<Self> {
-        let setup = Arc::new(Setup::new(home.clone(), mac)?);
+    pub fn start(home: PathBuf) -> io::Result<Self> {
+        let setup = Arc::new(Setup::new(home.clone())?);
         let record = setup.record();
-        let prepare_on_use = setup.mac && setup.downloads;
         let (updates, status) = watch::channel(setup.status(&record, false));
         let (requests, inbox) = mpsc::channel(8);
         let stop = CancellationToken::new();
@@ -466,7 +477,6 @@ impl InstallTask {
                 home,
                 requests,
                 status,
-                prepare_on_use,
                 staged,
             },
             stop,
@@ -553,17 +563,20 @@ impl Installer {
     pub(super) fn reject_trial(&self, build: &Path) {
         stable::reject(&self.home.join("browser"), build);
     }
+    pub(super) fn installed(&self) -> bool {
+        in_use(&self.home.join("browser")).is_some()
+    }
     pub(super) async fn ensure(&self) -> io::Result<()> {
         let folder = self.home.join("browser");
         if in_use(&folder).is_some() {
             // Keep the existing browser available while preparing the new pin.
             // The next Chrome launch picks up the new build.
-            if self.prepare_on_use {
-                self.ask(Ask::default()).await;
-            }
             return Ok(());
         }
-        let first = self.ask(Ask::default()).await;
+        let first = self.ask(Ask {
+            now: true,
+            repair: false,
+        }).await;
         let mut status = self.status.clone();
         if !matches!(
             first.state,
@@ -613,14 +626,9 @@ async fn actor(
     mut inbox: mpsc::Receiver<Request>,
     stop: CancellationToken,
 ) {
-    // A desktop Mac needs no browser download until its own Chrome is requested.
-    // Machine installs retain their existing background preparation.
-    let previously_requested = matches!(
-        record.state,
-        Some(Step::Checking | Step::Downloading | Step::Installing)
-    ) || (record.state == Some(Step::Failed)
-        && record.retry_at.is_some());
-    let mut next = (!setup.mac || previously_requested).then(Instant::now);
+    // Give the resident time to start before fetching large archives.
+    // Explicit requests can start the same install immediately.
+    let mut next = setup.downloads.then(|| Instant::now() + Duration::from_secs(5));
     loop {
         let (ask, reply) = tokio::select! {
             ()=stop.cancelled()=>return,
@@ -650,6 +658,7 @@ async fn actor(
             }
             continue;
         };
+        setup.foreground.store(ask.now, Ordering::Relaxed);
         let before = record.clone();
         setup.note(&mut record, Step::Checking, None, None, &updates);
         if let Some(reply) = reply {
@@ -666,7 +675,7 @@ async fn actor(
                     return;
                 },
                 result=&mut job=>break result,
-                request=inbox.recv()=>match request{Some(request)=>{let _=request.reply.send(updates.borrow().clone());},None=>return},
+                request=inbox.recv()=>match request{Some(request)=>{if request.ask.now {setup.foreground.store(true, Ordering::Relaxed);}let _=request.reply.send(updates.borrow().clone());},None=>return},
             }
         };
         record = running.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -695,7 +704,8 @@ async fn actor(
                     .get(count.saturating_sub(1) as usize)
                     .copied()
                     .unwrap_or(3_600_000);
-                record.retry_at = retry.then(|| now() + delay);
+                let retry_delay = delay / 60_000 * setup.retry_unit_ms;
+                record.retry_at = retry.then(|| now() + retry_delay);
                 let mut message = error.to_string().chars().take(400).collect::<String>();
                 if retry {
                     let words = match delay {
@@ -704,7 +714,7 @@ async fn actor(
                         n => format!("in {} minutes", n / 60_000),
                     };
                     message.push_str(&format!(" It tries again {words}."));
-                    next = Some(Instant::now() + Duration::from_millis(delay as u64));
+                    next = Some(Instant::now() + Duration::from_millis(retry_delay as u64));
                 }
                 setup.note(&mut record, Step::Failed, None, Some(message), &updates);
             }
@@ -779,6 +789,7 @@ async fn install(
         setup.source.as_deref(),
         &pin.chrome.expected,
         &chrome,
+        || !setup.foreground.load(Ordering::Relaxed),
         |count| received("chromium", count),
     )
     .await?
@@ -796,11 +807,11 @@ async fn install(
         async move{
             for base in ["https://dl.rockylinux.org/pub/rocky/8","https://dl.rockylinux.org/vault/rocky/8.10"] {
                 let address=format!("{base}/{}/{}/os/{}",package.repo,pin.arch,package.path);
-                if download(&setup.client,&address,setup.source.as_deref(),&package.expected,&file,|count|received(&package.name,count)).await? {return Ok((i,file));}
+                if download(&setup.client,&address,setup.source.as_deref(),&package.expected,&file,|| !setup.foreground.load(Ordering::Relaxed),|count|received(&package.name,count)).await? {return Ok((i,file));}
             }
             Err(io::Error::new(io::ErrorKind::NotFound,format!("Rocky Linux no longer has {} {}, which the browser needs: update Kuvo Code.",package.name,package.version)))
         }
-    }).buffer_unordered(4);
+    }).buffer_unordered(if setup.foreground.load(Ordering::Relaxed) {4} else {1});
     let mut downloaded = Vec::new();
     while let Some(result) = packages.next().await {
         downloaded.push(result?);

@@ -146,6 +146,7 @@ impl ToolServer {
         session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
         let (route, fallback) = if name.starts_with("vault_") {
@@ -159,7 +160,7 @@ impl ToolServer {
                 "Kuvo on this machine can't be reached now. Try again in a moment.",
             )
         } else if name.starts_with("browser_") {
-            return self.browser(session, params, cancel).await;
+            return self.browser(session, params, cancel, progress).await;
         } else {
             (
                 "kuvo/agent-tools",
@@ -197,13 +198,14 @@ impl ToolServer {
         session: Option<&str>,
         params: &Value,
         cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         let run = self.home.join("run");
         let registered = self.mac
             && crate::mac_app::read(&run)
                 .is_some_and(|app| app.tools.is_some() || app.bundle.is_some());
         if !registered {
-            return self.own_browser(session, params, cancel).await;
+            return self.own_browser(session, params, cancel, progress).await;
         }
         let mut gone: Option<String> = None;
         for _ in 0..2 {
@@ -222,11 +224,11 @@ impl ToolServer {
                 };
                 match opened {
                     Some((200, _)) => tools = crate::mac_app::read(&run).and_then(|r| r.tools),
-                    _ => return self.own_browser(session, params, cancel).await,
+                    _ => return self.own_browser(session, params, cancel, progress).await,
                 }
             }
             let Some(tools) = tools else {
-                return self.own_browser(session, params, cancel).await;
+                return self.own_browser(session, params, cancel, progress).await;
             };
             let id = fresh();
             let client_id = fresh();
@@ -286,19 +288,20 @@ impl ToolServer {
             );
         }
         // Both connection attempts failed before a tool could be delivered.
-        self.own_browser(session, params, cancel).await
+        self.own_browser(session, params, cancel, progress).await
     }
     async fn own_browser(
         &self,
         session: Option<&str>,
         params: &Value,
         cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
         if cancel.is_cancelled() {
             return text("The call was stopped.", true);
         }
         match self.browser.get() {
-            Some(browser) => browser.call(self, session, params, cancel).await,
+            Some(browser) => browser.call(self, session, params, cancel, progress).await,
             None => text("The browser couldn't start.", true),
         }
     }
@@ -328,6 +331,7 @@ impl NativeTools for ToolServer {
         session_bound: bool,
         message: Value,
         cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>> {
         Box::pin(async move {
             let id = message["id"].clone();
@@ -347,7 +351,7 @@ impl NativeTools for ToolServer {
                 }
                 "ping" => json!({}),
                 "tools/list" => json!({"tools":self.tool_list(cancel).await.0}),
-                "tools/call" => self.call(session, session_bound, params, cancel).await,
+                "tools/call" => self.call(session, session_bound, params, cancel, progress).await,
                 method => {
                     return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":format!("Unknown method {method}")}});
                 }
