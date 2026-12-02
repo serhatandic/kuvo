@@ -40,7 +40,7 @@ pub const YOURS: &[Listed] = &[
     listed("shortcuts", "Keyboard", IconName::Grid, "", "keys shortcuts"),
     listed("privacy", "Privacy", IconName::Eye, "", "crash reports anonymous usage analytics"),
     listed("updates", "Updates", IconName::Refresh, "", "version beta check new release automatic download install sparkle"),
-    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules"),
+    listed("agents", "Agents", IconName::Bot, "", "instructions every session rules use the work queue items status"),
 ];
 
 /// A computer's sections the desktop app still draws itself, from routes it knows one by one.
@@ -84,6 +84,8 @@ pub fn icon_named(name: &str) -> IconName {
 pub enum Act {
     /// Anonymous usage on or off, for all your computers.
     Analytics(bool),
+    /// Sessions working from the Work Queue on or off, for all your computers.
+    UseWorkQueue(bool),
     SignIn { side: Side, account: String, name: String, sheet_title: String },
     AddAgent { account: String, name: String, sheet_title: String },
     Install { account: String, name: String },
@@ -456,6 +458,8 @@ pub struct YoursFacts<'a> {
     pub yours: &'a crate::yours::Yours,
     /// The anonymous usage switch, as the window's computer has it.
     pub analytics: &'a Reading<kuvo_box::settings::Analytics>,
+    /// The Work Queue's choices, as the window's computer has them.
+    pub queue_preferences: &'a Reading<kuvo_box::work_queue::QueuePreferences>,
     /// The editors on this Mac General offers.
     pub editors: &'a [crate::yours::editors::Editor],
     pub shortcuts: &'a [super::shortcuts::Shortcut],
@@ -546,6 +550,7 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
                 Block::Group("Show in Sidebar".into(), "A hidden one still opens from its keyboard shortcut.".into(), areas),
             ]
         }
+        "agents" => work_queue(facts.queue_preferences),
         "shortcuts" => shortcuts(facts),
         "updates" => updates(facts),
         "privacy" => {
@@ -597,6 +602,24 @@ pub fn yours(section: &str, facts: &YoursFacts) -> Vec<Block> {
     }
     blocks
 }
+
+/// Whether sessions work from the Work Queue, for all your computers: not there on a computer whose
+/// Kuvo doesn't say (one from before it kept that), nor while it's read.
+fn work_queue(preferences: &Reading<kuvo_box::work_queue::QueuePreferences>) -> Vec<Block> {
+    let line = "Sessions work from Work Queue items and keep their status up to date.";
+    let row = match preferences {
+        Reading::Ready(preferences) => match preferences.use_work_queue {
+            Some(on) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on, act: Some(Act::UseWorkQueue(!on)) }),
+            None => return Vec::new(),
+        },
+        Reading::Failed(why) => Row::new(USE_WORK_QUEUE, "Use the Work Queue", line, Control::Switch { on: false, act: None }).why(Some(format!("It couldn’t be read: {why}"))),
+        Reading::NotYet => return Vec::new(),
+    };
+    vec![Block::Group("Work Queue".into(), String::new(), vec![row])]
+}
+
+/// The row of whether sessions work from the Work Queue (Agents).
+pub const USE_WORK_QUEUE: &str = "row-use-work-queue";
 
 // MARK: Updates
 
