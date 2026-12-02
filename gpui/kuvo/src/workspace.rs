@@ -412,6 +412,8 @@ pub struct Workspace {
     /// it's up, and whether it takes the keyboard as it's next drawn.
     help: Option<kuvo_box::help::Help>,
     help_asking: bool,
+    /// The release Help was read again for, once all your computers were on it.
+    help_asked_for: Option<String>,
     help_menu: PopoverMenuHandle,
     whats_new: bool,
     whats_new_focus: FocusHandle,
@@ -702,6 +704,7 @@ impl Workspace {
             rings,
             help: None,
             help_asking: false,
+            help_asked_for: None,
             help_menu: PopoverMenuHandle::default(),
             whats_new: false,
             whats_new_focus: cx.focus_handle(),
@@ -3207,6 +3210,7 @@ impl Workspace {
             if self.fleet_header().is_none() && self.fleet_card.retrying.is_none() {
                 self.fleet_card = FleetCard::default();
             }
+            self.help_for_release(cx);
             cx.notify();
         }
         // (The box that lists them may have changed with them, `set_lister`: handed on each time.)
@@ -5246,7 +5250,30 @@ impl Workspace {
     /// box says it's due (once after an update). A box that can't say yet (or has no Help, an
     /// older one) leaves the menu its own items until it's reached again.
     fn ask_help(&mut self, cx: &mut Context<Self>) {
-        if self.help.is_some() || self.help_asking {
+        if self.help.is_some() {
+            return;
+        }
+        self.read_help(cx);
+    }
+
+    /// Once your computers are all on a new release, Help again, as this computer's box now says it
+    /// (what was read is of the release before): its What's New is the update menu's. Asked once a
+    /// release, so a box that still says another keeps what it said.
+    fn help_for_release(&mut self, cx: &mut Context<Self>) {
+        let Some(summary) = self.fleet_header() else { return };
+        if crate::fleet::setup_phase(summary) != crate::fleet::SetupPhase::Done {
+            return;
+        }
+        let target = summary.target.clone();
+        if self.help.as_ref().is_none_or(|help| help.news.version == target) || self.help_asked_for.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        self.help_asked_for = Some(target);
+        self.read_help(cx);
+    }
+
+    fn read_help(&mut self, cx: &mut Context<Self>) {
+        if self.help_asking {
             return;
         }
         let client = self.client.clone();
