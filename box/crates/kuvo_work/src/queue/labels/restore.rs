@@ -1,7 +1,7 @@
 //! Plan a label library restore against the accepted setup revision.
 
 use super::*;
-use crate::queue::forward::Forward;
+use crate::queue::acts::Acts;
 use kuvo_peers::{
     memory_read::{self, Answer, Handle, Kind, Read, Standing},
     setup_lists::Reader,
@@ -125,8 +125,7 @@ pub(in crate::queue) struct Restores {
     setup: SetupHandle,
     reads: Handle,
     peers: Reader,
-    forward: Forward,
-    retell: super::super::told::Retell,
+    forward: Acts,
 }
 
 impl Restores {
@@ -135,8 +134,7 @@ impl Restores {
         setup: SetupHandle,
         reads: Handle,
         peers: Reader,
-        forward: Forward,
-        retell: super::super::told::Retell,
+        forward: Acts,
     ) -> Self {
         Self {
             store,
@@ -144,7 +142,6 @@ impl Restores {
             reads,
             peers,
             forward,
-            retell,
         }
     }
 
@@ -311,7 +308,6 @@ impl Restores {
         };
         let mut answer = json!(plan);
         if let Some(save) = save {
-            self.retell.again();
             answer["save"] = json!(save);
         }
         Ok(answer)

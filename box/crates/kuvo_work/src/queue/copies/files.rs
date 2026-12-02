@@ -262,12 +262,32 @@ pub fn replace(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
 /// is then gone. (A copy given takes the place of its own older one: an item the main dropped since
 /// isn't brought back from it.)
 pub fn take_over(store: &Store, given: Option<Vec<Row>>) -> Result<(), Error> {
+    set_aside_moved(store)?;
     let base = match given {
         Some(rows) => rows,
         None => copy_rows(store)?,
     };
     put(&own_queues(store), base, &[], true)?;
     remove_copy(store)
+}
+
+/// A computer that moved its own items to the main and now takes over: the queue files it set
+/// aside then go to `aside/`, out of the way of the main's queue it starts from.
+fn set_aside_moved(store: &Store) -> Result<(), Error> {
+    let marker = crate::queue::items::moved_path(store);
+    if !marker.exists() {
+        return Ok(());
+    }
+    let folder = own_queues(store);
+    if folder.exists() {
+        let at = jiff::Timestamp::now().as_millisecond();
+        let aside = store.root.join("aside").join(format!("moved-{at}"));
+        fs::create_dir_all(&aside)?;
+        fs::rename(&folder, aside.join("queues"))?;
+    }
+    fs::remove_file(marker)?;
+    store::wrote();
+    Ok(())
 }
 
 /// What `mine` has that `theirs` lacks, or changed later than it: what a computer that held the
@@ -281,6 +301,12 @@ pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
         .filter(|row| row.id().is_none_or(|id| theirs.get(id).is_none_or(|at| row.changed_at() > *at)))
         .filter(|row| row.id().is_some())
         .collect()
+}
+
+/// Rows put into this computer's own queue as given, in place of the same items (moved to the
+/// queue a row names, where that changed).
+pub fn replace_own(store: &Store, rows: Vec<Row>) -> Result<(), Error> {
+    put(&own_queues(store), rows, &[], false)
 }
 
 /// Rows put into this computer's own queue, each kept as it changed last.

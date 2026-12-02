@@ -59,28 +59,7 @@ impl Parser {
     }
 
     pub fn files(&self, given: &Value, library: &[QueueLabel]) -> Result<Backlog, String> {
-        let files = given
-            .as_array()
-            .map_or(std::slice::from_ref(given), Vec::as_slice);
-        let mut texts = Vec::new();
-        for file in files
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .take(10)
-        {
-            let unreadable = |_| format!("{file} can't be read.");
-            let stat = fs::metadata(file).map_err(unreadable)?;
-            if !stat.is_file() || stat.len() > 20_000_000 {
-                return Err(format!("{file} isn't a Markdown file to import."));
-            }
-            let bytes = fs::read(file).map_err(unreadable)?;
-            texts.push(String::from_utf8_lossy(&bytes).into_owned());
-        }
-        if texts.is_empty() {
-            return Err("Name the files to import (files), as full paths.".into());
-        }
-        Ok(self.parse(&texts, library))
+        Ok(self.parse(&texts(given)?, library))
     }
 
     pub fn parse(&self, texts: &[String], library: &[QueueLabel]) -> Backlog {
@@ -376,4 +355,30 @@ pub(super) fn agent_items(given: &Value, library: &[QueueLabel]) -> Result<Backl
         });
     }
     Ok(Backlog { items, skipped })
+}
+
+/// The text of the Markdown files named (`files`, full paths on this computer), ten at most.
+pub fn texts(given: &Value) -> Result<Vec<String>, String> {
+    let files = given
+        .as_array()
+        .map_or(std::slice::from_ref(given), Vec::as_slice);
+    let mut texts = Vec::new();
+    for file in files
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .take(10)
+    {
+        let unreadable = |_| format!("{file} can't be read.");
+        let stat = fs::metadata(file).map_err(unreadable)?;
+        if !stat.is_file() || stat.len() > 20_000_000 {
+            return Err(format!("{file} isn't a Markdown file to import."));
+        }
+        let bytes = fs::read(file).map_err(unreadable)?;
+        texts.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    if texts.is_empty() {
+        return Err("Name the files to import (files), as full paths.".into());
+    }
+    Ok(texts)
 }

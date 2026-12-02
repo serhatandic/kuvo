@@ -2,7 +2,7 @@ use kuvo_os::timer_fires::{self, Timer};
 use super::{
     github::{self, Seen},
     items, labels, numbers,
-    peer_reads::PeerReads,
+    reads::Reads,
     refs::References,
     sessions::Sessions,
     store::{Error, Store, owner_id},
@@ -59,20 +59,12 @@ pub async fn register(
         numbers::check(&startup)?;
         let _ = kuvo_store::files::create_private_dirs(&startup.root.join("forward"));
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;
-        startup.items()?;
+        startup.kept()?;
         Ok::<_, Error>(())
     })
     .await??;
 
     let references = Arc::new(References::new());
-    let pages = super::pages::Pages::new(
-        store.clone(),
-        references.clone(),
-        sessions.clone(),
-        setup.clone(),
-        peers.clone(),
-        memory.clone(),
-    );
     let github = github::Reader::new(&store);
     let sign_in_directory = if std::env::var_os("KUVO_BOX").is_some_and(|kind| kind == "mac") {
         home.parent().unwrap_or(home).to_owned()
@@ -103,7 +95,6 @@ pub async fn register(
         peers: peers.clone(),
         sessions: sessions.clone(),
         setup: setup.clone(),
-        pages: pages.clone(),
     };
     let reader = lists.clone();
     registry.register::<get_kuvo_work_queue::Spec, _, _>(Access::Any, move |call| {
@@ -118,43 +109,31 @@ pub async fn register(
     });
     follow(registry, lists.clone());
 
-    let retell = told::Retell::default();
     let restore_labels = labels::Restores::new(
         store.clone(),
         setup.clone(),
         memory.clone(),
         peers.clone(),
-        super::forward::Forward::new(store.clone(), owners.clone(), relay.clone()),
-        retell.clone(),
+        super::acts::Acts::new(store.clone(), owners.clone(), relay.clone()),
     );
     restore_labels.register(registry);
-    let reads = PeerReads {
+    let reads = Reads {
         restore_labels,
         github,
         store: store.clone(),
         refs: references.clone(),
         peers: peers.clone(),
         sessions: sessions.clone(),
+        setup: setup.clone(),
         transport: memory,
-        pages,
     };
     labels::register(
         registry,
         store.clone(),
         setup.clone(),
-        super::forward::Forward::new(store.clone(), owners.clone(), relay.clone()),
-        retell.clone(),
+        super::acts::Acts::new(store.clone(), owners.clone(), relay.clone()),
     );
-    let runtime = items::register(
-        registry,
-        home,
-        setup,
-        engine,
-        relay,
-        reads.clone(),
-        owners,
-        retell,
-    );
+    let runtime = items::register(registry, home, setup, engine, relay, reads.clone(), owners);
 
     let here = lists.clone();
     registry.register::<get_kuvo_work_queue_refs::Spec, _, _>(Access::Any, move |call| {
@@ -229,7 +208,7 @@ pub async fn register(
 
 pub struct Runtime {
     _writer: items::Runtime,
-    reads: PeerReads,
+    reads: Reads,
 }
 
 impl Runtime {
@@ -289,7 +268,9 @@ impl Runtime {
         self._writer.link.clone()
     }
 
-    pub fn peer_reads(&self) -> PeerReads {
+    /// What another computer reads of this one's Work Queue: a label restore's preview, and on the
+    /// main, an attachment.
+    pub fn reads(&self) -> Reads {
         self.reads.clone()
     }
 }
@@ -302,12 +283,11 @@ struct Views {
     peers: Reader,
     sessions: LocalSessions,
     setup: SetupHandle,
-    pages: super::pages::Pages,
 }
 
 impl Views {
     fn references<'a>(&self, listed: impl IntoIterator<Item = &'a str>) -> Result<Value, Error> {
-        let local = self.store.seen_items()?;
+        let local = self.store.items()?;
         let seen = Seen::read(&self.store)?;
         let others = told::items_elsewhere(
             &self.store,
@@ -330,7 +310,7 @@ impl Views {
     fn visible_sources(&self, query: &Query) -> Result<Vec<Value>, Error> {
         let view = self.peers.view();
         let sessions = Sessions::read(&self.sessions);
-        let all = self.store.seen_items()?;
+        let all = self.store.items()?;
         let elsewhere = told::items_elsewhere(
             &self.store,
             &all,
@@ -368,9 +348,7 @@ impl Views {
             let issues = blocking(move || here.visible_sources(&selected)).await?;
             Ok::<_, Refusal>(self.github.read_seen(self.parser.clone(), issues, wait).await)
         };
-        // (Each other computer that answers is asked for what it shows of this view, meanwhile.)
-        let (next, answered) = tokio::join!(seen, self.pages.ask(&query));
-        let next = next?;
+        let next = seen.await?;
         let here = self.clone();
         let key = self
             .peers
@@ -387,7 +365,6 @@ impl Views {
                 &Sessions::read(&here.sessions),
                 here.setup.queue_setup().as_ref(),
                 &here.peers.view(),
-                &answered,
             )
         })
         .await?;
@@ -490,7 +467,7 @@ async fn queue_change(watcher: &mut Option<Subscription>) {
                 Notice::Changed { paths }
                     if !paths.iter().any(|path| {
                         path.components().next().is_some_and(|part| {
-                            ["queues", "peers", "labels.json", "seen.json"]
+                            ["queues", "peers", "copy", "to-main", "moved.json", "labels.json", "seen.json"]
                                 .iter()
                                 .any(|name| part.as_os_str() == *name)
                         })

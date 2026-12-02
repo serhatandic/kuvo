@@ -430,6 +430,15 @@ impl Copies {
         Ok(delta.seq)
     }
 
+    /// Where the main is in its count of changes, once it's sent them on.
+    pub async fn main_position(&self) -> Option<(u64, u64)> {
+        let Role::Main { setup, term } = self.role() else {
+            return None;
+        };
+        let seq = self.publish(&setup, term).await.ok()?;
+        Some((term, seq))
+    }
+
     /// After a write on the main: sent on, and held by one other computer (up to two seconds),
     /// unless none is online.
     pub async fn confirm(&self) {

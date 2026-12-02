@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    manifest::{QueueFile, SessionFile},
+    manifest::SessionFile,
     move_id, read_json,
 };
 use crate::{directory::ComputerKey, reach::Millis};
@@ -37,7 +37,17 @@ pub struct Bundle {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Payloads {
     pub sessions: Vec<SessionFile>,
-    pub queue: Vec<QueueFile>,
+    /// Work Queue files no longer move with a conversation. The TypeScript
+    /// resident reads this list from the same records, so it's written empty;
+    /// what an older record listed is ignored.
+    #[serde(default, skip_deserializing)]
+    queue: [(); 0],
+}
+
+impl Payloads {
+    pub fn new(sessions: Vec<SessionFile>) -> Self {
+        Self { sessions, queue: [] }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

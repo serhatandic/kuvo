@@ -133,16 +133,6 @@ impl Seen {
         }
     }
 
-    pub fn last_checked(&self, refs: &References, source: &Value) -> Option<Value> {
-        let reference = refs.issue(source["ref"].as_str()?)?;
-        let reading = self.reads.get(&reference.key())?;
-        reading
-            .get("checked")
-            .or_else(|| reading.get("at"))
-            .filter(|stamp| stamp.is_number())
-            .cloned()
-    }
-
     fn name(&self, issue: &Issue<'_>) -> String {
         let shared = self.reads.keys().any(|key| {
             let mut parts = key.splitn(3, '/');

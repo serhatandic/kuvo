@@ -1072,3 +1072,114 @@ async fn destination_import(scenario: DestinationCase) {
     }
     assert_eq!(source_store.headers().await.unwrap().len(), 25);
 }
+
+#[tokio::test]
+async fn an_older_computers_move_carrying_its_work_queue_items_is_refused_so_it_keeps_them() {
+    use flate2::{Compression, write::GzEncoder};
+    use sha2::{Digest, Sha256};
+
+    let source = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let session = "ses_olderSender";
+    let id = "mov_olderSender";
+    let here = public(RUST_KEY);
+    let peer = public(PEER_KEY);
+
+    // A conversation as an older computer packs it, with the Work Queue items
+    // it kept for that conversation before the queue lived on the main.
+    seed(source.path(), session, "Older", None, true);
+    let (_, source_carry, _) = inventory(source.path(), ExternalAgent::default()).await;
+    let carry_folder = source.path().join("carry");
+    let packed = source_carry
+        .pack(session, &carry_folder, true, u64::MAX, None)
+        .await
+        .unwrap();
+    let manifest = json!({"kind":"chat","thing":session,"name":"Older","exports":[],
+        "lane":{"root":session,"sessions":packed.sessions},
+        "workQueue":{"items":[{"id":"wqi_older","owner":session}]}})
+    .to_string();
+    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    let mut header = tar::Header::new_gnu();
+    header.set_mode(0o600);
+    header.set_size(manifest.len() as u64);
+    archive
+        .append_data(&mut header, "move.json", manifest.as_bytes())
+        .unwrap();
+    let mut pending = vec![carry_folder.clone()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = Path::new("carry").join(path.strip_prefix(&carry_folder).unwrap());
+                archive.append_path_with_name(&path, relative).unwrap();
+            }
+        }
+    }
+    let contents = archive.into_inner().unwrap().finish().unwrap();
+    let hash = encode(&Sha256::digest(&contents));
+
+    let (engine, carrying, store) = inventory(home.path(), ExternalAgent::default()).await;
+    let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+    let mut resident = ResidentPeers::start(
+        home.path(),
+        Roster {
+            here: Some(here),
+            main: Some(here),
+            name: "Destination".into(),
+            members: vec![Member {
+                id: None,
+                key: peer,
+                address: Some(PEER_ADDRESS),
+                name: "Source".into(),
+                kind: ComputerKind::Machine,
+            }],
+        },
+        Some(relay),
+        None,
+        false,
+        Arc::new(|| 1_000_000),
+    )
+    .await
+    .unwrap();
+    let devices = Devices::load(home.path(), "Destination".into(), ComputerKind::Machine)
+        .await
+        .unwrap()
+        .devices;
+    let owner = Handle::new(
+        resident.reader(),
+        resident.relay_handle(),
+        devices,
+        SetupState::default,
+    );
+    attach(&mut resident, &engine, carrying, owner, home.path()).await;
+
+    let send = |movement: Value| {
+        let packet = json!({"at":1_000_000, "move":movement});
+        let bytes = Envelope(packet.as_object().unwrap().clone())
+            .seal(&PEER_KEY, &here)
+            .unwrap();
+        frames::relay_send(&PEER_ADDRESS, &bytes)
+    };
+    wire.send(send(json!({"id":id,"op":"offer","kind":"chat","thing":session,"name":"Older",
+        "generation":1,"hash":hash,"size":contents.len(),"safeSwitch":true,"twoComputers":true,
+        "lane":true})))
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), wire.move_step("ready"))
+        .await
+        .unwrap();
+    wire.send(send(
+        json!({"id":id,"op":"part","generation":1,"hash":hash,"i":0,"of":1,"d":encode(&contents)}),
+    ))
+    .await;
+    let failed = tokio::time::timeout(Duration::from_secs(10), wire.move_step("failed"))
+        .await
+        .unwrap();
+    assert_eq!(failed["id"], id);
+    assert_eq!(
+        failed["message"],
+        "It couldn’t be set up on Destination: Update Kuvo Code on Source first, so its Work Queue items go to your main computer, then move it again."
+    );
+    assert!(store.headers().await.unwrap().is_empty());
+}

@@ -195,44 +195,24 @@ enum Row {
     End,
 }
 
-/// Which listed items sit under their parent in the list: those whose parent is listed in a lane
-/// that's open, never round in a ring.
+/// The rows drawn under another here, as the box placed them (`under`), by the row each is under:
+/// one whose row isn't drawn here (a status's own tab lists that status alone) is at the top.
 struct Nests<'a> {
     under: std::collections::HashSet<&'a str>,
     children: HashMap<&'a str, Vec<&'a Item>>,
 }
 
 impl<'a> Nests<'a> {
-    fn of(items: &'a [Item], open: impl Fn(&str) -> bool, listed: impl Fn(&str) -> bool) -> Self {
-        let by_id: HashMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
-        let parent_of = |item: &Item| -> Option<&'a Item> {
-            let parent = by_id.get(item.parent.as_deref()?).copied()?;
-            (parent.id != item.id && open(&parent.status)).then_some(parent)
-        };
-        let mut under = std::collections::HashSet::new();
-        let mut children: HashMap<&str, Vec<&Item>> = HashMap::new();
-        for item in items.iter().filter(|item| listed(&item.status)) {
-            let Some(parent) = parent_of(item) else { continue };
-            // (Up its parents to one that sits in a lane: where they go round in a ring, above it
-            // or through it, it stays in its own lane.)
-            let mut seen = vec![item.id.as_str()];
-            let mut at = parent;
-            let ring = loop {
-                if seen.contains(&at.id.as_str()) {
-                    break true;
-                }
-                seen.push(&at.id);
-                match parent_of(at) {
-                    Some(next) => at = next,
-                    None => break false,
-                }
-            };
-            if !ring {
-                under.insert(item.id.as_str());
-                children.entry(parent.id.as_str()).or_default().push(item);
+    fn of(items: &'a [Item], drawn: impl Fn(&Item) -> bool) -> Self {
+        let here: std::collections::HashSet<&str> = items.iter().filter(|item| drawn(item)).map(|item| item.id.as_str()).collect();
+        let mut nests = Nests { under: Default::default(), children: HashMap::new() };
+        for item in items.iter().filter(|item| drawn(item)) {
+            if let Some(under) = item.under.as_deref().filter(|under| here.contains(under)) {
+                nests.under.insert(item.id.as_str());
+                nests.children.entry(under).or_default().push(item);
             }
         }
-        Nests { under, children }
+        nests
     }
 
     fn under_parent(&self, item: &Item) -> bool {
@@ -929,15 +909,12 @@ impl QueueView {
         // The counts are the box's, of the view it listed (whole, or as it narrowed it by a search,
         // a filter or a label): each status's, wherever every status shows.
         let counted = !single;
-        // A sub-item sits under its parent wherever the parent is listed in a lane that's open
-        // (in a status of its own, as Linear does), and not again in its own lane. One whose
-        // parent isn't loaded yet (further down its lane's pages) stays in its own lane until it is.
-        let open = |status: &str| match scope {
-            Scope::Status(id) => id == status,
-            _ => narrowed || !self.is_folded(status),
-        };
-        // (A status's own tab lists that status alone: a sub-item in another isn't brought in.)
-        let nests = Nests::of(&said.items, &open, |status: &str| !single || open(status));
+        // A sub-item sits where the box placed it: under its parent (in a status of its own, as
+        // Linear does), and not again in its own lane.
+        let nests = Nests::of(&said.items, |item: &Item| match scope {
+            Scope::Status(id) => &item.status == id,
+            _ => true,
+        });
         let mut rows = Vec::new();
         for status in &said.statuses {
             if let Scope::Status(id) = scope
@@ -956,7 +933,8 @@ impl QueueView {
             }
             let folded = !single && !narrowed && self.is_folded(&status.id);
             if !single {
-                let count = counted.then(|| said.counts.statuses.get(&status.id).copied()).flatten();
+                // (Each lane's, as it's drawn: a box that places no sub-items counts each in its own.)
+                let count = counted.then(|| said.counts.lanes.as_ref().unwrap_or(&said.counts.statuses).get(&status.id).copied()).flatten();
                 rows.push(Row::Group { key: status.id.clone(), name: status.name.clone(), count, folded, add: true });
             }
             if !folded {
@@ -1240,7 +1218,7 @@ impl QueueView {
         // at work): what's known of them here is kept until the view is read again.
         // (Nor of its place among sub-items, which a list's rows say.)
         if let Some(known) = self.item(&id).or_else(|| self.queue().and_then(|said| said.items.iter().find(|item| item.id == id))) {
-            now.parent = now.parent.take().or_else(|| known.parent.clone());
+            now.under = now.under.take().or_else(|| known.under.clone());
             now.sub_items = now.sub_items.or(known.sub_items);
         }
         if let Some(known) = self.item(&id).map(|item| item.sessions.clone()) {
@@ -1442,8 +1420,8 @@ fn adopt(said: &mut QueueSaid, item: &Item) -> bool {
         return false;
     }
     // (A whole read's sessions are the box's, as a list's are; its place among sub-items is the list's.)
-    let (parent, sub_items) = (listed.parent.take(), listed.sub_items);
-    *listed = Item { parent, sub_items, ..item.clone() };
+    let (under, sub_items) = (listed.under.take(), listed.sub_items);
+    *listed = Item { under, sub_items, ..item.clone() };
     true
 }
 

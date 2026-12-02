@@ -74,17 +74,13 @@ impl Store {
         Self { root, parsed: Arc::default(), copied: Arc::default() }
     }
 
-    pub fn move_fences(&self) -> Result<kuvo_peers::moves::BackupFences, Error> {
-        Ok(kuvo_peers::moves::BackupFences::read(
-            self.root.parent().expect("Work Queue under run"),
-        )?)
-    }
-
-    pub fn items(&self) -> Result<Vec<Item>, Error> {
+    /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
+    /// queue. What its writers change; everything else reads `items`.
+    pub fn kept(&self) -> Result<Vec<Item>, Error> {
         self.shared_items().map(|items| items.as_ref().clone())
     }
 
-    /// `items`, shared: for reading only, without a copy of each. Read again only after a queue
+    /// `kept`, shared: for reading only, without a copy of each. Read again only after a queue
     /// file changed.
     pub fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         match migration::migrate(&self.root) {
@@ -93,6 +89,11 @@ impl Store {
                 "Work Queue: its items couldn't be moved over to statuses yet ({error}): shown as they are, and tried again."
             ),
             Ok(()) => {}
+        }
+        // (A computer whose own items went to the main keeps their files where they were, set
+        // aside: read no more here, and found as they were by an older version.)
+        if super::items::moved_path(self).exists() {
+            return Ok(Arc::new(Vec::new()));
         }
         Self::parse_folder(&self.root.join("queues"), &self.parsed, false)
     }
@@ -103,10 +104,10 @@ impl Store {
         Self::parse_folder(&super::copies::files::copy_queues(self), &self.copied, true)
     }
 
-    /// Everything this computer shows: its own items and its read copy of the main's, with the
-    /// changes still waiting for the main shown on them. Lists, `queue_list`, `queue_show` and every
-    /// lookup read this; only what this computer writes itself reads `items`.
-    pub fn seen_items(&self) -> Result<Vec<Item>, Error> {
+    /// Every item this computer shows: the main's queue on the main, its read copy of it elsewhere
+    /// (with its own items, until they've moved there), and the changes waiting for the main shown
+    /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
+    pub fn items(&self) -> Result<Vec<Item>, Error> {
         let own = self.shared_items()?;
         let copy = self.copy_items()?;
         let mut all = if copy.is_empty() {
