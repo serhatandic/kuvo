@@ -256,6 +256,9 @@ pub struct Told {
 /// asks for: the box lists that many of each, and says how many more each has.
 pub const PAGE: usize = 100;
 
+/// The feature of a box that keeps whether its computer's app shows the Work Queue.
+pub const QUEUE_PREFERENCES: &str = "work-queue.preferences";
+
 /// Where an item is on its way to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Handing {
@@ -606,6 +609,19 @@ fn item_route(item: &str) -> String {
 }
 
 impl BoxClient {
+    /// Tells this computer's box whether the app shows the Work Queue (`PATCH
+    /// kuvo/work-queue/preferences`), so its agents, even with no app connected, use it only when
+    /// asked while it's hidden. Nothing on a box from before it took that
+    /// ([`QUEUE_PREFERENCES`]): whether it was told.
+    pub fn tell_work_queue_shown(&self, visible: bool) -> Result<bool> {
+        if !self.has_feature(QUEUE_PREFERENCES)? {
+            return Ok(false);
+        }
+        let request = Request { method: "PATCH".into(), path: "kuvo/work-queue/preferences".into(), headers: Vec::new(), body: Some(json!({ "visible": visible })) };
+        let _: Value = self.value(&request)?;
+        Ok(true)
+    }
+
     /// Every queue on the box and on each other of your computers, with the box's counts (of all
     /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
