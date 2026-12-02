@@ -466,7 +466,7 @@ impl Service {
             .cloned()
             .collect::<Vec<_>>();
         let rail = view::rail(&rows);
-        self.menu.publish(&rows);
+        self.menu.publish(&rows, now);
         let mut data = json!({"accounts":accounts,"rows":rows,"rail":rail,"services":services,"pendingComputers":pending,"refreshPending":self.refreshing.try_lock().is_err(),"refreshFailed":self.cache_error.is_some()||self.refresh_failed.load(std::sync::atomic::Ordering::Relaxed),"notificationAvailability":settings::notification_availability(),"notices":notices,"ownNotices":own_notices});
         let completed = self
             .refresh_completed
