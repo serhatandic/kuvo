@@ -45,6 +45,25 @@ pub fn is_secret(path: &str) -> bool {
     path.split(['/', '\\']).any(|part| matches!(part, ".ssh" | "keys" | ".gnupg"))
 }
 
+/// Folders whose `skills` hold coding agents' skills, not something made for you.
+pub const SKILL_FOLDERS: &[&str] = &[".opencode", ".claude", "opencode", ".agents", ".codex", ".cursor", ".gemini", ".grok"];
+
+/// Whether a file is one a person would want to see: not a secret, a log, a temporary or
+/// partial file, an editor's backup or an agent's skill. The Library keeps only these, and
+/// so does the outputs record for files no tool call named.
+pub fn useful_file(path: &str) -> bool {
+    let name = basename(path);
+    if name.is_empty()
+        || is_secret(path)
+        || matches!(super::kinds::extension(name).as_str(), "log" | "tmp" | "swp" | "crdownload" | "part")
+        || name.ends_with('~')
+    {
+        return false;
+    }
+    let parts: Vec<&str> = path.split(std::path::MAIN_SEPARATOR).collect();
+    !parts.iter().enumerate().any(|(i, &p)| p == "skills" && i > 0 && SKILL_FOLDERS.contains(&parts[i - 1]))
+}
+
 /// The free-space floor: whichever is less of 10 GiB and a tenth of the disk.
 pub fn floor_of(total: u64) -> u64 { (10u64 * 1024 * 1024 * 1024).min(total / 10) }
 

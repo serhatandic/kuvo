@@ -192,3 +192,121 @@ impl StoreInner {
         Ok(())
     }
 }
+
+/// Marks that the record has been tidied of what commands made beyond the rule for files no
+/// tool call named (`folders.rs`), so it's done once, on the update that brought the rule.
+const TIDIED: &str = "tidied-v1.json";
+/// First versions of one burst from outside a turn are each this close to the one before.
+const BURST_GAP_MS: i64 = 2000;
+/// How many artifacts are dropped under one hold of the store.
+const DROP_CHUNK: usize = 256;
+
+pub(super) fn tidied(root: &Path) -> bool { root.join(TIDIED).exists() }
+
+/// Whether every version of an artifact was made by commands, and nothing made it worth
+/// keeping: never pinned or shown, and not a bot's memory or skill.
+fn made_by_commands_only(artifact: &Artifact) -> bool {
+    artifact.pinned.is_none() && artifact.shown.is_none() && !kinds_kept_whole(artifact.kind)
+        && !artifact.versions.is_empty()
+        && artifact.versions.iter().all(|v| !v.via.is_empty() && v.via.iter().all(|via| via == "shell" || via == "outside"))
+}
+
+/// What groups command-made files into one go: their turn, or outside a turn their bot.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Maker { Turn(String, Option<String>), Outside(String) }
+
+struct CommandMade {
+    id: String,
+    useful: bool,
+    made: Maker,
+    at: i64,
+}
+
+impl CommandMade {
+    fn of(artifact: Artifact) -> Option<Self> {
+        if !made_by_commands_only(&artifact) { return None; }
+        let first = artifact.versions.first()?;
+        let made = match &first.turn {
+            Some(turn) => Maker::Turn(turn.session.clone(), turn.message.clone()),
+            None => Maker::Outside(artifact.where_.bots.first().cloned().unwrap_or_default()),
+        };
+        Some(Self {
+            useful: crate::artifacts::policy::useful_file(&artifact.path),
+            at: parse_millis(&first.at).unwrap_or(0),
+            made,
+            id: artifact.header.id,
+        })
+    }
+}
+
+/// Which of the artifacts commands made the rule wouldn't have kept: files that aren't useful,
+/// and bulk: more than `BULK` useful ones made at once, in a turn or by a bot outside one, where
+/// "at once" is a run whose first versions are each within `BURST_GAP_MS` of the one before (a
+/// bot writing a page now and then over hours made each on its own).
+fn unwanted(made: &mut [CommandMade]) -> HashSet<String> {
+    use crate::artifacts::turnfiles::BULK;
+    let mut out: HashSet<String> = made.iter().filter(|each| !each.useful).map(|each| each.id.clone()).collect();
+    made.sort_unstable_by(|a, b| a.made.cmp(&b.made).then(a.at.cmp(&b.at)));
+    for together in made.chunk_by(|a, b| a.made == b.made && b.at - a.at <= BURST_GAP_MS) {
+        if together.iter().filter(|each| each.useful).count() > BULK {
+            out.extend(together.iter().map(|each| each.id.clone()));
+        }
+    }
+    out
+}
+
+/// Once, after the store opens: remove what commands made that the rule for files no tool call
+/// named wouldn't have kept, from the index, the journal (by compacting it) and the kept copies.
+/// It looks without holding the store's writes back, then drops a chunk at a time and compacts,
+/// each under the write lock, so recordings wait for one step at most. Any failure leaves it to
+/// run again at the next open.
+pub(super) fn tidy(shared: &Mutex<StoreInner>, write_lock: &tokio::sync::Mutex<()>) {
+    let mut made = Vec::new();
+    let mut after = String::new();
+    loop {
+        let Ok(batch) = shared.lock().unwrap().artifacts.page_checked(&after) else { return };
+        let Some((last, _)) = batch.last() else { break };
+        after = last.clone();
+        made.extend(batch.into_iter()
+            .filter_map(|(_, body)| serde_json::from_str::<Artifact>(&body).ok())
+            .filter_map(CommandMade::of));
+    }
+    let unwanted: Vec<String> = unwanted(&mut made).into_iter().collect();
+    drop(made);
+    let mut removed = 0;
+    for chunk in unwanted.chunks(DROP_CHUNK) {
+        let _writes = write_lock.blocking_lock();
+        match shared.lock().unwrap().drop_made(chunk) {
+            Ok(n) => removed += n,
+            Err(_) => return,
+        }
+    }
+    let _writes = write_lock.blocking_lock();
+    let mut inner = shared.lock().unwrap();
+    let months = inner.artifacts.months();
+    if removed > 0 && !inner.compact(&months) { return; }
+    let _ = kuvo_store::files::write_atomic(&inner.root.join(TIDIED), format!("{{\"removed\":{removed}}}\n").as_bytes());
+}
+
+impl StoreInner {
+    /// Drop artifacts that are still only commands' (checked again: the store went on meanwhile)
+    /// and let go of their kept copies.
+    fn drop_made(&mut self, ids: &[String]) -> io::Result<usize> {
+        let dropping: Vec<Artifact> = ids.iter()
+            .filter_map(|id| self.artifacts.get(id))
+            .filter(made_by_commands_only)
+            .collect();
+        self.artifacts.update::<(), io::Error>(|index| {
+            for artifact in &dropping { index.drop_artifact(artifact)?; }
+            Ok(())
+        })?;
+        for artifact in &dropping {
+            for version in artifact.versions.iter().filter(|v| v.kept) {
+                if let Some(hash) = &version.hash { self.use_copy(hash, version.size, -1); }
+            }
+            self.files.remove(&artifact.id);
+            self.recorded.remove(&artifact.path);
+        }
+        Ok(dropping.len())
+    }
+}

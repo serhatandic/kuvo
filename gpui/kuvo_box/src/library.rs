@@ -123,6 +123,8 @@ pub enum PartState {
     There,
     Away,
     Older,
+    /// Its copy is still arriving: until its first one comes, none of its items are listed.
+    Receiving,
     #[serde(other)]
     Failed,
 }
@@ -238,5 +240,16 @@ mod tests {
         .unwrap();
         assert!(!item.is_here());
         assert_eq!(item.route("/file"), "kuvo/library/lib_1/file?computer=k%2F1");
+    }
+
+    #[test]
+    fn a_computer_whose_copy_is_still_arriving_is_receiving_and_an_unknown_state_failed() {
+        let computers: Vec<PartComputer> = serde_json::from_value(serde_json::json!([
+            { "key": "k1", "name": "mini-local", "state": "receiving", "message": "Still getting items from mini-local…" },
+            { "key": "k2", "name": "lokum", "state": "sideways" },
+        ]))
+        .unwrap();
+        assert_eq!((computers[0].state, computers[0].message.as_deref()), (PartState::Receiving, Some("Still getting items from mini-local…")));
+        assert_eq!(computers[1].state, PartState::Failed);
     }
 }

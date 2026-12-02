@@ -17,7 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::artifacts::{
     kinds::{basename, extension, strip_folder_prefix, type_of},
-    policy::is_secret,
+    policy::useful_file,
     store::{Clock, stamp, system_clock},
 };
 
@@ -100,25 +100,17 @@ pub fn library_kind(path: &str) -> LibraryKind {
     }
 }
 
-const SKILL_FOLDERS: &[&str] = &[".opencode", ".claude", "opencode", ".agents", ".codex", ".cursor", ".gemini", ".grok"];
-
+/// Whether a file handed over belongs in the Library: a useful file, never a bot's own memory,
+/// job or group notes.
 pub fn handed_over(path: &str, bots: Option<&Path>) -> bool {
-    let name = basename(path);
-    if name.is_empty()
-        || is_secret(path)
-        || matches!(extension(name).as_str(), "log" | "tmp" | "swp" | "crdownload" | "part")
-        || name.ends_with('~')
-    {
-        return false;
-    }
+    if !useful_file(path) { return false; }
     if let Some(bots) = bots && let Some(inside) = strip_folder_prefix(path, &bots.to_string_lossy()) {
         let parts: Vec<&str> = inside.split(std::path::MAIN_SEPARATOR).collect();
         if (parts.len() == 2 && matches!(parts[1], "MEMORY.md" | "job.json")) || parts.get(1) == Some(&"groups") {
             return false;
         }
     }
-    let parts: Vec<&str> = path.split(std::path::MAIN_SEPARATOR).collect();
-    !parts.iter().enumerate().any(|(i, &p)| p == "skills" && i > 0 && SKILL_FOLDERS.contains(&parts[i - 1]))
+    true
 }
 
 /// Extract an HTML page's `<title>...</title>` from its first 64 KiB.

@@ -1103,11 +1103,13 @@ fn hex_of(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A computer whose outputs are too many for one peer mail stays quiet while its other computers
-/// talk: the copy that can't be sent is built once, not again for every mail that arrives.
+/// A computer with 50,000 outputs never copies them to its other computer (they ask it for the page
+/// they show), and stays quiet while that computer talks. The whole list, too large for any mail,
+/// was built and measured for every mail that came, and never arrived: the other computer showed
+/// none of them (#5165, #5206).
 #[cfg(unix)]
 #[tokio::test]
-async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
+async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_while_it_talks() {
     time::timeout(Duration::from_secs(180), async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -1121,7 +1123,7 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
         let announce = |at: i64| {
             let mail = json!({"at": at, "agents": {"at": at, "list": [], "features": [
                 "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
-                "data.library-change-copy",
+                "data.library-change-copy", "outputs.pages",
             ]}});
             Envelope(mail.as_object().unwrap().clone())
         };
@@ -1129,12 +1131,12 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
         peer.sender.mail(host(1), announce(at)).await.unwrap();
         let ready = json!({"ask": "library-copy"});
         peer.sender.mail(host(1), Envelope(ready.as_object().unwrap().clone())).await.unwrap();
-        // The first copy, built with the outputs it can't carry: the Library's arrives.
+        // The first copy: the Library's arrives, and nothing of the outputs.
+        let mut copied = Vec::new();
         loop {
-            if let Some(Event::Mail { envelope, .. }) = peer.events.recv().await
-                && envelope.0.contains_key("libraryCopy")
-            {
-                break;
+            if let Some(Event::Mail { envelope, .. }) = peer.events.recv().await {
+                copied.extend(envelope.0.keys().filter(|field| field.as_str() == "outputCopy").cloned());
+                if envelope.0.contains_key("libraryCopy") { break; }
             }
         }
         time::sleep(Duration::from_secs(3)).await;
@@ -1149,7 +1151,13 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
             time::sleep(Duration::from_millis(100)).await;
         }
         let talking = cpu_seconds(pid) - talking;
+        while let Ok(Some(event)) = time::timeout(Duration::from_millis(500), peer.events.recv()).await {
+            if let Event::Mail { envelope, .. } = event {
+                copied.extend(envelope.0.keys().filter(|field| field.as_str() == "outputCopy").cloned());
+            }
+        }
         eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of peer mail");
+        assert!(copied.is_empty(), "the outputs were copied: {copied:?}");
         assert!(quiet < 0.5, "{quiet:.2}s of processor time over 5 quiet seconds");
         assert!(talking < 1.5, "{talking:.2}s of processor time over 10 seconds of peer mail");
     })
@@ -1198,6 +1206,81 @@ async fn a_large_library_reaches_the_other_computer_whole() {
     })
     .await
     .expect("the other computer keeps the whole Library");
+}
+
+/// While another computer's Library is still on its way in parts, the Library says so ("Still
+/// getting items from Computer 2…") and lists what came before, never the part that came as if it
+/// were the whole; once it's whole, it's listed and the line goes. The box tracked the parts but
+/// said nothing (#5172).
+#[tokio::test]
+async fn a_library_partway_in_is_said_to_be_still_coming() {
+    time::timeout(Duration::from_secs(120), async {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("a");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&home, &url, 1, Some(2));
+        let _relay = run_relay(listener);
+        let (_resident, record) = start(&home).await;
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+        let at = system_clock();
+        peer.sender.mail(host(1), mail(json!({"at": at, "agents": {"at": at, "list": [], "features": [
+            "info", "line.setup-lists", "library", "line.merged-library", "data.library-change-copy",
+        ]}}))).await.unwrap();
+        let copy = |count: usize| {
+            let items = (0..count).map(|n| {
+                let path = format!("/scratch/attachments/ses_fixture{:03}/{n:08x}/Pasted Image {n}.png", n % 40);
+                json!({
+                    "id": kuvo_services::library::LibraryStore::id_of(&path), "path": path,
+                    "name": format!("Pasted Image {n}.png"), "kind": "image", "type": "image/png",
+                    "how": "attached", "session": format!("ses_fixture{:03}", n % 40),
+                    "at": 1_795_000_000.0 + n as f64, "there": true, "thumbnail": false,
+                })
+            }).collect::<Vec<_>>();
+            json!({"items": items, "sources": {"bots": [], "you": true}, "botNames": {}, "at": at})
+        };
+        let (status, mut library) = request_start(&record, "GET", "kuvo/setup/library/events", None, true).await;
+        assert_eq!(status, 200);
+        let client = |state: &Value| state["computers"].as_array().unwrap().iter().find(|computer| computer["key"] == encode(&public(2))).cloned();
+        // Its first copy, whole in one mail: one item.
+        peer.sender.mail(host(1), mail(json!({"libraryCopy": copy(1)}))).await.unwrap();
+        loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "there") && state["items"].as_array().unwrap().len() == 1 { break; }
+        }
+        // A newer one, of 1,300 items, too large for one mail: half its parts come.
+        let bytes = serde_json::to_vec(&copy(1300)).unwrap();
+        let parts = kuvo_peers::parts::split(&bytes).expect("in parts");
+        assert!(parts.len() > 2, "several parts");
+        let half = parts.len() / 2;
+        for part in &parts[..half] {
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+        }
+        let partway = loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "receiving") { break state; }
+            assert_eq!(state["items"].as_array().unwrap().len(), 1, "only the copy that came whole is listed: {state}");
+        };
+        assert_eq!(client(&partway).unwrap()["message"], "Still getting items from Computer 2…");
+        assert_eq!(partway["items"].as_array().unwrap().len(), 1, "what came whole, not the part that came");
+        // The rest: all of it, and the line goes.
+        for part in &parts[half..] {
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+        }
+        loop {
+            let state = next_line(&mut library).await;
+            if state["items"].as_array().unwrap().len() == 1000 {
+                let computer = client(&state).unwrap();
+                assert_eq!(computer["state"], "there", "{computer}");
+                assert!(computer.get("message").is_none(), "{computer}");
+                assert_eq!(state["more"], true, "the first 1,000 of 1,300");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the Library said its copy was coming, then listed it whole");
 }
 
 /// A computer that has worked a while keeps thousands of conversations and a hundred worktrees.
