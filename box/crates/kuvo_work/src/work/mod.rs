@@ -189,7 +189,7 @@ impl Work {
     /// What each bot's work looks like now, to tell when it changed: what's at work under it,
     /// and its sessions as the session list has them.
     fn work_keys(&self) -> Vec<(String, String)> {
-        let record = self.sessions.latest_record().unwrap_or_default();
+        let list = self.sessions.catalog();
         let view = self.peers.view();
         crate::wakes::folder::names(&self.bots)
             .into_iter()
@@ -197,17 +197,13 @@ impl Work {
             .map(|bot| {
                 let activity =
                     view.activity(Some(&bot.session), Some(&bot.id), false, self.peers.now());
-                let work = record["workByBot"][&bot.id]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
+                let work = list.work_by_bot(&bot.id);
                 let seq = work
                     .iter()
-                    .filter_map(|session| record["sessions"][session.as_str()?]["seq"].as_u64())
+                    .filter_map(|session| Some(list.row(session)?.seq()))
                     .max()
                     .unwrap_or(0);
-                let key = json!([activity, record.get("workByBot").is_some(), work.len(), seq])
-                    .to_string();
+                let key = json!([activity, list.is_listed(), work.len(), seq]).to_string();
                 (bot.id, key)
             })
             .collect()
