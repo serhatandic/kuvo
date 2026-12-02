@@ -1017,6 +1017,92 @@ async fn a_computer_just_started_asks_again_for_a_message_its_kept_list_is_too_o
     }).await.unwrap();
 }
 
+/// (#5352) The same for an agent's letter: one for a conversation that came after this computer's
+/// list was last kept, arriving while it's still reading its conversations after starting, is
+/// answered "send it again" (its sender keeps it and does), never refused for good as a
+/// conversation this computer doesn't list. Once the list is read, it goes past that check; one to
+/// a conversation the list really doesn't name is still refused for good.
+#[tokio::test]
+async fn a_letter_to_a_conversation_newer_than_a_just_started_computers_kept_list_is_sent_again() {
+    use kuvo_engine::{AgentCall, AgentPrompt, AgentSessionRead, AgentSessionSource, Engine};
+    use kuvo_peers::{
+        devices::Devices,
+        directory::{Member, Roster},
+        lists::Local,
+        ownership::{Handle, SetupState},
+        setup_lists::ResidentPeers,
+    };
+    use kuvo_store::files;
+    use kuvo_wire::keys::encode;
+    use serde_json::{Map, Value};
+    use std::sync::Arc;
+
+    /// Its coding agents: they keep every conversation asked for (the list is what's checked).
+    struct Agents;
+    impl AgentSessionSource for Agents {
+        fn inventory(&self) -> AgentSessionRead<'_> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
+            Box::pin(async move {
+                Ok(json!({"id":id,"title":"A conversation","directory":"/scratch","time":{"created":1,"updated":1}}).as_object().cloned())
+            })
+        }
+        fn prompt<'a>(&'a self, _id: &'a str, _prompt: AgentPrompt) -> AgentCall<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        const NOW: i64 = 1_000_000;
+        let session = "ses_cameSince";
+        let row = |title: &str| json!({ "facts": { "kind":"chat","directory":"/scratch","title":title,"created":1,"updated":1 }, "place":"bridge" });
+        let list = |sessions: Value| json!({"epoch":"e","seq":2,"sessions":sessions,"projects":{},"gone":{},"needsYou":[]});
+        // Kept before the conversation came: it has the ones from before.
+        files::write_atomic(&run.join("lists/sessions.json"), &serde_json::to_vec(&list(json!({ "ses_older": row("Older") }))).unwrap()).unwrap();
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let mut resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(here), name: "B".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "A".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, false, Arc::new(|| NOW)).await.unwrap();
+        let devices = Devices::load(home.path(), "B".into(), ComputerKind::Machine).await.unwrap().devices;
+        let ownership = Handle::new(resident.reader(), resident.relay_handle(), devices, SetupState::default);
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Agents));
+        resident.attach_moves(engine, ownership).await.unwrap();
+        // A letter from an agent on A, and what this computer answers of it.
+        macro_rules! from_a {
+            ($id:expr, $to:expr) => {{
+                let letter = json!({"at":NOW,"letter":{"id":$id,"to":$to,"text":"Can you look at this?","at":NOW}});
+                let bytes = Envelope(letter.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap();
+                wire.send(frames::relay_send(&PEER_ADDRESS, &bytes)).await;
+                loop {
+                    let said = wire.mailed("delivered").await;
+                    if said["id"] == $id {
+                        eprintln!("{} answered {said}", $id);
+                        break said;
+                    }
+                }
+            }};
+        }
+
+        let early = from_a!("ltr_cameSince", session);
+        assert_eq!(early, json!({"id":"ltr_cameSince","ok":false,"why":"This computer is still reading its conversations.","retry":true}), "sent again, not refused for good");
+
+        // Its conversations read as they are now: sent again, it goes past the list.
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list(json!({ "ses_older": row("Older"), (session): row("Came since") }))).unwrap()))).await;
+        let again = from_a!("ltr_cameSince", session);
+        assert_ne!(again["why"], early["why"], "{again}");
+        assert!(!again["why"].as_str().unwrap_or_default().contains("isn't one this computer lists"), "{again}");
+        let unlisted = from_a!("ltr_unlisted", "ses_notListed");
+        assert_eq!(unlisted["retry"], Value::Null, "{unlisted}");
+        assert!(unlisted["why"].as_str().unwrap().starts_with("That conversation isn't one this computer lists"), "{unlisted}");
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn owner_submission_recovery_is_advertised_when_attached() {
     use kuvo_peers::{
