@@ -501,10 +501,10 @@ pub struct Actions {
     pub now: f64,
     /// Copy was just used on it.
     pub copied: bool,
-    /// Copies its text, as Markdown.
-    pub copy: Rc<dyn Fn(&mut Window, &mut App)>,
-    /// Quotes it into the composer, as the menu's Reply does.
-    pub quote: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Copies its text, as Markdown (none on one of yours with only files: nothing to copy).
+    pub copy: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Quotes it into the composer, as the menu's Reply does (none where Copy is none).
+    pub quote: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     /// Opens one of yours to edit and send again, where its box says it can be (`canEdit`).
     pub edit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -565,6 +565,18 @@ pub fn copyable(entry: &Entry) -> Option<(String, f64)> {
     }
 }
 
+/// When one of yours with only files (no words) was written: it has the actions row too, with its
+/// time and Edit, and nothing to copy or quote.
+pub fn files_only(entry: &Entry) -> Option<f64> {
+    match entry {
+        Entry::Message(message) => match &**message {
+            Message::User(user) if !user.is_letter() && !user.files.is_empty() && user.parts().words.trim().is_empty() => Some(user.time.created),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// A message's actions: its time (the day too, in its tooltip, when it isn't today), then Copy and
 /// Quote (and Edit, on one of yours it's offered on), at the row's end under yours and at its start
 /// under the agent's.
@@ -586,14 +598,14 @@ fn actions_row(key: &str, yours: bool, actions: &Actions, cx: &App) -> AnyElemen
         .gap(space::S0_5)
         .when(yours, |d| d.justify_end())
         .child(time)
-        .child(
+        .children(copy.map(|copy| {
             Button::icon_only(id("message-copy"), if actions.copied { IconName::Check } else { IconName::Copy }, if actions.copied { "Copied" } else { "Copy" })
                 .ghost()
                 .size(ButtonSize::Small)
                 .icon_size(IconSize::Nav)
-                .on_click(move |_, window, cx| copy(window, cx)),
-        )
-        .child(Button::icon_only(id("message-quote"), IconName::Quote, "Quote").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| quote(window, cx)))
+                .on_click(move |_, window, cx| copy(window, cx))
+        }))
+        .children(quote.map(|quote| Button::icon_only(id("message-quote"), IconName::Quote, "Quote").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| quote(window, cx))))
         .children(edit.map(|edit| {
             Button::icon_only(id("message-edit"), IconName::Pencil, "Edit").ghost().size(ButtonSize::Small).icon_size(IconSize::Nav).on_click(move |_, window, cx| edit(window, cx))
         }))

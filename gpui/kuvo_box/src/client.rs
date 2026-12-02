@@ -521,7 +521,10 @@ impl BoxClient {
         struct Answer {
             data: Sent,
         }
-        let body = json!({ "messageID": message, "id": edited.id, "text": edited.text });
+        let mut body = json!({ "messageID": message, "id": edited.id, "text": edited.text });
+        if let Some(pasted) = &edited.pasted {
+            body["pasted"] = json!(pasted);
+        }
         let route = Where::Agents.session_route(session, "/edit-resend");
         let answer: Answer = self.value(&Request::post(route, body))?;
         Ok(answer.data.id)
