@@ -110,7 +110,7 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
     let listing = request.method == Method::GET && path == "api/integration";
     let demand = match path {
         "api/event" | "api/session/active" => Demand::Passive,
-        _ if listing => Demand::Existing,
+        _ if listing => Demand::Passive,
         _ => Demand::Start,
     };
     let lease = tokio::select! {
