@@ -971,6 +971,21 @@ impl Names {
             .find(|(provider, id, _)| provider == &model.provider && id == &model.id)
             .map(|(_, _, name)| name.as_str())
     }
+
+    /// `model` kept as named `name` (the newest 2000 kept). False where it was already.
+    fn remember(&mut self, model: &ModelRef, name: &str) -> bool {
+        if self.get(model) == Some(name) {
+            return false;
+        }
+        self.names
+            .retain(|(provider, id, _)| provider != &model.provider || id != &model.id);
+        self.names
+            .push((model.provider.clone(), model.id.clone(), name.to_owned()));
+        if self.names.len() > 2000 {
+            self.names.drain(..self.names.len() - 2000);
+        }
+        true
+    }
 }
 
 /// The model a new conversation in `directory` starts on here, with none named (`starting_model`).
@@ -1000,6 +1015,17 @@ pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &
         .and_then(|model| serde_json::from_value(model.clone()).ok())
         .map(Some)
         .or(catalog.fallback.clone())?;
+    named(engine, model.as_ref(), |names| catalog.readiness(model.clone(), names)).await
+}
+
+/// What `answer` says of the model a conversation is on, told the names models were last listed
+/// by; its name kept while it runs, so it's named as it was once it doesn't (the box restarted
+/// since too).
+async fn named(
+    engine: &Engine,
+    model: Option<&ModelRef>,
+    answer: impl FnOnce(&Names) -> Option<Value>,
+) -> Option<Value> {
     let path = engine.home.join("box/model-names.json");
     let _turn = engine.turn("model-names").await;
     let mut names = disk::read::<Names>(&path)
@@ -1007,21 +1033,12 @@ pub(crate) async fn readiness(engine: &Engine, lease: Option<&Lease>, session: &
         .ok()
         .flatten()
         .unwrap_or_default();
-    let answer = catalog.readiness(model.clone(), &names)?;
+    let answer = answer(&names)?;
     if let Some(model) = model
         && answer["runs"] == true
         && let Some(name) = answer["name"].as_str()
-        && names.get(&model) != Some(name)
+        && names.remember(model, name)
     {
-        names
-            .names
-            .retain(|(provider, id, _)| provider != &model.provider || id != &model.id);
-        names
-            .names
-            .push((model.provider, model.id, name.to_owned()));
-        if names.names.len() > 2000 {
-            names.names.drain(..names.names.len() - 2000);
-        }
         let _ = disk::durable(path, names).await;
     }
     Some(answer)
@@ -1061,7 +1078,7 @@ async fn subagent_model(
     // (Named as its agent lists it, else as it was last named here, else from its id.)
     let listed = match (agent_provider(&own.provider), &engine.agent_models) {
         (true, Some(source)) => source.catalog(false).await.ok().and_then(|catalog| {
-            catalog.readiness(&own)?["name"].as_str().map(str::to_owned)
+            catalog.readiness(&own, None)?["name"].as_str().map(str::to_owned)
         }),
         _ => None,
     };
@@ -1098,7 +1115,11 @@ pub(crate) async fn agent_readiness(engine: &Engine, id: &str) -> Option<Option<
         let Some(source) = &engine.agent_models else {
             return Some(None);
         };
-        return Some(source.catalog(false).await.ok().and_then(|catalog| catalog.readiness(&model)));
+        let Ok(catalog) = source.catalog(false).await else {
+            return Some(None);
+        };
+        let known = |names: &Names| catalog.readiness(&model, names.get(&model));
+        return Some(named(engine, Some(&model), known).await);
     }
     let session: Session = serde_json::from_value(Value::Object(header)).ok()?;
     let lease = engine.opencode(Demand::Passive).await;

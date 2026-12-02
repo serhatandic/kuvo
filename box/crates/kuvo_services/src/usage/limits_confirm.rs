@@ -341,9 +341,12 @@ impl Service {
     /// replacement sign-in. Unlike normal freshness, explicit refresh cannot
     /// override it.
     pub(crate) fn held_cursor(&self, account: &Account, now: u64) -> bool {
-        if account.service != Provider::Cursor {
-            return false;
-        }
+        account.service == Provider::Cursor && self.held(account, now)
+    }
+
+    /// Whether nothing more is to be asked of `account`'s maker now: its sign-in was turned
+    /// away and is the one that was, or its maker is turning requests away for a while.
+    pub(crate) fn held(&self, account: &Account, now: u64) -> bool {
         let state = self.state.lock().expect("limits lock");
         state.entries.get(&account.provider).is_some_and(|entry| {
             account.sign_in == entry.account.sign_in

@@ -143,6 +143,8 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
 /// An account as it was last said: a change means other models.
 #[derive(Clone, Default)]
 struct Seen {
+    installed: bool,
+    signed_in: bool,
     label: Option<String>,
 }
 
@@ -478,16 +480,29 @@ impl AccountRows {
         let own = entry.account.id == "default";
         let facts = facts(kind, own);
         // Who's signed in, as last said (one not said yet, or not now, is no other account).
-        let label = {
+        let (label, anew) = {
             let mut seen = lock(&self.0.seen);
-            let before = seen.entry(provider.clone()).or_default();
+            let before = seen.get(&provider);
             let label = account
                 .signed_in
-                .then(|| account.label.clone().or_else(|| before.label.clone()))
+                .then(|| account.label.clone().or_else(|| before?.label.clone()))
                 .flatten();
-            before.label = label.clone();
-            label
+            let changed = before.is_some_and(|before| {
+                before.installed != account.installed
+                    || before.signed_in != account.signed_in
+                    || before.label.is_some() && before.label != label
+            });
+            let now = Seen {
+                installed: account.installed,
+                signed_in: account.signed_in,
+                label: label.clone(),
+            };
+            seen.insert(provider.clone(), now);
+            (label, changed && account.signed_in)
         };
+        if anew {
+            self.signed_in_anew(&provider).await;
+        }
         let program = kind.name();
         let updates = own && facts.program;
         let outdated = own && maintained.as_ref().is_some_and(Maintenance::is_outdated);
@@ -589,6 +604,24 @@ impl AccountRows {
     /// The update notices served now, newest first.
     pub fn notices(&self) -> Vec<Served> {
         self.0.notices.list()
+    }
+
+    /// Signed in anew (or as someone else): Custom Auto lets go of what it held back of the
+    /// account, and tries it again.
+    async fn signed_in_anew(&self, provider: &str) {
+        let store = crate::custom_auto::Store::new(&self.0.home);
+        let now = crate::turn_projection::now() as i64;
+        let held = provider.to_owned();
+        match tokio::task::spawn_blocking(move || store.release(&held, now)).await {
+            Ok(Ok(true)) => self.feed().emit("kuvo.auto.updated", json!({})),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => {
+                eprintln!("Kuvo could not let Custom Auto try {provider} again: {error}");
+            }
+            Err(error) => {
+                eprintln!("Kuvo could not let Custom Auto try {provider} again: {error}");
+            }
+        }
     }
 
     /// One seen, for every client.
