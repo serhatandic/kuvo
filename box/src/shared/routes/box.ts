@@ -764,7 +764,7 @@ export const BOX_ROUTES: RouteShape[] = [
   // The coding agents' update notices, the bridge's (PROTOCOL.md, "Updates").
   { route: "GET kuvo/agents/api/kuvo/updates/notices", feature: "agents.updates.notices", answers: { 200: object({ data: object({ notices: list(UPDATE_NOTICE) }) }), 405: object({ message: string }) } },
   // Dismiss one coding agent's update notice.
-  { route: "DELETE kuvo/agents/api/kuvo/updates/notices/:id", feature: "agents.updates.notices", answers: { 200: object({}), 405: object({ message: string }) } },
+  { route: "DELETE kuvo/agents/api/kuvo/updates/notices/:id", feature: "agents.updates.notices", answers: { 200: object({}), 405: object({ message: string }), 503: object({ message: string }) } },
   // Try Again for the coding agents (PROTOCOL.md, "The coding agents' state"): the box's own route,
   // among those it passes on to the bridge (`kuvo/agents/…`).
   { route: "POST kuvo/agents/start", feature: "agents.start", answers: { 200: NOTHING, 405: NOTHING, 409: object({ message: string }), 503: object({ message: string, reason: string, "action?": object({ label: string, route: string }) }) } },

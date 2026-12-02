@@ -1,5 +1,7 @@
 agents.edit-resend
 agents.undo.status
+outputs.pages
 projects.remove
+sessions.read.project
 work-queue.pages
 work-queue.preferences

@@ -154,6 +154,8 @@ pub struct LocalSession {
     pub turn: Option<bool>,
     #[serde(default, rename = "askingMessage")]
     pub asking_message: Option<String>,
+    #[serde(default, rename = "waitingForAskNews")]
+    pub waiting_for_ask_news: bool,
 }
 
 impl LocalSession {

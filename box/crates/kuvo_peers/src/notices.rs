@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use kuvo_agents::program_updates::notices::{Kind, Served, UpdateNotices};
 use kuvo_protocol::routes::{get_kuvo_notices, get_kuvo_setup_notices_events, types::*};
 use kuvo_wire::keys::encode;
 use serde_json::Number;
@@ -14,13 +15,93 @@ pub const FEATURE: &str = "line.merged-notices";
 const NEWS_FOR: Millis = 600_000;
 
 pub fn load(run: &Path, telling: bool) -> History {
-    let notices = kept::read::<Vec<serde_json::Value>>(&run.join("notices/told.json"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| serde_json::from_value(entry).ok())
-        .map(destination)
-        .collect();
+    let mut notices: Vec<Notice> =
+        kept::read::<Vec<serde_json::Value>>(&run.join("notices/told.json"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value(entry).ok())
+            .filter(|entry: &Notice| entry.notice.category != "update")
+            .map(destination)
+            .collect();
+    // Unlike transient news, the updater's pending list is the durable source of truth.
+    // No second copy to expire, replay, or acknowledge separately from Accounts.
+    if let Some(home) = run.parent() {
+        notices.extend(
+            UpdateNotices::new(&home.join("agents"))
+                .list()
+                .into_iter()
+                .map(update),
+        );
+    }
+    notices.sort_by(|a, b| {
+        a.at.as_f64()
+            .unwrap_or_default()
+            .total_cmp(&b.at.as_f64().unwrap_or_default())
+    });
     History { notices, telling }
+}
+
+fn update(given: Served) -> Notice {
+    let kind = match given.kind {
+        Kind::Available => "available",
+        Kind::Updated => "updated",
+    };
+    let mut data = std::collections::BTreeMap::from([
+        ("notice".to_owned(), given.id.clone()),
+        ("pending".to_owned(), "1".to_owned()),
+        ("service".to_owned(), given.program.clone()),
+        ("version".to_owned(), given.version),
+        ("provider".to_owned(), given.provider),
+        ("update".to_owned(), kind.into()),
+    ]);
+    if given.action.is_some() {
+        data.insert("action".into(), "update".into());
+    }
+    if given.kind == Kind::Updated {
+        data.insert("system".into(), "0".into());
+    }
+    Notice {
+        id: given.id,
+        at: Number::from(given.at),
+        by: None,
+        notice: GetKuvoSetupNoticesEventsStatus200NoticesItemNotice {
+            category: "update".into(),
+            title: Some(given.title),
+            body: Some(given.body),
+            subtitle: None,
+            thread: Some(format!("update:{}", given.program)),
+            data: Some(data),
+        },
+    }
+}
+
+fn pending_update(entry: &Notice) -> bool {
+    entry.notice.category == "update"
+        && entry
+            .notice
+            .data
+            .as_ref()
+            .and_then(|data| data.get("pending"))
+            .is_some_and(|v| v == "1")
+}
+
+// Names and IDs are the owner's as known to the accepted roster, even on another computer.
+// The same update of the same agent on two computers is two distinct notices.
+fn with_computer(
+    mut entry: Notice,
+    computer: &GetKuvoSetupOutputsStatus200PendingComputersItem,
+) -> Notice {
+    let pending = pending_update(&entry);
+    if entry.notice.category == "update" {
+        let data = entry.notice.data.get_or_insert_with(Default::default);
+        if pending && let Some(id) = data.get("notice") {
+            entry.id = format!("ntc_update_{}_{id}", computer.id);
+        }
+        entry.notice.subtitle = Some(computer.name.clone());
+        data.insert("computerID".into(), computer.id.clone());
+        data.insert("computerName".into(), computer.name.clone());
+    }
+    entry
 }
 
 // Also classify old computers' copies, and local history from before destinations were marked.
@@ -37,6 +118,9 @@ fn destination(mut entry: Notice) -> Notice {
 }
 
 fn recent(entry: &Notice, now: Millis) -> bool {
+    if pending_update(entry) {
+        return true;
+    }
     let at = entry.at.as_f64().unwrap_or_default();
     (now as f64) - at < NEWS_FOR as f64
         && (entry.notice.category != "usage"
@@ -54,6 +138,12 @@ impl View {
     pub fn notices(&self, now: Millis) -> History {
         let mut history = (*self.notices).clone();
         history.notices.retain(|entry| recent(entry, now));
+        let computer = self.roster.local();
+        history.notices = history
+            .notices
+            .into_iter()
+            .map(|entry| with_computer(entry, &computer))
+            .collect();
         history
     }
 
@@ -88,6 +178,7 @@ impl View {
                     .filter(|entry| recent(entry, now))
                     .cloned()
                     .map(destination)
+                    .map(|entry| with_computer(entry, &origin.computer))
                     .map(|entry| GetKuvoSetupNoticesEventsStatus200NoticesItem {
                         id: entry.id,
                         at: entry.at,

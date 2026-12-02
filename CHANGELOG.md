@@ -6,10 +6,15 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A conversation's outputs show from every one of your computers again, however many there are: each computer is asked for the page you see, instead of copying its whole list to the others (a computer with tens of thousands of outputs was never shown elsewhere). A computer that doesn't answer is named ("lokum didn’t answer, so its outputs aren’t included").
+- Outputs no longer fill up with what commands copied, checked out, merged or logged: more than 50 files made at once by a command, files that came with other people's commits, and logs and temporary files aren't outputs. Those already recorded are tidied away once, after the update.
+- The Library says when it's still getting another computer's items ("Still getting items from mini-local…") instead of showing what has arrived as if it were all, and a search in it asks each of your computers.
 - Resting on a usage ring shows a simpler card: one line per limit, with its bar, what's left and when it resets. With several accounts, each is one row named by its own name with its computers beside it, closed until you click it. A limit that's used up or on pace to run out shows in its colour, and the card's foot names up to two of them, with when it's back or when it runs out. Old readings are drawn muted.
 - Two accounts of one coding agent now share one usage ring, a row each (it took three before). An account whose sign-in has expired shows Sign In in its row, which opens Accounts. A limit's reset is written short: how long within a day ("2h 10m"), its day and time within the week, else how many days ("12d").
 - The update in the title bar is now an icon like its neighbours, with its words on resting there: while your computers update, only a spinner (a warning if one can't update, a check when all are done); for one computer's update, an arrow, with a dot when Update Now is offered. Its menu lists each computer with its state, the reason only under one that needs you, with Try Again beside it, and what's new once all are done.
 - A computer whose other computers talk a lot stays quieter: what's open in the app, and Kuvo's own work behind it, no longer looks again at your other computers for each message between them, only when something there changed.
+- Read marks for OpenCode's older subagents are kept and sent to your other computers; the computer can also mark all unread conversations read in one project or everywhere.
+- Coding agent update notices name their computer and wait until seen, even if Kuvo Code was closed.
 - Mark All as Read: the ••• on the sidebar's Projects header (or a right-click on it) marks every conversation read on each of your computers, and a project's ••• has Mark as Read for just that project. A computer that didn't answer is named.
 - An agent's update waiting on one of your computers shows in the bell even if it came before Kuvo Code opened, once, named with its computer, and that computer stops keeping it once you've seen it.
 - A message an agent tried to send with a mistake in it (so nothing was sent) no longer shows as a red "Not delivered" with the tool's raw text: it's one quiet line among its steps. "Not delivered" is only for a message that was sent and didn't arrive, in Kuvo's own words.
@@ -47,7 +52,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Adding an MCP server on the web that asks you to sign in (Marketplace › Your Servers) opens its sign-in page in your browser right away, also when you add it to another of your computers (there, paste the address the last page ends on). Once you're signed in, agents can use its tools. A server whose sign-in was turned down, cancelled or never done shows Sign In on its row.
 - Deleting a bot or a group chat from its page moves to the one below it in the sidebar (or above, if it was the last), or to the empty Bots page when none is left, instead of staying on a page saying the bot is gone.
 - A session's question in its bot's conversation shows the question and its choices, instead of just "Asks.".
+- Activity names the waiting question’s message from the first asking row, also on your other computers.
 - A message to a session whose name has a dot in it names the session whole ("To Rust box 7.2c: updates…"), not cut at the dot.
+- Messages an agent was unable to send have a different result from messages that failed in delivery, with the recipient and plain words instead of a raw tool error.
 - The Work Queue's header says how many items there are ("48 items"), or how many of them show ("12 of 48") when a search, filter, label or status narrows the list.
 - Chats in the sidebar fold under their header and show the first six with "Show all", as a project's sessions do.
 - Icon-only marks and buttons say what they are on hover: the Work Queue's priority bars, status rings and assignees, the marks beside sessions in the sidebar (not sent yet, at work, waiting on you, new reply, pinned), the ••• and × buttons, and the › on a message line.

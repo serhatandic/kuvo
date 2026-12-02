@@ -13,12 +13,17 @@ use kuvo_ui::{Appearance, Theme};
 const NOW: f64 = 1_794_650_000_000.0;
 
 fn open(cx: &mut TestAppContext, empty: bool) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    open_with(cx, |stand_in| stand_in.library_sample(empty))
+}
+
+/// The Library opened from the rail on what `sample` gave the stand-in box.
+fn open_with(cx: &mut TestAppContext, sample: impl FnOnce(&StandIn)) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.library_sample(empty);
+    sample(&stand_in);
     let client = BoxClient::new(stand_in.clone());
     let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
@@ -116,6 +121,20 @@ fn with_nothing_handed_over_it_says_what_will_be_there(cx: &mut TestAppContext) 
     let (_stand_in, _workspace, cx) = open(cx, true);
     assert!(shown(cx, "library-empty"));
     assert!(shown(cx, "library-source-all"));
+}
+
+#[gpui::test]
+fn while_a_computers_first_copy_is_arriving_it_says_so_and_never_that_nothing_was_handed_over(cx: &mut TestAppContext) {
+    // Nothing handed over here yet, and mini-local's first copy not come.
+    let (_stand_in, _workspace, cx) = open_with(cx, |stand_in| {
+        stand_in.library_sample(true);
+        stand_in.library_receiving(Some("mini-local"));
+    });
+    // The box's words under the tabs, in the quiet notes line.
+    assert!(shown(cx, "library-notes") && shown(cx, "library-note-Still getting items from mini-local…"));
+    // The list isn't all there is yet: it's loading, not empty.
+    assert!(shown(cx, "library-empty-line-Loading…"));
+    assert!(!shown(cx, "library-empty-line-Files you attach and results agents hand over appear here."));
 }
 
 /// View's items, as the menu bar shows them now.
