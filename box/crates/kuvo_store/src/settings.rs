@@ -324,9 +324,9 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
         crate::subagents::archive_opencode_markdown(home)?;
         // The agent's server receives the adapter's normalized projection in its
         // launch config, never a second copy of unconverted native model IDs.
-        settings.shift_remove("agents");
-        settings.shift_remove("default_agent");
-        settings.shift_remove("agent");
+        settings.remove("agents");
+        settings.remove("default_agent");
+        settings.remove("agent");
     }
     // Newly saved relative references resolve next to Kuvo's record; the
     // projection is in a different directory. Keep the canonical bytes as is.
