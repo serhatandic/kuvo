@@ -302,6 +302,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
     assert!(home.join("box/keys").join(todoist_key).exists());
     let SettingsRead::Ok(after) = config.read_settings() else { panic!("readable") };
     let servers = after[SERVERS[0]][SERVERS[1]].as_object().unwrap();
+    assert_eq!(servers["todoist"]["command"], json!(["kuvo-npx", "@todoist/mcp@21.0.0"]));
     assert_eq!(servers["todoist"]["disabled"], true);
     assert_eq!(servers["todoist"]["codemode"], false);
     assert_eq!(servers["todoist"]["environment"]["KUVO_NPX_APART"], "1");

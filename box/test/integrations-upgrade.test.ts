@@ -20,7 +20,15 @@ import { watchFolder } from "../src/shared/watch"
 import { relayStandIn } from "../bridge-tests/relay-stand-in.js"
 
 const here = import.meta.dir
-const catalogFile = join(here, "fixtures/routes/box/integrations.json")
+const root = realpathSync(mkdtempSync(join(tmpdir(), "kuvo-integrations-upgrade-")))
+afterAll(() => rmSync(root, { recursive: true, force: true }))
+const catalogFile = join(root, "integrations.json")
+const releaseCatalog = JSON.parse(readFileSync(join(here, "fixtures/routes/box/integrations.json"), "utf8"))
+// The frozen TypeScript box only upgrades versions within the old package name.
+// Exercise that behaviour with its last Todoist pin; the Rust test covers the rename.
+releaseCatalog.integrations.find((each: { id: string }) => each.id === "todoist").settings.command =
+  ["kuvo-npx", "@doist/todoist-mcp@13.7.1"]
+writeFileSync(catalogFile, JSON.stringify(releaseCatalog))
 const main = join(here, "../src/link/main.ts")
 const catalog: { id: string; settings: Record<string, unknown> }[] = JSON.parse(readFileSync(catalogFile, "utf8")).integrations
 const pinned = (id: string) => catalog.find(each => each.id === id)!.settings
@@ -77,8 +85,6 @@ const macChanges = (only?: string[], root = shownRoot) => {
   return only ? changes.filter(change => only.includes(change.path[2])) : changes
 }
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "kuvo-integrations-upgrade-")))
-afterAll(() => rmSync(root, { recursive: true, force: true }))
 let tests = 0
 let file = ""
 let lock = ""

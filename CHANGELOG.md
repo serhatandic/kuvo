@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Updated the Outlook and Microsoft 365, Todoist, Other Calendars and Chrome DevTools integrations. Todoist keeps your existing API token.
+
 - New setups use the link.kuvo.run relay; existing setups keep their saved relay address.
 
 - The built-in browser updates to Chrome for Testing 158, with the latest available security fixes and refreshed Linux libraries.
