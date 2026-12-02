@@ -2,11 +2,12 @@
 //! 0.161.0 is available" as soon as the box knows of a newer version than the one installed (with
 //! Update where Kuvo Code can update it); with it on, "Codex updated to 0.161.0" once the version
 //! moved on. One per program and version, kept in `agents/update-notices.json` across restarts:
-//! served until a client says it was seen, or until it no longer holds. A seen one is kept as
-//! seen, so the same version is never raised twice. The box decides and words them; clients draw
-//! them.
+//! served in the bell until it no longer holds or is dismissed there. Seen and retired are distinct
+//! so acknowledging a version does not remove its available action. The box decides and words
+//! them; clients draw them.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Mutex as Plain,
 };
@@ -57,6 +58,8 @@ struct Notice {
     shown: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     seen: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retired: bool,
 }
 
 /// A notice as a client gets it: the box's words, and what can be done about it.
@@ -71,6 +74,10 @@ pub struct Served {
     pub title: String,
     pub body: String,
     pub at: u64,
+    #[serde(skip)]
+    pub seen: bool,
+    #[serde(skip)]
+    pub from: Option<String>,
     /// `update`: `POST kuvo/agents/api/kuvo/updates/<provider>`. None where Kuvo Code can't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
@@ -98,6 +105,45 @@ struct Kept {
     notices: Vec<Notice>,
     /// Each program's version when last read, to tell an update that happened since.
     versions: Map<String, Value>,
+    // Remember the last check's mode so a change emits a fresh bell projection.
+    // The actual setting (not this cache) decides visibility at startup.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    automatic: bool,
+}
+
+impl Kept {
+    fn active(&self) -> Vec<&Notice> {
+        // Older stores retained acknowledged IDs even after the cause went away.
+        // Recheck their last known version and any superseding available notice.
+        let mut newest = BTreeMap::<&str, &str>::new();
+        for notice in &self.notices {
+            if notice.kind == Kind::Available && !notice.retired {
+                let version = newest.entry(&notice.program).or_insert(&notice.version);
+                if compare_versions(version, &notice.version).is_lt() {
+                    *version = &notice.version;
+                }
+            }
+        }
+        self.notices
+            .iter()
+            .filter(|notice| {
+                if notice.retired {
+                    return false;
+                }
+                let installed = self.versions.get(&notice.program).and_then(Value::as_str);
+                match notice.kind {
+                    Kind::Available => {
+                        installed.is_none_or(|installed| {
+                            compare_versions(installed, &notice.version).is_lt()
+                        }) && newest
+                            .get(notice.program.as_str())
+                            .is_some_and(|version| *version == notice.version)
+                    }
+                    Kind::Updated => installed.is_none_or(|installed| installed == notice.version),
+                }
+            })
+            .collect()
+    }
 }
 
 /// The box's setting, as Settings › Computer saves it: the agents update themselves.
@@ -154,6 +200,7 @@ impl UpdateNotices {
             return Decided::default();
         };
         let before = serde_json::to_value(&kept).ok();
+        kept.automatic = automatic;
         let was = kept
             .versions
             .get(&now.program)
@@ -162,16 +209,14 @@ impl UpdateNotices {
         kept.versions
             .insert(now.program.clone(), Value::String(installed.clone()));
         let mine = |notice: &Notice| notice.program == now.program;
-        // What it's updated to (or past) holds no more; nor does an earlier update, once moved on.
-        // Keep seen IDs even then: an older version installed again must not repeat a notice.
-        kept.notices.retain(|notice| {
-            notice.seen
-                || !mine(notice)
-                || match notice.kind {
-                    Kind::Available => compare_versions(&installed, &notice.version).is_lt(),
-                    Kind::Updated => notice.version == installed,
-                }
-        });
+        // Resolve the cause separately from acknowledging its news. Legacy seen IDs
+        // are remembered so their old acknowledgement survives a rollback.
+        for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
+            notice.retired |= match notice.kind {
+                Kind::Available => !compare_versions(&installed, &notice.version).is_lt(),
+                Kind::Updated => notice.version != installed,
+            };
+        }
         let made = |kind: Kind, version: &str, from: &str| Notice {
             id: format!("{}-{}-{version}", now.program, kind.name()),
             program: now.program.clone(),
@@ -184,11 +229,13 @@ impl UpdateNotices {
             updates: Some(now.updates),
             shown: now.maintenance.shown.clone(),
             seen: false,
+            retired: false,
         };
         let mut new = None;
         let latest = now.maintenance.latest.as_deref();
         if automatic {
-            // It updates itself: what's out isn't yours to do, so it's let be (and not raised again).
+            // It updates itself: available updates are hidden while that setting is on.
+            // Older readers only understand seen, so don't offer them there either.
             for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
                 if notice.kind == Kind::Available {
                     notice.seen = true;
@@ -206,12 +253,13 @@ impl UpdateNotices {
             && compare_versions(&installed, latest).is_lt()
         {
             // A newer one than an earlier notice's replaces it; the same one is never raised twice.
-            kept.notices.retain(|notice| {
-                notice.seen
-                    || !mine(notice)
-                    || notice.kind != Kind::Available
-                    || compare_versions(&notice.version, latest).is_ge()
-            });
+            for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
+                if notice.kind == Kind::Available
+                    && compare_versions(&notice.version, latest).is_lt()
+                {
+                    notice.retired = true;
+                }
+            }
             if !kept.notices.iter().any(|notice| {
                 mine(notice) && notice.kind == Kind::Available && notice.version == latest
             }) {
@@ -224,7 +272,7 @@ impl UpdateNotices {
         for notice in kept
             .notices
             .iter_mut()
-            .filter(|notice| mine(notice) && !notice.seen)
+            .filter(|notice| mine(notice) && !notice.retired)
         {
             notice.name = now.name.clone();
             notice.provider = Some(now.provider.clone());
@@ -234,6 +282,9 @@ impl UpdateNotices {
                 notice.from = Some(installed.clone());
             }
         }
+        // Retain only the legacy seen IDs after resolution. Unseen resolved records
+        // can be dropped; keeping them forever would suppress a legitimate later rollback.
+        kept.notices.retain(|notice| !notice.retired || notice.seen);
         let changed = serde_json::to_value(&kept).ok() != before;
         // (Not kept, so not told: it's decided again the next time it's read.)
         if changed && self.write(&kept).is_err() {
@@ -245,20 +296,50 @@ impl UpdateNotices {
         }
     }
 
-    /// What clients show now, newest first.
+    /// The legacy updater endpoint lists only unread notices.
     pub fn list(&self) -> Vec<Served> {
-        let mut notices: Vec<_> = self
-            .read()
-            .unwrap_or_default()
-            .notices
+        self.bell_list()
             .into_iter()
             .filter(|notice| !notice.seen)
-            .collect();
-        notices.sort_by_key(|notice| std::cmp::Reverse(notice.at));
-        notices.iter().map(|notice| self.served(notice)).collect()
+            .collect()
     }
 
-    /// It was seen (for every client): no longer served, and not raised again. Whether it was.
+    /// The bell keeps seen notices too, as long as their cause still holds.
+    pub fn bell_list(&self) -> Vec<Served> {
+        let kept = self.read().unwrap_or_default();
+        let automatic = self.automatic();
+        let mut notices = kept.active();
+        notices.retain(|notice| !automatic || notice.kind != Kind::Available);
+        notices.sort_by_key(|notice| std::cmp::Reverse(notice.at));
+        notices
+            .into_iter()
+            .map(|notice| self.served(notice))
+            .collect()
+    }
+
+    fn automatic(&self) -> bool {
+        self.file
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(agents_update_themselves)
+    }
+
+    /// A recorded update predating the installer metadata needs one read on startup.
+    /// Ordinary installations with no such notice keep their lazy version checks.
+    pub(crate) fn needs_metadata(&self) -> BTreeSet<String> {
+        if self.automatic() {
+            return BTreeSet::new();
+        }
+        self.read()
+            .unwrap_or_default()
+            .active()
+            .into_iter()
+            .filter(|notice| notice.kind == Kind::Available && notice.updates.is_none())
+            .map(|notice| notice.program.clone())
+            .collect()
+    }
+
+    /// Acknowledge the news, without dismissing the corresponding bell notice.
     pub fn seen(&self, id: &str) -> std::io::Result<bool> {
         let _change = lock(&self.change);
         let mut kept = self.read()?;
@@ -291,6 +372,8 @@ impl UpdateNotices {
             title: format!("{name} {} is available", notice.version),
             body: String::new(),
             at: notice.at,
+            seen: notice.seen,
+            from: notice.from.clone(),
             action: None,
         };
         if notice.kind == Kind::Updated {

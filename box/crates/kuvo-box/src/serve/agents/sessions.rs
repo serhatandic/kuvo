@@ -19,7 +19,7 @@ use kuvo_engine::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
     AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
-    NewAgentSession,
+    NewAgentSession, PlanLimitContext,
 };
 use kuvo_protocol::routes::{
     delete_kuvo_agents_api_session_id_background as stop_background,
@@ -455,6 +455,19 @@ impl AgentSessionSource for Inventory {
                 }
             }
             Ok(Some(session_view::for_clients(fields, &self.home)))
+        })
+    }
+
+    fn plan_limit_context<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<PlanLimitContext>> {
+        Box::pin(async move {
+            let header = match self.store.read(id).await? {
+                Some(saved) => Some(saved.into_fields()),
+                None => match &self.opencode {
+                    Some(history) => history.header(id).await?,
+                    None => None,
+                },
+            };
+            Ok(header.as_ref().and_then(PlanLimitContext::from_header))
         })
     }
 

@@ -1,0 +1,19 @@
+[
+  {
+    "route": "POST kuvo/setup/notices/seen",
+    "feature": "notices.retained",
+    "body": { "object": { "ids": { "list": "string" } } },
+    "answers": { "200": { "object": {} }, "503": { "object": { "message": "string" } } }
+  },
+  {
+    "route": "POST kuvo/setup/notices/dismiss",
+    "feature": "notices.retained",
+    "body": { "object": { "ids": { "list": "string" } } },
+    "answers": { "200": { "object": {} }, "503": { "object": { "message": "string" } } }
+  },
+  {
+    "route": "POST kuvo/setup/notices/clear",
+    "feature": "notices.retained",
+    "answers": { "200": { "object": {} }, "503": { "object": { "message": "string" } } }
+  }
+]

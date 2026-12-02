@@ -254,10 +254,14 @@ impl Process {
 pub struct Use {
     server: Server,
     pub record: Record,
+    held: bool,
 }
 
 impl Drop for Use {
     fn drop(&mut self) {
+        if !self.held {
+            return;
+        }
         let server = self.server.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { server.0.let_go(UserKind::Operation).await });
@@ -309,6 +313,7 @@ impl Use {
     pub(super) fn test_http(server: Server, port: u16) -> Self {
         Self {
             server,
+            held: false,
             record: Record {
                 pid: 0,
                 port,
@@ -431,7 +436,19 @@ impl Server {
         state.epoch += 1;
         Some(Use {
             server: self.clone(),
+            held: true,
             record,
+        })
+    }
+
+    /// A background observation, not an operation that prolongs its life. In particular an
+    /// event stream may stay open indefinitely; it ends when the server becomes idle.
+    pub async fn observe(&self) -> Option<Use> {
+        let record = self.running().await?;
+        Some(Use {
+            server: self.clone(),
+            record,
+            held: false,
         })
     }
 
@@ -452,6 +469,7 @@ impl Server {
         self.0.adopt(&mut state).await;
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
             && starts_again(&running.record.agents, agents, state.users)
+            && self.0.native_busy(running).await == Some(false)
         {
             state.epoch += 1;
             self.0.stop_running(&mut state).await;
@@ -460,7 +478,9 @@ impl Server {
         if wanted.is_some()
             && state.users == 0
             && state.threads == 0
-            && state.running.as_ref().is_some_and(|running| self.0.older(running))
+            && let Some(running) = state.running.as_ref()
+            && self.0.older(running)
+            && self.0.native_busy(running).await == Some(false)
         {
             state.epoch += 1;
             self.0.stop_running(&mut state).await;
@@ -478,6 +498,7 @@ impl Server {
         state.epoch += 1;
         Ok(Use {
             server: self.clone(),
+            held: true,
             record,
         })
     }
@@ -520,7 +541,7 @@ impl Server {
             }
             state.users += 1;
             state.epoch += 1;
-            let _used = Use { server: self.clone(), record };
+            let _used = Use { server: self.clone(), record, held: true };
             drop(state);
             return read(executable).await.map(Some);
         }
@@ -773,6 +794,27 @@ impl Inner {
         config
     }
 
+    /// Released clients can still send a raw OpenCode turn through the compatibility
+    /// routes. No Rust thread holds those turns, and an event watcher is not a user.
+    /// Ask OpenCode itself only at a stop boundary, never on a periodic list read.
+    async fn native_busy(&self, running: &Running) -> Option<bool> {
+        let exited = match &running.process {
+            Process::Spawned(child) => child.has_exited().is_ok_and(|exited| exited),
+            Process::Adopted(child) => child.identity().state() == ProcessState::Stale,
+        };
+        if exited {
+            return Some(false);
+        }
+        let answer = self.call(
+            &running.record, Method::GET, "api/session/active", None, None, Duration::from_secs(3),
+        ).await;
+        match answer.as_ref().map(|answer| &answer["data"]) {
+            Ok(Value::Array(ids)) => Some(!ids.is_empty()),
+            Ok(Value::Object(ids)) => Some(ids.values().any(|busy| busy.as_bool() != Some(false))),
+            _ => None,
+        }
+    }
+
     /// One user fewer: with none left, it stops after a short grace unless used again meanwhile.
     async fn let_go(self: Arc<Self>, kind: UserKind) {
         let mut state = self.state.lock().await;
@@ -782,9 +824,12 @@ impl Inner {
         }
         state.epoch += 1;
         if state.users == 0 && state.threads == 0 {
-            match state.running.as_ref().is_some_and(|running| self.older(running)) {
-                true => self.stop_running(&mut state).await,
-                false => self.plan_stop(state.epoch),
+            if let Some(running) = state.running.as_ref()
+                && self.older(running) && self.native_busy(running).await == Some(false)
+            {
+                self.stop_running(&mut state).await;
+            } else {
+                self.plan_stop(state.epoch);
             }
         }
     }
@@ -797,10 +842,33 @@ impl Inner {
     fn plan_stop(self: &Arc<Self>, epoch: u64) {
         let inner = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(crate::process_users::RELEASE_GRACE).await;
-            let mut state = inner.state.lock().await;
-            if state.epoch == epoch && state.users == 0 && state.threads == 0 {
+            let grace = crate::process_users::RELEASE_GRACE;
+            let mut delay = grace;
+            let mut warned = false;
+            loop {
+                tokio::time::sleep(delay).await;
+                let mut state = inner.state.lock().await;
+                if state.epoch != epoch || state.users != 0 || state.threads != 0 {
+                    return;
+                }
+                if let Some(running) = state.running.as_ref() {
+                    match inner.native_busy(running).await {
+                        Some(false) => {}
+                        Some(true) => { delay = grace; continue; }
+                        None => {
+                            // Preserve work where its status is unknown, but don't
+                            // keep probing a server that isn't answering every five seconds.
+                            if !warned {
+                                eprintln!("OpenCode's active sessions could not be read; waiting before stopping it.");
+                                warned = true;
+                            }
+                            delay = Duration::from_secs(30);
+                            continue;
+                        }
+                    }
+                }
                 inner.stop_running(&mut state).await;
+                return;
             }
         });
     }

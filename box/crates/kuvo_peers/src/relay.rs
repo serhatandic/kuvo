@@ -748,6 +748,11 @@ impl Owner {
                 let _ = reply.send(Ok(()));
             }
             Command::FencedMail(host, envelopes, failure, quiet, reply) => {
+                // A memory caller that stopped waiting before this command was
+                // taken must not leave an immediate operation to be sent later.
+                if quiet && reply.is_closed() {
+                    return Ok(());
+                }
                 let sealed = envelopes
                     .into_iter()
                     .map(|envelope| envelope.seal(&self.config.key, &host.key))
