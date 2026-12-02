@@ -576,6 +576,53 @@ fn activity_outputs_media_strip_recent_files_and_see_all_stays_bounded(cx: &mut 
     assert!(shown(cx, "activity-media-strip"));
 }
 
+/// How the box words the outputs' computers: this one and the Mac Studio answered (the box has
+/// words for it too), lokum didn't.
+fn lokum_didnt_answer(stand_in: &StandIn, session: &str) {
+    stand_in.set_output_computers(session, json!([
+        { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
+        { "id": "key_studio", "name": "Mac Studio", "state": "there", "message": STUDIO_SAID },
+        { "id": "key_lokum", "name": "lokum", "state": "away", "message": LOKUM_AWAY },
+    ]));
+}
+
+const LOKUM_AWAY: &str = "lokum didn’t answer, so its outputs aren’t included.";
+const STUDIO_SAID: &str = "Mac Studio answered with only part of its outputs.";
+
+#[gpui::test]
+fn outputs_say_which_computer_didnt_answer_under_what_the_others_made(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for i in 1..=5 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("art_doc_{i:024}"), "path": format!("/tmp/report-{i}.md"), "name": format!("report-{i}.md"),
+            "kind": "document", "type": "text/markdown", "latest": { "n": 1 },
+        }), b"# Report");
+    }
+    lokum_didnt_answer(&stand_in, "ses_signup");
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    let note = format!("activity-outputs-note-{LOKUM_AWAY}");
+    assert!(shown(cx, &format!("activity-output-art_doc_{:024}", 1)));
+    let (view_all, said) = (bounds(cx, "activity-see-all-outputs").unwrap(), bounds(cx, &note).expect("lokum's words, in the card"));
+    assert!(said.top() >= view_all.bottom(), "after the files and View all");
+    // (The box decides what's said: its words for a computer that answered are drawn too.)
+    assert!(shown(cx, &format!("activity-outputs-note-{STUDIO_SAID}")));
+    // And in View all, under the list.
+    click(cx, "activity-see-all-outputs");
+    assert!(shown(cx, "activity-all-outputs") && shown(cx, &note));
+}
+
+#[gpui::test]
+fn with_nothing_listed_the_outputs_still_say_a_computer_didnt_answer(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    lokum_didnt_answer(&stand_in, "ses_signup");
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    // Not "nothing here": the Outputs section, with only lokum's words under its heading.
+    assert!(shown(cx, "activity-outputs-title-Outputs") && shown(cx, &format!("activity-outputs-note-{LOKUM_AWAY}")));
+    assert!(!shown(cx, "activity-empty") && !shown(cx, "activity-see-all-outputs"));
+}
+
 #[gpui::test]
 fn activity_images_keep_shared_prefix_captions_distinct_with_full_name_tooltip(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

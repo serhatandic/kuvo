@@ -28,13 +28,14 @@ impl Writer {
                             .await?,
                     );
                 }
+                if let Some(answer) = writer.app_to_main(&call.request, Some(&reference)).await? {
+                    return typed(answer);
+                }
                 let client =
                     writer.client(&call.request.caller, &call.request.headers, Some(&fields));
-                typed(
-                    writer
-                        .edit_for_client(reference, fields, client)
-                        .await?,
-                )
+                let answer = writer.edit_for_client(reference, fields, client).await?;
+                writer.copies.confirm().await;
+                typed(answer)
             }
         });
     }

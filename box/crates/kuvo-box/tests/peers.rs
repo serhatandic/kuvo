@@ -1103,11 +1103,13 @@ fn hex_of(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// A computer whose outputs are too many for one peer mail stays quiet while its other computers
-/// talk: the copy that can't be sent is built once, not again for every mail that arrives.
+/// A computer with 50,000 outputs never copies them to its other computer (they ask it for the page
+/// they show), and stays quiet while that computer talks. The whole list, too large for any mail,
+/// was built and measured for every mail that came, and never arrived: the other computer showed
+/// none of them (#5165, #5206).
 #[cfg(unix)]
 #[tokio::test]
-async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
+async fn many_outputs_are_never_copied_to_another_computer_and_cost_nothing_while_it_talks() {
     time::timeout(Duration::from_secs(180), async {
         let home = tempfile::tempdir().unwrap();
         let listener = relay_socket().await;
@@ -1121,7 +1123,7 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
         let announce = |at: i64| {
             let mail = json!({"at": at, "agents": {"at": at, "list": [], "features": [
                 "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
-                "data.library-change-copy",
+                "data.library-change-copy", "outputs.pages",
             ]}});
             Envelope(mail.as_object().unwrap().clone())
         };
@@ -1129,12 +1131,12 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
         peer.sender.mail(host(1), announce(at)).await.unwrap();
         let ready = json!({"ask": "library-copy"});
         peer.sender.mail(host(1), Envelope(ready.as_object().unwrap().clone())).await.unwrap();
-        // The first copy, built with the outputs it can't carry: the Library's arrives.
+        // The first copy: the Library's arrives, and nothing of the outputs.
+        let mut copied = Vec::new();
         loop {
-            if let Some(Event::Mail { envelope, .. }) = peer.events.recv().await
-                && envelope.0.contains_key("libraryCopy")
-            {
-                break;
+            if let Some(Event::Mail { envelope, .. }) = peer.events.recv().await {
+                copied.extend(envelope.0.keys().filter(|field| field.as_str() == "outputCopy").cloned());
+                if envelope.0.contains_key("libraryCopy") { break; }
             }
         }
         time::sleep(Duration::from_secs(3)).await;
@@ -1149,7 +1151,13 @@ async fn a_large_outputs_copy_costs_nothing_while_peers_talk() {
             time::sleep(Duration::from_millis(100)).await;
         }
         let talking = cpu_seconds(pid) - talking;
+        while let Ok(Some(event)) = time::timeout(Duration::from_millis(500), peer.events.recv()).await {
+            if let Event::Mail { envelope, .. } = event {
+                copied.extend(envelope.0.keys().filter(|field| field.as_str() == "outputCopy").cloned());
+            }
+        }
         eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of peer mail");
+        assert!(copied.is_empty(), "the outputs were copied: {copied:?}");
         assert!(quiet < 0.5, "{quiet:.2}s of processor time over 5 quiet seconds");
         assert!(talking < 1.5, "{talking:.2}s of processor time over 10 seconds of peer mail");
     })
@@ -1198,6 +1206,81 @@ async fn a_large_library_reaches_the_other_computer_whole() {
     })
     .await
     .expect("the other computer keeps the whole Library");
+}
+
+/// While another computer's Library is still on its way in parts, the Library says so ("Still
+/// getting items from Computer 2…") and lists what came before, never the part that came as if it
+/// were the whole; once it's whole, it's listed and the line goes. The box tracked the parts but
+/// said nothing (#5172).
+#[tokio::test]
+async fn a_library_partway_in_is_said_to_be_still_coming() {
+    time::timeout(Duration::from_secs(120), async {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("a");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&home, &url, 1, Some(2));
+        let _relay = run_relay(listener);
+        let (_resident, record) = start(&home).await;
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+        let at = system_clock();
+        peer.sender.mail(host(1), mail(json!({"at": at, "agents": {"at": at, "list": [], "features": [
+            "info", "line.setup-lists", "library", "line.merged-library", "data.library-change-copy",
+        ]}}))).await.unwrap();
+        let copy = |count: usize| {
+            let items = (0..count).map(|n| {
+                let path = format!("/scratch/attachments/ses_fixture{:03}/{n:08x}/Pasted Image {n}.png", n % 40);
+                json!({
+                    "id": kuvo_services::library::LibraryStore::id_of(&path), "path": path,
+                    "name": format!("Pasted Image {n}.png"), "kind": "image", "type": "image/png",
+                    "how": "attached", "session": format!("ses_fixture{:03}", n % 40),
+                    "at": 1_795_000_000.0 + n as f64, "there": true, "thumbnail": false,
+                })
+            }).collect::<Vec<_>>();
+            json!({"items": items, "sources": {"bots": [], "you": true}, "botNames": {}, "at": at})
+        };
+        let (status, mut library) = request_start(&record, "GET", "kuvo/setup/library/events", None, true).await;
+        assert_eq!(status, 200);
+        let client = |state: &Value| state["computers"].as_array().unwrap().iter().find(|computer| computer["key"] == encode(&public(2))).cloned();
+        // Its first copy, whole in one mail: one item.
+        peer.sender.mail(host(1), mail(json!({"libraryCopy": copy(1)}))).await.unwrap();
+        loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "there") && state["items"].as_array().unwrap().len() == 1 { break; }
+        }
+        // A newer one, of 1,300 items, too large for one mail: half its parts come.
+        let bytes = serde_json::to_vec(&copy(1300)).unwrap();
+        let parts = kuvo_peers::parts::split(&bytes).expect("in parts");
+        assert!(parts.len() > 2, "several parts");
+        let half = parts.len() / 2;
+        for part in &parts[..half] {
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+        }
+        let partway = loop {
+            let state = next_line(&mut library).await;
+            if client(&state).is_some_and(|computer| computer["state"] == "receiving") { break state; }
+            assert_eq!(state["items"].as_array().unwrap().len(), 1, "only the copy that came whole is listed: {state}");
+        };
+        assert_eq!(client(&partway).unwrap()["message"], "Still getting items from Computer 2…");
+        assert_eq!(partway["items"].as_array().unwrap().len(), 1, "what came whole, not the part that came");
+        // The rest: all of it, and the line goes.
+        for part in &parts[half..] {
+            peer.sender.mail(host(1), mail(json!({"libraryCopy": {"part": part}, "at": at}))).await.unwrap();
+        }
+        loop {
+            let state = next_line(&mut library).await;
+            if state["items"].as_array().unwrap().len() == 1000 {
+                let computer = client(&state).unwrap();
+                assert_eq!(computer["state"], "there", "{computer}");
+                assert!(computer.get("message").is_none(), "{computer}");
+                assert_eq!(state["more"], true, "the first 1,000 of 1,300");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the Library said its copy was coming, then listed it whole");
 }
 
 /// A computer that has worked a while keeps thousands of conversations and a hundred worktrees.
@@ -3161,6 +3244,169 @@ async fn setup_list_mail_changes_only_one_row_and_repairs_a_missing_base() {
         assert!(legacy["at"].as_i64() > recovered["at"].as_i64());
         assert_eq!(legacy["sessions"].as_array().unwrap().len(), 2000);
     }).await.expect("the list changed and the recipient resynced");
+}
+
+// Read marks travel in the same authoritative lists as the unread dots.
+fn seed_read_session(
+    home: &Path,
+    id: &str,
+    parent: Option<&str>,
+    directory: &str,
+    bot: Option<&str>,
+) {
+    let mut header = json!({"id":id,"title":id,"location":{"directory":directory},
+        "time":{"created":10,"updated":20,"activity":20,"idle":20},
+        "metadata":{"kuvoAgent":"codex"},"model":{"providerID":"codex-cli","id":"gpt-test"}});
+    if let Some(parent) = parent {
+        header["parentID"] = json!(parent);
+    }
+    if let Some(bot) = bot {
+        header["metadata"]["kuvo"] = json!({"bot":bot});
+    }
+    write(home, &format!("agents/sessions/{id}/session.json"), header);
+}
+
+#[tokio::test]
+async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
+    time::timeout(Duration::from_secs(75), async {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_relay(listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        seed_read_session(&b, "ses_lead", None, "/scratch/project", None);
+        seed_read_session(&b, "ses_native", Some("ses_lead"), "/scratch/project", None);
+        // Older OpenCode subagents are listed from its database until they are opened.
+        let path = b.join("data/opencode");
+        fs::create_dir_all(&path).unwrap();
+        let db = kuvo_store::sqlite::open_wal(&path.join("opencode.db"), Duration::from_secs(2), "fixture", &[]).unwrap();
+        db.execute_batch(include_str!("../../../test/fixtures/rehome/engine-2.2.6.sql")).unwrap();
+        db.execute_batch("INSERT INTO session_v2 (id, parent_id, project_id, slug, directory, title, version, time_created, time_updated, time_idle)
+            VALUES ('ses_oldchild', 'ses_lead', '@ROOT@', 'child', '/scratch/project', 'Old child', '2.2.6', 10, 20, 20)").unwrap();
+        drop(db);
+        let (_a, app) = start(&a).await;
+        let (mut b_process, owner) = start(&b).await;
+        let (status, mut states) = request_start(&app, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        loop {
+            let state = next_line(&mut states).await;
+            if state["sessions"]["ses_oldchild"]["unread"] == 20 && state["sessions"]["ses_native"]["unread"] == 20 { break; }
+        }
+        for child in ["ses_native", "ses_oldchild"] {
+            let (status, answer) = request(&owner, "POST", &format!("kuvo/sessions/{child}/read"), Some(json!({})), true).await;
+            assert_eq!((status, answer), (200, json!({"read":true})), "opening {child}");
+            loop {
+                let state = next_line(&mut states).await;
+                if state["sessions"][child]["kind"] == "subagent" && state["sessions"][child]["unread"].is_null() { break; }
+            }
+        }
+        b_process.kill().await.unwrap();
+        let (_b, owner) = start(&b).await;
+        let (status, answer) = request(&owner, "POST", "kuvo/sessions/ses_oldchild/read", Some(json!({})), true).await;
+        assert_eq!((status, answer), (200, json!({"read":false})));
+        let (_, answer) = request(&owner, "POST", "kuvo/sessions/ses_native/read", Some(json!({})), true).await;
+        assert_eq!(answer, json!({"read":false}));
+        let (status, mut states) = request_start(&owner, "GET", "kuvo/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        let mut all = HashMap::<String, Value>::new();
+        loop {
+            let state = next_line(&mut states).await;
+            if let Some(rows) = state["sessions"].as_object() {
+                all.extend(rows.iter().map(|(id, facts)| (id.clone(), facts.clone())));
+            }
+            if state["pending"].is_null() && ["ses_oldchild", "ses_native"].iter().all(|id| all.contains_key(*id)) {
+                assert_eq!(all["ses_oldchild"]["unread"], Value::Null);
+                assert_eq!(all["ses_native"]["unread"], Value::Null);
+                break;
+            }
+        }
+    }).await.expect("subagents' read marks reach the other computer and survive restart");
+}
+
+#[tokio::test]
+async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_groups() {
+    time::timeout(Duration::from_secs(45), async {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        fixture(home, "", 1, None);
+        write(home, "box/projects.json", json!({"projects":[{"directory":"/scratch/one","name":"One"},{"directory":"/scratch/two","name":"Two"}]}));
+        seed_read_session(home, "ses_one", None, "/scratch/one", None);
+        seed_read_session(home, "ses_child", Some("ses_one"), "/scratch/one", None);
+        seed_read_session(home, "ses_two", None, "/scratch/two", None);
+        // A project bot has a delegated task in another project.
+        seed_read_session(home, "ses_otherwork", None, "/scratch/two", None);
+        let mut task = read(home, "agents/sessions/ses_otherwork/session.json");
+        task["metadata"]["kuvo"] = json!({"by":{"bot":"bot_one","name":"One"}});
+        write(home, "agents/sessions/ses_otherwork/session.json", task);
+        for (bot, session, project) in [("bot_one", "ses_botone", "/scratch/one"), ("bot_two", "ses_bottwo", "/scratch/two")] {
+            let folder = home.join("bots").join(bot);
+            write(home, &format!("bots/{bot}/bot.json"), json!({"kuvo":1,"id":bot,"name":bot,"project":project}));
+            fs::write(folder.join("session"), session).unwrap();
+            fs::write(folder.join("via"), "bridge").unwrap();
+            seed_read_session(home, session, None, folder.to_str().unwrap(), Some(bot));
+        }
+        let at = "2020-01-01T00:00:00Z";
+        write(home, "groups/grp_team/group.json", json!({"kuvo":1,"status":"active","group":{"id":"grp_team","name":"Team","members":["bot_one","bot_two"],"seats":{},"heard":{},"created":at}}));
+        write(home, "groups/grp_team/messages.json", json!([{"kind":"message","id":"gm_reply","author":"bot_one","text":"Done.","time":at}]));
+        let (_box, record) = start(home).await;
+        let (status, mut states) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        let all = ["ses_one", "ses_child", "ses_two", "ses_botone", "ses_bottwo", "ses_otherwork"];
+        // The local stream sends changed rows after its first full list.
+        let take = |list: &mut HashMap<String, Value>, state: Value| {
+            if state["full"] == true { list.clear(); }
+            if let Some(rows) = state["sessions"].as_object() {
+                list.extend(rows.iter().map(|(id, facts)| (id.clone(), facts.clone())));
+            }
+            for gone in state["gone"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                list.remove(gone);
+            }
+        };
+        let mut facts = HashMap::new();
+        loop {
+            take(&mut facts, next_line(&mut states).await);
+            if all.iter().all(|id| facts.get(*id).is_some_and(|row| row["unread"] == 20)) { break; }
+        }
+        let bots_now = |value: &Value, id: &str| value["bots"].as_array().unwrap().iter()
+            .find(|bot| bot["id"] == id).unwrap()["now"]["state"].clone();
+        let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
+        assert_eq!(bots_now(&bots, "bot_one"), "done");
+        assert_eq!(bots_now(&bots, "bot_two"), "done");
+        let group = request(&record, "GET", "kuvo/groups", None, true).await.1;
+        assert_eq!(group["groups"][0]["unread"], true, "{group}");
+        let project = request(&record, "POST", "kuvo/sessions/read?project=%2Fscratch%2Fone", Some(json!({})), true).await;
+        assert_eq!(project, (200, json!({"read":3})));
+        let (_, info) = request(&record, "GET", "kuvo/info", None, true).await;
+        let features = info["features"].as_array().unwrap();
+        assert!(features.contains(&json!("sessions.read")));
+        assert!(features.contains(&json!("sessions.read.project")));
+        loop {
+            take(&mut facts, next_line(&mut states).await);
+            if ["ses_one","ses_child","ses_botone"].iter().all(|id| facts.get(*id).is_some_and(|row| row["unread"].is_null())) {
+                assert_eq!(facts["ses_two"]["unread"], 20);
+                assert_eq!(facts["ses_bottwo"]["unread"], 20);
+                assert_eq!(facts["ses_otherwork"]["unread"], 20);
+                break;
+            }
+        }
+        let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
+        assert_eq!(bots_now(&bots, "bot_one"), "idle");
+        assert_eq!(bots_now(&bots, "bot_two"), "done");
+        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], true);
+        assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":4})));
+        loop {
+            take(&mut facts, next_line(&mut states).await);
+            if all.iter().all(|id| facts.get(*id).is_some_and(|row| row["unread"].is_null())) { break; }
+        }
+        let bots = request(&record, "GET", "kuvo/bots", None, true).await.1;
+        assert_eq!(bots_now(&bots, "bot_one"), "idle");
+        assert_eq!(bots_now(&bots, "bot_two"), "idle");
+        assert_eq!(request(&record, "GET", "kuvo/groups", None, true).await.1["groups"][0]["unread"], false);
+        assert_eq!(request(&record, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":0})));
+    }).await.expect("all dots clear");
 }
 
 /// Removing a project uses the folders kept on the resident. The preview does not change

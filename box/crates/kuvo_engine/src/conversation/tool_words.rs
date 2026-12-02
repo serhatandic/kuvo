@@ -9,7 +9,7 @@ use regex::{Regex, RegexSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Engine;
+use crate::{Engine, SendOutcome, SendResult};
 
 const OWN: &str = "kuvo-browser";
 
@@ -77,10 +77,17 @@ impl ToolWords {
                 })
             })
         });
-        let late = if needs_late_answers {
+        let needs_late_sends = messages.iter().any(|row| {
+            row["type"] == "assistant" && row["content"].as_array().into_iter().flatten().any(|step| {
+                send_step(step) && step["id"].as_str().is_some_and(|id| {
+                    row["metadata"]["kuvo"]["sendResults"].get(id).is_none()
+                })
+            })
+        });
+        let kept = if needs_late_answers || needs_late_sends {
             match (session, engine.agent_source()) {
                 (Some(session), Some(source)) => source.session(session).await.ok().flatten()
-                    .and_then(|header| header.get("metadata")?.pointer("/kuvo/lateAnswers")?.as_object().cloned())
+                    .and_then(|header| header.get("metadata")?.get("kuvo")?.as_object().cloned())
                     .unwrap_or_default(),
                 _ => Default::default(),
             }
@@ -88,6 +95,7 @@ impl ToolWords {
         for row in messages.iter_mut().filter(|row| row["type"] == "assistant") {
             let starts = row["metadata"]["kuvo"]["startedSessions"].clone();
             let answers = row["metadata"]["kuvo"]["answeredSessions"].clone();
+            let sends = row["metadata"]["kuvo"]["sendResults"].clone();
             let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) else {
                 continue;
             };
@@ -102,15 +110,24 @@ impl ToolWords {
                     .or_else(|| {
                         if !answer_step(step) { return None; }
                         let key = crate::active_tool::answer_key(&state["input"], &printed(state));
-                        late.get(&key).cloned()
+                        kept.get("lateAnswers")?.get(&key).cloned()
                     });
                 let words = servers.words(
                     name,
                     &state["input"],
                     &state["metadata"],
                 );
-                let failure =
-                    self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()));
+                let is_send = send_step(step);
+                let native_error = matches!(state["status"].as_str(), Some("error" | "failed"));
+                let send_result = is_send.then(|| {
+                    step["id"].as_str().and_then(|id| sends.get(id))
+                        .and_then(|result| serde_json::from_value::<SendResult>(result.clone()).ok())
+                        .or_else(|| self.late_send(state, kept.get("lateSends")))
+                        .unwrap_or_else(|| legacy_send(state))
+                });
+                let failure = if is_send { None } else {
+                    self.failure(name, state, words.as_ref().map(|(said, _)| said.as_ref()))
+                };
                 if let Some((said, doing)) = words {
                     step["title"] = Value::String(said.into_owned());
                     step["doing"] = Value::String(doing.into_owned());
@@ -120,6 +137,19 @@ impl ToolWords {
                 }
                 if let Some(answered) = answered {
                     step["answeredSession"] = answered;
+                }
+                if let Some(result) = send_result {
+                    // The stored transcript and the agent's reply stay as they were.
+                    // Clients get only our result and words, never the tool's error/schema.
+                    if result.outcome != SendOutcome::Sent || native_error {
+                        step["state"]["error"] = Value::String(result.words.clone());
+                        step["state"]["content"] = serde_json::json!([{"type":"text","text":result.words}]);
+                        if let Some(metadata) = step["state"].get_mut("metadata").and_then(Value::as_object_mut) {
+                            metadata.remove("output");
+                        }
+                    }
+                    step["sendResult"] = serde_json::to_value(result).expect("a send result serializes");
+                    if let Some(fields) = step.as_object_mut() { fields.remove("failure"); }
                 }
                 if let Some(failure) = failure {
                     step["failure"] =
@@ -165,6 +195,35 @@ impl ToolWords {
             },
         };
         serde_json::to_value(started).ok()
+    }
+
+    fn late_send(&self, state: &Value, kept: Option<&Value>) -> Option<SendResult> {
+        let raw = state["error"].as_str()
+            .or_else(|| state["error"]["message"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| printed(state));
+        let unwrapped = self.error_tag.replace_all(&raw, "");
+        let mut words = unwrapped.trim();
+        while let Some(prefix) = self.error_prefix.find(words) {
+            words = &words[prefix.end()..];
+        }
+        let input = &state["input"];
+        let input_key = crate::active_tool::answer_key(input, "");
+        let mut found = None;
+        for (key, entry) in kept?.as_object()? {
+            if entry["input"] != input_key { continue; }
+            let Some(len) = entry["replyBytes"].as_u64().and_then(|len| usize::try_from(len).ok()) else { continue };
+            let Some(reply) = words.get(..len) else { continue };
+            // The harness may append a schema to the box's reply. Match only
+            // the exact original reply, by length and digest (no tool text stored).
+            if key != &crate::active_tool::answer_key(input, reply) { continue; }
+            let result = serde_json::from_value::<SendResult>(entry["result"].clone()).ok()?;
+            if found.as_ref().is_some_and(|prior| prior != &result) {
+                return None;
+            }
+            found = Some(result);
+        }
+        found
     }
 
     fn failure(&self, name: &str, state: &Value, said: Option<&str>) -> Option<Failure<'static>> {
@@ -220,6 +279,31 @@ impl ToolWords {
                     });
             }
         })
+    }
+}
+
+fn send_step(step: &Value) -> bool {
+    // Only Kuvo's own tool, not another MCP server or a coding agent's same-named tool.
+    matches!(step["name"].as_str(), Some("kuvo-browser_send_message" | "mcp__kuvo-browser__send_message" |
+        "kuvo_browser_send_message" | "mcp__kuvo_browser__send_message"))
+        && matches!(step["state"]["status"].as_str(), Some("completed" | "error" | "failed"))
+}
+
+/// Older transcripts have no mark. A malformed input cannot have sent anything;
+/// with valid arguments an unclassified error proves neither refusal nor delivery.
+fn legacy_send(state: &Value) -> SendResult {
+    let input = &state["input"];
+    let target = input["to"].as_str().unwrap_or_default();
+    let complete = state["status"] == "completed";
+    let valid = ["to", "text"].into_iter().all(|field| {
+        input[field].as_str().is_some_and(|text| !text.trim().is_empty())
+    }) && input.get("delivery").is_none_or(|value| matches!(value.as_str(), Some("now" | "steer" | "queue")));
+    if !valid {
+        SendResult::refused(input)
+    } else if complete {
+        SendResult::sent(target)
+    } else {
+        SendResult::pending(target)
     }
 }
 
@@ -515,5 +599,41 @@ mod tests {
             .unwrap();
         assert_eq!(said, "Asked to run a command");
         assert!(!doing.to_lowercase().contains("sandbox"));
+    }
+}
+
+#[cfg(test)]
+mod send_result_tests {
+    use serde_json::json;
+
+    // A saved Codex tool step whose harness added its schema to the refusal.
+    // The actual conversation projection is what the desktop reads.
+    #[tokio::test]
+    async fn refused_send_names_the_target_without_the_tool_schema() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = crate::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let rows = engine.shown_rows("ses_sender", vec![json!({
+            "type":"assistant","id":"msg_sender","content":[{
+                "type":"tool","id":"call_1","name":"mcp__kuvo-browser__send_message",
+                "state":{"status":"error","input":{"to":"Planning","message":"Check it"},
+                    "error":"Say what to write (text). Schema: {\"required\":[\"text\"]}",
+                    "metadata":{"output":"Schema: tool developer words"}}
+            },{
+                "type":"tool","id":"call_2","name":"mcp__kuvo-browser__send_message",
+                "state":{"status":"error","input":{"to":"Planning","text":"Check it"},
+                    "error":"The tool connection was interrupted. Schema: developer words"}
+            }]
+        })]).await;
+        let step = &rows[0]["content"][0];
+        assert_eq!(step["sendResult"], json!({"outcome":"refused","target":"Planning","words":"It had no text."}));
+        assert!(step["failure"].is_null());
+        assert_eq!(step["state"]["error"], "It had no text.");
+        assert!(!step.to_string().contains("Schema:"));
+        let uncertain = &rows[0]["content"][1];
+        assert_eq!(uncertain["sendResult"], json!({
+            "outcome":"sent","target":"Planning","words":"Its delivery couldn't be confirmed."
+        }));
+        assert!(uncertain["failure"].is_null());
+        assert!(!uncertain.to_string().contains("Schema:"));
     }
 }

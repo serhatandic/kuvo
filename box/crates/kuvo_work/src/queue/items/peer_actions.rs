@@ -507,6 +507,7 @@ impl Writer {
         let sender = peer.to_owned();
         let at = act.at;
         let action_for_receipt = act.receipt();
+        let main_write = matches!(kind, RequestKind::Main);
         if let Some(before) = tokio::task::spawn_blocking(move || {
             forward_core::receipt(&store, &sender, &action_for_receipt, now, None)
         })
@@ -517,7 +518,10 @@ impl Writer {
             if let Some(answer) = before.answer {
                 return Ok(answer);
             }
-            if !matches!(kind, RequestKind::Agent) || !id.starts_with("wqa_tool_") {
+            // (A write made on the main is made again: each is kept by its operation.)
+            if !matches!(kind, RequestKind::Main)
+                && (!matches!(kind, RequestKind::Agent) || !id.starts_with("wqa_tool_"))
+            {
                 return Ok(Reply {
                     status: 409,
                     value: json!({"message":format!("{here} stopped while it was doing this, so it can't tell whether it was done. Look again in a moment.")}),
@@ -560,6 +564,11 @@ impl Writer {
                     .await
             }
             RequestKind::Agent => Ok(self.peer_tool(act).await),
+            RequestKind::Main => {
+                let reply = self.from_member(act, peer).await;
+                status = reply.status;
+                Ok(reply.value)
+            }
             RequestKind::LabelEdit => labels::peer_edit(
                 &self.store,
                 &self.setup,
@@ -649,8 +658,12 @@ impl Writer {
         let reply = answer.clone();
         let peer = peer.to_owned();
         let receipt_ref = forward_core::ReceiptRef { id, at };
-        tokio::task::spawn_blocking(move || {
-            forward_core::receipt(&store, &peer, &receipt_ref, now, Some(reply))
+        // (A write the main didn't make, not being ready for it, isn't kept as its answer: sent
+        // again, it's made then.)
+        let unmade = main_write && answer.status == 503;
+        tokio::task::spawn_blocking(move || match unmade {
+            true => forward_core::forget_receipt(&store, &peer, &receipt_ref.id),
+            false => forward_core::receipt(&store, &peer, &receipt_ref, now, Some(reply)).map(drop),
         })
         .await
         .map_err(io::Error::other)??;

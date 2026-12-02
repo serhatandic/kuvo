@@ -50,6 +50,12 @@ pub struct SessionTold {
     /// News message IDs for the exact asks told to the starter.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", rename = "askNews")]
     pub ask_news: BTreeMap<String, String>,
+    /// Asks queued for news by this watcher, but not yet assigned a message ID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "askNewsPending")]
+    pub ask_news_pending: Vec<String>,
+    /// Asks from a stopped turn that the watcher must not report as news.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "askNewsSuppressed")]
+    pub ask_news_suppressed: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -155,9 +161,17 @@ impl Kept {
         })
     }
 
+    /// Taking a batch waits for the asks in it to have been noted in told.json.
+    pub fn take_waiting(&self, starter: &str) -> Option<Value> {
+        self.locked(".wakes.lock-asks", || self.change_waiting(|all| all.shift_remove(starter)))
+    }
+
     /// What `starter` was still to hear of its sessions, dropped (Stop All).
     pub fn forget_wakes(&self, starter: &str) {
-        self.change_waiting(|all| all.shift_remove(starter));
+        let dropped = self.take_waiting(starter);
+        if let Some(waiting) = dropped.and_then(|row| serde_json::from_value::<Waiting>(row).ok()) {
+            self.discard_ask_news(waiting.ask_lines.into_values());
+        }
     }
 
     /// Lines kept for conversations from outside a watcher (a stop), each with what else waits for
@@ -236,9 +250,62 @@ impl Kept {
                 let Some(row) = told["sessions"].get_mut(&ask.session) else { continue; };
                 if let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) {
                     if its.told_ask(Some(&ask.ask)) {
+                        its.ask_news_pending.retain(|pending| *pending != ask.ask);
                         its.ask_news.insert(ask.ask, message.to_owned());
                         *row = json!(its);
                     }
+                }
+            }
+        }, None, now());
+    }
+
+    /// A question left by a stopped turn isn't news, but can still wait on the user.
+    pub fn suppress_ask_news(&self, session: &str, asks: impl Iterator<Item = String>) {
+        let asks: Vec<_> = asks.collect();
+        if asks.is_empty() { return; }
+        self.change_told(|told| {
+            let sessions = told["sessions"].as_object_mut().expect("sessions");
+            let was = sessions.shift_remove(session).unwrap_or_default();
+            let mut its: SessionTold = serde_json::from_value(was).unwrap_or_default();
+            for ask in asks {
+                its.ask_news_suppressed.retain(|each| *each != ask);
+                its.ask_news_suppressed.push(ask);
+            }
+            let over = its.ask_news_suppressed.len().saturating_sub(20);
+            its.ask_news_suppressed.drain(..over);
+            sessions.insert(session.to_owned(), json!(its));
+        }, None, now());
+    }
+
+    /// News abandoned without an assigned ID must not keep the asking row hidden.
+    pub fn discard_ask_news(&self, asks: impl Iterator<Item = AskLine>) {
+        let asks: Vec<_> = asks.collect();
+        if asks.is_empty() { return; }
+        self.change_told(|told| {
+            for ask in asks {
+                let Some(row) = told["sessions"].get_mut(&ask.session) else { continue; };
+                if let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) {
+                    its.ask_news_pending.retain(|pending| *pending != ask.ask);
+                    *row = json!(its);
+                }
+            }
+        }, None, now());
+    }
+
+    /// A previous process could stop while taking a batch. If it left no waiting
+    /// lines or assigned ID, the pending ask is still shown, without a news link.
+    pub fn reconcile_ask_news(&self) {
+        let waiting: std::collections::BTreeSet<_> = self.waiting().into_values()
+            .filter_map(|row| serde_json::from_value::<Waiting>(row).ok())
+            .flat_map(|waiting| waiting.ask_lines.into_values())
+            .map(|ask| (ask.session, ask.ask)).collect();
+        self.change_told(|told| {
+            let Some(sessions) = told["sessions"].as_object_mut() else { return; };
+            for (session, row) in sessions {
+                if let Ok(mut its) = serde_json::from_value::<SessionTold>(row.clone()) {
+                    let before = its.ask_news_pending.len();
+                    its.ask_news_pending.retain(|ask| waiting.contains(&(session.clone(), ask.clone())));
+                    if before != its.ask_news_pending.len() { *row = json!(its); }
                 }
             }
         }, None, now());
@@ -314,10 +381,14 @@ impl Kept {
                 its.failure = note.failure.or(its.failure);
                 if let Some(ask) = note.ask {
                     its.asks.retain(|each| *each != ask);
+                    its.ask_news_suppressed.retain(|suppressed| *suppressed != ask);
+                    its.ask_news_pending.retain(|pending| *pending != ask);
+                    its.ask_news_pending.push(ask.clone());
                     its.asks.push(ask);
                     let over = its.asks.len().saturating_sub(20);
                     its.asks.drain(..over);
                     its.ask_news.retain(|ask, _| its.asks.contains(ask));
+                    its.ask_news_pending.retain(|ask| its.asks.contains(ask));
                 }
                 let sessions = told["sessions"].as_object_mut().expect("sessions");
                 sessions.insert(session.to_owned(), json!(its));

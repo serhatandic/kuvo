@@ -1535,7 +1535,7 @@ fn write_messages_retaining(
                     .optional().map_err(io::Error::other)?.flatten();
                 if let Some(prior) = prior {
                     let mut metadata: Map<String, Value> = serde_json::from_str(&prior)?;
-                    for key in ["startedSessions", "answeredSessions"] {
+                    for key in ["startedSessions", "answeredSessions", "sendResults"] {
                         let Some(Value::Object(mut marks)) = metadata.remove(key) else { continue; };
                         if !body["metadata"].is_object() { body["metadata"] = serde_json::json!({}); }
                         if !body["metadata"]["kuvo"].is_object() { body["metadata"]["kuvo"] = serde_json::json!({}); }

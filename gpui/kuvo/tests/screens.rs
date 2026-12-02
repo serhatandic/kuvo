@@ -888,42 +888,37 @@ fn a_click_on_a_choice_answers_the_question(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_command_outside_the_sandbox_shows_as_its_card_and_is_answered_through_the_box(cx: &mut TestAppContext) {
+fn what_the_box_asks_itself_holds_the_conversation_up_and_return_answers_nothing_while_escape_says_no(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let mut second = kuvo::stand_in::sandbox_ask();
-    second["id"] = json!("sq_again");
-    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::sandbox_ask(), second]);
+    let mut second = kuvo::stand_in::vault_ask();
+    second["id"] = json!("q_again");
+    stand_in.set_asks("ses_limits", vec![kuvo::stand_in::vault_ask(), second]);
     let (workspace, cx) = open(cx, stand_in.clone());
     let (_, card) = open_asking(&workspace, "ses_limits", cx);
 
-    // In the composer's place, as the box words it: what was stopped, and its three answers.
+    // In the composer's place, as a permission is.
     assert!(bounds(cx, "ask-card").is_some());
     assert!(bounds(cx, "composer-card").is_none(), "it holds the conversation up, as a permission does");
-    assert!(bounds(cx, "ask-stopped").is_some());
-    for each in ["ask-choice-once", "ask-choice-always", "ask-choice-reject"] {
-        assert!(bounds(cx, each).is_some(), "{each}");
-    }
     assert!(card_has_keys(&card, cx));
 
-    // Return answers nothing here (it would run the command outside the sandbox); its number key
-    // picks Always, sent as the box offers it.
+    // Return answers nothing here: only its number, or a click.
     quiet(cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_redis").is_empty(), "Return answers nothing");
-    cx.simulate_keystrokes("2");
-    cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_redis");
-    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "always" })));
+    assert!(stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis").is_empty(), "Return answers nothing");
 
-    // The next: Escape says no, as the Mac's card did.
-    assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("sq_again".to_owned()));
+    // Escape says no, and the next takes its place.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_redis");
+    assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
+    assert_eq!(card.read_with(cx, |card, _| card.place().shown().map(str::to_owned)), Some("q_again".to_owned()));
     quiet(cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/sq_again");
+    let answered = stand_in.seen_at("POST", "kuvo/sessions/ses_limits/asks/q_again");
     assert_eq!(answered.last().and_then(|seen| seen.body.clone()), Some(json!({ "answer": "reject" })));
-    assert!(bounds(cx, "composer-card").is_some());
+    assert!(bounds(cx, "composer-card").is_some(), "the composer is back once none wait");
 }
 
 #[gpui::test]

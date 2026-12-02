@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use kuvo_engine::{
-    BotEngine, LetterDelivery, LetterPrompt, LetterText, LetterTiming, TranscriptScope, folded,
+    BotEngine, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, SendOutcome, SendResult, TranscriptScope, folded,
 };
 use kuvo_peers::{
     calls::plain,
@@ -41,6 +41,11 @@ pub struct Agent {
 enum Place {
     Here(Value),
     Away(Member),
+}
+
+enum LetterSaveError {
+    Before(std::io::Error),
+    Uncertain(std::io::Error),
 }
 
 fn cut(text: &str, most: usize) -> String {
@@ -389,17 +394,24 @@ impl Work {
     /// `letter` left in the outbox for the peers to send (`run/outbox/sending`, the TypeScript
     /// box's too): its id.
     fn leave_letter(&self, letter: Value) -> std::io::Result<String> {
+        self.leave_letter_checked(letter).map_err(|error| match error {
+            LetterSaveError::Before(error) | LetterSaveError::Uncertain(error) => error,
+        })
+    }
+
+    /// A publication error is uncertain: the entry could have been visible
+    /// even if the final flush returned an error.
+    fn leave_letter_checked(&self, letter: Value) -> Result<String, LetterSaveError> {
         let mut bytes = [0u8; 16];
         let _ = getrandom::fill(&mut bytes);
         let id = format!("ltr_{}", kuvo_wire::keys::encode(&bytes));
         let folder = self.home.join("run/outbox/sending");
-        kuvo_store::files::create_private_dirs(&folder)?;
+        kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
         letter["at"] = json!(jiff::Timestamp::now().as_millisecond());
-        kuvo_store::files::write_secret(
-            &folder.join(format!("{id}.json")),
-            &serde_json::to_vec(&letter)?,
-        )?;
+        let bytes = serde_json::to_vec(&letter).map_err(|error| LetterSaveError::Before(error.into()))?;
+        kuvo_store::files::write_secret(&folder.join(format!("{id}.json")), &bytes)
+            .map_err(LetterSaveError::Uncertain)?;
         Ok(id)
     }
 
@@ -460,6 +472,9 @@ impl Work {
         let got = operation.map(super::receipts::Operation::progress);
         let got = got.unwrap_or_default();
         let again = got["to"] == target.session.as_str();
+        // A retry that could not confirm a previous write must not turn it
+        // into a definite refusal just because this attempt could not reach it.
+        let prior_send = again.then(|| super::receipts::pending_send(&got, &target.name)).flatten();
         let counted = if again {
             Some(0)
         } else {
@@ -470,13 +485,17 @@ impl Work {
                 "You've sent a lot of messages in the last few minutes. Wait a while, or ask the user how to go on.",
             ));
         };
-        let failed = |why: String| {
+        let not_sent = |why: String| {
             self.message_back(key, counted);
-            Ok(refused(why))
+            Ok(Said {
+                send_result: Some(SendResult::not_sent(&target.name, "It couldn't be sent.")),
+                ..refused(why)
+            })
         };
         let from = caller.map_or("unknown", |caller| caller.session.as_str());
         let sender = self.sender_name(caller);
         let mut delivery = None;
+        let mut result = SendResult::sent(&target.name);
         let answer = match place {
             Place::Here(data) => {
                 let hint = if from == "unknown" {
@@ -491,16 +510,16 @@ impl Work {
                     None => self.list.engine().letter_id().ok(),
                 };
                 let Some(id) = id else {
-                    return failed(format!(
-                        "Delivery to {} couldn't be confirmed: this computer couldn't make a message ID.",
+                    return not_sent(format!(
+                        "Couldn't send to {}: this computer couldn't make a message ID.",
                         target.name
                     ));
                 };
                 if let Some(operation) = operation {
-                    operation.keep(&json!({ "to": target.session, "message": id }));
+                    operation.keep(&json!({ "to": target.session, "message": id, "sendResult": prior_send }));
                 }
                 let prompt = LetterPrompt {
-                    id,
+                    id: id.clone(),
                     immediate: LetterText {
                         text: letter,
                         metadata: Some(parts),
@@ -513,23 +532,55 @@ impl Work {
                 let went = match self
                     .list
                     .engine()
-                    .deliver_letter(&target.session, prompt)
+                    .deliver_letter_checked(&target.session, prompt)
                     .await
                 {
                     Ok(went) => went,
                     // (Its operation's to be sent again, and goes under the same id.)
-                    Err(_) if operation.is_some() => {
+                    Err(error) if operation.is_some() => {
                         let name = &target.name;
-                        return Err(format!(
-                            "Waiting for {name}'s conversation to confirm delivery."
-                        ));
+                        let result = match error {
+                            LetterDeliveryError::Before(_) => prior_send.unwrap_or_else(|| {
+                                SendResult::not_sent(name, "It couldn't be sent.")
+                            }),
+                            LetterDeliveryError::Accepted(_) | LetterDeliveryError::Uncertain(_) => {
+                                SendResult::pending(name)
+                            }
+                        };
+                        // The late native tool step is recovered by its exact reply.
+                        // Distinct acceptance facts must not share the same retry text.
+                        let retry = if result.outcome == SendOutcome::Refused {
+                            format!("It wasn't sent to {name} yet; retry the same operation.")
+                        } else {
+                            format!("Waiting for {name}'s conversation to confirm a message that may have been sent; retry the same operation.")
+                        };
+                        if let Some(operation) = operation {
+                            operation.keep(&json!({ "to": target.session, "message": id, "sendResult": result }));
+                        }
+                        return Err(retry);
                     }
-                    Err(refusal) => {
-                        return failed(format!(
-                            "Delivery to {} couldn't be confirmed: {}",
+                    Err(LetterDeliveryError::Before(refusal)) => {
+                        return not_sent(format!(
+                            "Couldn't send to {}: {}",
                             target.name,
                             super::super::watch::tools::refusal_words(refusal).await
                         ));
+                    }
+                    Err(LetterDeliveryError::Accepted(_)) => {
+                        if let Some(caller) = caller {
+                            self.note_told(&caller.session, &data);
+                            self.note_sent(&caller.session, &target.session, words);
+                        }
+                        return Ok(Said {
+                            send_result: Some(SendResult::pending(&target.name)),
+                            ..said(format!("Saved the message to {}, but its delivery couldn't be confirmed. Don't send it again.", target.name))
+                        });
+                    }
+                    Err(LetterDeliveryError::Uncertain(_)) => {
+                        return Ok(Said {
+                            send_result: Some(SendResult::pending(&target.name)),
+                            ..said(format!("Delivery to {} couldn't be confirmed. It may have reached its conversation; check before trying again.", target.name))
+                        });
                     }
                 };
                 if let Some(caller) = caller {
@@ -550,7 +601,10 @@ impl Work {
                         "Sent to {}. Its answer, if it writes one, comes to you as a message.",
                         target.name
                     ),
-                    LetterDelivery::Queued(reason) => named_reason(&reason, &target.name),
+                    LetterDelivery::Queued(reason) => {
+                        result = SendResult::on_its_way(&target.name);
+                        named_reason(&reason, &target.name)
+                    },
                 }
             }
             Place::Away(peer) => {
@@ -558,11 +612,21 @@ impl Work {
                 if let Some(caller) = caller {
                     letter["from"] = json!(caller.session);
                 }
-                if !(again && got["left"] == true) && self.leave_letter(letter).is_err() {
-                    return failed(format!("It didn't reach {}.", target.name));
+                if !(again && got["left"] == true) {
+                    match self.leave_letter_checked(letter) {
+                        Ok(_) => {}
+                        Err(LetterSaveError::Before(_)) => return not_sent(format!("It couldn't be sent to {}.", target.name)),
+                        Err(LetterSaveError::Uncertain(_)) => {
+                            return Ok(Said {
+                                send_result: Some(SendResult::pending(&target.name)),
+                                ..said(format!("Delivery to {} couldn't be confirmed. It may be on its way; check before trying again.", target.name))
+                            });
+                        }
+                    }
                 }
+                result = SendResult::on_its_way(&target.name);
                 if let Some(operation) = operation {
-                    operation.keep(&json!({ "to": target.session, "left": true }));
+                    operation.keep(&json!({ "to": target.session, "left": true, "sendResult": result }));
                 }
                 if !self.peers.view().relay_connected {
                     format!(
@@ -587,6 +651,7 @@ impl Work {
         }
         Ok(Said {
             delivery,
+            send_result: Some(result),
             ..said(answer)
         })
     }

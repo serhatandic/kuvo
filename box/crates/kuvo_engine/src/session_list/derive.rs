@@ -139,6 +139,8 @@ struct Decor {
     child_ask: bool,
     own_ask: bool,
     asking_message: Option<String>,
+    /// Its direct ask is still to be told to its starter, before the news has an ID.
+    waiting_for_ask_news: bool,
 }
 
 impl Decor {
@@ -159,6 +161,7 @@ impl Decor {
             facts.extra.insert("ownAsk".into(), json!(true));
         }
         facts.asking_message.clone_from(&self.asking_message);
+        facts.waiting_for_ask_news = self.waiting_for_ask_news;
     }
 }
 
@@ -521,7 +524,22 @@ fn decorate(
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
     };
-    for (&session, &(key, _)) in &direct {
+    let stopped: Value = if direct.is_empty() {
+        Value::Null
+    } else {
+        kuvo_store::files::text_of(&home.join("run/work/stopped.json"))
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    };
+    // Who the work watcher tells of a conversation's asks: its starter, when it wakes for them.
+    let news_starter = |id: &str| -> Option<&str> {
+        let notes = base.get(id)?.row.session.notes()?;
+        if !notes.get("wake")?.as_array()?.iter().any(|when| when == "asks") {
+            return None;
+        }
+        notes.get("startedBy")?.as_str().filter(|starter| !starter.is_empty())
+    };
+    for (&session, &(key, at)) in &direct {
         if !base.contains_key(session) {
             continue;
         }
@@ -532,8 +550,26 @@ fn decorate(
             let Some(up) = parent(root) else { break };
             root = up;
         }
-        if let Some(message) = told["sessions"][root]["askNews"][ask].as_str() {
-            decor.entry(session.to_owned()).or_default().asking_message = Some(message.to_owned());
+        let record = &told["sessions"][root];
+        let message = record["askNews"][ask].as_str().map(str::to_owned);
+        let has = |field: &str| record[field].as_array()
+            .is_some_and(|asks| asks.iter().any(|each| each == ask));
+        // A new ask may precede the watcher. Once told, only hold one that the
+        // watcher explicitly kept pending. Old releases recorded asks without
+        // their message IDs; those must remain visible and not wait forever.
+        let reachable_lead = news_starter(root)
+            .and_then(|starter| base.get(starter))
+            .is_some_and(|lead| !lead.facts.flag("archived") && !lead.facts.flag("away"));
+        let can_tell = reachable_lead
+            && base.get(root).is_some_and(|row| !row.facts.flag("archived"))
+            && stopped[root].as_u64().is_none_or(|stop| at > stop);
+        let waiting = message.is_none() && can_tell
+            && !has("askNewsSuppressed")
+            && (!has("asks") || has("askNewsPending"));
+        if message.is_some() || waiting {
+            let entry = decor.entry(session.to_owned()).or_default();
+            entry.asking_message = message;
+            entry.waiting_for_ask_news = waiting;
         }
     }
     let mut needs = Vec::new();

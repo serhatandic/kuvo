@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { offShape } from "./match.mjs";
 import { canUse, provider, result, scriptedClaude } from "./claude.mjs";
 
@@ -463,7 +463,7 @@ test("waiting question news and answered session steps are exact on both compute
   assert.equal(invite.status,201,invite.text);
   await until(()=>leases.leaseFor(setup.json.setup),"Lab never claimed its lease.");
   const joined=await studio.join(invite.json.code); assert.equal(joined.code,0,joined.log);
-  const there=studio.connect(await studio.start().ready());
+  const studioRecord=await studio.start().ready(), there=studio.connect(studioRecord);
   const activity=async (call,route="kuvo/work/background/ses_lead")=>{
     const reply=await call("GET",route);
     assert.equal(reply.status,200,reply.text);
@@ -478,13 +478,40 @@ test("waiting question news and answered session steps are exact on both compute
     lab.agents.script(prompt,[
       {ask:["_x.ai/ask_user_question",{toolCallId:"q"+number,questions:[{id:"color",question,options:[{label:"Red"},{label:"Blue"}]}]}]},
     ]);
+    // Subscribe before the ask so the first asking change cannot go unheard.
+    const streams = await Promise.all([record, studioRecord].map(record =>
+      openLine(record, "", "kuvo/work/background/ses_lead/events", {}, 30000)));
+    for (const stream of streams) t.after(() => stream.close());
+    const frames = streams.map(stream => {
+      assert.equal(stream.status,200);
+      return stream.frames();
+    });
+    for (const frame of frames) {
+      const initial = await frame.next();
+      assert.equal(initial.done,false);
+      assert.ok(!initial.value.activity?.sessions?.some(row=>row.session==="ses_child"&&row.state==="asking"));
+    }
     const sent=await ask("POST","kuvo/agents/api/session/ses_child/prompt",{id:"msg_child"+number,text:prompt},{"x-kuvo-from":"app"});
     assert.equal(sent.status,200,sent.text);
     const pending=await until(async()=>(await ask("GET","kuvo/sessions/ses_child/asks")).json?.asks?.[0],"Child never asked.");
-    const before=await until(async()=>{const row=await activity(ask);return row?.state==="asking"&&row;},"Child never showed as asking.");
-    if(prior) assert.notEqual(before.asking?.messageID,prior,"the old question must not reopen");
+    const firstAsking = async frame => {
+      for (;;) {
+        const change = await frame.next();
+        assert.equal(change.done,false,"Child never showed as asking");
+        const row = change.value.activity?.sessions?.find(row=>row.session==="ses_child"&&row.state==="asking");
+        if (row) return row;
+      }
+    };
+    const [before, remoteBefore] = await Promise.all(frames.map(firstAsking));
+    for (const stream of streams) stream.close();
+    for (const row of [before, remoteBefore]) {
+      assert.match(row.asking?.messageID ?? "", /^msg_/, "The first asking row must name its news message");
+      if(prior) assert.notEqual(row.asking.messageID,prior,"the old question must not reopen");
+    }
     const message=await until(()=>news(question),"The question's news never reached the lead.",30000);
     assert.notEqual(message.id,prior);
+    assert.equal(before.asking.messageID,message.id);
+    assert.equal(remoteBefore.asking.messageID,message.id);
     await t.test("question "+number+" has the exact news message locally",async()=>{
       await until(async()=> (await activity(ask))?.asking?.messageID===message.id,"Local Activity did not name "+message.id,10000);
     });
@@ -494,6 +521,19 @@ test("waiting question news and answered session steps are exact on both compute
     await t.test("question "+number+" has the exact news message on the peer",async()=>{
       await until(async()=> (await activity(there))?.asking?.messageID===message.id,"Peer Activity did not name "+message.id,10000);
     });
+    if (number === 2) {
+      // An older release kept only the fact that it told this ask, not the news ID.
+      // It won't tell it again after migration, so it must remain visible without a link.
+      const file = path.join(lab.home, "run/work/told.json");
+      const told = JSON.parse(fs.readFileSync(file, "utf8"));
+      delete told.sessions.ses_child.askNews;
+      delete told.sessions.ses_child.askNewsPending;
+      write(file, JSON.stringify(told));
+      for (const call of [ask,there]) await until(async()=> {
+        const row = await activity(call);
+        return row?.state === "asking" && row.asking === undefined;
+      }, "An already-told question from an older release disappeared.", 10000);
+    }
     const args={session:"ses_child",ask:pending.id,answer:"Blue",reason:"Chosen"};
     await lab.agents.holdTurn("ses_lead",{name:"answer_ask",args});
     const answer=await ask("POST","kuvo/agent-tools",{name:"answer_ask",session:"ses_lead",arguments:args,operation:"answer-"+number});

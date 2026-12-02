@@ -7,6 +7,7 @@ pub mod groups;
 pub mod label_restore;
 pub mod notices;
 pub mod queue;
+pub mod read_all;
 pub mod session_mentions;
 pub mod wakes;
 pub mod work;

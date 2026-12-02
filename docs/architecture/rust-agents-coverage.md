@@ -1025,12 +1025,13 @@ reasoning, as the engine's did. An agent's transcript pages are shown as the eng
 summaries titled (`Engine::shown_rows`). The single-row read of the step-words case is left out:
 a coding agent's conversation has no route for one message, and the app reads none.
 
-Left out, as no client marks a conversation read: "a standalone summary keeps a read
-conversation read while actual replies stay unread". The app has no Mark All as Read and never
-says it looked at a conversation (`kuvo/sessions/read` isn't served on the Rust box, for that
-reason), and a coding agent's conversation keeps no read mark there. (On the reference, a
-summary turns an agent conversation read through Mark All as Read unread again: it keeps only
-its engine's conversations read.)
+The old "a standalone summary keeps a read conversation read while actual replies stay
+unread" case is not yet ported. The resident now keeps read marks for coding-agent
+conversations, including subagents, and serves `kuvo/sessions/read` for all conversations
+or one project's. The process scenarios in `kuvo-box/tests/peers.rs` check persisted
+subagent reads (including old OpenCode conversations), their publication to another
+computer, and the project and all-computer read scopes for sessions, bots and group chats.
+They do not exercise the standalone summary's effect on read state.
 
 Covered elsewhere: "a session reports the latest measured step until a summary supersedes it"
 (agents-grok "a turn: … how full its context is"), and "the next queued prompt waits for the

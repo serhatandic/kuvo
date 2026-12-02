@@ -74,7 +74,8 @@ impl Approval {
 }
 
 /// Why a mode does less than picked for now, or can't be picked: the box's words and reason.
-/// COMPAT (2026-11-30): legacy Auto answers use the `sandbox` reason code.
+/// (The box holds Auto with the reason code `sandbox`, which now means only "not in this version";
+/// nothing here goes by the code.)
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Why {
     pub reason: String,
@@ -251,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_new_conversation_shows_each_mode_as_the_box_offers_it_here() {
-        let here: Here = serde_json::from_str(r#"{"fullAccess":false,"default":"auto","auto":{"engine":{},"agents":{}},"options":{"engine":[{"approval":"askFirst"},{"approval":"acceptEdits"},{"approval":"auto","held":{"reason":"sandbox","why":"The sandbox isn't running."}},{"approval":"fullAccess","unavailable":{"reason":"fullAccessOff","why":"Confirm it once on this computer first."}}],"agents":[]}}"#).unwrap();
+        let here: Here = serde_json::from_str(r#"{"fullAccess":false,"default":"auto","auto":{"engine":{},"agents":{}},"options":{"engine":[{"approval":"askFirst"},{"approval":"acceptEdits"},{"approval":"auto","held":{"reason":"sandbox","why":"Auto isn't available in this version."}},{"approval":"fullAccess","unavailable":{"reason":"fullAccessOff","why":"Confirm it once on this computer first."}}],"agents":[]}}"#).unwrap();
         let shown = here.shown(Approval::Auto);
         assert_eq!(shown.effective, Approval::AskFirst, "Auto asks first while the box holds it");
         assert_eq!(shown.choice(&Approval::FullAccess).and_then(|choice| choice.unavailable.as_ref()).map(|why| why.reason.as_str()), Some("fullAccessOff"));
