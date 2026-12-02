@@ -70,6 +70,7 @@ fn read(
         .iter()
         .filter_map(|computer| kuvo_wire::keys::decode_exact(computer["key"].as_str()?))
         .chain(view.roster.members.iter().filter(|member| view.advertises(&member.key, super::items::MOVE_FEATURE)).map(|member| member.key))
+        .chain(super::copies::files::read_mark(store).and_then(|mark| kuvo_wire::keys::decode_exact(&mark.main)))
         .collect();
     Ok(QueueWaiting { items, copies })
 }

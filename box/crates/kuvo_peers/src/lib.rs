@@ -32,9 +32,6 @@ pub mod work_rows;
 
 pub use parts::{SeatParts, seat_mails, usage_seat_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";
-/// A computer that answers a Work Queue view of its own items, filtered, sorted and paged there
-/// (`work-queue.list` reads): what another computer lists of it, never a copy of the whole queue.
-pub const WORK_QUEUE_PAGES: &str = "work-queue.pages";
 /// A computer that keeps the Work Queue on the main computer: as the main, it takes every write and
 /// sends each change on; otherwise it keeps a read copy and writes through the main (#5340).
 pub const WORK_QUEUE_MAIN: &str = "work-queue.main";

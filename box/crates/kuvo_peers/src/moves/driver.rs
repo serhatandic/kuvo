@@ -34,7 +34,7 @@ use super::{
     Journal, Kind, Role, Stage, archive, background, forward_evidence, handoff, journals, left,
     listing,
     manifest::{Lane, Manifest, Origin, QueueFile},
-    move_id, read_json,
+    move_id,
     receipt::{self, Bundle, Decided, Decision, Payloads, Receipts},
     session_files, session_notes,
     transfer::{
@@ -1212,7 +1212,6 @@ impl Driver {
         } else {
             None
         };
-        self.check_payloads(row)?;
         let notes = session_notes::pack(self.run_dir(), &row.sessions)?;
         if notes.is_some()
             && !view
@@ -1562,7 +1561,6 @@ impl Driver {
                 .setup
         };
         let owners = queue_owners(row);
-        self.check_payloads(row)?;
         let queue_changed = if let Some(port) = self.work_queue.clone() {
             let owners = owners.clone();
             let own = view.roster.here.as_ref().map(|key| encode(key));
@@ -1943,29 +1941,6 @@ impl Driver {
             Some(reason) => Err(io::Error::other(reason)),
             None => Ok(()),
         }
-    }
-
-    fn check_payloads(&self, row: &Journal) -> io::Result<()> {
-        let run = self.run_dir();
-        for session in &queue_owners(row) {
-            if self.work_queue.is_some() {
-                continue;
-            }
-            let queue = read_json(
-                &run.join("work-queue/queues")
-                    .join(format!("{session}.json")),
-            )?;
-            if queue.is_some_and(|queue| {
-                queue["items"]
-                    .as_array()
-                    .is_none_or(|items| !items.is_empty())
-            }) {
-                return Err(io::Error::other(
-                    "The session’s Work Queue could not be prepared for the move.",
-                ));
-            }
-        }
-        Ok(())
     }
 
     fn step(&mut self, row: &mut Journal, step: &str) -> io::Result<()> {

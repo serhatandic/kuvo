@@ -227,6 +227,7 @@ pub(super) fn register(
             if let Some(answer) = here.app_to_main(&call.request, Some(&name)).await? {
                 return typed(answer);
             }
+            here.summary_refusal(&name).await?;
             let answer = here.change(name, Removal::Delete).await?;
             here.copies.confirm().await;
             typed(answer)
@@ -243,6 +244,7 @@ pub(super) fn register(
             if let Some(answer) = here.app_to_main(&call.request, Some(&name)).await? {
                 return typed(answer);
             }
+            here.summary_refusal(&name).await?;
             let answer = here.change(name, Removal::Restore).await?;
             here.copies.confirm().await;
             typed(answer)
@@ -285,8 +287,8 @@ struct Exchange {
     settled_migration: bool,
     offline: std::collections::HashMap<String, i64>,
     waiting_numbers: bool,
-    /// Items left being handed to another computer at the update are handed, once.
-    settled_handings: bool,
+    /// What's kept from before the queue lived on the main, settled in this role.
+    settled_before: Option<Role>,
 }
 
 impl Writer {
@@ -461,9 +463,12 @@ impl Writer {
         if let Some(at) = self.retry_offline(now, &mut exchange.offline).await? {
             earlier(&mut next, at);
         }
-        if !exchange.settled_handings {
-            self.complete_handings().await?;
-            exchange.settled_handings = true;
+        let role = self.copies.role();
+        if exchange.settled_before.as_ref() != Some(&role) && matches!(role, Role::Main { .. } | Role::Alone) {
+            if self.copies.refusal().is_none() {
+                self.settle_before().await?;
+                exchange.settled_before = Some(role);
+            }
         }
         match self.copies.round().await {
             Ok(Some(at)) => earlier(&mut next, at),
@@ -1053,6 +1058,34 @@ impl Writer {
             return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, refusal));
         }
         Ok(())
+    }
+
+    /// A change to an item only an older computer's last summary shows (that computer hasn't sent
+    /// its items to the main yet): refused, saying where it is.
+    async fn summary_refusal(&self, reference: &str) -> Result<(), Refusal> {
+        let (writer, reference) = (self.clone(), reference.to_owned());
+        let found = blocking(move || {
+            let Some(parsed) = writer.refs.parse(&reference) else {
+                return Ok(None);
+            };
+            let all = writer.store.items()?;
+            if writer.refs.find(&all, &parsed).is_some() {
+                return Ok(None);
+            }
+            let view = writer.peers.view();
+            let far = told::items_elsewhere(&writer.store, &all, &view, "all", &super::sessions::Sessions::default(), &[], writer.peers.now())?;
+            Ok(far.items.into_iter().chain(far.removed).find(|row| writer.refs.names_summary(row, &parsed)))
+        })
+        .await?;
+        let Some(row) = found else {
+            return Ok(());
+        };
+        let computer = row["computer"].clone();
+        let there = computer["name"].as_str().unwrap_or("another computer");
+        Err(Refusal::json(
+            StatusCode::CONFLICT,
+            json!({"message":format!("{} is on {there}, which hasn't sent its items to the main computer yet: it can be changed once it has.", tools::item_name(&row)),"computer":computer}),
+        ))
     }
 
     async fn lock(&self) -> Result<OwnedLock, Refusal> {

@@ -103,7 +103,7 @@ impl Reads {
     fn detail(&self, item: &Item, all: &[Item]) -> Result<Value, super::store::Error> {
         let sessions = Sessions::read(&self.sessions);
         let far = told::items_elsewhere(&self.store, all, &self.peers.view(), "all", &sessions, &[], self.peers.now())?;
-        let mut answer = view::detail(
+        let answer = view::detail(
             item,
             all,
             &far.items,
@@ -112,12 +112,6 @@ impl Reads {
             &sessions,
             &Assignees::read(&self.store),
         );
-        if self.store.move_fences().map_or_else(
-            |_| self.peers.view().local.ownership.frozen.contains(&item.owner),
-            |fences| !fences.permits(&item.owner, |_| true),
-        ) {
-            view::held(&mut answer["item"]);
-        }
         Ok(answer)
     }
 
@@ -169,7 +163,7 @@ impl Reads {
         };
         let key = item["computer"]["key"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>);
         let away = key.is_none_or(|key| view.standing(key, self.peers.now()).away());
-        let can = view::can_elsewhere(&item, &view, away, false);
+        let can = view::can_elsewhere(&item, &view, away);
         let fields = item.as_object_mut().expect("a summary's item");
         fields.remove("handedFrom");
         for key in ["notes", "events", "files", "links", "handed"] {

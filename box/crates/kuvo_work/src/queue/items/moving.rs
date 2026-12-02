@@ -5,8 +5,10 @@
 //! sets its own queue files aside where they are (`moved.json`): this version reads them no more,
 //! and going back a version finds them as they were. One that's off sends when it's back.
 //!
-//! Mail: the items in pages (`copyMove`), each attachment in chunks (`copyMoveFile`), the main's
-//! answer (`copyMoved`).
+//! Mail: the items in pages (`copyMove`, each with the attachments of its rows), each attachment in
+//! chunks (`copyMoveFile`), the main's answer (`copyMoved`). A move is named by what's sent (the
+//! queue files' stamps): sent again after a change, it's another move, never mixed with the first;
+//! and an older version that changed the files after a rollback has them sent again.
 
 use super::*;
 use crate::queue::{
@@ -18,7 +20,10 @@ use kuvo_peers::directory::ComputerKey;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Seek, SeekFrom, Write},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -29,8 +34,10 @@ const PAGE_BYTES: usize = 2_500_000;
 const CHUNK: usize = 2_000_000;
 /// How long a computer waits for the main's answer before sending it all again.
 const AGAIN: Duration = Duration::from_secs(120);
-/// How long the main keeps a move that stopped arriving.
+/// How long the main keeps a move it last heard of that long ago.
 const STALE: Duration = Duration::from_secs(600);
+/// The largest attachment an item keeps.
+const MOST_FILE: u64 = 25_000_000;
 
 /// A file this computer sends with its items: (item, name, size, chunks).
 type Sent = (String, String, u64, usize);
@@ -39,6 +46,7 @@ type Sent = (String, String, u64, usize);
 pub(super) struct Moving {
     /// Here, before the move: when it was last sent, and the main's answer once it came.
     sent: Mutex<Option<(String, Instant)>>,
+    sending: AtomicBool,
     answered: Mutex<Option<Answered>>,
     /// On the main: each move arriving, by sender and move.
     arriving: Mutex<HashMap<(ComputerKey, String), Arrival>>,
@@ -47,14 +55,17 @@ pub(super) struct Moving {
 struct Answered {
     setup: String,
     main: String,
+    id: String,
     at: (u64, u64),
 }
 
+#[derive(Default)]
 struct Arrival {
-    started: Instant,
+    heard: Option<Instant>,
     of: usize,
     pages: BTreeMap<usize, Vec<Row>>,
-    files: Vec<Sent>,
+    /// Each attachment the pages name: (size, chunks).
+    files: BTreeMap<(String, String), (u64, usize)>,
     chunks: HashMap<(String, String), BTreeSet<usize>>,
 }
 
@@ -62,9 +73,7 @@ impl Arrival {
     fn done(&self) -> bool {
         self.of > 0
             && self.pages.len() == self.of
-            && self.files.iter().all(|(item, name, _, of)| {
-                self.chunks.get(&(item.clone(), name.clone())).is_some_and(|got| got.len() == *of)
-            })
+            && self.files.iter().all(|(file, (_, of))| self.chunks.get(file).is_some_and(|got| got.len() == *of))
     }
 }
 
@@ -75,6 +84,9 @@ pub(in crate::queue) struct Moved {
     pub main: String,
     pub at: i64,
     pub items: usize,
+    /// The stamps of the queue files sent: changed since (by an older version), they go again.
+    #[serde(default)]
+    pub stamp: String,
 }
 
 use serde::{Deserialize, Serialize};
@@ -102,8 +114,25 @@ fn arriving_folder(store: &Store, sender: &ComputerKey, id: &str) -> PathBuf {
     store.root.join("arriving").join(format!("{}-{}", &sender[..sender.len().min(16)], id))
 }
 
-fn move_id(setup: &str, here: &str) -> String {
-    format!("wqv_{}", &key(json!(["move", setup, here]))[..20])
+/// The queue files' names, sizes and times: what a move is named by.
+fn queue_stamp(store: &Store) -> String {
+    let stamps: Vec<Value> = store::queue_files(&store.root.join("queues"))
+        .into_iter()
+        .filter_map(|file| {
+            let stamp = files::file_stamp(&file).ok()??;
+            Some(json!([file.file_name()?.to_str()?, format!("{stamp:?}")]))
+        })
+        .collect();
+    key(json!(stamps))
+}
+
+fn move_id(setup: &str, here: &str, stamp: &str) -> String {
+    format!("wqv_{}", &key(json!(["move", setup, here, stamp]))[..20])
+}
+
+/// Whether this computer's own items are on the main of `setup`: moved, and not changed since.
+fn moved(store: &Store, setup: &str) -> bool {
+    read_moved(store).is_some_and(|moved| moved.setup == setup && moved.stamp == queue_stamp(store))
 }
 
 fn valid_id(id: &str) -> bool {
@@ -119,8 +148,7 @@ impl Writer {
         let Role::Member { setup, .. } = self.copies.role() else {
             return false;
         };
-        !read_moved(&self.store).is_some_and(|moved| moved.setup == setup)
-            && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
+        !moved(&self.store, &setup) && copy_files::own_rows(&self.store).is_ok_and(|rows| !rows.is_empty())
     }
 
     /// One round of the move, on a computer that isn't the main: sends its own items when the main
@@ -130,51 +158,46 @@ impl Writer {
             return Ok(None);
         };
         let sender = kuvo_wire::keys::encode(&main);
+        let Some(here) = self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)) else {
+            return Ok(None);
+        };
+        let (store, held) = (self.store.clone(), setup.clone());
+        let (moved, stamp, own) = tokio::task::spawn_blocking(move || {
+            let stamp = queue_stamp(&store);
+            let moved = read_moved(&store).is_some_and(|moved| moved.setup == held && moved.stamp == stamp);
+            Ok::<_, Error>((moved, stamp, if moved { 0 } else { copy_files::own_rows(&store)?.len() }))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        if moved || own == 0 {
+            return Ok(None);
+        }
+        let id = move_id(&setup, &here, &stamp);
         let answered = self.moving.answered.lock().expect("move").take();
-        if let Some(answered) = answered {
+        if let Some(answered) = answered.filter(|answered| answered.setup == setup && answered.main == sender && answered.id == id) {
             let copied = copy_files::read_mark(&self.store)
                 .is_some_and(|mark| mark.setup == answered.setup && mark.main == answered.main && mark.position() >= answered.at);
-            if answered.setup == setup && answered.main == sender && copied {
-                let store = self.store.clone();
-                let moved = Moved { setup: setup.clone(), main: sender.clone(), at: Timestamp::now().as_millisecond(), items: 0 };
-                let _guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
-                tokio::task::spawn_blocking(move || {
-                    let items = copy_files::own_rows(&store)?.len();
-                    write_moved(&store, &Moved { items, ..moved })
-                })
-                .await
-                .map_err(io::Error::other)??;
-                *self.moving.sent.lock().expect("move") = None;
-                eprintln!("Work Queue: this computer's own items are on the main computer now.");
-                return Ok(None);
-            }
-            if answered.setup == setup && answered.main == sender {
+            if !copied {
                 // (Its copy isn't there yet: kept till it is.)
                 *self.moving.answered.lock().expect("move") = Some(answered);
                 return Ok(Some(Timestamp::now().as_millisecond() + 1_000));
             }
+            let _guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
+            let moved = Moved { setup: setup.clone(), main: sender.clone(), at: Timestamp::now().as_millisecond(), items: own, stamp };
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || write_moved(&store, &moved)).await.map_err(io::Error::other)??;
+            *self.moving.sent.lock().expect("move") = None;
+            self.waiting_changed.notify_one();
+            eprintln!("Work Queue: this computer's own items are on the main computer now.");
+            return Ok(None);
         }
         let view = self.peers.view();
         if !view.relay_connected || view.away(&main) || !view.advertises(&main, FEATURE) {
             return Ok(None);
         }
-        let store = self.store.clone();
-        let unmoved = tokio::task::spawn_blocking(move || {
-            Ok::<_, Error>(!read_moved(&store).is_some_and(|moved| moved.setup == setup) && !copy_files::own_rows(&store)?.is_empty())
-        })
-        .await
-        .map_err(io::Error::other)??;
-        if !unmoved {
-            return Ok(None);
-        }
         let Some(host) = view.roster.member(&main).and_then(|member| member.host()) else {
             return Ok(None);
         };
-        let Some(here) = view.roster.here.map(|key| kuvo_wire::keys::encode(&key)) else {
-            return Ok(None);
-        };
-        let setup = self.copies_setup().unwrap_or_default();
-        let id = move_id(&setup, &here);
         {
             let mut sent = self.moving.sent.lock().expect("move");
             if let Some((was, at)) = sent.as_ref()
@@ -184,32 +207,46 @@ impl Writer {
                 let left = AGAIN.saturating_sub(at.elapsed()).as_millis() as i64;
                 return Ok(Some(Timestamp::now().as_millisecond() + left));
             }
+            if self.moving.sending.swap(true, Ordering::AcqRel) {
+                return Ok(Some(Timestamp::now().as_millisecond() + 5_000));
+            }
             *sent = Some((id.clone(), Instant::now()));
         }
+        // (Sent off the exchange: it may be large, and the main's copy and answer come in meanwhile.)
+        let (writer, relay) = (self.clone(), relay.clone());
+        tokio::spawn(async move {
+            if let Err(error) = writer.send_move(&relay, &host, &setup, &id).await {
+                eprintln!("Work Queue: this computer's items couldn't be sent to the main computer: {error}");
+                *writer.moving.sent.lock().expect("move") = None;
+            }
+            writer.moving.sending.store(false, Ordering::Release);
+        });
+        Ok(Some(Timestamp::now().as_millisecond() + AGAIN.as_millis() as i64))
+    }
+
+    async fn send_move(&self, relay: &RelayHandle, host: &kuvo_wire::keys::Host, setup: &str, id: &str) -> Result<(), Error> {
         let writer = self.clone();
-        let (pages, files) = tokio::task::spawn_blocking(move || writer.move_contents()).await.map_err(io::Error::other)??;
-        let count: usize = pages.iter().map(Vec::len).sum();
+        let pages = tokio::task::spawn_blocking(move || writer.move_contents()).await.map_err(io::Error::other)??;
+        let count: usize = pages.iter().map(|(rows, _)| rows.len()).sum();
         eprintln!("Work Queue: sending this computer's {count} items to the main computer.");
         // (The files first: the main answers once the last page is in and each file with it.)
-        for (item, name, size, of) in &files {
-            let writer = self.clone();
-            let (item, name, size, of) = (item.clone(), name.clone(), *size, *of);
-            for chunk in 0..of {
-                let (reader, item_id, file) = (writer.clone(), item.clone(), name.clone());
-                let data = tokio::task::spawn_blocking(move || read_chunk(&reader.store, &item_id, &file, chunk))
+        for (item, name, size, of) in pages.iter().flat_map(|(_, files)| files) {
+            for chunk in 0..*of {
+                let (store, item_id, file) = (self.store.clone(), item.clone(), name.clone());
+                let data = tokio::task::spawn_blocking(move || read_chunk(&store, &item_id, &file, chunk))
                     .await
                     .map_err(io::Error::other)??;
                 let value = json!({"copyMoveFile":{"setup":setup,"move":id,"item":item,"name":name,
                     "size":size,"chunk":chunk,"of":of,"data":STANDARD.encode(data)}});
-                mail(relay, &host, value).await;
+                mail(relay, host, value).await?;
             }
         }
-        let sends: Vec<Value> = files.iter().map(|(item, name, size, of)| json!([item, name, size, of])).collect();
         let of = pages.len();
-        for (page, rows) in pages.into_iter().enumerate() {
-            mail(relay, &host, json!({"copyMove":{"setup":setup,"move":id,"page":page,"of":of,"rows":rows,"files":sends}})).await;
+        for (page, (rows, files)) in pages.into_iter().enumerate() {
+            let files: Vec<Value> = files.iter().map(|(item, name, size, of)| json!([item, name, size, of])).collect();
+            mail(relay, host, json!({"copyMove":{"setup":setup,"move":id,"page":page,"of":of,"rows":rows,"files":files}})).await?;
         }
-        Ok(Some(Timestamp::now().as_millisecond() + AGAIN.as_millis() as i64))
+        Ok(())
     }
 
     fn copies_setup(&self) -> Option<String> {
@@ -220,14 +257,11 @@ impl Writer {
     }
 
     /// What this computer sends: its own items in pages, each conversation link naming the computer
-    /// it's on, and the attachments it can read.
-    fn move_contents(&self) -> Result<(Vec<Vec<Row>>, Vec<Sent>), Error> {
+    /// it's on, each page with the attachments of its rows that can be read.
+    fn move_contents(&self) -> Result<Vec<(Vec<Row>, Vec<Sent>)>, Error> {
         let mut rows = copy_files::own_rows(&self.store)?;
-        let mut files = Vec::new();
-        let now = Timestamp::now().as_millisecond();
         for row in &mut rows {
-            complete_handing(row, now);
-            let Some(id) = row.id().map(str::to_owned) else { continue };
+            drop_handing(row);
             if let Some(links) = row.item.get_mut("sessions").and_then(Value::as_array_mut) {
                 for link in links.iter_mut().filter(|link| link.get("computer").is_none()) {
                     if let Some(computer) = link["session"].as_str().and_then(|session| self.session_computer(session)) {
@@ -235,14 +269,22 @@ impl Writer {
                     }
                 }
             }
-            for name in store::array(row.item.get("files")).iter().filter_map(|file| file["name"].as_str()) {
-                let Some(file) = attachments::open_saved(&self.store, &id, name) else { continue };
-                let size = file.metadata()?.len();
-                let of = (size as usize).div_ceil(CHUNK).max(1);
-                files.push((id.clone(), name.to_owned(), size, of));
-            }
         }
-        Ok((copy_files::pages(rows, PAGE_BYTES), files))
+        copy_files::pages(rows, PAGE_BYTES)
+            .into_iter()
+            .map(|rows| {
+                let mut files = Vec::new();
+                for row in &rows {
+                    let Some(id) = row.id() else { continue };
+                    for name in store::array(row.item.get("files")).iter().filter_map(|file| file["name"].as_str()) {
+                        let Some(file) = attachments::open_saved(&self.store, id, name) else { continue };
+                        let size = file.metadata()?.len();
+                        files.push((id.to_owned(), name.to_owned(), size, (size as usize).div_ceil(CHUNK).max(1)));
+                    }
+                }
+                Ok((rows, files))
+            })
+            .collect()
     }
 
     /// Mail of the move: true where it was.
@@ -251,10 +293,11 @@ impl Writer {
         let field = |name: &str| queue.get(name).filter(|value| setup.as_deref().is_some_and(|setup| value["setup"] == setup));
         if let Some(answer) = field("copyMoved") {
             let from_main = matches!(self.copies.role(), Role::Member { main, .. } if main == from);
-            if let (true, Some(term), Some(seq)) = (from_main, answer["at"]["term"].as_u64(), answer["at"]["seq"].as_u64()) {
+            if let (true, Some(term), Some(seq), Some(id)) = (from_main, answer["at"]["term"].as_u64(), answer["at"]["seq"].as_u64(), answer["move"].as_str()) {
                 *self.moving.answered.lock().expect("move") = Some(Answered {
                     setup: setup.unwrap_or_default(),
                     main: kuvo_wire::keys::encode(&from),
+                    id: id.to_owned(),
                     at: (term, seq),
                 });
                 self.waiting_changed.notify_one();
@@ -273,36 +316,41 @@ impl Writer {
         let Some(id) = message["move"].as_str().filter(|id| valid_id(id)).map(str::to_owned) else {
             return Ok(true);
         };
-        let done = {
+        let (done, stale) = {
             let mut arriving = self.moving.arriving.lock().expect("move");
-            arriving.retain(|_, arrival| arrival.started.elapsed() < STALE);
-            let arrival = arriving.entry((from, id.clone())).or_insert_with(|| Arrival {
-                started: Instant::now(),
-                of: 0,
-                pages: BTreeMap::new(),
-                files: Vec::new(),
-                chunks: HashMap::new(),
-            });
+            let stale: Vec<_> = arriving
+                .iter()
+                .filter(|(_, arrival)| arrival.heard.is_some_and(|heard| heard.elapsed() >= STALE))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &stale {
+                arriving.remove(key);
+            }
+            let arrival = arriving.entry((from, id.clone())).or_default();
+            arrival.heard = Some(Instant::now());
             if let Some(page) = page {
                 let (at, of) = (page["page"].as_u64().unwrap_or(0) as usize, page["of"].as_u64().unwrap_or(0) as usize);
-                if of > 0 && at < of {
-                    if arrival.of != of {
-                        arrival.pages.clear();
-                        arrival.of = of;
-                    }
+                if of > 0 && at < of && (arrival.of == 0 || arrival.of == of) {
+                    arrival.of = of;
                     arrival.pages.insert(at, serde_json::from_value(page["rows"].clone()).unwrap_or_default());
-                    arrival.files = store::array(page.get("files"))
-                        .iter()
-                        .filter_map(|sent| {
-                            let item = sent[0].as_str().filter(|item| store::item_id(item))?;
-                            let name = sent[1].as_str().filter(|name| store::file_name(name))?;
-                            Some((item.to_owned(), name.to_owned(), sent[2].as_u64()?, sent[3].as_u64()? as usize))
-                        })
-                        .collect();
+                    for sent in store::array(page.get("files")) {
+                        let (Some(item), Some(name), Some(size), Some(chunks)) = (
+                            sent[0].as_str().filter(|item| store::item_id(item)),
+                            sent[1].as_str().filter(|name| store::file_name(name)),
+                            sent[2].as_u64().filter(|size| *size <= MOST_FILE),
+                            sent[3].as_u64(),
+                        ) else {
+                            continue;
+                        };
+                        arrival.files.insert((item.to_owned(), name.to_owned()), (size, chunks as usize));
+                    }
                 }
             }
-            arrival.done()
+            (arrival.done(), stale)
         };
+        for (sender, move_id) in stale {
+            let _ = fs::remove_dir_all(arriving_folder(&self.store, &sender, &move_id));
+        }
         if let Some(file) = file {
             self.take_chunk(from, &id, file).await?;
         }
@@ -325,7 +373,8 @@ impl Writer {
             place_files(&writer.store, &folder, &files)?;
             copy_files::merge_own(&writer.store, rows)?;
             let _ = fs::remove_dir_all(&folder);
-            Ok::<_, Error>(())
+            // (Its items are here now: what it last told of them goes.)
+            told::forget(&writer.store, &from)
         })
         .await
         .map_err(io::Error::other)??;
@@ -335,7 +384,11 @@ impl Writer {
         self.waiting_changed.notify_one();
         if let (Some(at), Some(host)) = (self.copies.main_position().await, self.peers.view().roster.member(&from).and_then(|member| member.host())) {
             let setup = self.copies_setup().unwrap_or_default();
-            mail(relay, &host, json!({"copyMoved":{"setup":setup,"move":id,"at":{"term":at.0,"seq":at.1}}})).await;
+            // (An answer that doesn't arrive is asked for again: the computer sends once more,
+            // and the same rows merge to the same list.)
+            if mail(relay, &host, json!({"copyMoved":{"setup":setup,"move":id,"at":{"term":at.0,"seq":at.1}}})).await.is_err() {
+                eprintln!("Work Queue: {name} wasn't told its items arrived; it will send them again.");
+            }
         }
         Ok(true)
     }
@@ -351,7 +404,11 @@ impl Writer {
         ) else {
             return Ok(());
         };
-        if size > 25_000_000 || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) {
+        if size > MOST_FILE || chunk >= of || of != (size as usize).div_ceil(CHUNK).max(1) {
+            return Ok(());
+        }
+        // (Only for a move being sent: a late chunk of one already taken is dropped.)
+        if !self.moving.arriving.lock().expect("move").contains_key(&(from, id.to_owned())) {
             return Ok(());
         }
         let path = arriving_folder(&self.store, &from, id).join(item).join(name);
@@ -364,49 +421,39 @@ impl Writer {
         })
         .await
         .map_err(io::Error::other)??;
-        let mut arriving = self.moving.arriving.lock().expect("move");
-        let arrival = arriving.entry((from, id.to_owned())).or_insert_with(|| Arrival {
-            started: Instant::now(),
-            of: 0,
-            pages: BTreeMap::new(),
-            files: Vec::new(),
-            chunks: HashMap::new(),
-        });
-        arrival.chunks.entry((item.to_owned(), name.to_owned())).or_default().insert(chunk);
+        if let Some(arrival) = self.moving.arriving.lock().expect("move").get_mut(&(from, id.to_owned())) {
+            arrival.chunks.entry((item.to_owned(), name.to_owned())).or_default().insert(chunk);
+        }
         Ok(())
     }
 }
 
 /// An item that was being handed to a conversation on another computer when the queue moved to
-/// the main: handed, as it would have been once that computer took it. (A hand-off is only a
-/// change of queue on the main.)
-pub(in crate::queue) fn complete_handing(row: &mut Row, now: i64) -> bool {
-    let Some(to) = row.item["handing"]["to"].as_str().filter(|to| store::owner_id(to)).map(str::to_owned) else {
-        return row.item.as_object_mut().and_then(|fields| fields.remove("handing")).is_some();
-    };
-    let from = std::mem::replace(&mut row.owner, to.clone());
-    let who = json!({"source":"kuvo","name":"Kuvo Code"});
-    row.item["owner"] = to.clone().into();
-    row.item["updated"] = json!({"at":now,"by":who});
-    note_hand(&mut row.item, &from, &to, &who, now);
-    row.item.as_object_mut().expect("an item").remove("handing");
-    true
+/// the main: no longer on its way, and unchanged otherwise. Where that conversation's computer took
+/// it, its own row, changed later, takes this one's place on the main; where it didn't, the item
+/// stays where it was, as a hand-off that's called off. (A hand-off is now only a change of queue.)
+pub(in crate::queue) fn drop_handing(row: &mut Row) -> bool {
+    row.item.as_object_mut().and_then(|fields| fields.remove("handing")).is_some()
 }
 
 impl Writer {
-    /// The main's own items left being handed to another computer when the queue moved to the main,
-    /// handed (once, at start).
-    pub(super) async fn complete_handings(&self) -> Result<(), Error> {
+    /// What the main (or a computer alone) keeps from before the queue lived on the main, settled
+    /// as it starts and whenever it takes over: hand-offs still on their way dropped, and moves
+    /// half arrived when it stopped cleared away (each is sent again).
+    pub(super) async fn settle_before(&self) -> Result<(), Error> {
         if !matches!(self.copies.role(), Role::Main { .. } | Role::Alone) {
             return Ok(());
         }
         let guard = self.lock().await.map_err(|_| io::Error::other("The Work Queue is busy."))?;
         let store = self.store.clone();
+        let arriving = !self.moving.arriving.lock().expect("move").is_empty();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
+            if !arriving {
+                let _ = fs::remove_dir_all(store.root.join("arriving"));
+            }
             let mut rows = copy_files::own_rows(&store)?;
-            let now = Timestamp::now().as_millisecond();
-            rows.retain_mut(|row| complete_handing(row, now));
+            rows.retain_mut(drop_handing);
             if !rows.is_empty() {
                 copy_files::replace_own(&store, rows)?;
             }
@@ -440,8 +487,8 @@ fn read_chunk(store: &Store, item: &str, name: &str, chunk: usize) -> Result<Vec
 
 /// The attachments that came with a move, each where its item keeps its files, unless the main
 /// keeps one by that name already (its item changed later there, or it's the same file).
-fn place_files(store: &Store, folder: &Path, sent: &[Sent]) -> Result<(), Error> {
-    for (item, name, size, _) in sent {
+fn place_files(store: &Store, folder: &Path, sent: &BTreeMap<(String, String), (u64, usize)>) -> Result<(), Error> {
+    for ((item, name), (size, _)) in sent {
         let from = folder.join(item).join(name);
         let Ok(bytes) = fs::read(&from) else { continue };
         if bytes.len() as u64 != *size || attachments::open_saved(store, item, name).is_some() {
@@ -452,13 +499,12 @@ fn place_files(store: &Store, folder: &Path, sent: &[Sent]) -> Result<(), Error>
     Ok(())
 }
 
-async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) {
+async fn mail(relay: &RelayHandle, to: &kuvo_wire::keys::Host, value: Value) -> Result<(), Error> {
     let now = Timestamp::now().as_millisecond();
-    let Some(mails) = kuvo_peers::work_queue_mails(value, now) else {
-        eprintln!("Work Queue: part of the move was too big for mail.");
-        return;
-    };
+    let mails = kuvo_peers::work_queue_mails(value, now)
+        .ok_or_else(|| io::Error::other("part of it is too big for mail"))?;
     for mail in mails {
         let _ = relay.sender.mail(to.clone(), mail).await;
     }
+    Ok(())
 }

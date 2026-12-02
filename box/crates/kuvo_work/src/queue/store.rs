@@ -74,12 +74,6 @@ impl Store {
         Self { root, parsed: Arc::default(), copied: Arc::default() }
     }
 
-    pub fn move_fences(&self) -> Result<kuvo_peers::moves::BackupFences, Error> {
-        Ok(kuvo_peers::moves::BackupFences::read(
-            self.root.parent().expect("Work Queue under run"),
-        )?)
-    }
-
     /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
     /// queue. What its writers change; everything else reads `items`.
     pub fn kept(&self) -> Result<Vec<Item>, Error> {

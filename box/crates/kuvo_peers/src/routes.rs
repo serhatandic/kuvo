@@ -39,6 +39,9 @@ pub const FEATURES: &[&str] = &[
     "notices",
     "phones",
     "sessions.location",
+    // (Heard from a computer still on an older version: what's shown of its items until it has
+    // sent them to the main, #5340.)
+    crate::WORK_QUEUE_SNAPSHOTS,
     crate::WORK_QUEUE_MAIN,
     crate::WORK_QUEUE_MOVE,
     "work-queue.forward",

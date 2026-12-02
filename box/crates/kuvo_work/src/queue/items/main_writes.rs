@@ -356,12 +356,23 @@ impl Writer {
             }
         }
         let Some(shown) = shown else {
+            if after_move {
+                return Err(Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("It's on its way to {name} with this computer's other items: try again in a moment, once it's there."),
+                ));
+            }
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again once it's back."),
             ));
         };
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };
+        let waits = if after_move {
+            format!("This item is on its way to {name} with this computer's other items, so this waits and is made there once it arrives.")
+        } else {
+            format!("{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.")
+        };
         let (store, kept) = (self.store.clone(), entry.clone());
         blocking(move || waiting::stage(&store, &kept)).await?;
         self.waiting_changed.notify_one();
@@ -373,9 +384,7 @@ impl Writer {
                     String::new()
                 };
                 let number = if entry.shown.create { " It gets its number then." } else { "" };
-                Ok(tools::said(format!(
-                    "{what}{name} keeps the Work Queue and is away now, so this waits for it and is made once it's back.{number}"
-                )))
+                Ok(tools::said(format!("{what}{waits}{number}")))
             }
             Kind::Route => {
                 let writer = self.clone();
@@ -523,17 +532,24 @@ impl Writer {
                 if !view.relay_connected || view.away(&main) || !view.advertises(&main, copies::FEATURE) {
                     return Ok(());
                 }
-                // (What waits goes after this computer's own items reach the main: some of it
-                // changes them.)
-                if self.unmoved() {
-                    return Ok(());
-                }
                 Some((main, computer))
             }
         };
+        // (A change to one of this computer's own items waits for them to reach the main; the
+        // others go.)
+        let unmoved = matches!(target, Some(_)) && self.unmoved();
         let store = self.store.clone();
-        let entries = tokio::task::spawn_blocking(move || waiting::entries(&store)).await.map_err(io::Error::other)?;
-        for entry in entries {
+        let (entries, own) = tokio::task::spawn_blocking(move || {
+            let own: HashSet<String> = if unmoved {
+                crate::queue::copies::files::own_rows(&store).unwrap_or_default().iter().filter_map(|row| row.id().map(str::to_owned)).collect()
+            } else {
+                HashSet::new()
+            };
+            (waiting::entries(&store), own)
+        })
+        .await
+        .map_err(io::Error::other)?;
+        for entry in entries.into_iter().filter(|entry| !own.contains(&entry.shown.item)) {
             let kind = if entry.act.get("name").is_some() { Kind::Tool } else { Kind::Route };
             let reply = match &target {
                 Some((main, computer)) => {
