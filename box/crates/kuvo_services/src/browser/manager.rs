@@ -6,6 +6,7 @@ mod page;
 mod passkeys;
 mod pipe;
 mod sites;
+mod trial_profile;
 mod view;
 pub use sites::Sites;
 
@@ -114,7 +115,7 @@ struct Living {
     file_rules: Mutex<HashMap<String, Access>>,
     download_folder: PathBuf,
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<AsyncMutex<view::Capture>>>>,
-    _profile_lock: kuvo_store::locks::OwnedLock,
+    _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
 }
 impl Living {
@@ -127,12 +128,95 @@ impl Living {
         events: broadcast::Sender<Value>,
     ) -> io::Result<Arc<Self>> {
         let (build, starting) = installer.starting().await?;
-        let profile_lock = home.join("browser/.profile-editing");
-        let profile_lock = tokio::task::spawn_blocking(move || {
-            kuvo_store::locks::OwnedLock::acquire(&profile_lock, Duration::from_secs(10))
-        })
+        let starting = Arc::new(starting);
+        let folder = home.join("browser");
+        let profile_lock_path = folder.join(".profile-editing");
+        let profile_lock = Arc::new(
+            tokio::task::spawn_blocking(move || {
+                kuvo_store::locks::OwnedLock::acquire(&profile_lock_path, Duration::from_secs(10))
+            })
+            .await
+            .map_err(io::Error::other)??,
+        );
+        trial_profile::recover(&folder, &build)?;
+        if let Some((candidate, version)) = installer.trial(&build) {
+            // Start with an exact copy of the prior profile kept aside; a newer
+            // Chrome can change the on-disk profile before answering DevTools.
+            let prepare_folder = folder.clone();
+            let prepare_candidate = candidate.clone();
+            let prepare_lock = profile_lock.clone();
+            let build_lock = starting.clone();
+            let preparation = tokio::task::spawn_blocking(move || {
+                let (_profile, _build) = (prepare_lock, build_lock);
+                trial_profile::prepare(&prepare_folder, &prepare_candidate)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            if let Err(error) = preparation {
+                eprintln!("Chrome Stable trial deferred: {error}");
+                trial_profile::recover(&folder, &build)?;
+                installer.reject_trial(&candidate);
+            } else {
+                match Self::launch_build(
+                    home.clone(),
+                    config.clone(),
+                    engine.clone(),
+                    &candidate,
+                    Some(&version),
+                    asks.clone(),
+                    events.clone(),
+                    profile_lock.clone(),
+                )
+                .await
+                {
+                    Ok(live) => match installer.accept_trial(&candidate, &build) {
+                        Ok(()) => {
+                            if let Err(error) = trial_profile::recover(&folder, &candidate) {
+                                eprintln!("Couldn't remove old Chrome profile backup: {error}");
+                            }
+                            return Ok(live);
+                        }
+                        Err(error) => {
+                            eprintln!("Couldn't select Chrome Stable {version}: {error}");
+                            live.stop().await;
+                            trial_profile::recover(&folder, &build)?;
+                            installer.reject_trial(&candidate);
+                        }
+                    },
+                    Err(error) => {
+                        eprintln!("Chrome Stable {version} failed to start: {error}");
+                        trial_profile::recover(&folder, &build)?;
+                        installer.reject_trial(&candidate);
+                    }
+                }
+            }
+        }
+        Self::launch_build(
+            home,
+            config,
+            engine,
+            &build,
+            None,
+            asks,
+            events,
+            profile_lock,
+        )
         .await
-        .map_err(io::Error::other)??;
+    }
+    async fn launch_build(
+        home: PathBuf,
+        config: Arc<Config>,
+        engine: Engine,
+        build: &Path,
+        version: Option<&str>,
+        asks: BrowserAsks,
+        events: broadcast::Sender<Value>,
+        profile_lock: Arc<kuvo_store::locks::OwnedLock>,
+    ) -> io::Result<Arc<Self>> {
+        // Resolve fallible local setup before launching the browser.
+        let download_folder = home.join("browser").join("downloads");
+        files::create_private_dirs(&download_folder)?;
+        let passkey_event = passkeys::event_name()?;
         // Chrome's sandbox refuses the superuser.
         let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
         let pipe = match Pipe::launch(&home, &build, sandbox).await {
@@ -149,7 +233,20 @@ impl Living {
             }
             Err(error) => return Err(error),
         };
-        drop(starting);
+        if let Some(version) = version {
+            let actual = pipe.call("Browser.getVersion", json!({}), None).await;
+            if !actual.as_ref().is_ok_and(|actual| {
+                actual["product"].as_str().is_some_and(|product| {
+                    product.strip_prefix("Chrome/") == Some(version)
+                        || product.strip_prefix("HeadlessChrome/") == Some(version)
+                })
+            }) {
+                pipe.stop_and_wait().await;
+                return Err(io::Error::other(
+                    "Chrome did not report the expected version.",
+                ));
+            }
+        }
         // Reject sensitive permissions for all origins in the default browser
         // context, before opening any of the user's saved pages.
         for name in ["camera", "microphone", "geolocation", "notifications"] {
@@ -165,8 +262,6 @@ impl Living {
                 return Err(error);
             }
         }
-        let download_folder = home.join("browser").join("downloads");
-        files::create_private_dirs(&download_folder)?;
         // A machine browser has no previous Mac panel to take in.
         let taken = home.join("browser/app-data-read");
         if !taken.exists() {
@@ -179,7 +274,7 @@ impl Living {
         }
         let live = Arc::new(Self {
             pipe,
-            passkey_event: passkeys::event_name()?,
+            passkey_event,
             home,
             config,
             engine,
@@ -219,17 +314,25 @@ impl Living {
                 }
             }
         });
-        files::write_secret(
-            &live.home.join("run/browser.pid"),
-            live.pipe.pid().to_string().as_bytes(),
-        )?;
-        live.asks.clear();
+        let ready = async {
+            files::write_secret(
+                &live.home.join("run/browser.pid"),
+                live.pipe.pid().to_string().as_bytes(),
+            )?;
+            live.asks.clear();
         live.pipe
             .call("Target.setDiscoverTargets", json!({"discover":true}), None)
             .await?;
         live.pipe.call("Browser.setDownloadBehavior",json!({"behavior":"allowAndName","downloadPath":live.download_folder,"eventsEnabled":true}),None).await?;
         for target in live.refresh_targets().await? {
             let _ = live.attach(&target.target_id).await;
+        }
+        Ok::<(), io::Error>(())
+        }.await;
+        if let Err(error) = ready {
+            live.pipe.stop_and_wait().await;
+            let _ = files::remove_file_synced(&live.home.join("run/browser.pid"));
+            return Err(error);
         }
         live.clear_pending().await;
         live.reopen().await;
@@ -1297,7 +1400,11 @@ async fn manager(
                     if reply.is_closed(){continue;}
                     if current.as_ref().is_some_and(|live|!live.pipe.running())&& let Some(old)=current.take(){old.stop().await;}
                     if current.is_none(){
-                        let launched=tokio::select!{()=stop.cancelled()=>break,result=Living::launch(home.clone(),config.clone(),engine.clone(),&installer,browser.asks.clone(),browser.events.clone())=>result};
+                        let prepared=tokio::select!{()=stop.cancelled()=>break,result=installer.ensure()=>result};
+                        if let Err(error)=prepared{let _=reply.send(Err(error));continue;}
+                        // Once launch starts, finish its trial/rollback before
+                        // shutdown can release the lock and the saved profile.
+                        let launched=Living::launch(home.clone(),config.clone(),engine.clone(),&installer,browser.asks.clone(),browser.events.clone()).await;
                         match launched{Ok(live)=>{current=Some(live);generation+=1;users=0;tidy_at=Instant::now()+tab_interval;},Err(error)=>{let _=reply.send(Err(error));continue;}}
                     }
                     users+=1;deadline=None;
@@ -1306,8 +1413,22 @@ async fn manager(
                 Some(Command::Existing(reply))=>{
                     let lease=current.as_ref().filter(|live|live.pipe.running()).map(|live|{users+=1;deadline=None;Lease{live:live.clone(),release:browser.commands.clone(),generation}});let _=reply.send(lease);
                 },
-                Some(Command::Release(of)) if of==generation=>{users=users.saturating_sub(1);if users==0{deadline=Some(Instant::now()+idle);}},
+                Some(Command::Release(of)) if of==generation=>{
+                    users=users.saturating_sub(1);
+                    if users==0 {
+                        if installer.has_trial() && let Some(live)=current.take() {
+                            live.stop().await;
+                            deadline=None;
+                        } else {deadline=Some(Instant::now()+idle);}
+                    }
+                },
                 Some(Command::Release(_))=>{},None=>break,
+            },
+            ()=installer.staged(),if current.is_some() && users==0=>{
+                if installer.has_trial() && let Some(live)=current.take(){
+                    live.stop().await;
+                    deadline=None;
+                }
             },
             ()=tokio::time::sleep_until(tidy_at),if current.is_some()=>{
                 if let Some(live)=current.as_ref(){live.tidy_tabs(tab_idle).await;}

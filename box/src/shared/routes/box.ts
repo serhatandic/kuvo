@@ -237,7 +237,7 @@ export const BOX_SERVE = object({ needed: bool, serving: bool });
  * `missing` (none, and none being set up), `checking`, `downloading` (with `progress`, 0 to 1),
  * `installing`, `ready`, or `failed` (`message`, and when it tries again by itself, ms, or null for
  * never). `chromium` is the version this box pins, `installed` the one in use (an older one works
- * while a newer one is set up). */
+ * while a newer one is set up). `lastChecked` is the last Stable check (ms since epoch), or null. */
 export const BROWSER = object({
   state: words("missing", "checking", "downloading", "installing", "ready", "failed"),
   chromium: nullable(string),
@@ -245,6 +245,7 @@ export const BROWSER = object({
   progress: nullable(number),
   message: nullable(string),
   retryAt: nullable(number),
+  "lastChecked?": nullable(number),
 });
 
 /** The phones paired here, `you` being the one asking. */

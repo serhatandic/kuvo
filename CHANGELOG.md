@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The built-in browser checks for Chrome Stable updates automatically and switches between browsing tasks.
+
 - Agents on a Mac can download and use the built-in browser without opening the desktop app.
 
 - The Library keeps its own copies of images so removing the original files need not break them.
