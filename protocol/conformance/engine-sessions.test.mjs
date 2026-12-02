@@ -1531,7 +1531,10 @@ test("assistant tool steps carry the same words on message pages", { timeout: 45
   const settled = entry => !entry.message.content.some(part => part.type === "tool" && ["running", "pending"].includes(part.state?.status));
   const cases = fixture.cases.filter(entry => entry.message.type === "assistant" && settled(entry)).map((entry, index) => {
     const id = `msg_words${index}`;
-    return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id } };
+    // (The native box types every finished Kuvo send; one saved without a result reads as sent.)
+    const sent = step => !boxBinary().typescript && step.name === "kuvo-browser_send_message" && step.state?.status === "completed"
+      ? { ...step, sendResult: { outcome: "sent", target: step.state.input.to, words: "Sent." } } : step;
+    return { ...entry, message: { ...entry.message, id }, read: { ...entry.read, id, ...(entry.read.content && { content: entry.read.content.map(sent) }) } };
   });
   const call = (name, input) => ({ type: "tool", name, state: { status: "completed", input } });
   const extra = [call("my-server-two_getIssue", {}), call("kuvo-browser_some_new_tool", {}),

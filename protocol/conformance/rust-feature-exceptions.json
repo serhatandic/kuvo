@@ -75,10 +75,6 @@
     "providers.models": {
       "row": "4.7e",
       "why": "Provider model mutation route missing; OpenCode provider settings belong to its agent."
-    },
-    "sessions.read": {
-      "row": "4.1b",
-      "why": "POST kuvo/sessions/read missing; confirm native conversation/read acknowledgement."
     }
   },
   "conditional": {

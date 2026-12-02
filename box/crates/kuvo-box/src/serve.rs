@@ -245,7 +245,6 @@ pub async fn run(
     let agent_settings_feed = resident_agents
         .as_ref()
         .map(|(_, accounts)| accounts.feed().clone());
-    let mut agent_rows = None;
     let mut agent_handover = None;
     let mut carrying = None;
     let mut side_questions = None;
@@ -346,7 +345,6 @@ pub async fn run(
             events: Default::default(),
         };
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
-        agent_rows = Some(rows.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(rows, Some(runs.clone()), sessions.clone(), &mut routes);
         agents::sessions::register_reads(inventory.clone(), &mut routes);
@@ -690,29 +688,26 @@ pub async fn run(
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
-    let (told_peers, told_run) = (peers.clone(), home.join("run"));
+    let told_peers = peers.clone();
     work.notices.attach_told(Arc::new(move || {
-        let (peers, run) = (told_peers.clone(), told_run.clone());
+        let peers = told_peers.clone();
         // (Every computer's box tells its news: there's no separate bridge to wait for.)
         tokio::spawn(async move {
-            peers
-                .notices(kuvo_peers::notices::load(&run, true))
-                .await
+            peers.refresh_notices().await
         });
     }));
     // A model held back at its account answers again once that account changes, and update
-    // decisions become news for the bell. Subscribe before catching up on kept update decisions.
+    // notices are served from their durable pending list. Subscribe before refreshing that list.
     if let Some(feed) = &agent_settings_feed {
         let (mut heard, work) = (feed.subscribe(), work.clone());
+        let peers = peers.clone();
         tokio::spawn(async move {
-            if let Some(rows) = &agent_rows {
-                agents::rows::replay_updates(rows, &work.notices);
-            }
+            peers.refresh_notices().await;
             loop {
                 match heard.recv().await {
                     Ok(event) => {
-                        if event.kind == "kuvo.updates.notice" {
-                            agents::rows::tell_update(&work.notices, &event.data);
+                        if event.kind == "kuvo.updates.notices.updated" {
+                            peers.refresh_notices().await;
                         }
                         let event = kuvo_engine::EngineEvent {
                             kind: event.kind,
@@ -722,16 +717,14 @@ pub async fn run(
                         work.unanswering.follow(&event, None).await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if let Some(rows) = &agent_rows {
-                            agents::rows::replay_updates(rows, &work.notices);
-                        }
+                        peers.refresh_notices().await;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
         });
     }
-    if let Some(source) = engine.agent_source() {
+    let groups = if let Some(source) = engine.agent_source() {
         let voices = Arc::new(kuvo_work::groups::voice::Voices::new(
             home.to_owned(), engine.clone(), source, bots.clone(), kind == ComputerKind::Mac,
         ));
@@ -742,8 +735,12 @@ pub async fn run(
             home, voices, bots.clone(), peers.reader(), work.notices.clone(), network,
         );
         peers.bind_group_moves(Arc::new(groups.clone()));
-        kuvo_work::groups::routes::register(&mut routes, groups);
-    }
+        kuvo_work::groups::routes::register(&mut routes, groups.clone());
+        Some(groups)
+    } else {
+        None
+    };
+    kuvo_work::read_all::register(&mut routes, engine.clone(), sessions.clone(), bots.clone(), groups);
     let bots_settled = bots.settle_at_start();
     // Bots are told again what their personality is when you change one, here or elsewhere.
     let bots_retold = {
