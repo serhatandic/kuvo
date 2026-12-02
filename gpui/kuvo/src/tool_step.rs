@@ -764,7 +764,7 @@ fn unknown_icon(name: &str) -> IconName {
     let short = kuvo_tool_name(name);
     if short.starts_with("browser_") {
         IconName::Globe
-    } else if short.starts_with("vault_") || short.starts_with("sandbox_") {
+    } else if short.starts_with("vault_") {
         IconName::Shield
     } else if short.contains("session") || short.contains("agent") {
         IconName::Bot
