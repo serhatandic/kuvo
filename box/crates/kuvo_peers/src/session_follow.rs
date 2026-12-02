@@ -526,10 +526,14 @@ impl Follows {
                 away["backAt"] = back.into();
             }
         }
-        Reply::json(
-            StatusCode::OK,
-            json!({"data": kept.map_or_else(Vec::new, |page| page.data), "away": away}),
-        )
+        let mut data = kept.map_or_else(Vec::new, |page| page.data);
+        // A saved copy cannot restore files or resend on behalf of its owner.
+        for row in &mut data {
+            if row["type"] == "user" {
+                row["canEdit"] = false.into();
+            }
+        }
+        Reply::json(StatusCode::OK, json!({"data": data, "away": away}))
     }
 }
 
