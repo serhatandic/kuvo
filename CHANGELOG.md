@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Files in the side panel show Markdown as a document, pictures as pictures, CSV and TSV as tables, and JSON indented. Switch to raw source when you need it; previews refresh while open and say when a file is too large to show in full.
+
 - A Library image whose file was deleted shows a plain tile saying "This file was deleted" instead of a broken picture, and can still be removed; an item's menu says where it came from.
 - Settings › Storage shows the Library's copies of images on the Storage bar, with the most they can take.
 - Signing in to an agent on another computer waits for it to finish in your browser, with Paste the Address Instead if you need it; when it can't finish on its own (another app is using its port), the field opens at once and says why.

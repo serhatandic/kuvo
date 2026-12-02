@@ -2684,14 +2684,22 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if let Some(git) = state.git.as_mut() {
+        let State { git, files, .. } = &mut *state;
+        if let Some(git) = git.as_mut() {
             if (method, route) == ("GET", "kuvo/file/text") {
                 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
                 let file = query(path, "path64").and_then(|path| URL_SAFE_NO_PAD.decode(path).ok()).and_then(|bytes| String::from_utf8(bytes).ok()).unwrap_or_else(|| {
                     let uri = query(path, "uri").map(decoded).unwrap_or_default();
                     percent_decode(uri.trim_start_matches("file://"))
                 });
-                return match git.text(&file) {
+                let said = files.get(&file).map(|bytes| {
+                    match std::str::from_utf8(bytes) {
+                        Ok(text) if !bytes.contains(&0) => json!({ "text": true, "content": text }),
+                        _ => json!({ "text": false }),
+                    }
+                }).or_else(|| git.text(&file));
+                return match said {
+                    Some(said) if said["content"].as_str().is_some_and(|text| query(path, "max").and_then(|max| max.parse::<usize>().ok()).is_some_and(|max| text.len() > max)) => answer(413, json!({ "message": "File is too big." })),
                     Some(said) => answer(200, said),
                     None => answer(404, json!({ "message": "That file isn’t there anymore." })),
                 };

@@ -305,12 +305,24 @@ impl PanelStart {
     }
 }
 
+/// The preview kinds with a raw-source alternative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileSourceKind {
+    Markdown,
+    Table,
+    Json,
+}
+
 /// Side panel choices on this device.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panel {
     #[serde(rename = "startsWith", deserialize_with = "or_default")]
     pub starts_with: PanelStart,
+    /// Previewable file kinds whose raw source is preferred, shared across file tabs.
+    #[serde(rename = "sourceKinds", deserialize_with = "or_default")]
+    pub source_kinds: Vec<FileSourceKind>,
 }
 
 /// Where the window was, kept as you go (so a quit, a closed window or a crash leaves it), to
@@ -402,6 +414,7 @@ pub enum Change {
     TextSize(TextSize),
     Editor(Option<String>),
     PanelStart(PanelStart),
+    FileSource(FileSourceKind, bool),
     SidebarWidth(f32),
     Sessions(bool),
     Sound(bool),
@@ -444,6 +457,12 @@ impl Change {
             Change::TextSize(size) => yours.appearance.text_size = size,
             Change::Editor(editor) => yours.general.editor = editor,
             Change::PanelStart(start) => yours.panel.starts_with = start,
+            Change::FileSource(kind, source) => {
+                yours.panel.source_kinds.retain(|each| each != &kind);
+                if source {
+                    yours.panel.source_kinds.push(kind);
+                }
+            }
             Change::SidebarWidth(width) => yours.sidebar_width = Some(width),
             Change::Sessions(on) => yours.notifications.sessions = on,
             Change::Sound(on) => yours.notifications.sound = on,
