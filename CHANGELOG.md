@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New setups use the link.kuvo.run relay; existing setups keep their saved relay address.
 
 - The built-in browser updates to Chrome for Testing 158, with the latest available security fixes and refreshed Linux libraries.
+- Browser sign-ins to an agent or server on another computer can finish automatically; pasting the address remains available when the browser cannot connect.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.

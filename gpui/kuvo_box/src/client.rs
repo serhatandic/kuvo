@@ -44,6 +44,7 @@ fn said(request: &Request) -> std::borrow::Cow<'_, Request> {
 #[derive(Clone)]
 pub struct BoxClient {
     transport: Arc<dyn Transport>,
+    pub(crate) sign_in_returns: Arc<crate::sign_in_return::Forwarding>,
     gate: Arc<Mutex<Capabilities>>,
     pub(crate) shown: Arc<crate::follow::ShownLately>,
 }
@@ -220,12 +221,12 @@ pub struct WorkCounts {
 impl BoxClient {
     /// A box reached through `transport`.
     pub fn new(transport: impl Transport + 'static) -> BoxClient {
-        BoxClient { transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default() }
+        BoxClient { transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
     }
 
     /// A box reached through a transport that's shared already.
     pub fn over(transport: Arc<dyn Transport>) -> BoxClient {
-        BoxClient { transport, gate: Arc::default(), shown: Arc::default() }
+        BoxClient { transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() }
     }
 
     /// The one line to this box, which everything followed on it shares (PROTOCOL.md, "The line").
@@ -257,7 +258,7 @@ impl BoxClient {
             return Some(self.clone());
         }
         let transport = self.transport.peer(&computer.key)?;
-        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default() })
+        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
     }
 
     /// Messages under these ids waiting to be sent again that never reached the box don't go
@@ -275,7 +276,7 @@ impl BoxClient {
     /// doesn't yet).
     pub fn peer(&self, key: &str) -> Option<BoxClient> {
         let transport = self.transport.peer(key)?;
-        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default() })
+        Some(BoxClient { transport, gate: Arc::default(), shown: Arc::default(), sign_in_returns: Arc::default() })
     }
 
     /// The setup's sessions, read once (a stand-in's: its events route answers its state and ends).

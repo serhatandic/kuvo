@@ -473,7 +473,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                     Err((status, words)) => Err(refused(status, words)),
                 }
             }
-            "finish" => mcp_sign_in::finish(ctx, id, str_of(&at["flow"]["id"]), str_of(&values["code"]).trim()).await,
+            "finish" => mcp_sign_in::finish(ctx, id, str_of(&at["flow"]["id"]), str_of(&values["code"]).trim(), values.get("flowId")).await,
             _ => {
                 mcp_sign_in::cancel(ctx, id).await;
                 Ok(())

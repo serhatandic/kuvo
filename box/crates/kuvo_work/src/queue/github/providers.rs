@@ -128,7 +128,7 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
     let Some(method) = body["methodID"].as_str().filter(|id| !id.is_empty()) else {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say which account (integration) and which way in (methodID)."));
     };
-    let browser_return = side.agents() && !asker.local && asker.owner.is_some() && body["browserReturn"] == true;
+    let browser_return = !asker.local && asker.owner.is_some() && body["browserReturn"] == true;
     let mut asked = json!({ "methodID": method });
     if body["answer"].is_object() {
         asked["answer"] = body["answer"].clone();

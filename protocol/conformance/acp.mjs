@@ -50,6 +50,27 @@ if (args[0] === "update") {
   process.exit(0);
 }
 if (name === "grok" && args[0] === "logout") { fs.rmSync(path.join(grokHome, "auth.json"), { force: true }); heard({ logout: true }); process.exit(0); }
+// Only a fixture that expressly asks for this login uses a stand-in browser callback. The
+// two computers share a test host: B listens on IPv6 and A on IPv4, at the same port.
+if (name === "grok" && args[0] === "login" && !args.includes("--device-auth") && fs.existsSync(own("browser-sign-in"))) {
+  const http = require("node:http");
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname !== "/callback" || url.searchParams.get("state") !== "fixture-state" || url.searchParams.get("code") !== "fixture-code") {
+      res.writeHead(400).end(); return;
+    }
+    fs.mkdirSync(grokHome, { recursive: true });
+    fs.writeFileSync(path.join(grokHome, "auth.json"), JSON.stringify({ "https://grok.example.test": { key: "grok-fixture-key" } }));
+    res.writeHead(200, { "Connection": "close" }).end("Signed in");
+    server.close(() => process.exit(0));
+  });
+  server.listen({ host: "::1", port: 0, ipv6Only: true }, () => {
+    const callback = "http://localhost:" + server.address().port + "/callback";
+    const page = "https://auth.example.test/authorize?redirect_uri=" + encodeURIComponent(callback) + "&state=fixture-state";
+    require("node:child_process").execFileSync(process.env.BROWSER, [page], { shell: process.platform === "win32" });
+  });
+  return;
+}
 if (name === "grok" && args[0] === "models") {
   heard({ argv: args });
   const signed = fs.existsSync(path.join(grokHome, "auth.json"));
@@ -256,6 +277,10 @@ export function agentsOn(home, env) {
   const turns = new Map();
   const agents = {
     root,
+    browserSignIn() {
+      fs.rmSync(path.join(grokHome, "auth.json"), { force: true });
+      write(path.join(root, "browser-sign-in"), "yes");
+    },
     env: { GROK_HOME: grokHome, KUVO_ACP_ROOT: root, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", PATH: [bin, system].join(path.delimiter) },
     /** A conversation on Grok, in `directory`. */
     seed: (id, options) => seedAcpSession(home, id, providers.grok, options),

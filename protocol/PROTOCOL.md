@@ -966,7 +966,13 @@ What a client must know that the routes don't say.
   picker's kept list. While discovery is still reading, `kuvo/accounts/catalog` leaves its
   provider rows out and says `engineDown.reason: "providersReading"`; ask again. A failure
   leaves them out with its own message. The coding agents' accounts remain independent. A
-  current provider key whose maker refused its subscription entitlement has state `ended` and
+  client that can listen on its own computer's IPv4 loopback may request `browserReturn` on a box
+  advertising `sign-in.forward`. For a pending attempt with `returnToBox`, it listens only on that
+  port, accepts only the authorization page's callback and state, and sends the whole return to
+  that attempt's checked `kuvo/sign-in/return` route. Stop on completion, cancellation or after five
+  minutes; keep paste available. Settings' MCP action response names `startedFlow` only for a flow
+  that action started, and accepts its checked return with that `flowId` and the initiating identity.
+  A current provider key whose maker refused its subscription entitlement has state `ended` and
   line "Subscription ended"; the account stays listed and its actions stay available. An ended
   subscription has no rail circle. A missing or different key never inherits that refusal.
   For OpenCode Go, the newest explicit entitlement answer for the same key wins over older
