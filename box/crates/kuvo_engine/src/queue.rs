@@ -49,6 +49,8 @@ pub(crate) struct QueueStore {
     pub(crate) agents: Arc<std::sync::OnceLock<Arc<dyn crate::AgentSessionSource>>>,
     edits: Arc<Semaphore>,
     changes: watch::Sender<u64>,
+    /// The list need not read the queue on unrelated message edits.
+    limit_changes: watch::Sender<u64>,
     limits: limit::Classifier,
     views: views::Views,
 }
@@ -90,6 +92,10 @@ struct LimitStop {
     message: String,
     #[serde(rename = "resetsAt", skip_serializing_if = "Option::is_none")]
     resets_at: Option<u64>,
+    #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
+    stopped_at: Option<u64>,
+    #[serde(default, rename = "modelScoped", skip_serializing_if = "std::ops::Not::not")]
+    model_scoped: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     releasing: bool,
 }
@@ -209,6 +215,7 @@ impl QueueStore {
             agents: Arc::default(),
             edits: Arc::new(Semaphore::new(1)),
             changes: watch::channel(0).0,
+            limit_changes: watch::channel(0).0,
             limits: limit::Classifier::new(),
             views: views::Views::new(),
         }
@@ -230,6 +237,13 @@ impl QueueStore {
                 Ok((session, serde_json::from_value(row)?))
             })
             .collect()
+    }
+
+    pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, Option<u64>>> {
+        let now = disk::now();
+        Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
+            queue.limit_stop.filter(|stop| queue.paused && !stop.due(now)).map(|stop| (id, stop.resets_at))
+        }).collect())
     }
 
     pub(crate) async fn get(&self, session: &str) -> io::Result<Queue> {
@@ -286,10 +300,16 @@ impl QueueStore {
         let store = self.clone();
         let line = |queue: &Queue| (queue.held.clone(), !queue.waiting.is_empty());
         let held_changed = before.as_ref().map(line) != Some(line(&result));
+        let old_limit = before.as_ref().and_then(|queue| queue.limit_stop.as_ref());
+        let limit_changed = old_limit != result.limit_stop.as_ref()
+            || old_limit.is_some() && before.as_ref().is_some_and(|queue| queue.paused != result.paused);
         tokio::task::spawn_blocking(move || {
             let _edit = edit_guard;
             disk::write(&path, &index)?;
             store.notify();
+            if limit_changed {
+                store.limit_changes.send_modify(|revision| *revision = revision.wrapping_add(1));
+            }
             Ok::<_, io::Error>(())
         })
         .await??;
@@ -308,6 +328,10 @@ impl QueueStore {
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> { self.changes.subscribe() }
+
+    pub(crate) fn limit_changes(&self) -> watch::Receiver<u64> {
+        self.limit_changes.subscribe()
+    }
 
     fn waiting_file(&self, id: &str) -> io::Result<PathBuf> {
         if !send::valid_id(id) {
@@ -429,6 +453,8 @@ impl QueueStore {
 }
 
 impl Queue {
+    pub(crate) fn has_limit_stop(&self) -> bool { self.limit_stop.is_some() }
+
     pub(crate) fn is_paused(&self) -> bool {
         self.paused
     }
@@ -442,7 +468,9 @@ impl Queue {
             return format!("Your message is queued for that conversation.{line} {returns}");
         }
         if let Some(limit) = &self.limit_stop {
-            let until = if limit.resets_at.is_some() {
+            let until = if limit.due(disk::now()) {
+                "for the queue to resume"
+            } else if limit.resets_at.is_some() {
                 "for the reset or an explicit resume"
             } else {
                 "for the conversation to resume"
@@ -512,7 +540,7 @@ impl Queue {
 
     /// Why it's held at a usage limit, in words; none where it isn't.
     pub(crate) fn limit_line(&self, home: &Path) -> Option<String> {
-        let stop = self.limit_stop.as_ref().filter(|_| self.paused)?;
+        let stop = self.limit_stop.as_ref().filter(|stop| self.paused && !stop.due(disk::now()))?;
         Some(limit::line(home, stop))
     }
 
@@ -527,8 +555,8 @@ impl Queue {
             value["waiting"] = json!(self.waiting);
         }
         if self.paused {
-            if let Some(stop) = &self.limit_stop {
-                value["line"] = json!(limit::line(home, stop));
+            if let Some(line) = self.limit_line(home) {
+                value["line"] = json!(line);
             }
         } else if !self.waiting.is_empty() {
             if !self.inbox_moved.is_empty() {
@@ -1101,11 +1129,13 @@ pub(crate) async fn advance(
     let current = engine
         .queues
         .put(session, |queue| {
+            if how == Advance::AfterTurn && queue.paused { return; }
             queue.held.retain(|held| held != id);
             queue.came_held.retain(|held| held != id);
         })
         .await
         .map_err(save_failed)?;
+    if how == Advance::AfterTurn && current.paused { return Ok(false); }
     if current.contains(id) {
         if !handoff::send(engine, target, session, id, true).await? {
             return Ok(false);
@@ -2609,7 +2639,6 @@ async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -
         if let Some(limit) = limit
             && !saved.user_paused.unwrap_or_default()
             && (!saved.paused || saved.limit_stop.is_some())
-            && limit.resets_at.is_none_or(|reset| reset > disk::now())
         {
             // A failed inbox read must still leave the reason and reset time saved.
             engine

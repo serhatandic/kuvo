@@ -1,6 +1,7 @@
 //! The installer code and the link records shared with the TypeScript box.
 
 pub(crate) mod credentials;
+pub(crate) mod carried;
 pub mod brought;
 mod join;
 mod queue_work;
@@ -313,6 +314,14 @@ pub(super) struct Applicant {
     pub cancel: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merging: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<carried::Work>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_part: Option<kuvo_wire::documents::Part>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carrying: bool,
+    #[serde(skip)]
+    pub joined: Option<carried::JoinedWork>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub credential_ack: bool,
 }

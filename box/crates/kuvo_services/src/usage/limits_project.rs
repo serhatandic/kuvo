@@ -323,7 +323,7 @@ impl Service {
                 || group.candidates.values().any(|c| c.len() > 1)
             {
                 let agreed = book.groups.entry(id.clone()).or_default();
-                reconcile_account_trails(agreed, &mut group.candidates);
+                reconcile_account_trails(agreed, &mut group.candidates, now);
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
@@ -510,14 +510,14 @@ pub(super) fn shown(window: &Window, now: u64) -> Value {
 pub(super) fn reconcile_account_trails(
     agreed: &mut BTreeMap<String, Trail>,
     candidates: &mut BTreeMap<String, Vec<Trail>>,
+    now: u64,
 ) {
     agreed.retain(|id, _| candidates.contains_key(id));
     for (id, candidates) in candidates {
         candidates.sort_by_key(|t| t.current.read);
         for candidate in candidates {
             if let Some(current) = agreed.get_mut(id) {
-                current.observe(candidate.current.clone(), &BTreeSet::new());
-                current.merge_fired(candidate);
+                current.merge_accepted(candidate, now);
             } else {
                 agreed.insert(id.clone(), candidate.clone());
             }

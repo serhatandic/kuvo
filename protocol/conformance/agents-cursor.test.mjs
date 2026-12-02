@@ -573,6 +573,9 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
     const route = `kuvo/agents/api/session/${session}`;
     const env = { ...base, KUVO_CURSOR_BUN: resolveCursorBun(path.join(root, "bin")), KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_TEST_PRICE_FEEDS: "off" };
     writeStandInCursorSdk(home, sdk);
+    // beta.55 still used the same unversioned 1.0.35 runtime layout as
+    // the reference. Seed both layouts so neither release fetches packages.
+    writeStandInCursorSdk(home, sdk, { typescript: true });
     seedCursorAuth(home);
     seedCursorSession(home, session);
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
@@ -588,7 +591,11 @@ test("a Cursor turn held on an absolute gate finishes once across a resident rep
     residents.push(first.pid);
     const prompt = await request(first, "POST", route + "/prompt", { id: "msg_cursor_kept", text: "wait for update" }, headers);
     assert.equal(prompt.status, 200, prompt.text);
-    await until(async () => texts(await transcript(first, route)).join("") === "Before the switch. ", "Cursor never began its turn.");
+    let before;
+    await until(async () => {
+      before = await transcript(first, route);
+      return texts(before).join("") === "Before the switch. ";
+    }, () => `Cursor never began its turn: ${JSON.stringify(before?.slice(-3))}\n${keeper.log()}`);
     const held = () => holderRecords(home).find(record => record.meta?.provider === CURSOR_PROVIDER && record.meta?.session === session);
     const initial = await until(held, "Cursor never recorded its holder.");
     assert.equal(Object.values(initial.meta.turns)[0]?.turn, "msg_cursor_kept");

@@ -25,7 +25,7 @@ use kuvo_box::marketplace::{
 };
 use kuvo_box::typed::ModelRef;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
-use kuvo_ui::small::Switch;
+use kuvo_ui::small::{FilterChip, Switch};
 use kuvo_ui::text_field::{TextField, TextFieldEvent};
 use kuvo_ui::theme::{MONO_FONT, radius, space};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TextRole, TypeSize};
@@ -1631,24 +1631,7 @@ impl MarketplaceView {
     /// categories, one at a time.
     fn chips(&self, area: &MarketArea, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let chip = |key: String, label: String, count: Option<usize>, on: bool| {
-            div()
-                .id(SharedString::from(format!("market-chip-{key}")))
-                .debug_selector(move || format!("market-chip-{key}"))
-                .flex_none()
-                .h(px(28.))
-                .px(space::S3)
-                .rounded(radius::PILL)
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(space::S1_5)
-                .text_ui(TypeSize::Caption)
-                .when(on, |d| d.bg(c.primary).medium().text_color(c.text_on_primary))
-                .when(!on, |d| d.bg(c.element).border_1().border_color(c.border).text_color(c.text_muted).hover(|s| s.bg(c.hover).text_color(c.text)))
-                .child(label)
-                .children(count.map(|count| div().text_color(if on { c.text_on_primary.opacity(0.7) } else { c.text_faint }).child(count.to_string())))
-        };
+        let chip = |key: String, label: String, count: Option<usize>, on: bool| FilterChip::new(format!("market-chip-{key}"), label).count(count).on(on);
         let mut chips: Vec<AnyElement> =
             vec![chip("all".into(), "All".into(), Some(area.count), self.category.is_none() && !self.added).on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))).into_any_element()];
         let toggles: Vec<MarketAction> = if self.section == Section::Apps { area.filters.iter().filter(|filter| filter.id == "added").cloned().collect() } else { Vec::new() };

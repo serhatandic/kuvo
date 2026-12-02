@@ -405,6 +405,39 @@ impl Trail {
         }
         Some(notices)
     }
+    /// A peer sends its already accepted reading, not a raw provider sample.
+    /// Keep the ordinary reset/corroboration checks while the previous reading
+    /// is current. But a stale accepted snapshot must not veto a later valid
+    /// observation of the same or a newer maker window indefinitely.
+    pub(super) fn merge_accepted(&mut self, candidate: &Self, now: u64) {
+        let next = &candidate.current;
+        let old = &self.current;
+        let replace_stale = next.read > old.read
+            && next.read <= now
+            && next.valid_kept()
+            && next.limit_key() == old.limit_key()
+            && !next.expired(now)
+            && !next.aged_out(now)
+            && (!old.fresh(next.read) || next.fresh(now) && !old.fresh(now))
+            && match (old.resets_at, next.resets_at) {
+                (Some(before), Some(after)) => after >= before,
+                (Some(_), None) => false,
+                _ => true,
+            };
+        if self.observe(next.clone(), &BTreeSet::new()).is_none() && replace_stale {
+            let mut replacement = candidate.clone();
+            replacement.merge_fired(self);
+            if next.resets_at == self.current.resets_at
+                && next.used < self.current.used - DROP
+                && next.used <= 0.9 - DROP
+            {
+                replacement.rearm(Milestone::UnderTenPercent, next.read);
+                replacement.notice_under = Some(false);
+            }
+            *self = replacement;
+        }
+        self.merge_fired(candidate);
+    }
     /// Hiding a metric makes its notice baseline dormant, without destroying
     /// the accepted reading or occurrence counters. A subsequent visible
     /// reading primes the baseline; merely disabling a trigger does not.

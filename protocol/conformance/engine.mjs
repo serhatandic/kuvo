@@ -314,7 +314,7 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
       if (route === "GET /api/skill" && engine.skills) return send({data:engine.skills});
       if (["GET /api/model", "GET /api/model/default", "GET /api/provider", "GET /api/integration"].includes(route)) {
         const catalog = engine.catalogs?.get(path.normalize(folderOf(request))) ?? engine;
-        if (route === "GET /api/model") return send({ data: catalog.models });
+        if (route === "GET /api/model") return catalog.modelListUnavailable ? send({}, 503) : send({ data: catalog.models });
         if (route === "GET /api/model/default") {
           if (catalog.defaultUnavailable) return send({ message: "The default is unavailable." }, 503);
           return send({ data: catalog.defaultModel });
@@ -323,7 +323,7 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
         if (engine.holdIntegrationRead) {
           const hold = engine.holdIntegrationRead;
           engine.holdIntegrationRead = null;
-          const answer = { data: catalog.integrations ?? [] };
+          const answer = { data: structuredClone(catalog.integrations ?? []) };
           hold.entered();
           hold.finish.then(() => send(answer));
           return;
@@ -397,10 +397,11 @@ export async function standInEngine(root, env, { worktreeRoot = path.join(root, 
         if (engine.refuseCredentialDeletes?.has(id)) return send({}, 503);
         const at = engine.credentials.findIndex(each => each.id === id);
         if (at === -1) return send({}, 404);
-        engine.credentials.splice(at, 1);
+        const [removed] = engine.credentials.splice(at, 1);
         for (const integration of engine.integrations) {
           if (integration.connections) integration.connections = integration.connections.filter(each => each.id !== id);
         }
+        engine.credentialDeleted?.(removed);
         return send({ data: {} });
       }
       // Its tools connected (Kuvo Code's own browser's, no integration's), so nothing waits for them.

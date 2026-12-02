@@ -4315,3 +4315,141 @@ async fn linked_work_on_a_member_changes_the_main_queue() {
         assert!(!member.join("run/work-queue/queues/usr_you.json").is_file());
     }).await.expect("linked work on a member reached its main computer");
 }
+
+// A's routes must act on B's own projects, not on matching paths in A's list.
+// The relay is a loopback stand-in; both residents are real.
+#[tokio::test]
+async fn remove_project_on_another_computer() {
+    time::timeout(Duration::from_secs(90), async {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        let trash = root.path().join("trash");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let destinations = Destinations::default();
+        let _relay = run_relay_with(listener, destinations.clone());
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let keep = root.path().join("keep");
+        let delete = root.path().join("delete");
+        let missing = root.path().join("missing");
+        let later = root.path().join("later");
+        let file = root.path().join("file");
+        fs::write(&file, "not a directory").unwrap();
+        for folder in [&keep, &delete, &later] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("source.txt"), "source").unwrap();
+        }
+        for home in [&a, &b] {
+            write(home, "box/projects.json", json!({"version":1,"projects":[
+                {"directory":keep,"name":"Keep"},{"directory":delete,"name":"Delete"},
+                {"directory":missing},{"directory":file},{"directory":later,"name":"Later"}
+            ]}));
+            for (id, folder) in [("ses_keep", &keep), ("ses_delete", &delete), ("ses_later", &later)] {
+                let id = if home == &a { format!("{id}_a") } else { id.to_owned() };
+                seed_read_session(home, &id, None, folder.to_str().unwrap(), None);
+            }
+        }
+        let (_a, app) = start(&a).await;
+        let (mut b_process, _) = start_with_trash(&b, Some(&trash)).await;
+        let (_, info) = request(&app, "GET", "kuvo/info", None, true).await;
+        assert!(info["features"].as_array().unwrap().contains(&json!("projects.remove.remote")));
+        let key = encode(&public(2));
+        let path = |route: &str, folder: &Path| {
+            let query = format!("directory={}&computer={}", percent_encoding::utf8_percent_encode(folder.to_str().unwrap(), percent_encoding::NON_ALPHANUMERIC), percent_encoding::utf8_percent_encode(&key, percent_encoding::NON_ALPHANUMERIC));
+            format!("{route}?{query}")
+        };
+        loop {
+            let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
+            let announced = fs::read(a.join("run/peer-agents.json")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|peers| peers[&key]["features"].as_array().is_some_and(|features| features.contains(&json!("projects.remove.remote"))));
+            if state["computers"][1]["reach"] == "connected" && announced { break; }
+        }
+        let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &keep), None, true).await;
+        assert_eq!(status, 200, "{words}");
+        assert_eq!(words["confirm"]["title"], "Remove Keep on Computer 2?");
+        assert_eq!(words["computer"], "Computer 2");
+        assert_eq!(words["deleteFolder"]["can"], true);
+        assert_eq!(words["deleteFolder"]["directory"], json!(keep));
+        assert!(words["deleteFolder"]["body"].as_str().unwrap().contains("on Computer 2"));
+        let (status, delete_words) = request(&app, "GET", &path("kuvo/projects/remove", &delete), None, true).await;
+        assert_eq!(status, 200, "{delete_words}");
+        assert_eq!(delete_words["deleteFolder"]["can"], true);
+        assert_eq!(delete_words["deleteFolder"]["directory"], json!(delete));
+        for folder in [&missing, &file] {
+            let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", folder), None, true).await;
+            assert_eq!(status, 200, "{words}");
+            assert!(words.get("deleteFolder").is_none(), "{words}");
+            assert!(words["confirm"]["body"].as_str().unwrap().contains("isn’t available as a directory"));
+        }
+        let (status, refused) = request(&app, "DELETE", &path("kuvo/projects", &delete), Some(json!({"deleteFolder":delete})), false).await;
+        assert_eq!(status, 403, "{refused}");
+        let (status, refused) = request(&app, "DELETE", &path("kuvo/projects", &delete), Some(json!({"deleteFolder":keep})), true).await;
+        assert_eq!(status, 400, "{refused}");
+        assert!(delete.exists() && keep.exists());
+        let (status, removed) = request(&app, "DELETE", &path("kuvo/projects", &keep), None, true).await;
+        assert_eq!(status, 200, "{removed}");
+        assert_eq!(removed["computer"], "Computer 2");
+        assert_eq!(removed["sessions"], json!(["ses_keep"]));
+        assert!(keep.join("source.txt").exists());
+        let (status, removed) = request(&app, "DELETE", &path("kuvo/projects", &delete), Some(json!({"deleteFolder":delete_words["deleteFolder"]["directory"]})), true).await;
+        assert_eq!(status, 200, "{removed}");
+        assert_eq!(removed["sessions"], json!(["ses_delete"]));
+        assert!(!delete.exists());
+        let entry = fs::read_dir(&trash).unwrap().next().unwrap().unwrap();
+        assert_eq!(fs::read_to_string(entry.path().join("delete/source.txt")).unwrap(), "source");
+        for (index,id) in ["ses_keep","ses_delete"].into_iter().enumerate() {
+            assert_eq!(read(&b,"box/projects.json")["projects"][index]["removed"], true);
+            assert_ne!(read(&a,"box/projects.json")["projects"][index]["removed"], true);
+            let file = format!("agents/sessions/{id}/session.json");
+            assert_eq!(read(&b,&file)["metadata"]["kuvo.archived"], true);
+            assert_ne!(read(&a,&format!("agents/sessions/{id}_a/session.json"))["metadata"]["kuvo.archived"], true);
+        }
+        let endpoint = destinations.lock().await[&host(2).address].clone();
+        b_process.kill().await.unwrap();
+        endpoint.closed().await;
+        for (method, route) in [("GET", "kuvo/projects/remove"), ("DELETE", "kuvo/projects")] {
+            let body = (method == "DELETE").then(|| json!({"deleteFolder":later}));
+            let (status, words) = request(&app, method, &path(route, &later), body, true).await;
+            assert_eq!(status, 503, "{words}");
+            assert_eq!(words["message"], "Computer 2 isn't answering; try again when it's back.");
+        }
+        // Returning in the same home must not pick up an offline removal.
+        let restarted_at = system_clock();
+        let (mut returning, owner) = start_with_trash(&b, Some(&trash)).await;
+        loop {
+            let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
+            let heard = read(&a, "run/peer-agents.json")[&key]["heard"].as_i64().unwrap_or_default();
+            if state["computers"][1]["reach"] == "connected" && heard >= restarted_at { break; }
+        }
+        let (status, words) = request(&app, "GET", &path("kuvo/projects/remove", &later), None, true).await;
+        assert_eq!(status, 200, "{words}");
+        assert_eq!(words["deleteFolder"]["can"], true);
+        let (status, listed) = request(&owner, "GET", "kuvo/projects", None, true).await;
+        assert_eq!(status, 200, "{listed}");
+        assert_ne!(read(&b,"box/projects.json")["projects"][4]["removed"], true);
+        assert_ne!(read(&b,"agents/sessions/ses_later/session.json")["metadata"]["kuvo.archived"], true);
+        assert!(later.join("source.txt").exists());
+        returning.kill().await.unwrap();
+        // The same member returns with an older feature announcement, as an old release would.
+        let peer = connecting_client(&url, 2, vec![host(1)]).await;
+        let at = system_clock() + 1000;
+        peer.sender.mail(host(1), Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone())).await.unwrap();
+        loop {
+            let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
+            if state["computers"][1]["version"] == "old" { break; }
+        }
+        for (method, route) in [("GET", "kuvo/projects/remove"), ("DELETE", "kuvo/projects")] {
+            let body = (method == "DELETE").then(|| json!({"deleteFolder":later}));
+            let (status, words) = request(&app, method, &path(route, &later), body, true).await;
+            assert_eq!(status, 501, "{words}");
+            assert_eq!(words["message"], "Computer 2 needs a newer Kuvo to remove projects from here.");
+        }
+        assert_ne!(read(&a,"box/projects.json")["projects"][4]["removed"], true);
+        assert_ne!(read(&b,"box/projects.json")["projects"][4]["removed"], true);
+        assert_ne!(read(&b,"agents/sessions/ses_later/session.json")["metadata"]["kuvo.archived"], true);
+        assert!(later.join("source.txt").exists());
+    }).await.expect("remote removal finishes without waiting for an offline computer");
+}

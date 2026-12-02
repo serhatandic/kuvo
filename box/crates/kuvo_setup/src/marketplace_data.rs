@@ -1,0 +1,331 @@
+//! The validated setup-wide Marketplace library. Kept here so joining computers and the
+//! Marketplace routes use the same record format and limits.
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+
+pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
+pub const SKILL_MAX_FILES: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillFile {
+    pub path: String,
+    pub sha256: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSource {
+    pub repository: String,
+    pub path: String,
+    pub commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<String>,
+}
+
+pub fn is_skill_folder(name: &str) -> bool {
+    let len = name.encode_utf16().count();
+    (1..=128).contains(&len)
+        && !name.starts_with('.')
+        && !name.chars().any(|c| matches!(c, '/' | '\\' | '\0'))
+}
+
+pub fn is_item_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    (1..=64).contains(&b.len())
+        && alnum(b[0])
+        && alnum(b[b.len() - 1])
+        && b.iter().all(|&c| alnum(c) || c == b'-')
+}
+
+pub fn is_relative_file(file: &str) -> bool {
+    if file.is_empty()
+        || file.len() > 240
+        || file.starts_with('/')
+        || file.ends_with('/')
+        || file.contains('\\')
+        || file.contains('\0')
+    {
+        return false;
+    }
+    let parts: Vec<&str> = file.split('/').collect();
+    (1..=16).contains(&parts.len())
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && *p != "."
+                && *p != ".."
+                && !p.starts_with('.')
+                && !p.chars().any(char::is_control)
+        })
+}
+
+pub fn is_github_folder(folder: &str) -> bool {
+    if folder.is_empty() {
+        return true;
+    }
+    let normalized = folder
+        .split('/')
+        .map(|p| match p.strip_prefix('.') {
+            Some(r) if !r.is_empty() && !r.starts_with('.') => format!("_{r}"),
+            _ => p.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    is_relative_file(&normalized)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+pub fn pack_file(rel: &str, bytes: &[u8]) -> SkillFile {
+    SkillFile {
+        path: rel.into(),
+        data: STANDARD.encode(bytes),
+        sha256: sha256_hex(bytes),
+    }
+}
+pub fn is_commit_id(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+pub fn is_repo_id(s: &str) -> bool {
+    s.split_once('/').is_some_and(|(o, r)| {
+        (1..=39).contains(&o.len())
+            && (1..=100).contains(&r.len())
+            && !r.contains('/')
+            && o.as_bytes()[0].is_ascii_alphanumeric()
+            && o.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && r.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    })
+}
+pub fn valid_skill_source(s: &SkillSource) -> bool {
+    is_repo_id(&s.repository)
+        && is_github_folder(&s.path)
+        && is_commit_id(&s.commit)
+        && s.r#ref.as_ref().is_none_or(|r| r.len() <= 240)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltinSkill {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+}
+
+pub fn is_endpoint(value: &str) -> bool {
+    value.len() <= 1024
+        && !value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '{' | '}'))
+        && Url::parse(value).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
+}
+
+pub fn valid_catalog_skill_files(files: &[SkillFile]) -> bool {
+    if files.is_empty() || files.len() > SKILL_MAX_FILES {
+        return false;
+    }
+    let (mut total, mut paths) = (0usize, HashSet::new());
+    for f in files {
+        if !is_relative_file(&f.path) || f.path.contains(':') || f.data.len() > 90_000 {
+            return false;
+        }
+        let Ok(bytes) = STANDARD.decode(&f.data) else {
+            return false;
+        };
+        total = total.saturating_add(bytes.len());
+        if total > SKILL_FILE_LIMIT
+            || STANDARD.encode(&bytes) != f.data
+            || sha256_hex(&bytes) != f.sha256
+            || !paths.insert(f.path.as_str())
+        {
+            return false;
+        }
+    }
+    paths.contains("SKILL.md")
+        && paths.iter().all(|f| {
+            let p: Vec<&str> = f.split('/').collect();
+            (1..p.len()).all(|n| !paths.contains(p[..n].join("/").as_str()))
+        })
+}
+
+pub const MAX_BYTES: usize = 110 * 1024;
+pub const CORRUPT: &str = "The saved Marketplace data could not be read.";
+pub const FULL: &str =
+    "Your setup’s Marketplace storage is full. Remove a skill before adding another.";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledApp {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub summary: String,
+    pub url: String,
+    pub auth: String,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+}
+
+pub fn valid_headers(headers: &BTreeMap<String, String>) -> bool {
+    headers.len() <= 32
+        && headers.iter().all(|(key, value)| {
+            http::HeaderName::from_bytes(key.as_bytes()).is_ok()
+                && value.len() <= 8192
+                && http::HeaderValue::from_str(value).is_ok()
+        })
+        && headers
+            .keys()
+            .map(|k| k.to_ascii_lowercase())
+            .collect::<HashSet<_>>()
+            .len()
+            == headers.len()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledSkill {
+    pub name: String,
+    pub files: Vec<SkillFile>,
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SkillSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedManaged {
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SkillSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedSkill {
+    pub name: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<BuiltinSkill>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed: Option<RemovedManaged>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installations {
+    pub format: u32,
+    pub apps: Vec<InstalledApp>,
+    pub skills: Vec<InstalledSkill>,
+    #[serde(
+        rename = "removedSkills",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub removed_skills: Option<Vec<RemovedSkill>>,
+}
+
+impl Default for Installations {
+    fn default() -> Self {
+        Self {
+            format: 1,
+            apps: Vec::new(),
+            skills: Vec::new(),
+            removed_skills: None,
+        }
+    }
+}
+
+pub fn removal_for<'a>(state: &'a Installations, name: &str) -> Option<&'a RemovedSkill> {
+    state
+        .removed_skills
+        .as_deref()?
+        .iter()
+        .find(|r| r.name == name && r.restored != Some(true))
+}
+pub fn skill_revision(skill: &InstalledSkill) -> String {
+    sha256_hex(serde_json::to_string(skill).unwrap_or_default().as_bytes())
+}
+fn non_empty(s: &str, max: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= max
+}
+
+pub fn valid_installed_app(a: &InstalledApp) -> bool {
+    is_item_id(&a.id)
+        && a.id.len() <= 52
+        && non_empty(&a.title, 100)
+        && non_empty(&a.category, 50)
+        && non_empty(&a.summary, 200)
+        && is_endpoint(&a.url)
+        && valid_headers(&a.headers)
+        && matches!(a.auth.as_str(), "open" | "token" | "oauth")
+        && matches!(a.origin.as_str(), "catalog" | "custom")
+}
+
+pub fn valid_installed_skill(s: &InstalledSkill) -> bool {
+    is_item_id(&s.name)
+        && valid_catalog_skill_files(&s.files)
+        && match s.origin.as_str() {
+            "github" => s.source.as_ref().is_some_and(valid_skill_source),
+            "catalog" => {
+                s.source.is_none() && s.version.as_deref().is_some_and(|v| non_empty(v, 64))
+            }
+            "folder" | "created" => s.source.is_none(),
+            _ => false,
+        }
+}
+
+fn valid_removed_skill(r: &RemovedSkill) -> bool {
+    is_skill_folder(&r.name)
+        && r.key.len() == 36
+        && r.key
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-'))
+        && r.restored.is_none_or(|b| b)
+        && r.builtin
+            .as_ref()
+            .is_none_or(|b| b.id == r.name && non_empty(&b.title, 1024) && b.summary.len() <= 4096)
+        && r.managed.as_ref().is_none_or(|m| match m.origin.as_str() {
+            "github" => m.source.as_ref().is_some_and(valid_skill_source),
+            "catalog" => m.version.as_deref().is_some_and(|v| non_empty(v, 64)),
+            "folder" | "created" => true,
+            _ => false,
+        })
+}
+
+pub fn parse_installations(val: Option<&Value>) -> Result<Installations, String> {
+    let Some(val) = val else {
+        return Ok(Installations::default());
+    };
+    if val.get("format").and_then(Value::as_u64) != Some(1) {
+        return Err(CORRUPT.into());
+    }
+    let parsed: Installations =
+        serde_json::from_value(val.clone()).map_err(|_| CORRUPT.to_owned())?;
+    if parsed.apps.iter().all(valid_installed_app)
+        && parsed.skills.iter().all(valid_installed_skill)
+        && parsed
+            .removed_skills
+            .as_deref()
+            .is_none_or(|l| l.iter().all(valid_removed_skill))
+    {
+        Ok(parsed)
+    } else {
+        Err(CORRUPT.into())
+    }
+}

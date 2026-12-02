@@ -12,18 +12,26 @@ use serde_json::{Value, json};
 pub(crate) use moments::{Blocked, Moments};
 
 /// The moments of the coding agents' conversations here (`merged`), from their turns' events,
-/// starting from those `seed` stopped.
+/// starting from those `seed` stopped. The queue (not an old failure event) owns limit stops.
 pub(crate) fn moments(
     mut events: Option<crate::AgentEvents>,
+    queues: crate::queue::QueueStore,
     seed: Vec<(String, Blocked)>,
     merged: tokio::sync::watch::Sender<Arc<Moments>>,
     stop: tokio_util::sync::CancellationToken,
 ) {
     tokio::spawn(async move {
         let mut follow = moments::Follow::seeded(seed);
+        let mut queue_changes = queues.limit_changes();
+        let mut active_limits = queues.active_limits().await.unwrap_or_default();
         loop {
+            let at = crate::disk::now();
+            active_limits.retain(|_, reset| reset.is_none_or(|reset| reset > at));
+            let deadline = active_limits.values().flatten().copied().min();
+            let mut now = follow.moments();
+            now.stopped.retain(|_, blocked| *blocked != Blocked::Limit);
+            now.stopped.extend(active_limits.keys().map(|id| (id.clone(), Blocked::Limit)));
             merged.send_if_modified(|current| {
-                let now = follow.moments();
                 let changed = **current != now;
                 if changed {
                     *current = Arc::new(now);
@@ -32,6 +40,16 @@ pub(crate) fn moments(
             });
             tokio::select! {
                 () = stop.cancelled() => break,
+                changed = queue_changes.changed() => {
+                    if changed.is_err() { break; }
+                    if let Ok(limits) = queues.active_limits().await { active_limits = limits; }
+                },
+                () = async {
+                    match deadline {
+                        Some(at) => timer_fires::sleep(Timer::EngineQueueLimit, std::time::Duration::from_millis(at.saturating_sub(crate::disk::now()).max(1))).await,
+                        None => std::future::pending().await,
+                    }
+                } => {},
                 event = async {
                     match &mut events {
                         Some(events) => events.recv().await,

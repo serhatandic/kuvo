@@ -1,4 +1,4 @@
-//! An authenticated Work Queue read with no outbox, reply files, or reach changes.
+//! Authenticated immediate peer calls, with no outbox, reply files, or reach changes.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -27,6 +27,7 @@ use crate::{
 };
 
 pub const FEATURE: &str = "work-queue.forward.memory";
+pub const PROJECT_REMOVAL_FEATURE: &str = "projects.remove.remote";
 pub const SEARCH_FEATURE: &str = "search.setup";
 const FENCE: &[u8] = b"kuvo-fence:";
 const MAX_ACTIVE: usize = 16;
@@ -50,7 +51,11 @@ pub struct Read {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Kind {
     Record,
-    File { name: String },
+    File {
+        name: String,
+    },
+    /// Explicit project removal, never a queued operation.
+    ProjectRemoval,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -211,6 +216,7 @@ impl Handle {
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("wqa_{}", encode(&random));
         let at = self.reader.now();
+        let removing = read.kind == Kind::ProjectRemoval;
         let act = Act::new(id.clone(), at, read);
         if !act.valid() {
             return Err(Error::Invalid);
@@ -233,7 +239,10 @@ impl Handle {
                         watching_delivery = false;
                         continue;
                     }
-                    event = receive(&mut events) => event?,
+                    event = receive(&mut events) => match event {
+                        Err(Error::Offline) if removing => return Err(Error::Timeout),
+                        event => event?,
+                    },
                 };
                 if let Some(answer) = self.check_reply(&event, peer, &id, &setup)? {
                     return Ok(answer);
@@ -268,8 +277,8 @@ impl Handle {
         Ok(Some(acted.answer))
     }
 
-    /// Each service selects the read operations it accepts. No method other
-    /// than GET reaches the handler, even from an authenticated computer.
+    /// Each service selects the operations it accepts. Only the explicitly
+    /// admitted project removal can reach a handler with a non-GET method.
     pub fn serve<F, Fut>(&self, handler: F) -> Option<tokio::task::JoinHandle<()>>
     where
         F: Fn(ComputerKey, Read) -> Fut + Send + 'static,
@@ -295,7 +304,7 @@ impl Handle {
         loop {
             let event = tokio::select! {
                 result = active.join_next(), if !active.is_empty() => {
-                    if let Some(Ok(key)) = result {
+                    if let Some(Ok((key, false))) = result {
                         recent.insert(key, Instant::now() + Duration::from_secs(4));
                     }
                     continue;
@@ -326,20 +335,38 @@ impl Handle {
             let at = self.reader.now();
             let sent = act.at;
             let read = act.into_read();
-            let wait = read.wait();
-            recent.insert(key.clone(), now + wait + Duration::from_secs(4));
+            let removing = read.kind == Kind::ProjectRemoval;
+            let age = at.saturating_sub(sent).max(0) as u64;
+            // A late mutation must not start a fresh timeout after its sender has
+            // already stopped waiting. Read operations keep their historic window.
+            let wait = if removing {
+                read.wait().saturating_sub(Duration::from_millis(age))
+            } else {
+                read.wait()
+            };
+            let remember = if removing {
+                Duration::from_secs(120)
+            } else {
+                wait + Duration::from_secs(4)
+            };
+            recent.insert(key.clone(), now + remember);
             let view = self.reader.view();
-            let clock = at.saturating_sub(sent) > 600_000 || sent.saturating_sub(at) > 60_000;
-            let future = (!clock).then(|| handler(key.0, read));
+            let expired = removing && wait.is_zero();
+            let clock = age > 600_000 || sent.saturating_sub(at) > 60_000;
+            let future = (!clock && !expired).then(|| handler(key.0, read));
             let handle = self.clone();
             active.spawn(async move {
                 let answer = match future {
                     Some(read) => match tokio::time::timeout(wait, read).await {
                         Ok(answer) => answer,
-                        Err(_) => return key,
+                        Err(_) => return (key, removing),
+                    },
+                    None if expired => Answer {
+                        status: 503,
+                        value: json!({"message": "The request arrived too late. The project wasn't removed; try again."}),
                     },
                     None => Answer {
-                        status: 409,
+                        status: if removing { 400 } else { 409 },
                         value: json!({"message": format!(
                             "{}'s clock and {}'s are too far apart to take it: check both computers' time.",
                             view.roster.name, view.roster.member(&key.0).map_or("", |member| &member.name)
@@ -347,7 +374,7 @@ impl Handle {
                     },
                 };
                 let _ = handle.send_reply(key.0, &setup, &key.1, answer).await;
-                key
+                (key, removing)
             });
         }
     }
@@ -372,7 +399,9 @@ impl Handle {
 impl Read {
     fn wait(&self) -> Duration {
         Duration::from_secs(
-            if matches!(self.kind, Kind::File { .. }) || self.area.as_deref() == Some("backup") {
+            if matches!(self.kind, Kind::File { .. } | Kind::ProjectRemoval)
+                || self.area.as_deref() == Some("backup")
+            {
                 60
             } else {
                 20
@@ -383,14 +412,15 @@ impl Read {
 
 impl Act {
     fn new(id: String, at: i64, read: Read) -> Self {
-        let (action, name) = match read.kind {
-            Kind::Record => (None, None),
-            Kind::File { name } => (Some("file".to_owned()), Some(name)),
+        let (method, action, name) = match read.kind {
+            Kind::Record => ("GET", None, None),
+            Kind::File { name } => ("GET", Some("file".to_owned()), Some(name)),
+            Kind::ProjectRemoval => ("DELETE", None, None),
         };
         Self {
             id,
             at,
-            method: "GET".to_owned(),
+            method: method.to_owned(),
             item: read.item,
             area: read.area,
             action,
@@ -407,17 +437,27 @@ impl Act {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         });
-        id && self.method == "GET"
-            && short(&self.item)
-            && match self.action.as_deref() {
-                None => true,
-                Some("file") => self.name.as_deref().is_some_and(short),
+        id && short(&self.item)
+            && match self.method.as_str() {
+                "GET" => match self.action.as_deref() {
+                    None => true,
+                    Some("file") => self.name.as_deref().is_some_and(short),
+                    _ => false,
+                },
+                "DELETE" => {
+                    self.area.as_deref() == Some("projects")
+                        && self.item == "remove"
+                        && self.action.is_none()
+                        && self.name.is_none()
+                }
                 _ => false,
             }
     }
 
     fn into_read(self) -> Read {
-        let kind = if self.action.as_deref() == Some("file") {
+        let kind = if self.method == "DELETE" {
+            Kind::ProjectRemoval
+        } else if self.action.as_deref() == Some("file") {
             Kind::File {
                 name: self.name.unwrap_or_default(),
             }

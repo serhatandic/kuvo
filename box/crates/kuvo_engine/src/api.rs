@@ -110,16 +110,23 @@ impl Engine {
 
     /// OpenCode's answer while it runs, never started for it, for the folder `directory` names
     /// (its own where none): what another part of the box asks of its server, its MCP servers,
-    /// sign-ins and skills. `start` starts it first, for a change you asked for.
+    /// sign-ins and skills. Only an explicit provider sign-in may start it; a change holds
+    /// it until the request returns.
     pub async fn call_opencode(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
         directory: Option<&str>,
-        start: bool,
+        start_sign_in: bool,
     ) -> Result<Value, String> {
-        let demand = if start { Demand::Start } else { Demand::Existing };
+        let demand = if start_sign_in {
+            Demand::Start
+        } else if method == Method::GET {
+            Demand::Passive
+        } else {
+            Demand::Existing
+        };
         let lease = self
             .opencode(demand)
             .await
@@ -132,7 +139,7 @@ impl Engine {
 
     /// Whether OpenCode's server is running now (it's never started to say).
     pub async fn opencode_running(&self) -> bool {
-        self.opencode(Demand::Existing).await.is_some()
+        self.opencode(Demand::Passive).await.is_some()
     }
 
     /// OpenCode's accounts as its server says while it runs, otherwise as kept from its last run:
@@ -141,11 +148,10 @@ impl Engine {
         if let Some(accounts) = self.live_opencode_accounts().await {
             return accounts;
         }
-        let home = self.home.clone();
-        tokio::task::spawn_blocking(move || crate::models::kept::read(&home).map(|(_, raw)| raw.accounts))
+        self.catalogs
+            .kept(self)
             .await
-            .ok()
-            .flatten()
+            .map(|raw| raw.accounts)
             .unwrap_or_default()
     }
 

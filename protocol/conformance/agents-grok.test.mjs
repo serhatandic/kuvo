@@ -4,14 +4,75 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { boxBinary, openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
-import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls } from "./claude.mjs";
-import { providers, scriptedAcp } from "./acp.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
+import { agentsOn, providers, scriptedAcp } from "./acp.mjs";
 
 const provider = providers.grok;
 const typescript = boxBinary().typescript;
 const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 const words = (text) => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
+
+test("the Rust keeper keeps a Grok turn across a release switch", { timeout: 90000, skip: typescript }, async () => {
+  const binary = boxBinary();
+  const root = scratch();
+  const home = path.join(root, "box");
+  const relay = await localRelay();
+  const session = "ses_grokKept";
+  const route = "kuvo/agents/api/session/" + session;
+  const residents = [];
+  let keeper, control;
+  try {
+    privateHome(home);
+    const base = isolatedEnv(root);
+    const grok = agentsOn(home, base);
+    const env = { ...base, ...grok.env, KUVO_SANDBOX: "off" };
+    write(path.join(home, "folder-version.json"), '{"version":23}\n');
+    grok.seed(session);
+    grok.script("Wait for switch", [words("Before switch."), { until: "grok-after-switch" }, words("After switch.")]);
+    const releases = twoReleases(binary, home, env, relay);
+    control = releases.control;
+    await control(["select", releases.old]);
+    keeper = boxCommand(binary, home, env, relay, ["keep"]);
+    const first = await keptListener(home, keeper);
+    residents.push(first.pid);
+    const prompt = await request(first, "POST", route + "/prompt", { id: "msg_grokKept", text: "Wait for switch" }, headers);
+    assert.equal(prompt.status, 200, prompt.text);
+    await until(async () => texts(await transcript(first, route)).join("").includes("Before switch."), () => keeper.log());
+    const held = () => holderRecords(home).find(record => record.meta?.provider === provider &&
+      Object.values(record.meta.turns ?? {}).some(turn => turn.turn === "msg_grokKept"));
+    const initial = await until(held, "Grok's turn must be held before switching.");
+    await control(["select", releases.next]);
+    const second = await keptListener(home, keeper, first.pid);
+    residents.push(second.pid);
+    await until(() => !fs.existsSync(path.join(home, "run", "previous")) &&
+      fs.readFileSync(path.join(home, "active-release"), "utf8").trim() === releases.next,
+      "The keeper must confirm the new release.");
+    assert.equal(fs.existsSync(path.join(home, "run", "update-cannot")), false);
+    const after = await until(() => {
+      const record = held();
+      return record?.generation > initial.generation && record;
+    }, "The new resident must adopt Grok's holder.");
+    assert.deepEqual([after.pid, after.child], [initial.pid, initial.child]);
+    grok.go("grok-after-switch");
+    const rows = await until(async () => {
+      const rows = await transcript(second, route);
+      return rows.at(-1)?.outcome === "succeeded" && rows;
+    }, () => keeper.log(), 30000);
+    assert.equal(texts(rows).join(""), "Before switch.After switch.");
+    assert.equal(grok.sent("session/prompt").length, 1, "The held turn must not be sent twice.");
+  } finally {
+    try {
+      if (keeper && control) await control(["off"]);
+    } finally {
+      await keeper?.stop();
+      await stopPids(residents);
+      await stopFixtureHolders(home);
+      await relay.close();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }
+});
 
 test("opening the app reads Grok's account and models without starting Grok", { timeout: 60000, skip: typescript && "The reference asks `grok models`." }, async t => {
   const acp = await scriptedAcp({ names: ["grok"], agy: false });

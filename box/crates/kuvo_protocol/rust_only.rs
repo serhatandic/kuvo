@@ -7,5 +7,8 @@ pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
     ("GET kuvo/work-queue/preferences", None),
     ("PATCH kuvo/work-queue/preferences", None),
     ("POST kuvo/agent-tools", Some(503)),
+    ("POST kuvo/setup/notices/seen", None),
+    ("POST kuvo/setup/notices/dismiss", None),
+    ("POST kuvo/setup/notices/clear", None),
     ("POST kuvo/agents/api/session/:id/edit-resend", None),
 ];
