@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The Library keeps its own copies of images so removing the original files need not break them.
+
 - Settings › Agents has a Use the Work Queue switch, to turn off sessions working from Work Queue items and keeping their status up to date.
 
 - A message you sent with only a picture or file shows its time and Edit. Long text pasted while editing a sent message is marked as pasted, as in a new one.

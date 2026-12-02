@@ -508,6 +508,209 @@ async fn secrets_git_policy_budget_restore_and_format_refusal() {
     assert!(!future_dir.join("log/0000-00.jsonl").exists());
 }
 
+/// The Library must own its copy, even when no artifact history is available to rescue it.
+#[tokio::test]
+async fn library_image_survives_deleting_the_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = image_library(tmp.path());
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPgEpEDIgYIBQAGTgDxOGMygQAAAABJRU5ErkJggg==").unwrap();
+    let image = make_file(&tmp.path().join("worktree/shot.png"), &png);
+    library.handed(image_handover(&image));
+    let id = kuvo_services::library::LibraryStore::id_of(&image.to_string_lossy());
+    fs::remove_file(&image).unwrap();
+    drop(library);
+
+    // Reopen as if the computer had restarted after the worktree was cleaned.
+    let library = image_library(tmp.path());
+    let dispatcher = image_dispatcher(library);
+    let (status, item, _) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(item["there"], true, "the Library image must survive removing its original");
+    assert_eq!(item["thumbnail"], true);
+    assert_eq!(item["missing"], false);
+    assert_eq!(item["stored"], true);
+    let (status, _, bytes) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{id}/thumbnail"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    let (status, _, bytes) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{id}/file"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, png);
+    assert_eq!(fs::read(item["path"].as_str().unwrap()).unwrap(), bytes);
+    assert_eq!(item["originalPath"], image.to_string_lossy().as_ref());
+}
+
+/// Existing Library logs name the original files. A background pass can be interrupted
+/// after any completed entry, and reopening the store does not need those originals again.
+#[tokio::test]
+async fn library_backfill_resumes_and_does_no_work_twice() {
+    for interrupted in [false, true] {
+        check_library_backfill(interrupted).await;
+    }
+}
+
+async fn check_library_backfill(interrupted: bool) {
+    use kuvo_services::library::LibraryStore;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("library");
+    fs::create_dir_all(&root).unwrap();
+    let files = [
+        make_file(&tmp.path().join("first.png"), b"first image"),
+        make_file(&tmp.path().join("second.png"), b"second image"),
+        tmp.path().join("missing.png"),
+    ];
+    let mut log = String::new();
+    let ids: Vec<_> = files.iter().map(|path| {
+        let id = LibraryStore::id_of(&path.to_string_lossy());
+        log.push_str(&json!({
+            "id": id,
+            "path": path,
+            "name": path.file_name().unwrap().to_string_lossy(),
+            "kind": "image", "type": "image/png", "how": "shown",
+            "at": "2026-11-01T10:00:00.000Z", "formatVersion": 1,
+        }).to_string());
+        log.push('\n');
+        id
+    }).collect();
+    let log_path = root.join("log.jsonl");
+    fs::write(&log_path, log).unwrap();
+
+    // A single completed migration, then close the store before the next item.
+    let library = image_library(tmp.path());
+    if interrupted {
+        assert_eq!(library.store().backfill_images_batch(1), 1);
+        let migrated: Vec<_> = ids[..2].iter().filter_map(|id| {
+            let item = library.store().get(id).unwrap();
+            item.original_path.is_some().then_some(item)
+        }).collect();
+        assert_eq!(migrated.len(), 1);
+        let migrated = &migrated[0];
+        let original = migrated.original_path.as_ref().unwrap();
+        let bytes = fs::read(original).unwrap();
+        fs::remove_file(original).unwrap();
+        assert_eq!(fs::read(&migrated.path).unwrap(), bytes);
+        drop(library);
+    } else {
+        assert_eq!(library.store().backfill_images(), 2);
+        drop(library);
+    }
+    let library = image_library(tmp.path());
+    assert_eq!(library.store().backfill_images(), if interrupted { 1 } else { 0 });
+    let before = fs::read(&log_path).unwrap();
+    assert_eq!(library.store().backfill_images(), 0);
+    assert_eq!(fs::read(&log_path).unwrap(), before, "a second backfill must not rewrite the index");
+    assert_eq!(library.store().store_bytes(), 23);
+    for original in &files[..2] {
+        if original.exists() { fs::remove_file(original).unwrap(); }
+    }
+    let dispatcher = image_dispatcher(library);
+    for (id, expected) in ids[..2].iter().zip([b"first image".as_slice(), b"second image".as_slice()]) {
+        let (status, _, raw) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{id}/file"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(raw, expected);
+    }
+    let missing = &ids[2];
+    let (status, item, _) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{missing}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(item["there"], false);
+    assert_eq!(item["thumbnail"], false);
+    assert_eq!(item["missing"], true);
+    assert_eq!(item["stored"], false);
+    let (status, deleted, _) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{missing}/file"), None).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(deleted["message"], "This file was deleted");
+    let (status, hidden, _) = call_route(&dispatcher, Method::POST, &format!("kuvo/library/{missing}/hide"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(hidden["hidden"].is_number());
+}
+
+/// Two images with identical contents share the stored copy, and removal only frees it when
+/// the last Library item using it is removed.
+#[tokio::test]
+async fn library_deduplicates_images_and_frees_the_last_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let library = image_library(tmp.path());
+    let bytes = b"same picture";
+    let first = make_file(&tmp.path().join("first.png"), bytes);
+    let second = make_file(&tmp.path().join("second.png"), bytes);
+    let first_item = library.store().hand(image_handover(&first)).unwrap();
+    let second_item = library.store().hand(image_handover(&second)).unwrap();
+    assert_ne!(first_item.id, second_item.id);
+    assert_eq!(first_item.path, second_item.path);
+    assert_eq!(library.store().store_bytes(), bytes.len() as u64);
+    fs::remove_file(first).unwrap();
+    fs::remove_file(second).unwrap();
+
+    let dispatcher = image_dispatcher(library.clone());
+    let (status, listed, _) = call_route(&dispatcher, Method::GET, "kuvo/library", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["computers"][0]["storeBytes"], bytes.len());
+    assert_eq!(listed["computers"][0]["storeLimitBytes"], kuvo_services::library::store::IMAGE_STORE_LIMIT);
+    let hide_route = |id: &str| format!("kuvo/library/{id}/hide");
+    let (status, _, _) = call_route(&dispatcher, Method::POST, &hide_route(&first_item.id), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(library.store().store_bytes(), bytes.len() as u64);
+    let (status, _, raw) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{}/file", second_item.id), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(raw, bytes);
+
+    // Undoing the first removal must still work when the other item pins the
+    // blob, even though neither original remains.
+    let (status, restored, _) = call_route(&dispatcher, Method::POST, &hide_route(&first_item.id), Some(json!({"hidden": false}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["stored"], true);
+    let (status, _, raw) = call_route(&dispatcher, Method::GET, &format!("kuvo/library/{}/file", first_item.id), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(raw, bytes);
+    assert_eq!(call_route(&dispatcher, Method::POST, &hide_route(&first_item.id), Some(json!({}))).await.0, StatusCode::OK);
+    let (status, _, _) = call_route(&dispatcher, Method::POST, &hide_route(&second_item.id), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(library.store().store_bytes(), 0);
+    assert!(!Path::new(&second_item.path).exists(), "the final removal must reclaim the file");
+    drop(dispatcher);
+    drop(library);
+
+    let library = image_library(tmp.path());
+    assert_eq!(library.store().backfill_images(), 0);
+    assert_eq!(library.store().store_bytes(), 0);
+    let dispatcher = image_dispatcher(library);
+    let (_, listed, _) = call_route(&dispatcher, Method::GET, "kuvo/library", None).await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 0);
+    assert_eq!(listed["computers"][0]["storeBytes"], 0);
+    let (_, hidden, _) = call_route(&dispatcher, Method::GET, "kuvo/library?hidden=1", None).await;
+    assert_eq!(hidden["items"].as_array().unwrap().len(), 2);
+}
+
+fn image_library(home: &Path) -> LibraryService {
+    LibraryService::open(home.join("library"), LibraryOptions {
+        bots: home.join("bots"),
+        sessions: home.join("sessions"),
+        artifacts: None,
+        computer: Arc::new(|| "Studio".into()),
+        platform: ThumbnailPlatform::Other,
+        clock: None,
+    }).unwrap()
+}
+
+fn image_handover(path: &Path) -> Handover {
+    Handover {
+        path: path.to_string_lossy().into_owned(),
+        how: How::Shown,
+        bot: None,
+        session: Some("ses_image".into()),
+        group: None,
+        message: None,
+        part: None,
+        at: None,
+    }
+}
+
+fn image_dispatcher(library: LibraryService) -> Dispatcher {
+    let mut reg = Registry::new();
+    kuvo_services::library::register(&mut reg, LibraryHandle::Ready(library), None);
+    reg.build(LineTiming::default())
+}
+
 #[tokio::test]
 async fn library_handovers_filtering_hiding_backfill_and_peer_merging() {
     let tmp = tempfile::tempdir().unwrap();
@@ -649,7 +852,7 @@ async fn library_handovers_filtering_hiding_backfill_and_peer_merging() {
     );
     assert!(report.exists());
 
-    // Gone picture still opens from artifact copy; gone attached file returns 410
+    // Gone original picture still opens from the Library copy
     let chart_id = listed["items"]
         .as_array()
         .unwrap()
@@ -675,7 +878,7 @@ async fn library_handovers_filtering_hiding_backfill_and_peer_merging() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(raw, vec![0x89, 0x50, 0x4e, 0x47, 1, 2]);
 
-    // Hide keeps file on disk and persists across restart
+    // Hide removes the item from the visible Library, retaining its history
     let (st, hidden_item, _) = call_route(
         &dispatcher,
         Method::POST,
