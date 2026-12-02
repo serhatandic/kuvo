@@ -338,9 +338,9 @@ async function browserMcp(box, record, relay) {
     client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${relay.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${relay.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   }
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
-  async function mcp(method,params={}){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}
+  async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
-  return {client,call:(name,args={})=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":"ses_browser"}}),close:async()=>{client.child.stdin.end();await client.exited;}};
+  return {client,call:(name,args={},onProgress)=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":"ses_browser",...(onProgress?{progressToken:"browser-test"}:{})}},onProgress),close:async()=>{client.child.stdin.end();await client.exited;}};
 }
 function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
 function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
@@ -873,22 +873,29 @@ input.on("end",()=>process.exit(0));
 `;
 }
 
-async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac"}={}) {
+async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, kind="mac", hold=false, lowDisk=false, offline=false, retryMs}={}) {
   const fs=await import("node:fs"),{write}=await import("./adapter.mjs");
   const {makeZip,served,startSource}=await import("../../box/bridge-tests/browser-source-stand-in.js");
   const executable="Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
   const platform=process.arch==="arm64"?"mac-arm64":"mac-x64";
   const zip=makeZip([{name:"chrome-"+platform+"/"+executable,data:chromeScript("158.0.8127.91"),mode:0o755}]);
   const {pins,files}=served({darwin:{version:"158.0.8127.91",aarch64:zip,x86_64:zip}});
-  const source=await startSource(files,corrupt?address=>{
+  let release;
+  const gate=hold?new Promise(resolve=>{release=resolve;}):Promise.resolve();
+  if(lowDisk)for(const arch of ["aarch64","x86_64"])pins.darwin.chromium[arch].size=Number.MAX_SAFE_INTEGER;
+  let attempts=0;
+  const source=await startSource(files,async address=>{
     if(!files.has(address))return null;
+    await gate;
+    if(offline && ++attempts===1)return {disconnect:true};
+    if(!corrupt)return null;
     const body=Buffer.from(files.get(address));body[0]^=1;return {status:200,body};
-  }:undefined);
-  t.after(()=>source.close());
+  });
+  t.after(()=>{release?.();return source.close();});
   const {computer,relay}=await bench(t);
   const box=await computer("Mac Chrome",undefined,folder=>{
     const pin=path.join(folder,"pins.json");write(pin,JSON.stringify(pins));
-    return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:"darwin"};
+    return {OPENCODE_PASSWORD:"fixture-local-password",KUVO_TEST_NO_PEERS:"1",KUVO_BROWSER_SOURCE:source.url,KUVO_BROWSER_PINS:pin,KUVO_BROWSER_SYSTEM:"darwin",...(retryMs?{KUVO_TEST_BROWSER_RETRY_MS:String(retryMs)}:{})};
   });
   write(path.join(box.home,"box","kind"),kind+"\n");
   if(older){
@@ -908,16 +915,16 @@ async function macBrowserDownload(t, {older=false, corrupt=false, stale=false, k
   const record=await box.start().ready(),ask=box.connect(record);
   const info=await ask("GET","kuvo/info");
   const mcp=await browserMcp(box,record,relay);
-  return {box,ask,info,mcp,url,source,fs,executable,record,requests};
+  return {box,ask,info,mcp,url,source,fs,executable,record,requests,release};
 }
 
-for(const older of [false,true])test(older?"a Mac upgrades its older browser on use":"a fresh Mac downloads and uses its own browser on first use",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+for(const older of [false,true])test(older?"a Mac upgrades its older browser in the background":"a fresh Mac prepares its browser before first use",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
   const {box,ask,info,mcp,url,source,fs,executable,record,requests}=await macBrowserDownload(t,{older});
   const {until}=await import("./adapter.mjs");
   try{
-    const before=(await ask("GET","kuvo/browser")).json;
-    assert.equal(before.state,older?"ready":"missing");
-    assert.equal(downloads(source).length,0,"No download before first browser use");
+    const before=await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91"&&status;},"The browser was not prepared before first use",30000);
+    assert.equal(downloads(source).length,1);
+    assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
     if(!older){
       // The GPUI desktop registers itself, not a native browser driver.
       assert.equal((await ask("POST","kuvo/box/app",{desktop:path.join(box.env.HOME,"Fixture Desktop.app")},{"x-kuvo-from":"app"})).status,200);
@@ -927,7 +934,7 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser on 
     assert.match(said(result),/Local browser fixture/);
     assert.ok(requests.includes("/"),"Chrome stand-in reached the local page");
     assert.equal(before.chromium,"158.0.8127.91");
-    assert.equal(before.installed,older?"155.0.8059.79":null);
+    assert.equal(before.installed,"158.0.8127.91");
     assert.ok(info.json.features.includes("browser.view"));
     const browser=path.join(box.home,"browser");
     await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91";},"The pinned browser did not become current",30000);
@@ -947,6 +954,52 @@ for(const older of [false,true])test(older?"a Mac upgrades its older browser on 
       const pages=await view.until(message=>message.method==="Kuvo.pages"&&message.params.pages.some(page=>page.url===address));
       assert.equal(pages.params.pages.find(page=>page.url===address).title,"Browser fixture");
     }finally{await view.close();}
+  }finally{await mcp.close();}
+});
+
+test("first use joins the background browser download",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {ask,mcp,url,source,release,fs,box}=await macBrowserDownload(t,{hold:true});
+  const {until}=await import("./adapter.mjs");
+  try{
+    await until(()=>downloads(source).length===1,"The background download did not start",30000);
+    let finished=false;
+    let progress;
+    const pending=mcp.call("browser_navigate",{url},notice=>{progress=notice;}).then(result=>{finished=true;return result;});
+    await until(()=>progress,"The browser tool did not report progress",15000);
+    assert.deepEqual(progress,{progressToken:"browser-test",progress:0,message:"Getting the browser ready…"});
+    const status=(await ask("GET","kuvo/browser")).json;
+    assert.equal(status.message,"Getting the browser ready…");
+    assert.equal(finished,false);
+    assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")));
+    release();
+    assert.match(said(await pending),/Local browser fixture/);
+    assert.equal(downloads(source).length,1);
+  }finally{release();await mcp.close();}
+});
+
+for(const onUse of [false,true])test(onUse?"first use retries a failed background download":"a failed background download retries automatically after backoff",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {ask,mcp,url,source}=await macBrowserDownload(t,{offline:true,...(!onUse?{retryMs:10000}:{})});
+  const {until}=await import("./adapter.mjs");
+  try{
+    const failed=await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="failed"&&status;},"The offline failure was not reported",30000);
+    assert.ok(failed.retryAt>Date.now());
+    assert.equal(downloads(source).length,1);
+    assert.equal((await ask("POST","kuvo/browser",{})).json.state,"failed");
+    assert.equal(downloads(source).length,1);
+    if(onUse)assert.match(said(await mcp.call("browser_navigate",{url})),/Local browser fixture/);
+    else await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="ready"&&status.installed==="158.0.8127.91";},"The browser did not retry automatically",25000);
+    assert.equal(downloads(source).length,2);
+  }finally{await mcp.close();}
+});
+
+test("a fresh Mac with too little disk space fetches no browser archive",{timeout:90000,skip:!rust||process.platform!=="darwin"},async t=>{
+  const {ask,mcp,source,fs,box}=await macBrowserDownload(t,{lowDisk:true});
+  const {until}=await import("./adapter.mjs");
+  try{
+    const failed=await until(async()=>{const status=(await ask("GET","kuvo/browser")).json;return status.state==="failed"&&status;},"Low disk was not reported",30000);
+    assert.match(failed.message,/isn't room/);
+    assert.equal(downloads(source).length,0);
+    assert.ok(!fs.existsSync(path.join(box.home,"browser","current")));
   }finally{await mcp.close();}
 });
 

@@ -84,6 +84,7 @@ pub trait NativeTools: Send + Sync + 'static {
         session_bound: bool,
         message: Value,
         cancel: CancellationToken,
+        progress: Option<mpsc::UnboundedSender<Value>>,
     ) -> Pin<Box<dyn Future<Output = Value> + Send + 'a>>;
 }
 
@@ -735,42 +736,82 @@ impl ToolRelay {
         } else {
             connection_of(&parts)
         };
-        let answers = join_all(messages.into_iter().map(|message| {
-            let native = native.clone();
-            let connection = &connection;
-            async move {
-                if message["method"] == "notifications/cancelled" {
-                    let key = (session.to_owned(), connection.clone(), message["params"]["requestId"].to_string());
-                    if let Some(cancel) = self.state().native_calls.get(&key) { cancel.cancel(); }
-                    return None;
+        let streaming = !body.is_array()
+            && body["method"] == "tools/call"
+            && body["params"]["name"].as_str().is_some_and(|name| name.starts_with("browser_"))
+            && !body["params"]["_meta"]["progressToken"].is_null()
+            && parts.headers.get(header::ACCEPT).and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("text/event-stream"));
+        let (sender, receiver) = mpsc::unbounded_channel::<Value>();
+        let progress = streaming.then(|| sender.clone());
+        let relay = self.clone();
+        let session = session.to_owned();
+        let run = async move {
+            let answers = join_all(messages.into_iter().map(|message| {
+                let native = native.clone();
+                let progress = progress.clone();
+                let connection = &connection;
+                let session = &session;
+                let relay = &relay;
+                async move {
+                    if message["method"] == "notifications/cancelled" {
+                        let key = (session.to_owned(), connection.clone(), message["params"]["requestId"].to_string());
+                        if let Some(cancel) = relay.state().native_calls.get(&key) { cancel.cancel(); }
+                        return None;
+                    }
+                    let id = message.get("id").filter(|id| !id.is_null())?.clone();
+                    let key = (session.to_owned(), connection.clone(), id.to_string());
+                    let cancel = CancellationToken::new();
+                    {
+                        let mut state = relay.state();
+                        if state.native_calls.contains_key(&key) { return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Already running."}})); }
+                        state.native_calls.insert(key.clone(), cancel.clone());
+                    }
+                    let _guard = NativeCall { relay: relay.clone(), key, cancel: cancel.clone() };
+                    let caller = if session == ENGINE_SESSION { message["params"]["_meta"]["ai.opencode/sessionID"].as_str().filter(|id| id.strip_prefix("ses_").is_some_and(|rest| (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()))).map(str::to_owned) } else { Some(session.to_owned()) };
+                    let answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress);
+                    tokio::pin!(answer);
+                    tokio::select! {
+                        result = &mut answer => (!cancel.is_cancelled()).then_some(result),
+                        () = cancel.cancelled() => {
+                            let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
+                            None
+                        },
+                        () = tokio::time::sleep(NATIVE_TIMEOUT) => {
+                            cancel.cancel();
+                            let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
+                            Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tool timed out."}}))
+                        },
+                    }
                 }
-                let id = message.get("id").filter(|id| !id.is_null())?.clone();
-                let key = (session.to_owned(), connection.clone(), id.to_string());
-                let cancel = CancellationToken::new();
-                {
-                    let mut state = self.state();
-                    if state.native_calls.contains_key(&key) { return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32600,"message":"Already running."}})); }
-                    state.native_calls.insert(key.clone(), cancel.clone());
-                }
-                let _guard = NativeCall { relay: self.clone(), key, cancel: cancel.clone() };
-                let caller = if session == ENGINE_SESSION { message["params"]["_meta"]["ai.opencode/sessionID"].as_str().filter(|id| id.strip_prefix("ses_").is_some_and(|rest| (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()))).map(str::to_owned) } else { Some(session.to_owned()) };
-                let answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone());
-                tokio::pin!(answer);
-                tokio::select! {
-                    result = &mut answer => (!cancel.is_cancelled()).then_some(result),
-                    () = cancel.cancelled() => {
-                        let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
-                        None
-                    },
-                    () = tokio::time::sleep(NATIVE_TIMEOUT) => {
-                        cancel.cancel();
-                        let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
-                        Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tool timed out."}}))
-                    },
+            })).await;
+            (body, answers, connection)
+        };
+        if !streaming {
+            let (body, answers, connection) = run.await;
+            return servers::replies(&body, answers, starts.then_some(connection.as_str()));
+        }
+        // MCP's streamable HTTP can carry progress notifications ahead of the
+        // final reply. If the caller drops the stream, drop the pending call.
+        tokio::spawn(async move {
+            tokio::select! {
+                () = sender.closed() => {},
+                (_, answers, _) = run => {
+                    for answer in answers.into_iter().flatten() {
+                        let _ = sender.send(answer);
+                    }
                 }
             }
-        })).await;
-        servers::replies(&body, answers, starts.then_some(connection.as_str()))
+        });
+        let stream = futures_util::stream::unfold(receiver, |mut receiver| async {
+            let value = receiver.recv().await?;
+            let data = Bytes::from(format!("data: {value}\n\n"));
+            Some((Ok::<_, io::Error>(Frame::data(data)), receiver))
+        });
+        Response::builder().status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .body(BoxBody::new(StreamBody::new(stream)))
+            .expect("valid MCP event stream")
     }
 
     async fn answer_tools(
