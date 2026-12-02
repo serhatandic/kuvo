@@ -29,7 +29,6 @@ impl Writer {
                 if answer.as_ref().is_some_and(|answer| {
                     matches!(answer["status"].as_str(), Some("committed" | "choice"))
                 }) {
-                    self.retell.again();
                 }
                 Ok(answer)
             }

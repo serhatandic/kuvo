@@ -34,8 +34,6 @@ pub(in crate::queue) struct Act {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent: Option<Agent>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<String>,
 }
 
@@ -49,8 +47,6 @@ pub(in crate::queue) enum Method {
 }
 
 pub(in crate::queue) enum RequestKind<'a> {
-    Read,
-    OfflineRead,
     LabelRestore,
     LabelEdit,
     Marketplace,
@@ -63,13 +59,8 @@ pub(in crate::queue) enum RequestKind<'a> {
         session: &'a str,
         action: &'a str,
     },
-    Agent,
     /// A write made on the main (#5340).
     Main,
-    File(&'a str),
-    Edit,
-    Delete,
-    Restore,
 }
 
 impl Act {
@@ -91,10 +82,8 @@ impl Act {
     }
 
     pub fn kind(&self) -> Option<RequestKind<'_>> {
-        if let Some(agent) = &self.agent {
-            return (self.area.as_deref() == Some("queue-agent") && agent.valid(self))
-                .then_some(RequestKind::Agent);
-        }
+        // (Another computer's items were read and changed on the computer that kept them, before
+        // the Work Queue lived on the main: those acts are gone, #5340.)
         if let Some(area) = self.area.as_deref() {
             if area == crate::queue::items::MAIN_AREA {
                 return (matches!(self.method, Method::Post)
@@ -117,7 +106,6 @@ impl Act {
                 return None;
             }
             return match (self.method, self.item.as_str()) {
-                (Method::Get, "offline-edit") => Some(RequestKind::OfflineRead),
                 (Method::Post, crate::queue::labels::EDIT_ROUTE) => Some(RequestKind::LabelEdit),
                 (Method::Post, crate::queue::labels::RESTORE_ROUTE) => {
                     Some(RequestKind::LabelRestore)
@@ -142,16 +130,7 @@ impl Act {
                 _ => None,
             };
         }
-        Some(match (self.method, self.action.as_deref()) {
-            (Method::Get, None) => RequestKind::Read,
-            (Method::Get, Some("file")) => {
-                RequestKind::File(self.name.as_deref().filter(|name| short(name))?)
-            }
-            (Method::Patch, None) => RequestKind::Edit,
-            (Method::Delete, None) => RequestKind::Delete,
-            (Method::Post, Some("restore")) => RequestKind::Restore,
-            _ => return None,
-        })
+        None
     }
 
     pub fn receipt(&self) -> ReceiptRef {
@@ -346,44 +325,6 @@ pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, id: &str) -> R
     Ok(())
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-pub(in crate::queue) struct Agent {
-    pub tool: Tool,
-    pub owner: String,
-    pub session: String,
-    pub name: String,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-pub(in crate::queue) enum Tool {
-    #[serde(rename = "queue_update")]
-    Update,
-    #[serde(rename = "queue_remove")]
-    Remove,
-    #[serde(rename = "queue_hand")]
-    Hand,
-}
-
-impl Agent {
-    fn valid(&self, act: &Act) -> bool {
-        if !self.session.starts_with("ses_")
-            || !store::owner_id(&self.session)
-            || (self.owner != self.session
-                && !(self.owner.starts_with("grp_") && store::owner_id(&self.owner)))
-            || self.name.trim().is_empty()
-            || self.name.encode_utf16().count() > 200
-            || !store::item_id(&act.item)
-        {
-            return false;
-        }
-        matches!(
-            (self.tool, act.method, act.action.as_deref()),
-            (Tool::Update | Tool::Hand, Method::Patch, None)
-                | (Tool::Remove, Method::Delete, None)
-                | (Tool::Remove, Method::Post, Some("restore"))
-        )
-    }
-}
 
 // A named owner write has a longer-lived decision than its individual forwarded act.
 // This is the TypeScript ownership/mutation.ts record (format and digest).

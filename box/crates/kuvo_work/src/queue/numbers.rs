@@ -1,4 +1,6 @@
-//! Spend persisted number leases and install the main computer's certified ledger.
+//! The main computer's numbers: it spends blocks of its ledger, within the relay lease's reserve,
+//! and grants an import's claims to its own numbers. (Only the main numbers items, #5340: it no
+//! longer lends blocks to the others.)
 
 mod claims;
 
@@ -73,128 +75,6 @@ impl Numbers {
         .await
     }
 
-    pub async fn ask_to_send(
-        &self,
-        local_max: u64,
-        now: i64,
-    ) -> Result<Option<(String, Value)>, Error> {
-        if !self
-            .setup
-            .queue_setup()
-            .is_some_and(|setup| !setup.main_here && !setup.merging)
-        {
-            return Ok(None);
-        }
-        let file = self.file.clone();
-        if !tokio::task::spawn_blocking(move || file.try_exists())
-            .await
-            .map_err(io::Error::other)??
-        {
-            return Ok(None);
-        }
-        self.change(local_max, move |ledger, scope| {
-            let Some(setup) = scope
-                .setup
-                .as_ref()
-                .filter(|setup| !setup.main_here && !setup.merging)
-            else {
-                return Ok(None);
-            };
-            let top = ledger.top();
-            let Some(asking) = ledger
-                .fields
-                .get_mut("asking")
-                .filter(|asking| valid_ask(asking))
-            else {
-                return Ok(None);
-            };
-            if asking["sent"]
-                .as_i64()
-                .is_some_and(|sent| now.saturating_sub(sent) < 2_000)
-            {
-                return Ok(None);
-            }
-            asking["sent"] = now.into();
-            let mut sent = json!({"id":asking["id"],"count":asking["count"]});
-            for field in ["claims", "restores"] {
-                if asking[field]
-                    .as_array()
-                    .is_some_and(|list| !list.is_empty())
-                {
-                    sent[field] = asking[field].clone();
-                    if field == "claims" {
-                        sent["own"] = true.into();
-                    }
-                }
-            }
-            if top > 0 {
-                sent["top"] = top.into();
-            }
-            Ok(Some((setup.primary.clone(), sent)))
-        })
-        .await
-    }
-
-    /// A request that has not yet been granted needs another send only while
-    /// its main is reachable. The exchange supplies that reachability test.
-    pub async fn request_deadline(&self, now: i64) -> Result<Option<i64>, Error> {
-        let file = self.file.clone();
-        tokio::task::spawn_blocking(move || {
-            Ok::<_, Error>(LEDGER.read(&file)?.and_then(|record| {
-                let asking = record.fields.get("asking").filter(|asking| valid_ask(asking))?;
-                Some(asking["sent"].as_i64().unwrap_or(now).saturating_add(2_000))
-            }))
-        }).await.map_err(io::Error::other)?
-    }
-
-    pub async fn give(
-        &self,
-        by: String,
-        ask: Value,
-        local_max: u64,
-        now: i64,
-    ) -> Result<Option<Value>, Error> {
-        let peers = LegacyPeers {
-            store: Store::at(
-                self.file
-                    .parent()
-                    .expect("number ledger under queue")
-                    .to_owned(),
-            ),
-            keys: self
-                .peers
-                .view()
-                .roster
-                .members
-                .iter()
-                .map(|peer| kuvo_wire::keys::encode(&peer.key))
-                .collect(),
-        };
-        self.change(local_max, move |ledger, scope| {
-            ledger.give(scope, &by, &ask, now, Some(&peers))
-        })
-        .await
-    }
-
-    pub async fn accept(
-        &self,
-        by: String,
-        block: Value,
-        local_max: u64,
-    ) -> Result<Option<Grant>, Error> {
-        self.change(local_max, move |ledger, scope| {
-            if !scope
-                .setup
-                .as_ref()
-                .is_some_and(|setup| !setup.main_here && setup.primary == by && !setup.merging)
-            {
-                return Ok(None);
-            }
-            Ok(ledger.receive_block(&block))
-        })
-        .await
-    }
-
     pub async fn answer_own(&self, local_max: u64, now: i64) -> Result<Option<Grant>, Error> {
         let Some(setup) = self.setup.queue_setup().filter(|setup| setup.main_here) else {
             return Ok(None);
@@ -222,7 +102,7 @@ impl Numbers {
                 return Ok(None);
             };
             ask["own"] = true.into();
-            let reply = ledger.give(scope, &setup.primary, &ask, now, None)?;
+            let reply = ledger.give(scope, &setup.primary, &ask, now)?;
             Ok(reply.as_ref().and_then(|block| ledger.receive_block(block)))
         })
         .await
@@ -275,11 +155,6 @@ impl Numbers {
         .await
         .map_err(io::Error::other)?
     }
-}
-
-struct LegacyPeers {
-    store: Store,
-    keys: Vec<String>,
 }
 
 struct Scope {
@@ -372,27 +247,12 @@ impl Ledger {
         Ok(allocated)
     }
 
-    fn top(&self) -> u64 {
-        self.next()
-            .saturating_sub(1)
-            .max(self.fallback_next.saturating_sub(1))
-            .max(
-                self.leases
-                    .iter()
-                    .chain(&self.used)
-                    .map(|range| range[1])
-                    .max()
-                    .unwrap_or(0),
-            )
-    }
-
     fn give(
         &mut self,
         scope: Scope,
         by: &str,
         ask: &Value,
         now: i64,
-        peers: Option<&LegacyPeers>,
     ) -> io::Result<Option<Value>> {
         let Some(setup) = scope
             .setup
@@ -436,13 +296,7 @@ impl Ledger {
         if !self.claim_room(&claims, count, ceiling) {
             return Ok(None);
         }
-        let own = ask["own"] == true;
-        let legacy = if let Some(peers) = peers.filter(|_| own) {
-            self.legacy_blocks(by, &intersect(&ranges(ask.get("restores")), &claims), peers)?
-        } else {
-            Vec::new()
-        };
-        let offered = self.grant_claims(by, &claims, own, &legacy, ceiling - count);
+        let offered = self.grant_claims(by, &claims, ceiling - count);
         let from = self.next();
         let to = from + count - 1;
         self.fields.insert("next".into(), (to + 1).into());

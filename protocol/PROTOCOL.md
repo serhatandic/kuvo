@@ -1002,18 +1002,19 @@ What a client must know that the routes don't say.
   comes. An answer with `asOf` is the last one kept for that query: ask again shortly. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
-  `usr_you`). New items and changes to them are kept by the setup's main (#5340): every other box
-  keeps a read copy and makes each write there, so lists and reads work with the main away; a write
-  made while it's away is shown at once with `waitingFor` (the main's name) and made there once it's
-  back. Items kept by a box from before then stay on it until they're moved; every box shows every
-  other's. The statuses are fixed (open:
+  `usr_you`). Every item is kept by the setup's main (#5340): every other box keeps a read copy and
+  makes each write there, so lists and reads work with the main away; a write made while it's away
+  is shown at once with `waitingFor` (the main's name) and made there once it's back. A box that kept
+  items of its own from before sends them, with their files, to the main once (`copyMove`), and
+  until it has, the others show them as it last told them (`told`, unchangeable). The statuses are
+  fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
   `canceled`), set by you or an agent, never worked out from activity. The box decides what may be
-  done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, from blocks
-  the main grants. In a message, `#243` is an item when it starts a word outside code and links, not
-  after "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off
-  (`hand`) leaves the item in place until the receiver takes it, and an edit (`act`) runs where the
-  item is kept; both once per id.
+  done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, given by
+  the main. In a message, `#243` is an item when it starts a word outside code and links, not after
+  "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a
+  change of queue, made on the main like any other. A list row says where it's drawn (`under`,
+  `depth`), and `counts.lanes` counts each status as drawn.
 - **Marketplace.** Every write happens in the box. The setup's main accepts app definitions and
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never

@@ -6,7 +6,6 @@ use super::{
     sessions::Sessions,
     status::{self, PRIORITIES, STATUSES},
     store::{COLORS, Error, Item, Store, array, limit, positive_integer},
-    pages::{Answered, Totals},
     told,
 };
 use icu_collator::{Collator, options::CollatorOptions};
@@ -16,6 +15,9 @@ use kuvo_setup::{QueueLabel as Label, QueueSetup};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
+
+mod nesting;
+mod related;
 
 #[derive(Default)]
 pub(super) struct Query {
@@ -84,48 +86,6 @@ impl Query {
     fn window(&self, status: &str) -> Option<usize> {
         let rows = self.rows?;
         Some(self.further.get(status).map_or(rows, |further| rows.max(*further)))
-    }
-
-    /// Whether it lists a long way down some status (or all of it): an answer that takes longer.
-    pub(super) fn deep(&self) -> bool {
-        self.rows.is_none_or(|rows| rows.max(self.further.values().copied().max().unwrap_or(0)) > 1_000)
-    }
-
-    /// Whether the view lists what's on the computer with this key.
-    pub(super) fn asks(&self, key: &str) -> bool {
-        self.filters
-            .get("computers")
-            .is_none_or(|keys| keys.iter().any(|each| each == key))
-    }
-
-    /// The view as asked of another computer, for its own items there.
-    pub(super) fn wire(&self) -> String {
-        let mut wire = url::form_urlencoded::Serializer::new(String::new());
-        wire.append_pair("owner", &self.owner);
-        if !self.search.is_empty() {
-            wire.append_pair("q", &self.search);
-        }
-        for (filter, names) in self.filters.iter().filter(|(filter, _)| *filter != "computers") {
-            wire.append_pair(filter, &names.join(","));
-        }
-        if self.newest {
-            wire.append_pair("newest", "1");
-        }
-        if let Some(rows) = self.rows {
-            wire.append_pair("rows", &rows.to_string());
-        }
-        if !self.further.is_empty() {
-            let further = self.further.iter().map(|(status, rows)| format!("{status}:{rows}"));
-            wire.append_pair("more", &further.collect::<Vec<_>>().join(","));
-        }
-        wire.finish()
-    }
-
-    /// Asked by another computer: its own items, whichever computer they're on there.
-    pub(super) fn here_only(&mut self) {
-        self.filters.remove("computers");
-        self.counts = true;
-        self.glance = true;
     }
 
     /// The same view, every status listed as far as `rows` (and as far as it was already).
@@ -282,8 +242,9 @@ pub(super) fn owner<'a>(
     }
 }
 
-/// A view across your computers: this one's items, and each other's as it answered for the view
-/// (`answered`), else as it last told them.
+/// A view of the Work Queue: what this computer lists (the main's queue, or its copy of it), and
+/// the items of a computer that hasn't sent its own to the main yet, as it last told them.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn list(
     store: &Store,
     query: &Query,
@@ -292,42 +253,8 @@ pub(super) fn list(
     sessions: &Sessions,
     setup: Option<&QueueSetup>,
     peers: &View,
-    answered: &Answered,
 ) -> Result<Value, Error> {
-    listed(store, query, key, references, sessions, setup, peers, Some(answered))
-}
-
-/// A view of this computer's items alone, as another computer asked for it: with its counts.
-pub(super) fn list_here(
-    store: &Store,
-    query: &Query,
-    references: &References,
-    sessions: &Sessions,
-    setup: Option<&QueueSetup>,
-    peers: &View,
-) -> Result<Value, Error> {
-    let mut answer = listed(store, query, "", references, sessions, setup, peers, None)?;
-    let fields = answer.as_object_mut().expect("a view");
-    for local in ["assignees", "colors", "computers", "pendingComputers", "statuses", "priorities", "new", "today"] {
-        fields.remove(local);
-    }
-    Ok(answer)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn listed(
-    store: &Store,
-    query: &Query,
-    key: &str,
-    references: &References,
-    sessions: &Sessions,
-    setup: Option<&QueueSetup>,
-    peers: &View,
-    answered: Option<&Answered>,
-) -> Result<Value, Error> {
-    // (Another computer asking is shown this computer's own items: never its copy of the main's.)
-    let all = if answered.is_some() { store.seen_items()? } else { store.items()? };
-    let moving = store.move_fences().ok();
+    let all = store.items()?;
     let seen = Seen::read(store)?;
     let mut labels = labels::shown(store, setup)?;
     let assignees = Assignees::read(store);
@@ -355,19 +282,7 @@ fn listed(
     let retired = setup
         .and_then(|setup| setup.labels.as_ref())
         .map_or(&[][..], |accepted| accepted.library.removed.as_slice());
-    let elsewhere = match answered {
-        Some(answered) => told::shown_elsewhere(
-            store,
-            &all,
-            peers,
-            &query.owner,
-            sessions,
-            retired,
-            now,
-            answered,
-        )?,
-        None => told::Elsewhere::default(),
-    };
+    let elsewhere = told::items_elsewhere(store, &all, peers, &query.owner, sessions, retired, now)?;
     for label in elsewhere.labels {
         if !labels.iter().any(|mine| mine.id == label.id) {
             labels.push(label);
@@ -401,12 +316,6 @@ fn listed(
         if let Some((done, count)) = subs.get(item.id.as_str()) {
             row["subItems"] = json!({"done": done, "all": count});
         }
-        if moving.as_ref().map_or_else(
-            || peers.local.ownership.frozen.contains(&item.owner),
-            |fences| !fences.permits(&item.owner, |_| true),
-        ) {
-            held(&mut row);
-        }
         row["labels"] = json!(
             item.labels
                 .iter()
@@ -428,7 +337,7 @@ fn listed(
         let away = elsewhere.computers.iter().any(|computer| {
             computer["key"] == row["computer"]["key"] && computer.get("away").is_some()
         });
-        row["can"] = can_elsewhere(&row, peers, away, true);
+        row["can"] = can_elsewhere(&row, peers, away);
         row["labels"] = json!(
             array(row.get("labels"))
                 .iter()
@@ -448,15 +357,7 @@ fn listed(
         }
         row
     };
-    // (A computer that answered searched its own items, their notes and descriptions too.)
-    let answered_by = |row: &Value| {
-        row["computer"]["key"]
-            .as_str()
-            .is_some_and(|key| elsewhere.answered.contains_key(key))
-    };
-    let keep_remote = |row: &Value| {
-        (answered_by(row) || query.finds_told(row, &labels)) && query.includes(row, key)
-    };
+    let keep_remote = |row: &Value| query.finds_told(row, &labels) && query.includes(row, key);
     items.extend(elsewhere.items.into_iter().filter(keep_remote).map(remote));
     removed.extend(
         elsewhere
@@ -506,15 +407,9 @@ fn listed(
     });
     removed.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut removed: Vec<_> = removed.into_iter().map(|(_, row)| row).collect();
-    // Counted whole: each computer that answered counted its own.
-    let counted = counts(
-        &items,
-        &removed,
-        &labels,
-        key,
-        &elsewhere.computers,
-        &elsewhere.answered,
-    );
+    // Counted whole, before each status is cut to as far down as the view asks.
+    let mut counted = counts(&items, &removed, &labels, key, &elsewhere.computers);
+    counted["lanes"] = nesting::lanes(&items, &counted["statuses"]);
     // Each status listed as far down as the view asks, and how many more it has.
     let mut more = BTreeMap::<String, usize>::new();
     let mut listed = BTreeMap::<String, usize>::new();
@@ -528,6 +423,7 @@ fn listed(
     if let Some(rows) = query.window("removed") {
         removed.truncate(rows);
     }
+    nesting::place(&mut items);
     for (status, all) in counted["statuses"].as_object().into_iter().flatten() {
         let left = (all.as_u64().unwrap_or_default() as usize)
             .saturating_sub(listed.get(status).copied().unwrap_or_default());
@@ -561,14 +457,13 @@ fn listed(
     Ok(answer)
 }
 
-/// A view's counts, of every row it has, each computer's that answered for it as it counted them.
+/// A view's counts, of every row it has.
 fn counts<'a>(
     items: &'a [Value],
     removed: &[Value],
     labels: &'a [Label],
     key: &'a str,
     computers: &'a [Value],
-    answered: &'a BTreeMap<String, Totals>,
 ) -> Value {
     let mut by_status: BTreeMap<&str, usize> =
         STATUSES.iter().map(|status| (status.id, 0)).collect();
@@ -585,13 +480,8 @@ fn counts<'a>(
             .map(|key| (key, 0)),
     );
     let mut open = 0;
-    let answering = |row: &Value| {
-        row["computer"]["key"]
-            .as_str()
-            .is_some_and(|key| answered.contains_key(key))
-    };
-    let mut deleted = removed.iter().filter(|row| !answering(row)).count();
-    for row in items.iter().filter(|row| !answering(row)) {
+    let deleted = removed.len();
+    for row in items {
         *by_computer
             .entry(row["computer"]["key"].as_str().unwrap_or(key))
             .or_default() += 1;
@@ -609,25 +499,11 @@ fn counts<'a>(
             *sources.entry(source).or_default() += 1;
         }
     }
-    for (computer, totals) in answered {
-        let add = |counts: &mut BTreeMap<&'a str, usize>, from: &'a BTreeMap<String, usize>| {
-            for (name, count) in from {
-                *counts.entry(name.as_str()).or_default() += count;
-            }
-        };
-        add(&mut by_status, &totals.statuses);
-        add(&mut by_priority, &totals.priorities);
-        add(&mut by_label, &totals.labels);
-        add(&mut sources, &totals.sources);
-        *by_computer.entry(computer.as_str()).or_default() += totals.all();
-        open += totals.open;
-        deleted += totals.removed;
-    }
     // (When each Needs you item here last changed: the queue's badge counts all of them, not the
     // page listed.)
     let needs_you_at: Vec<i64> = items
         .iter()
-        .filter(|row| !answering(row) && row["computer"].is_null() && row["status"] == "needs-you")
+        .filter(|row| row["computer"].is_null() && row["status"] == "needs-you")
         .filter_map(|row| row["updated"]["at"].as_f64().map(|at| at as i64))
         .collect();
     json!({
@@ -816,7 +692,7 @@ pub(super) fn detail(
     row["files"] = json!(item.files);
     row["links"] = json!(item.links);
     row["handed"] = json!(item.handed);
-    row["itemRelations"] = json!(refs::relations(item, all, far));
+    row["itemRelations"] = json!(related::once(refs::relations(item, all, far)));
     row["bodyMentions"] = json!(bound_mentions(&index["body"]));
     row["canLinkItems"] = (item.removed.is_none() && row.get("handing").is_none()).into();
     json!({"item": row})
@@ -945,36 +821,21 @@ pub(super) fn references<'a>(
     answer
 }
 
-pub(super) fn can_elsewhere(row: &Value, peers: &View, away: bool, client: bool) -> Value {
-    let key = row["computer"]["key"]
-        .as_str()
-        .and_then(kuvo_wire::keys::decode_exact::<32>);
-    let has = |feature| key.is_some_and(|key| peers.advertises(&key, feature));
+/// What can be done to an item only another computer's last summary shows: nothing, until that
+/// computer has sent its items to the main (#5340).
+pub(super) fn can_elsewhere(row: &Value, peers: &View, away: bool) -> Value {
+    let key = row["computer"]["key"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>);
     let there = row["computer"]["name"].as_str().unwrap_or("Its computer");
-    let blocked = if away {
-        Some(format!(
-            "{there} isn't answering now (it may be asleep, off or offline): it can be changed once it's back."
-        ))
-    } else if !client || !has("work-queue.forward") {
-        Some(format!("It's on {there}: change it there."))
+    let why = if away {
+        format!("{there} isn't answering now (it may be asleep, off or offline): it can be changed once it's back and has sent its items to the main computer.")
+    } else if key.is_some_and(|key| peers.advertises(&key, super::items::MOVE_FEATURE)) {
+        format!("It's on its way to the main computer from {there}: it can be changed in a moment.")
     } else {
-        None
+        format!("{there} needs the latest Kuvo Code: it can be changed once {there} is updated and has sent its items to the main computer.")
     };
-    if let Some(why) = blocked {
-        return json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why});
-    }
-    let mut can = can(row);
-    can["assign"] = false.into();
-    can["attach"] = (can["attach"] == true && has("work-queue.attachments")).into();
-    can
+    json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why})
 }
 
-pub(super) fn held(row: &mut Value) {
-    row["can"] = json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":"Its conversation is moving to another computer: it can be changed once it's there."});
-    if row.get("canLinkItems").is_some() {
-        row["canLinkItems"] = false.into();
-    }
-}
 
 fn can(row: &Value) -> Value {
     let mut can = json!({"edit": false, "set": false, "assign": false, "close": false, "delete": false, "restore": false, "attach": false});

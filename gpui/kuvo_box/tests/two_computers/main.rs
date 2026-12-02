@@ -669,9 +669,9 @@ fn a_message_written_while_b_is_away_says_not_sent_yet_until_b_is_back() {
 
 // MARK: Nothing in another computer's Work Queue is cut (#5334)
 
-/// B keeps 300 Done items labelled X and 2,000 open ones. The app on A lists every one of the Done
-/// ones in X's list, a page at a time as it's scrolled (asked of B, filtered and sorted there,
-/// never a copy of B's whole queue), and its counts are B's real ones: 300 Done, 2,000 open.
+/// B kept 300 Done items labelled X and 2,000 open ones before the update. Once B has sent them to
+/// A, the main (#5340), the app on A lists every one of the Done ones in X's list, a page at a time
+/// as it's scrolled, never cut (#5334), and its counts are the real ones: 300 Done, 2,000 open.
 #[test]
 fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     use std::collections::HashSet;
@@ -688,8 +688,6 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
         let done = at < 300;
         let mut item = json!({
             "id": format!("wqi_{at:020}"), "owner": "usr_you", "number": 5_001 + at,
-            // (Long titles: more than B's summary for your other computers holds, so what A lists
-            // of them is asked of B.)
             "title": format!("{} item {at} {}", if done { "Done" } else { "Open" }, "of a long list ".repeat(11)),
             "status": if done { "done" } else { "todo" }, "priority": "normal", "order": at,
             "labels": if done { json!([label]) } else { json!([]) },
@@ -706,7 +704,8 @@ fn every_done_item_on_b_is_listed_on_a_page_by_page_with_its_real_counts() {
     two.start_box("B");
 
     let app = two.app();
-    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.computer.as_ref().is_some_and(|there| there.key == two.b.key)).count();
+    // (B's items, sent to A and kept there.)
+    let from_b = |items: &[kuvo_box::work_queue::Item]| items.iter().filter(|item| item.id.starts_with("wqi_000") && item.computer.is_none()).count();
     // The whole queue on A: B's open items counted whole, though the first page lists 100.
     let mut last = None;
     let whole = until("A to count B's queue", Duration::from_secs(120), || {
@@ -777,6 +776,85 @@ fn an_item_added_on_b_is_kept_on_the_main_and_one_added_while_the_main_is_off_wa
     until("A to keep it", Duration::from_secs(30), || {
         app.work_queue_view().ok()?.items.into_iter().find(|item| item.id == waiting.id && item.computer.is_none())
     });
+}
+
+/// The update from beta.55, where each computer kept its own items (`queues/<owner>.json`) and
+/// their attachments: A, the main, starts on the new version while B is off; once B is back it
+/// sends its items to A. One list on the main, numbers kept, the attachment there, the conversation
+/// link naming B, and the item both had keeps its newer change. B sets its old files aside as they
+/// were and lists everything from its copy.
+#[test]
+fn after_the_update_each_computers_own_items_end_up_in_one_list_on_the_main() {
+    let two = TwoComputers::start();
+    two.stop_box("B");
+    two.stop_box("A");
+    let item = |letter: &str| format!("wqi_{}", letter.repeat(20));
+    let stamp = |at: u64| json!({"at": at, "by": {"user": true}});
+    let row = |letter: &str, number: u64, title: &str, at: u64| {
+        json!({"id": item(letter), "owner": "usr_you", "title": title, "body": "", "status": "todo",
+            "order": number, "labels": [], "notes": [], "files": [], "links": [], "sessions": [],
+            "number": number, "created": stamp(1_700_000_000_000), "updated": stamp(at)})
+    };
+    let plan = b"What B kept with its item.\n".to_vec();
+    let mut on_b = row("b", 202, "Kept on B before the update", 1_700_000_100_000);
+    on_b["files"] = json!([{"name": "plan.txt", "size": plan.len(), "type": "text/plain", "at": 1_700_000_100_000u64}]);
+    on_b["sessions"] = json!([{"session": "ses_onbconversation1", "since": 1_700_000_100_000u64}]);
+    // As beta.55 left them: each computer's own queue, no copy of the main's, nothing waiting.
+    let lay_out = |home: &std::path::Path, rows: Vec<serde_json::Value>| {
+        let queue = home.join("run/work-queue");
+        for gone in ["copy", "to-main"] {
+            let _ = std::fs::remove_dir_all(queue.join(gone));
+        }
+        for gone in ["main.json", "moved.json"] {
+            let _ = std::fs::remove_file(queue.join(gone));
+        }
+        std::fs::create_dir_all(queue.join("queues")).unwrap();
+        let file = json!({"formatVersion": 1, "owner": "usr_you", "items": rows});
+        std::fs::write(queue.join("queues/usr_you.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+    };
+    lay_out(&two.a.home, vec![row("a", 201, "Kept on A before the update", 1_700_000_100_000), row("s", 203, "Older title on A", 1_700_000_100_000)]);
+    lay_out(&two.b.home, vec![on_b, row("s", 203, "Newer title from B", 1_700_000_200_000)]);
+    let files = two.b.home.join("run/work-queue/files").join(item("b"));
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("plan.txt"), &plan).unwrap();
+    let b_own = std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap();
+
+    two.start_box("A");
+    let app = two.app();
+    until("A to list its own items on the new version", Duration::from_secs(30), || {
+        let said = app.work_queue_view().ok()?;
+        said.items.iter().any(|listed| listed.id == item("a")).then_some(())
+    });
+
+    two.start_box("B");
+    let said = until("A, the main, to list B's items once B is back", Duration::from_secs(90), || {
+        let said = app.work_queue_view().ok()?;
+        let shared = said.items.iter().find(|listed| listed.id == item("s"))?;
+        (said.items.iter().any(|listed| listed.id == item("b") && listed.computer.is_none()) && shared.title == "Newer title from B").then_some(said)
+    });
+    let listed = |letter: &str| said.items.iter().filter(|listed| listed.id == item(letter)).collect::<Vec<_>>();
+    for (letter, number) in [("a", 201), ("b", 202), ("s", 203)] {
+        let rows = listed(letter);
+        assert_eq!(rows.len(), 1, "{letter} is listed once on A: {rows:?}");
+        assert_eq!(rows[0].number, Some(number), "{letter} keeps its number");
+        assert!(rows[0].computer.is_none(), "{letter} is kept on A, the main");
+    }
+    assert_eq!(app.work_item_file(&item("b"), "plan.txt").expect("B's attachment, read on A"), plan);
+    let kept = std::fs::read_to_string(two.a.home.join("run/work-queue/queues/usr_you.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    let moved = kept["items"].as_array().unwrap().iter().find(|row| row["id"] == item("b")).expect("B's item in A's queue");
+    assert_eq!(moved["sessions"][0]["session"], "ses_onbconversation1", "its conversation link is kept");
+    assert_eq!(moved["sessions"][0]["computer"], two.b.key.as_str(), "and names the computer the conversation is on");
+
+    let on_b = two.on_b();
+    until("B to list every item from its copy of the main's", Duration::from_secs(30), || {
+        let said = on_b.work_queue_view().ok()?;
+        ["a", "b", "s"].iter().all(|letter| said.items.iter().filter(|listed| listed.id == item(letter) && listed.number.is_some()).count() == 1).then_some(())
+    });
+    until("B to note its items went to the main", Duration::from_secs(30), || {
+        two.b.home.join("run/work-queue/moved.json").exists().then_some(())
+    });
+    assert_eq!(std::fs::read(two.b.home.join("run/work-queue/queues/usr_you.json")).unwrap(), b_own, "B's old queue file is set aside as it was");
 }
 
 // MARK: Another computer's outputs are asked for, never copied (#5206)

@@ -165,7 +165,6 @@ impl StartLink {
             });
             if let Some(item) = found
                 && writer.admit(&item.owner).is_ok()
-                && edit::refuse_handing(&item).is_ok()
                 && !item
                     .sessions
                     .iter()
@@ -284,7 +283,7 @@ impl StartLink {
         let store = writer.store.clone();
         let session_id = session.to_owned();
         let Ok(items) = blocking(move || {
-            Ok(store.seen_items()?.into_iter().filter_map(|item| {
+            Ok(store.items()?.into_iter().filter_map(|item| {
                 let status = activity_status(&item, &session_id, working).or_else(|| {
                     // The main may already have the link or the start that our
                     // read copy hasn't received yet. It checks both in its lock.

@@ -80,7 +80,7 @@ impl Operation {
                 return Ok(Some(answer["value"].clone()));
             }
             return Ok(kept_answer(
-                &store.items().map_err(storage_refusal)?,
+                &store.kept().map_err(storage_refusal)?,
                 &self.id,
             ));
         }
