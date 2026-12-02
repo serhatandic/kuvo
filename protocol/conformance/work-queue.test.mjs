@@ -182,16 +182,18 @@ test("existing item details, history, saved mentions and links reopen together",
     assert.equal(detail.json.item.id, origin);
     assert.deepEqual(detail.json.item.bodyMentions, [mention]);
     assert.deepEqual(detail.json.item.notes, [{ ...stamp, id: "note-1", text: "See #7", mentions: [mention] }]);
+    // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
+    const once = !boxBinary().typescript;
     assert.deepEqual(detail.json.item.itemRelations, [
       { id: target, title: "Fix startup", number: 7, kind: "blocks" },
-      { id: target, title: "Fix startup", number: 7, kind: "mentions" },
+      ...once ? [] : [{ id: target, title: "Fix startup", number: 7, kind: "mentions" }],
     ]);
     assert.equal(detail.json.item.events[0].fromLabel, "lbl_parked");
     assert.equal(detail.json.item.can.attach, true);
     assert.equal(detail.json.item.canLinkItems, true);
     const backlink = await ask("kuvo/work-queue/items/7");
     assert.equal(backlink.status, 200, backlink.text);
-    assert.deepEqual(backlink.json.item.itemRelations.map(link => link.kind), ["blocked-by", "mentioned-in"]);
+    assert.deepEqual(backlink.json.item.itemRelations.map(link => link.kind), once ? ["blocked-by"] : ["blocked-by", "mentioned-in"]);
     const refs = await ask("kuvo/work-queue/refs?refs=12,%237,set_abcdefghijklmnopqrstuv:12,13");
     assert.equal(refs.status, 200, refs.text);
     assert.equal(refs.json.refs["#7"].id, target);
@@ -543,8 +545,9 @@ test("editing a local item changes status and keeps its links and history", { ti
     assert.deepEqual((await ask(source)).json.item.bodyMentions.map(({ item }) => item), [second.id, second.id]);
     const inverse = await ask(target);
     assert.equal(inverse.status, 200, inverse.text);
+    // (The Rust box lists an item once: a mention of one that's linked too is left out, #5247.)
     assert.deepEqual(inverse.json.item.itemRelations.map(({ id, kind }) => ({ id, kind })), [
-      { id: first.id, kind: "blocked-by" }, { id: first.id, kind: "mentioned-in" },
+      { id: first.id, kind: "blocked-by" }, ...boxBinary().typescript ? [{ id: first.id, kind: "mentioned-in" }] : [],
     ]);
     const unlinked = await ask(source, "PATCH", { itemRelation: { item: second.id, kind: null } }, app);
     assert.equal(unlinked.status, 200, unlinked.text);
@@ -612,6 +615,52 @@ test("an item page's comments, replies, sub-items, history and a save over a new
     assert.equal((await patch(parent, { itemRelation: { item: child.id, kind: null } })).status, 200);
     assert.deepEqual((await read(child)).itemRelations.map(({ id, kind }) => [id, kind]), [[grandchild.id, "parent-of"]]);
     assert.equal((await read(parent)).events.at(-1).kind, "unrelated");
+  });
+});
+
+test("a list places each sub-item under its parent, counts lanes as drawn, and an item page lists each related item once", { timeout: 30000 }, async t => {
+  if (boxBinary().typescript) return t.skip("The frozen TypeScript box leaves sub-items and duplicate mentions to its client.");
+  await withQueue(async (queue, start) => {
+    const stamp = { at: 1760000000000, by: { user: true } };
+    const id = name => `wqi_${name.padEnd(20, "0")}`;
+    const [parent, child, grandchild, finished, open, closed, ring, round] = ["parent", "child", "grandchild", "finished", "open", "closed", "ring", "round"].map(id);
+    let number = 0;
+    const item = (itemId, status, fields = {}) => ({ id: itemId, title: itemId, number: ++number, status, order: number, created: stamp, updated: stamp, ...fields });
+    write(path.join(queue, "model.json"), '{"formatVersion":1,"model":2}');
+    write(path.join(queue, "queues", "usr_you.json"), JSON.stringify({
+      formatVersion: 1, owner: "usr_you", items: [
+        // In progress, over a sub-item in Todo, over one of its own in Todo; its description
+        // mentions the sub-item too.
+        item(parent, "in-progress", { body: "See #2", relations: [{ item: child, kind: "parent-of" }],
+          mentionIndex: { body: [{ start: 4, end: 6, number: 2, item: child }], notes: [], targets: [child] } }),
+        item(child, "todo"),
+        item(grandchild, "todo", { relations: [{ item: child, kind: "sub-of" }] }),
+        // Done, over an open sub-item (seen in its own lane) and a Done one.
+        item(finished, "done", { relations: [{ item: open, kind: "parent-of" }, { item: closed, kind: "parent-of" }] }),
+        item(open, "todo"),
+        item(closed, "done"),
+        // Two that name each other as parent: neither is under the other.
+        item(ring, "todo", { relations: [{ item: round, kind: "sub-of" }] }),
+        item(round, "todo", { relations: [{ item: ring, kind: "sub-of" }] }),
+      ],
+    }));
+    const ask = await start();
+    const view = await ask("kuvo/work-queue?owner=all&counts=1");
+    assert.equal(view.status, 200, view.text);
+    const placed = Object.fromEntries(view.json.items.map(row => [row.id, [row.under, row.depth]]));
+    assert.deepEqual(placed, {
+      [parent]: [undefined, undefined], [child]: [parent, 1], [grandchild]: [child, 2],
+      [finished]: [undefined, undefined], [open]: [undefined, undefined], [closed]: [finished, 1],
+      [ring]: [undefined, undefined], [round]: [undefined, undefined],
+    });
+    // Each status counts its own; each lane, what it draws.
+    const { statuses, lanes } = view.json.counts;
+    assert.deepEqual([statuses["in-progress"], statuses.todo, statuses.done], [1, 5, 2]);
+    assert.deepEqual([lanes["in-progress"], lanes.todo, lanes.done], [3, 3, 2]);
+    // A sub-item its parent's description mentions is listed once, as its sub-item, both ways.
+    const links = async itemId => (await ask(`kuvo/work-queue/items/${itemId}`)).json.item.itemRelations.map(link => [link.id, link.kind]);
+    assert.deepEqual(await links(parent), [[child, "parent-of"]]);
+    assert.deepEqual((await links(child)).sort(), [[grandchild, "parent-of"], [parent, "sub-of"]]);
   });
 });
 
