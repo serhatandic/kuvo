@@ -675,8 +675,15 @@ impl Browser {
         session: Option<&str>,
         params: &Value,
         cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     ) -> Value {
-        let lease = match self.acquire().await {
+        let progress = progress.zip(params["_meta"].get("progressToken").cloned());
+        let acquired = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return text("The call was stopped.", true),
+            result = self.acquire_with_progress(progress) => result,
+        };
+        let lease = match acquired {
             Ok(lease) => lease,
             Err(error) => return text(format!("The browser couldn't start: {error}"), true),
         };
