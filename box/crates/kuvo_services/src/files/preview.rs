@@ -249,17 +249,43 @@ pub(crate) fn utf8_text(bytes: &[u8]) -> Option<&str> {
     }
 }
 
-/// The first lines of a text: each without its line break, tabs as four spaces, cut at 80
-/// characters.
+/// The first lines of a text: each without its line break, tabs as four spaces, terminal
+/// colours left out and other control characters as spaces, cut at 80 characters.
 pub(crate) fn first_lines(text: &str) -> Vec<String> {
     text.split_inclusive('\n')
         .take(LINES)
         .map(|line| {
             let line = line.strip_suffix('\n').unwrap_or(line);
             let line = line.strip_suffix('\r').unwrap_or(line);
-            line.replace('\t', "    ").chars().take(LINE_CHARS).collect()
+            shown(line).chars().take(LINE_CHARS).collect()
         })
         .collect()
+}
+
+/// A line as a tile shows it.
+fn shown(line: &str) -> String {
+    let mut shown = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\t' => shown.push_str("    "),
+            // An escape sequence (`ESC [ 31 m`): its parameters, then a final letter.
+            '\u{1b}' if chars.peek() == Some(&'[') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            c if c.is_control() => shown.push(' '),
+            c => shown.push(c),
+        }
+        if shown.chars().count() > LINE_CHARS {
+            break;
+        }
+    }
+    shown
 }
 
 /// The first bytes of a file, at most `limit` of them, wherever an earlier read left it.
@@ -355,6 +381,7 @@ mod tests {
     #[test]
     fn lines_drop_their_breaks_and_widen_tabs() {
         assert_eq!(first_lines("a\r\n\tb\n"), ["a", "    b"]);
+        assert_eq!(first_lines("\u{1b}[1;31merror\u{1b}[0m: x\ry\u{7}"), ["error: x y "]);
         assert_eq!(first_lines(""), Vec::<String>::new());
         assert_eq!(first_lines(&"é".repeat(100))[0].chars().count(), 80);
         assert_eq!(utf8_text(b"ok \xC5"), Some("ok "));
