@@ -1,5 +1,5 @@
 //! A move as this computer refuses it, through its real move worker and routes over the
-//! stand-in relay: a group chat whose conversation can't be read.
+//! stand-in relay: offline, or a group chat whose conversation can't be read.
 
 use std::time::Duration;
 
@@ -126,6 +126,33 @@ impl MovesHere {
         let bytes = reply.body.collect().await.unwrap().to_bytes();
         (reply.status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
+}
+
+#[tokio::test]
+async fn a_move_asked_while_this_computer_is_offline_says_to_try_again_once_its_back() {
+    let (here, wire) = MovesHere::start(None).await;
+    drop(wire);
+    let mut reader = here.reader.clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while reader.view().relay_connected {
+            reader.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let to = keys::encode(&here.peer);
+    let (status, said) = here
+        .ask(
+            http::Method::POST,
+            "kuvo/moves",
+            json!({"kind":"chat","id":"ses_offlineChat","to":to}),
+        )
+        .await;
+    assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE, "{said}");
+    assert_eq!(
+        said["message"],
+        "This computer is offline, and a move needs both computers online. Try again once it’s back online."
+    );
 }
 
 /// Group chats whose conversations this computer can't read now.
