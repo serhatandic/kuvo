@@ -157,11 +157,12 @@ impl Owner {
                 if self.pending_handover.as_ref().is_some_and(|pending| {
                     pending.target == from
                         && value.get("token").and_then(Value::as_str) == Some(&pending.token)
-                        && sign.as_deref() == value.get("sign").and_then(Value::as_str)
                         && pending.expires > Instant::now()
                 }) && let Some(pending) = self.pending_handover.take()
                 {
-                    let result = if pending.submitter.current(&self.link) {
+                    let result = if sign.as_deref() != value.get("sign").and_then(Value::as_str) {
+                        Ok(Refused::SignChanged.response())
+                    } else if pending.submitter.current(&self.link) {
                         self.finish_handover(&pending.target, pending.epoch, pending.unlink.is_some())
                             .await
                     } else {
@@ -178,19 +179,23 @@ impl Owner {
 
     pub(super) async fn expire_handover(&mut self) {
         let now = Instant::now();
-        let due: Vec<_> = [&mut self.pending_handover, &mut self.forwarded_handover]
-            .into_iter()
-            .filter_map(|slot| {
-                slot.as_ref()
-                    .is_some_and(|pending| pending.expires <= now)
-                    .then(|| slot.take())
-                    .flatten()
-            })
-            .collect();
-        for pending in due {
-            self.answer_handover(pending.reply, pending.epoch, Ok(Response {
-                status: 503, value: json!({"message": "The chosen computer hasn't caught up with the main computer yet."}),
-            })).await;
+        // The chosen computer didn't confirm in time, or (asked on a member) the main didn't answer.
+        let due: Vec<_> = [
+            (&mut self.pending_handover, Refused::NotCaughtUp),
+            (&mut self.forwarded_handover, Refused::MainUnreachable),
+        ]
+        .into_iter()
+        .filter_map(|(slot, why)| {
+            slot.as_ref()
+                .is_some_and(|pending| pending.expires <= now)
+                .then(|| slot.take())
+                .flatten()
+                .map(|pending| (pending, why))
+        })
+        .collect();
+        for (pending, why) in due {
+            self.answer_handover(pending.reply, pending.epoch, Ok(why.response()))
+                .await;
         }
     }
 
@@ -200,22 +205,16 @@ impl Owner {
         epoch: u64,
         response: Result<Response, Error>,
     ) {
+        // The same words wherever it was asked: never an error's own text.
+        let response = response.unwrap_or_else(|error| Refused::from(&error).response());
         match reply {
             HandoverReply::Local(reply) => {
-                let _ = reply.send(response);
+                let _ = reply.send(Ok(response));
             }
             HandoverReply::Member { key, request } => {
-                let status = match response.as_ref() {
-                    Ok(response) => response.status,
-                    Err(Error::Conflict) => 409,
-                    Err(_) => 503,
-                };
-                let body = response.map_or_else(
-                    |error| json!({"message": error.to_string()}),
-                    |response| response.value,
-                );
                 self.send_authority(&key, json!({
-                    "kind": "handover-reply", "token": request, "status": status, "value": body, "proposedEpoch": epoch,
+                    "kind": "handover-reply", "token": request, "status": response.status,
+                    "value": response.value, "proposedEpoch": epoch,
                 })).await;
             }
         }
@@ -269,7 +268,10 @@ impl Owner {
         submitter: &edits::Submitter,
         unlink: Option<bool>,
     ) -> Result<HandoverStart, Error> {
-        let setup = self.link.setup()?;
+        let refused = |why: Refused| Ok(HandoverStart::Answer(why.response()));
+        let Ok(setup) = self.link.setup() else {
+            return refused(Refused::NoSetup);
+        };
         if !submitter.current(&self.link) {
             return Ok(HandoverStart::Answer(handover_denied()));
         }
@@ -280,13 +282,13 @@ impl Owner {
             )));
         }
         if expected_epoch.is_some_and(|epoch| epoch != setup.position.epoch) {
-            return Err(Error::Conflict);
+            return refused(Refused::Changed);
         }
         let token = encode(&random::<16>()?);
         let forwarded = setup.role == Role::Member;
         let peer = if forwarded {
             if self.forwarded_handover.is_some() {
-                return Err(Error::Conflict);
+                return refused(Refused::Busy);
             }
             let primary = &setup.position.primary;
             let mut request = json!({"kind": "handover-request", "token": token, "primary": target, "submitter": submitter});
@@ -294,33 +296,31 @@ impl Owner {
                 request["unlink"] = unlink.clone();
             }
             if !self.send_authority(primary, request).await {
-                return Err(Error::Fenced);
+                return refused(Refused::MainUnreachable);
             }
             primary.clone()
         } else {
             self.can_write()?;
             if self.pending_handover.is_some() {
-                return Err(Error::Conflict);
+                return refused(Refused::Busy);
             }
-            if self.provisional(target)
-                || !self
-                    .roster()?
-                    .boxes
-                    .iter()
-                    .any(|peer| peer.key == target && peer.sign.is_some())
-            {
+            let chosen = self
+                .roster()?
+                .boxes
+                .into_iter()
+                .find(|peer| peer.key == target && peer.sign.is_some());
+            let Some(chosen) = chosen.filter(|_| !self.provisional(target)) else {
                 return Ok(HandoverStart::Answer(Response {
                     status: 404,
                     value: json!({"message": "Choose a member of this setup."}),
                 }));
-            }
+            };
             let mut ready = json!({"kind": "handover-ready", "token": token});
             if let Some(unlink) = unlink {
                 ready["unlink"] = unlink;
             }
-            if !self.send_authority(target, ready).await
-            {
-                return Err(Error::Fenced);
+            if !self.send_authority(target, ready).await {
+                return refused(Refused::Unreachable(chosen.name));
             }
             target.to_owned()
         };
@@ -340,10 +340,10 @@ impl Owner {
         self.can_write()?;
         let setup = self.link.setup()?;
         if epoch != setup.position.epoch {
-            return Err(Error::Conflict);
+            return Ok(Refused::Changed.response());
         }
-        let own = self.identity.as_ref().ok_or(Error::Conflict)?;
-        let term = self.lease.seen.as_ref().ok_or(Error::Conflict)?.term;
+        let own = self.identity.as_ref().ok_or(Error::Fenced)?;
+        let term = self.lease.seen.as_ref().ok_or(Error::Fenced)?.term;
         let result = self
             .lease
             .request(
@@ -354,7 +354,11 @@ impl Owner {
                 term,
                 Some(target),
             )
-            .await?;
+            .await
+            .unwrap_or_else(|error| {
+                eprintln!("Changing the main computer: {error}");
+                None
+            });
         if result.is_some_and(|(lease, _)| lease.holder == target) {
             self.next = Some(Instant::now());
             self.refresh();
@@ -366,7 +370,7 @@ impl Owner {
             }
             return Ok(Response { status: 202, value });
         }
-        Err(Error::Fenced)
+        Ok(Refused::RelayRefused.response())
     }
 }
 
@@ -377,6 +381,56 @@ enum HandoverStart {
         token: String,
         forwarded: bool,
     },
+}
+
+/// Why the main computer can't change now, in the words the handover sheet shows
+/// (TypeScript `handover.ts`): never an error's own text.
+enum Refused {
+    NoSetup,
+    Changed,
+    Busy,
+    MainUnreachable,
+    Unreachable(String),
+    NotCaughtUp,
+    SignChanged,
+    RelayRefused,
+    RelayDown,
+    Failed,
+}
+
+impl Refused {
+    fn response(self) -> Response {
+        let (status, message) = match self {
+            Self::NoSetup => (409, "This computer doesn't have an active setup.".to_owned()),
+            Self::Changed => (409, "The main computer changed. Refresh your setup and try again.".to_owned()),
+            Self::Busy => (409, "Your main computer is already changing. Try again in a moment.".to_owned()),
+            Self::MainUnreachable => (503, "This computer can't reach your main computer.".to_owned()),
+            Self::Unreachable(name) => {
+                let name = if name.is_empty() { "The chosen computer" } else { name.as_str() };
+                (503, format!("{name} isn't answering now (it may be asleep, off or offline). Try again once it's back."))
+            }
+            Self::NotCaughtUp => (503, "The chosen computer hasn't caught up with the main computer yet.".to_owned()),
+            Self::SignChanged => (409, "The chosen computer's signing key changed. Refresh your setup and try again.".to_owned()),
+            Self::RelayRefused => (503, "The relay couldn't hand over to this computer. Try again in a moment.".to_owned()),
+            // (Kuvo's relay can't be reached: the same words the setup says while it waits.)
+            Self::RelayDown => (503, Error::Fenced.to_string()),
+            Self::Failed => (503, "This computer couldn't change the main computer. Try again in a moment.".to_owned()),
+        };
+        Response { status, value: json!({"message": message}) }
+    }
+}
+
+impl From<&Error> for Refused {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Conflict => Self::Changed,
+            Error::Fenced => Self::RelayDown,
+            other => {
+                eprintln!("Changing the main computer: {other}");
+                Self::Failed
+            }
+        }
+    }
 }
 
 fn handover_denied() -> Response {
