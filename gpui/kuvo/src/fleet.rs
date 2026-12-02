@@ -108,7 +108,7 @@ pub fn dot(line: &Line, cx: &App) -> Option<Hsla> {
 
 pub fn status_line(id: &str, line: &Line, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let leading = mark(id, line, cx);
+    let leading = mark(id, line, IconSize::XSmall, cx);
     let selector = format!("fleet-line-{id}");
     div()
         .debug_selector(move || selector)
@@ -126,61 +126,38 @@ pub fn status_line(id: &str, line: &Line, cx: &App) -> AnyElement {
 
 /// A row's mark: a grey spinner while it gets ready, a blue dot once ready, a blue spinner while it
 /// switches, a green check only when it's up to date, an empty ring while it's off.
-fn mark(id: &str, line: &Line, cx: &App) -> AnyElement {
+fn mark(id: &str, line: &Line, size: IconSize, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
-    let spin = |color| spinner(SharedString::from(format!("fleet-spin-{id}")), IconSize::XSmall, color).into_any_element();
-    match (line.tone, line.phase) {
-        (Tone::Warning, _) => Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.warning).into_any_element(),
+    let spin = |color| spinner(SharedString::from(format!("fleet-spin-{id}")), size, color).into_any_element();
+    let selector = format!("fleet-mark-{id}-{}", match (line.tone, line.phase) {
+        (Tone::Warning, _) => "warning",
+        (Tone::Blocked, _) => "blocked",
+        (_, Some(Phase::Done)) => "done",
+        (_, Some(Phase::Ready)) => "ready",
+        (_, Some(Phase::Switching)) => "switching",
+        (_, Some(Phase::Off) | None) => "off",
+        (_, Some(Phase::GettingReady(_))) => "getting-ready",
+    });
+    let drawn = match (line.tone, line.phase) {
+        (Tone::Warning, _) => Icon::new(IconName::Warning).size(size).color(c.warning).into_any_element(),
         (Tone::Blocked, _) => div().pt(px(2.)).child(status_dot(c.border_strong)).into_any_element(),
-        (_, Some(Phase::Done)) => Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success).into_any_element(),
+        (_, Some(Phase::Done)) => Icon::new(IconName::Check).size(size).color(c.success).into_any_element(),
         (_, Some(Phase::Ready)) => div().pt(px(2.)).child(status_dot(c.accent)).into_any_element(),
         (_, Some(Phase::Switching)) => spin(c.accent),
         (_, Some(Phase::Off) | None) => div().pt(px(2.)).child(ring(c.border_strong)).into_any_element(),
         (_, Some(Phase::GettingReady(_))) => spin(c.text_muted),
-    }
+    };
+    div().debug_selector(move || selector).flex().items_center().justify_center().child(drawn).into_any_element()
+}
+
+/// A computer's mark in the update's checklist (M1): as its row's, at the menu's icon size.
+pub fn checklist_mark(id: &str, line: &Line, cx: &App) -> AnyElement {
+    mark(&format!("checklist-{id}"), line, IconSize::Nav, cx)
 }
 
 /// An empty ring: off.
 pub fn ring(color: Hsla) -> AnyElement {
     div().size(px(7.)).flex_none().rounded(kuvo_ui::theme::radius::PILL).border_1().border_color(color).into_any_element()
-}
-
-/// The colour of a computer's piece of the card's bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shade {
-    /// Getting ready.
-    Grey,
-    /// Ready, or switching.
-    Blue,
-    /// Up to date.
-    Green,
-    /// It can't update.
-    Amber,
-    /// Off: the bare track.
-    Track,
-}
-
-/// A computer's piece of the card's bar: how full, and in what colour (grey getting ready, blue
-/// ready or switching, green up to date; amber where it can't update; the bare track while off).
-pub fn segment(line: &Line) -> (f32, Shade) {
-    match (line.tone, line.phase) {
-        (Tone::Warning | Tone::Blocked, _) => (1., Shade::Amber),
-        (_, Some(Phase::GettingReady(fill))) => (fill.unwrap_or(0.), Shade::Grey),
-        (_, Some(Phase::Ready | Phase::Switching)) => (1., Shade::Blue),
-        (_, Some(Phase::Done)) => (1., Shade::Green),
-        (_, Some(Phase::Off) | None) => (0., Shade::Track),
-    }
-}
-
-pub fn shade(shade: Shade, cx: &App) -> Hsla {
-    let c = &cx.theme().colors;
-    match shade {
-        Shade::Grey => c.text_faint,
-        Shade::Blue => c.accent,
-        Shade::Green => c.success,
-        Shade::Amber => c.warning,
-        Shade::Track => c.border,
-    }
 }
 
 pub fn header_shown(summary: Option<&FleetUpdateSummary>) -> bool {
@@ -210,6 +187,7 @@ pub fn setup_phase(summary: &FleetUpdateSummary) -> SetupPhase {
         Some("done") => SetupPhase::Done,
         // (A box from before phases says only its stage.)
         _ => match summary.stage.as_str() {
+            "finished" => SetupPhase::Done,
             "switching" => SetupPhase::Switching,
             "waiting" => SetupPhase::Ready,
             _ => SetupPhase::GettingReady,

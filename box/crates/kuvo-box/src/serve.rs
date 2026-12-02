@@ -924,6 +924,31 @@ pub async fn run(
         Some(work_queue.queue_review()),
     );
     let removal = setup.handle();
+    // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who
+    // keeps the records. The peers' view isn't told again for those. Each is followed while it
+    // lasts.)
+    let (computers_told, computers_changes) = tokio::sync::watch::channel(0u64);
+    tokio::spawn({
+        let mut limits = Some(limits.subscribe());
+        let mut setup = Some(setup.handle());
+        async move {
+            while limits.is_some() || setup.is_some() {
+                let changed = tokio::select! {
+                    changed = async { limits.as_mut()?.changed().await.ok() }, if limits.is_some() => {
+                        if changed.is_none() { limits = None; }
+                        changed.is_some()
+                    }
+                    changed = async { setup.as_mut()?.changed().await.then_some(()) }, if setup.is_some() => {
+                        if changed.is_none() { setup = None; }
+                        changed.is_some()
+                    }
+                };
+                if changed {
+                    computers_told.send_modify(|told| *told = told.wrapping_add(1));
+                }
+            }
+        }
+    });
     let follows = kuvo_peers::session_follow::Follows::new(
         peers.reader(),
         peers.relay_handle(),
@@ -938,7 +963,7 @@ pub async fn run(
         Some(kuvo_peers::routes::ComputerLimits::new({
             let limits = limits.clone();
             move || limits.computer_services()
-        }, limits.subscribe())),
+        }, computers_changes)),
     );
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
@@ -1055,6 +1080,7 @@ pub async fn run(
         });
     }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
+    let list_kept = sessions.clone();
     let session_source = tokio::spawn(publish_local_sessions(
         home.join("run"),
         peers,
@@ -1084,6 +1110,8 @@ pub async fn run(
             }
         })
         .await;
+    // (The list is kept every few seconds as it changes: kept as it is now, for the next start.)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), list_kept.flush()).await;
     if let Some(analytics) = &analytics {
         analytics::finish(analytics).await;
     }
@@ -1283,13 +1311,14 @@ async fn publish_local_sessions(
     let mut settle: Option<tokio::time::Instant> = None;
     let mut due: Option<tokio::time::Instant> = None;
     let mut wakes_open = true;
+    // (The list as last handed over: followed again, only its changed rows are read, #5263.)
+    let mut followed: Option<kuvo_peers::lists::LocalList> = None;
     loop {
         let mut handed = false;
         if list_changed {
             list_changed = false;
-            if let Some(record) = sessions.latest_record()
-                && let Ok(list) = serde::Deserialize::deserialize(&*record)
-            {
+            if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
+                followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 if let Ok(local) = tokio::task::spawn_blocking(move || {
                     let mut local = Local::load_with_list(&run, Some(list));

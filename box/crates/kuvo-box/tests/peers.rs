@@ -117,19 +117,24 @@ fn fixture_roster(home: &Path, url: &str, key: u8, members: &[u8]) {
 /// A computer in `home`, with a user folder of its own (`support::box_command`): what it reads of
 /// the coding agents' own logs (`~/.claude`, `~/.codex`) is the test's, never this account's.
 async fn start(home: &Path) -> (Child, Value) {
-    start_with_trash(home, None).await
+    start_with(home, &[]).await
 }
 
 async fn start_with_trash(home: &Path, trash: Option<&Path>) -> (Child, Value) {
+    let trash = trash.map(|trash| trash.to_str().expect("a test folder in plain words"));
+    let env: Vec<_> = trash.map(|trash| ("KUVO_CHANGES_TRASH", trash)).into_iter().collect();
+    start_with(home, &env).await
+}
+
+/// As `start`, with `env` set for the box too.
+async fn start_with(home: &Path, env: &[(&str, &str)]) -> (Child, Value) {
     let marker = home.join(kuvo_store::layout::FILE);
     if !marker.exists() {
         kuvo_store::layout::publish(&kuvo_store::home::Home::new(home.to_path_buf()).unwrap())
             .unwrap();
     }
     let mut command = support::box_command(home);
-    if let Some(trash) = trash {
-        command.env("KUVO_CHANGES_TRASH", trash);
-    }
+    command.envs(env.iter().copied());
     let mut child = Command::from(command)
         .arg("serve")
         .kill_on_drop(true)
@@ -1324,6 +1329,36 @@ async fn a_conversation_at_work_outside_the_worktrees_costs_little() {
     .expect("the computer started and was measured");
 }
 
+/// What a box started with `KUVO_TEST_TIMER_REPORT` has counted so far, by name: asked with
+/// SIGUSR1, as `protocol/conformance/idle-counter.mjs` asks. None from a release build.
+#[cfg(unix)]
+async fn counted(home: &Path, pid: u32) -> Option<Value> {
+    // (A debug box makes the folder as it starts; a release one counts nothing.)
+    if !home.join("run/timer-fires").is_dir() {
+        assert!(std::env::var_os("KUVO_TEST_BIN").is_some() || !cfg!(debug_assertions), "a debug box reports what it counted");
+        return None;
+    }
+    let report = home.join(format!("run/timer-fires/{pid}.json"));
+    let sequence = |report: &Path| {
+        fs::read(report).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .map(|read| (read["sequence"].as_u64().unwrap_or(0), read["timers"].clone()))
+    };
+    let before = sequence(&report).map_or(0, |(sequence, _)| sequence);
+    let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+    files.set_files(vec![report.clone()]);
+    let asked = std::process::Command::new("kill").args(["-USR1", &pid.to_string()]).status().unwrap();
+    assert!(asked.success(), "the box was asked for its counts");
+    let waited = time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some((_, timers)) = sequence(&report).filter(|(sequence, _)| *sequence > before) {
+                return timers;
+            }
+            files.changed().await;
+        }
+    });
+    Some(waited.await.expect("the box reported its counts"))
+}
+
 /// A computer that has worked a while, as the Mini had on 11-30: thousands of conversations and a
 /// coordinator's Work Queue of a thousand items, each with notes and events.
 fn busy_computer(home: &Path, conversations: usize, items: usize) {
@@ -1356,102 +1391,183 @@ fn busy_computer(home: &Path, conversations: usize, items: usize) {
     write(home, "run/work-queue/model.json", json!({"model": 2, "at": 1_795_000_000_000u64}));
 }
 
+/// What a computer shaped like the Mini spent (`busy_computer_measured`).
+#[cfg(unix)]
+struct Spent {
+    /// Processor time (s) over 5 quiet seconds, over 10 seconds of mail, and for 20 header changes.
+    quiet: f64,
+    talking: f64,
+    working: f64,
+    /// Processor time (s) of one header change, beyond what it spends quiet meanwhile.
+    per_change: f64,
+    /// Memory (MB) at most.
+    peak: u64,
+}
+
+/// A computer with `conversations` conversations and a thousand-item queue, the app following a
+/// conversation and the list, measured quiet, while its other computer talks, and while three of
+/// its conversations' headers are written again (four a second, twenty times).
+#[cfg(unix)]
+async fn busy_computer_measured(conversations: usize) -> Spent {
+    let home = tempfile::tempdir().unwrap();
+    let listener = relay_socket().await;
+    let url = relay_url(&listener);
+    fixture(home.path(), &url, 1, Some(2));
+    busy_computer(home.path(), conversations, 1000);
+    outputs_journal(home.path(), 50_000);
+    let _relay = run_relay(listener);
+    let (resident, record) = start_with(home.path(), &[("KUVO_TEST_TIMER_REPORT", "1")]).await;
+    let pid = resident.id().unwrap();
+    let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let watching = tokio::spawn({
+        let peak = peak.clone();
+        async move {
+            loop {
+                // (Off this test's one thread: asking the system takes a while.)
+                let now = tokio::task::spawn_blocking(move || memory_megabytes(pid)).await.unwrap();
+                peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+                time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    });
+    let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
+    let at = system_clock();
+    let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
+    // (What a busy computer says as its agents work: its own list, again and again. It's on this
+    // computer's version: it takes this computer's lists as their changes, each acknowledged.)
+    let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
+        {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
+    ], "features": [
+        "line.setup-lists", "bots.peer-activity", kuvo_peers::setup_lists::LIST_DELTA_FEATURE,
+        "library", "line.merged-library", "line.merged-outputs", "data.library-change-copy",
+        kuvo_peers::WORK_QUEUE_SNAPSHOTS,
+    ]}}));
+    let acknowledging = tokio::spawn({
+        let (sender, mut events) = (peer.sender.clone(), std::mem::replace(&mut peer.events, mpsc::channel(1).1));
+        async move {
+            let mut parts = kuvo_peers::parts::Parts::default();
+            while let Some(event) = events.recv().await {
+                let Event::Mail { envelope, .. } = event else { continue };
+                for field in ["setupLists", "setupListsDelta"] {
+                    let Some(value) = envelope.0.get(field) else { continue };
+                    let whole = match value.get("part") {
+                        Some(part) => parts
+                            .add(serde_json::from_value::<kuvo_peers::parts::Part>(part.clone()).unwrap())
+                            .map(|body| serde_json::from_slice::<Value>(&body).unwrap()),
+                        None => Some(value.clone()),
+                    };
+                    if let Some(at) = whole.and_then(|whole| whole["at"].as_i64()) {
+                        let _ = sender.mail(host(1), Envelope(json!({"setupListsAck": at}).as_object().unwrap().clone())).await;
+                    }
+                }
+            }
+        }
+    });
+    peer.sender.mail(host(1), announce(at)).await.unwrap();
+    peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
+    // The app: a conversation open, and the list.
+    let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
+    assert_eq!(status, 200);
+    next_line(&mut open).await;
+    let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
+    assert_eq!(status, 200);
+    next_line(&mut list).await;
+    // (Settled: the first look at everything, the first copies told.)
+    time::sleep(Duration::from_secs(15)).await;
+    let quiet = cpu_seconds(pid);
+    time::sleep(Duration::from_secs(5)).await;
+    let quiet = cpu_seconds(pid) - quiet;
+    // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
+    // view isn't told again, and the conversation open in the app doesn't wake for it. It
+    // woke for every one (#5276).
+    let before = counted(home.path(), pid).await;
+    let unchanged = cpu_seconds(pid);
+    for _ in 0..50 {
+        peer.sender.mail(host(1), announce(at)).await.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    time::sleep(Duration::from_secs(1)).await;
+    let unchanged = cpu_seconds(pid) - unchanged;
+    if let (Some(before), Some(after)) = (before, counted(home.path(), pid).await) {
+        let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
+        // (The minute's beat is still told, and may fall in these seconds, as may a change of
+        // this computer's own lists, handed over at once.)
+        let (beats, handed) = (more("peers.copy-heartbeat"), more("peers.view-handed"));
+        eprintln!("over 50 mails that change nothing: the view told {} times, the conversation woke {} times for it, {beats} beats, {handed} hand-overs; {unchanged:.2}s of processor time",
+            more("peers.view-told"), more("agents.background-peers-wake"));
+        assert!(more("peers.view-told") <= beats, "the view is told only when it changed");
+        assert!(more("agents.background-peers-wake") <= beats + handed, "the open conversation sleeps through it");
+    }
+    // Ten mails a second for ten seconds, each the other computer's own list again with a
+    // conversation's new title: nothing this computer has changes.
+    eprintln!("mail to {pid} from now");
+    let talking = cpu_seconds(pid);
+    for n in 1..=100 {
+        peer.sender.mail(host(1), announce(at + n)).await.unwrap();
+        time::sleep(Duration::from_millis(100)).await;
+    }
+    let talking = cpu_seconds(pid) - talking;
+    // Three conversations at work, their headers written again as their agents go on (four a
+    // second): each time the list changes, and all that follows it looks again.
+    eprintln!("work on {pid} from now");
+    let began = std::time::Instant::now();
+    let working = cpu_seconds(pid);
+    for turn in 0..20 {
+        let n = 2 + turn % 3;
+        write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
+            "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
+            "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
+        }));
+        time::sleep(Duration::from_millis(250)).await;
+    }
+    // (All the work the changes made, however long it takes: quiet again.)
+    let mut last = cpu_seconds(pid);
+    loop {
+        time::sleep(Duration::from_secs(1)).await;
+        let now = cpu_seconds(pid);
+        if now - last < 0.1 {
+            break;
+        }
+        last = now;
+    }
+    let working = cpu_seconds(pid) - working;
+    let per_change = (working - quiet / 5.0 * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
+    watching.abort();
+    acknowledging.abort();
+    let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
+    eprintln!(
+        "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work ({:.1} ms a change); at most {peak} MB",
+        per_change * 1000.0,
+    );
+    drop((open, list, resident));
+    Spent { quiet, talking, working, per_change, peak }
+}
+
 /// A computer shaped like the Mini, with the app following a conversation and the list, stays
 /// near quiet while its other computer talks and its agents work. Each change in its list ran the
 /// Work Queue's round (its thousand items read again five times), listed every conversation's
 /// files several times, and built the whole list again for every view of it: 2.7 cores on the
-/// Mini (#5165). Its memory stays bounded meanwhile (#5234).
+/// Mini (#5165). Its memory stays bounded meanwhile (#5234). And a conversation's header written
+/// costs what it costs with a tenth of the conversations: each change made the whole list again,
+/// every row of it, and every reader read all of it again (#5263).
 #[cfg(unix)]
 #[tokio::test]
 async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
-    time::timeout(Duration::from_secs(300), async {
-        let home = tempfile::tempdir().unwrap();
-        let listener = relay_socket().await;
-        let url = relay_url(&listener);
-        fixture(home.path(), &url, 1, Some(2));
-        busy_computer(home.path(), 2000, 1000);
-        outputs_journal(home.path(), 50_000);
-        let _relay = run_relay(listener);
-        let (resident, record) = start(home.path()).await;
-        let pid = resident.id().unwrap();
-        let peak = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let watching = tokio::spawn({
-            let peak = peak.clone();
-            async move {
-                loop {
-                    // (Off this test's one thread: asking the system takes a while.)
-                    let now = tokio::task::spawn_blocking(move || memory_megabytes(pid)).await.unwrap();
-                    peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
-                    time::sleep(Duration::from_millis(200)).await;
-                }
-            }
-        });
-        let peer = connecting_client(&url, 2, vec![host(1)]).await;
-        let at = system_clock();
-        let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
-        // (What a busy computer says as its agents work: its own list, again and again.)
-        let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
-            {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
-        ], "features": [
-            "line.setup-lists", "library", "line.merged-library", "line.merged-outputs",
-            "data.library-change-copy", kuvo_peers::WORK_QUEUE_SNAPSHOTS,
-        ]}}));
-        peer.sender.mail(host(1), announce(at)).await.unwrap();
-        peer.sender.mail(host(1), mail(json!({"ask": "library-copy"}))).await.unwrap();
-        // The app: a conversation open, and the list.
-        let (status, mut open) = request_start(&record, "GET", "kuvo/work/background/ses_fixture0001/events", None, true).await;
-        assert_eq!(status, 200);
-        next_line(&mut open).await;
-        let (status, mut list) = request_start(&record, "GET", "kuvo/sessions/list/events", None, true).await;
-        assert_eq!(status, 200);
-        next_line(&mut list).await;
-        // (Settled: the first look at everything, the first copies told.)
-        time::sleep(Duration::from_secs(15)).await;
-        let quiet = cpu_seconds(pid);
-        time::sleep(Duration::from_secs(5)).await;
-        let quiet = cpu_seconds(pid) - quiet;
-        // Ten mails a second for ten seconds, each the other computer's own list again with a
-        // conversation's new title: nothing this computer has changes.
-        eprintln!("mail to {pid} from now");
-        let talking = cpu_seconds(pid);
-        for n in 1..=100 {
-            peer.sender.mail(host(1), announce(at + n)).await.unwrap();
-            time::sleep(Duration::from_millis(100)).await;
-        }
-        let talking = cpu_seconds(pid) - talking;
-        // Three conversations at work, their headers written again as their agents go on (four a
-        // second): each time the list changes, and all that follows it looks again.
-        eprintln!("work on {pid} from now");
-        let working = cpu_seconds(pid);
-        for turn in 0..20 {
-            let n = 2 + turn % 3;
-            write(home.path(), &format!("agents/sessions/ses_fixture{n:04}/session.json"), json!({
-                "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
-                "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
-            }));
-            time::sleep(Duration::from_millis(250)).await;
-        }
-        // (All the work the changes made, however long it takes: quiet again.)
-        let mut last = cpu_seconds(pid);
-        loop {
-            time::sleep(Duration::from_secs(1)).await;
-            let now = cpu_seconds(pid);
-            if now - last < 0.1 {
-                break;
-            }
-            last = now;
-        }
-        let working = cpu_seconds(pid) - working;
-        watching.abort();
-        let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
-        eprintln!("processor time: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s for 20 changes at work; at most {peak} MB");
+    time::timeout(Duration::from_secs(600), async {
+        let few = busy_computer_measured(200).await;
+        let Spent { quiet, talking, working, per_change, peak } = busy_computer_measured(2000).await;
         assert!(quiet < 1.0, "{quiet:.2}s of processor time over 5 quiet seconds");
         // (In a debug build, as tests run: 1.1s and 11s now; 2.7s and 30s before #5165's fixes,
         // whose release build took 23s, as much as the Mini's 2.7 cores.)
         assert!(talking < 2.0, "{talking:.2}s of processor time over 10 seconds of mail");
         assert!(working < 18.0, "{working:.2}s of processor time for 20 changes at work");
         assert!(peak < 400, "{peak} MB of memory at most");
-        drop((open, list));
+        assert!(
+            per_change < few.per_change * 2.0 + 0.02,
+            "a header change took {:.1} ms of processor time with 2,000 conversations, {:.1} ms with 200",
+            per_change * 1000.0,
+            few.per_change * 1000.0,
+        );
     })
     .await
     .expect("the computer started and was measured");
@@ -2216,6 +2332,21 @@ mod work {
         }
     }
 
+    /// Waits until `ready` holds, looking again each time `file` changes: what the work task
+    /// keeps (receipts, rows from another computer) isn't in the peers' view, which is told
+    /// again only when it changes (#5276).
+    async fn until_file(file: std::path::PathBuf, mut ready: impl AsyncFnMut() -> bool) {
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![file]);
+        while !ready().await {
+            files.changed().await;
+        }
+    }
+
+    fn rows_file(home: &Path, from: u8) -> std::path::PathBuf {
+        home.join("run/work/elsewhere").join(format!("{}.json", encode(&key(from))))
+    }
+
     async fn work_observer(url: &str, id: u8, peer: u8) -> Relay {
         let mut observer = Relay::start(Config {
             url: url.into(),
@@ -2322,9 +2453,10 @@ mod work {
             assert_eq!(repeated["id"], first["id"]);
             assert_eq!(repeated["at"], NOW + 61_000);
             send_work_mail(&a, 2, ack).await;
-            while read(b.path(), "run/work/pushed.json")[&a_key]["done"] != true {
-                reader.changed().await.unwrap();
-            }
+            until_file(b.path().join("run/work/pushed.json"), async || {
+                read(b.path(), "run/work/pushed.json")[&a_key]["done"] == true
+            })
+            .await;
 
             now.store(NOW + 62_000, Ordering::Relaxed);
             work.publish(snapshot("Within the spacing window", true))
@@ -2885,16 +3017,16 @@ mod work {
             .unwrap();
             b_work.publish(snapshot).await.unwrap();
 
-            let mut reader = a_box.reader();
-            loop {
+            let reader = a_box.reader();
+            until_file(rows_file(a.path(), 2), async || {
                 let rows = work_rows::for_lead(&reader, LEAD).await.unwrap();
                 if let [told] = rows.as_slice() {
                     assert_eq!(told.rows[0].session, BILLING);
                     assert_eq!(told.at, NOW);
-                    break;
                 }
-                reader.changed().await.unwrap();
-            }
+                rows.len() == 1
+            })
+            .await;
 
             let destination = peers.lock().await[&member(2).address.unwrap()].clone();
             drop(b_box);
@@ -2985,9 +3117,10 @@ mod work {
 
             // The returned engine's full empty snapshot must clear the old list.
             fresh_work.publish(Default::default()).await.unwrap();
-            while !work_rows::for_lead(&reader, LEAD).await.unwrap().is_empty() {
-                reader.changed().await.unwrap();
-            }
+            until_file(rows_file(a.path(), 2), async || {
+                work_rows::for_lead(&reader, LEAD).await.unwrap().is_empty()
+            })
+            .await;
             let origins = read(a.path(), "run/work/homes.json");
             assert_eq!(origins[BILLING]["key"], encode(&key(2)));
             assert_eq!(origins[BILLING]["at"], NOW);
@@ -3015,15 +3148,16 @@ mod work {
                 ]}
             }});
             relay.sender.mail(member(1).host().unwrap(), Envelope(fresh.as_object().unwrap().clone())).await.unwrap();
-            loop {
-                if let [copy] = work_rows::for_lead(&reader, LEAD).await.unwrap().as_slice() {
+            until_file(rows_file(a.path(), 2), async || {
+                let rows = work_rows::for_lead(&reader, LEAD).await.unwrap();
+                if let [copy] = rows.as_slice() {
                     assert_eq!(copy.rows.len(), 1);
                     assert_eq!(copy.rows[0].session, OTHER);
                     assert_eq!(copy.rows[0].title, "Two lines here");
-                    break;
                 }
-                reader.changed().await.unwrap();
-            }
+                rows.len() == 1
+            })
+            .await;
         })
         .await
         .unwrap();

@@ -156,7 +156,8 @@ fn this_macs_kuvo_waiting_for_its_release_says_so_in_the_chip_and_updates_now_on
     assert!(shown(cx, "update-chip"));
     let chip = workspace(&home, cx).read_with(cx, |workspace, _| workspace.update_chip()).expect("the chip");
     assert!(chip.title.ends_with("updates once your sessions there finish."), "{}", chip.title);
-    assert_eq!(kuvo::title_bar::chip_label(&chip), "Update Ready");
+    // (Nothing to read in the bar: its arrow, with a dot where Update Now is offered.)
+    assert!(shown(cx, "update-chip-offered") && shown(cx, "update-chip-dot"));
     click(cx, "update-chip");
     click(cx, "update-now");
     // Sessions are at work here: it asks first.
@@ -169,7 +170,7 @@ fn this_macs_kuvo_waiting_for_its_release_says_so_in_the_chip_and_updates_now_on
     // Under way: a spinner, nothing to press.
     let chip = workspace(&home, cx).read_with(cx, |workspace, _| workspace.update_chip()).expect("the chip");
     assert!(chip.updating && chip.action.is_none());
-    assert_eq!(kuvo::title_bar::chip_label(&chip), "Updating…");
+    assert!(shown(cx, "update-chip-spinner") && !shown(cx, "update-chip-dot"), "a lone spinner");
     click(cx, "update-chip");
     assert!(shown(cx, "update-card-title") && !shown(cx, "update-now"));
 }

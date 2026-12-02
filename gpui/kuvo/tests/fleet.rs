@@ -80,54 +80,160 @@ fn the_header_draws_preparing_ready_off_and_current_rows(cx: &mut TestAppContext
     assert_eq!(line("key_stand_in"), "beta.38 · Up to date");
 }
 
-/// Through an update's phases, as the box says them, each computer's piece of the bar only moves
-/// forward: grey while it gets ready, blue once ready and as it switches, green only when it's up
-/// to date (never green for ready, never back to grey). The chip follows, and an off computer
-/// says when it was seen.
+/// Through an update's phases, as the box says them, each computer's mark in the checklist only
+/// moves forward: a grey spinner while it gets ready, a blue dot once ready, a blue spinner as it
+/// switches, a green check only when it's up to date (never a check for ready, never back). The
+/// title bar's button follows, and an off computer says when it was seen.
 #[gpui::test]
-fn an_updates_colours_only_move_forward(cx: &mut TestAppContext) {
-    use kuvo::fleet::Shade;
+fn an_updates_marks_only_move_forward(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.fleet_phase(0);
     let (home, cx) = open(cx, stand_in.clone());
     click(cx, "fleet-chip");
     let keys = ["key_stand_in", "key_devbox", "key_studio", "key_old"];
-    let shades = [Shade::Track, Shade::Grey, Shade::Blue, Shade::Green];
-    let shade_of = |cx: &mut VisualTestContext, key: &str| {
-        let found: Vec<Shade> = shades.iter().copied().filter(|shade| shown(cx, &format!("fleet-segment-{key}-{shade:?}"))).collect();
-        assert_eq!(found.len(), 1, "{key} draws one piece of the bar");
+    let marks = ["getting-ready", "ready", "switching", "done", "off"];
+    let mark_of = |cx: &mut VisualTestContext, key: &str| {
+        let found: Vec<&str> = marks.iter().copied().filter(|mark| shown(cx, &format!("fleet-mark-checklist-{key}-{mark}"))).collect();
+        assert_eq!(found.len(), 1, "{key} draws one mark");
         found[0]
     };
-    // (Off is the bare track: it says where it was, not a step back.)
-    let rank = |shade: Shade| match shade { Shade::Grey => 0, Shade::Blue => 1, Shade::Green => 2, Shade::Track | Shade::Amber => -1 };
-    let mut was: Vec<i32> = keys.iter().map(|key| rank(shade_of(cx, key))).collect();
-    assert!(was.iter().all(|rank| *rank == 0), "all grey while they get ready");
+    // (Off says where it was, not a step back.)
+    let rank = |mark: &str| match mark { "getting-ready" => 0, "ready" => 1, "switching" => 2, "done" => 3, _ => -1 };
+    let mut was: Vec<i32> = keys.iter().map(|key| rank(mark_of(cx, key))).collect();
+    assert!(was.iter().all(|rank| *rank == 0), "all getting ready");
     let chips = ["GettingReady", "GettingReady", "Ready", "Switching", "Waiting", "Done"];
     for phase in 1..6 {
         stand_in.fleet_phase(phase);
         read_again(&home, cx);
-        assert!(shown(cx, "fleet-card"), "the card stays open as the update goes on");
-        assert!(shown(cx, &format!("fleet-chip-phase-{}", chips[phase])), "the chip at phase {phase}");
+        assert!(shown(cx, "fleet-card"), "the menu stays open as the update goes on");
+        assert!(shown(cx, &format!("fleet-chip-phase-{}", chips[phase])), "the button at phase {phase}");
         for (ix, key) in keys.iter().enumerate() {
-            let now = rank(shade_of(cx, key));
+            let now = rank(mark_of(cx, key));
             if now >= 0 {
                 assert!(now >= was[ix], "{key} went back at phase {phase}");
                 was[ix] = now;
             }
         }
-        let rows = workspace(&home, cx).read_with(cx, |workspace, _| workspace.fleet_rows());
-        for row in &rows {
-            let ready = kuvo::fleet::words(&row.standing.line).starts_with("Ready for");
-            let (_, shade) = kuvo::fleet::segment(&row.standing.line);
-            assert!(!ready || shade == Shade::Blue, "ready is blue, never green");
+        if phase == 1 {
+            assert_eq!(mark_of(cx, "key_stand_in"), "ready", "ready is a dot, never a check");
         }
         if phase == 4 {
-            assert_eq!(shade_of(cx, "key_old"), Shade::Track, "the off one is the bare track");
-            let off = rows.iter().find(|row| row.key == "key_old").map(|row| kuvo::fleet::words(&row.standing.line));
+            assert_eq!(mark_of(cx, "key_old"), "off");
+            let off = workspace(&home, cx).read_with(cx, |workspace, _| workspace.fleet_rows()).into_iter().find(|row| row.key == "key_old").map(|row| kuvo::fleet::words(&row.standing.line));
             assert_eq!(off.as_deref(), Some("beta.43 · seen 2h ago"));
         }
     }
-    assert!(keys.iter().all(|key| shade_of(cx, key) == Shade::Green), "green when all are up to date");
+    assert!(keys.iter().all(|key| mark_of(cx, key) == "done"), "a check on each when all are up to date");
+}
+
+/// H1 (#5283): during an update the title bar's pill is gone; in its place a lone spinner, an icon
+/// button the size of its neighbours, with nothing to read (the box's title is its tooltip). A
+/// warning once one can't update, a check once all are done.
+#[gpui::test]
+fn during_an_update_the_title_bar_shows_only_a_spinner(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(0);
+    let (home, cx) = open(cx, stand_in.clone());
+    for phase in 0..5 {
+        stand_in.fleet_phase(phase);
+        read_again(&home, cx);
+        assert!(shown(cx, "fleet-chip-spinner"), "a spinner at phase {phase}");
+        let (chip, bell) = (bounds(cx, "fleet-chip").unwrap(), bounds(cx, "notifications").unwrap());
+        assert_eq!(chip.size, bell.size, "the spinner alone, the size of the bell beside it");
+        assert!(!shown(cx, "fleet-chip-label") && !shown(cx, "fleet-chip-check") && !shown(cx, "fleet-chip-warning"));
+    }
+    stand_in.fleet_phase(5);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-check") && !shown(cx, "fleet-chip-spinner"));
+    stand_in.fleet_sample(true, false, NOW);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-chip-spinner"));
+    assert_eq!(bounds(cx, "fleet-chip").unwrap().size, bounds(cx, "notifications").unwrap().size);
+}
+
+/// M1 (#5283), while computers get ready and one is off: a row per computer, its mark, its name
+/// and its state at the right in the box's words; no reason under any (none needs you), no Try
+/// Again; Open Computers at the foot.
+#[gpui::test]
+fn the_checklist_lists_each_computer_with_its_state_at_the_right(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(4);
+    let (home, cx) = open(cx, stand_in);
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-card-title") && shown(cx, "fleet-card-detail"));
+    let keys = ["key_stand_in", "key_devbox", "key_studio", "key_old"];
+    for key in keys {
+        let row = bounds(cx, &format!("fleet-row-{key}")).unwrap_or_else(|| panic!("{key}'s row"));
+        let state = bounds(cx, &format!("fleet-line-card-{key}")).unwrap();
+        assert!(state.right() <= row.right() && state.left() > row.center().x, "{key}: its state at the row's right");
+        assert!(!shown(cx, &format!("fleet-why-{key}")), "{key}: no reason, nothing needs you");
+    }
+    let rows: Vec<f32> = keys.iter().map(|key| f32::from(bounds(cx, &format!("fleet-row-{key}")).unwrap().top())).collect();
+    assert!(rows.windows(2).all(|pair| pair[0] < pair[1]), "in the box's order");
+    assert_eq!(bounds(cx, "fleet-row-key_old").unwrap().size.height, px(32.), "one line each");
+    assert!(shown(cx, "fleet-mark-checklist-key_old-off"));
+    assert!(!shown(cx, "fleet-card-news") && shown(cx, "fleet-card-open"));
+    click(cx, "fleet-card-open");
+    let area = workspace(&home, cx).read_with(cx, |workspace, _| workspace.area());
+    assert_eq!(area, Area::Computers, "Open Computers opens them");
+}
+
+/// M1, one can't update: the reason only under its row, in the box's words, with Try Again beside
+/// it; its state at the right is the box's few words ("Can't update").
+#[gpui::test]
+fn the_checklist_puts_the_reason_and_try_again_under_the_one_that_needs_you(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_sample(true, false, NOW);
+    let (_home, cx) = open(cx, stand_in);
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-mark-checklist-key_devbox-warning"));
+    let why = bounds(cx, "fleet-why-key_devbox").expect("its reason, under it");
+    assert!(why.top() >= bounds(cx, "fleet-row-key_devbox").unwrap().bottom(), "under its row");
+    let button = bounds(cx, "fleet-card-update-key_devbox").expect("Try Again");
+    assert!(why.contains(&button.center()), "Try Again beside the reason");
+    for key in ["key_stand_in", "key_studio", "key_more_0"] {
+        assert!(!shown(cx, &format!("fleet-why-{key}")), "{key}: nothing under it");
+    }
+}
+
+/// M1, all done: the box's sentence, what's new in the release they're now on (this computer's
+/// Help says it), and All Changes at the foot in Open Computers' place. A What's New for another
+/// release isn't shown: the rows stay.
+#[gpui::test]
+fn once_all_are_done_the_checklist_says_whats_new(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(5);
+    stand_in.news_for("0.8.0-beta.44");
+    let (_home, cx) = open(cx, stand_in);
+    click(cx, "fleet-chip");
+    assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
+    assert!(!shown(cx, "fleet-row-key_stand_in") && !shown(cx, "fleet-card-open"));
+}
+
+/// The app open through the update: Help was read on the release before, so once all are done
+/// it's read again, and the menu says what's new in the one they're on now.
+#[gpui::test]
+fn whats_new_follows_the_update_while_the_app_stays_open(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(3);
+    stand_in.news_for("0.8.0-beta.43");
+    let (home, cx) = open(cx, stand_in.clone());
+    click(cx, "fleet-chip");
+    assert!(!shown(cx, "fleet-card-news"));
+    stand_in.news_for("0.8.0-beta.44");
+    stand_in.fleet_phase(5);
+    read_again(&home, cx);
+    assert!(shown(cx, "fleet-card-news") && shown(cx, "fleet-card-changes"));
+}
+
+#[gpui::test]
+fn whats_new_for_another_release_isnt_shown_in_the_checklist(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.fleet_phase(5);
+    let (_home, cx) = open(cx, stand_in);
+    click(cx, "fleet-chip");
+    assert!(!shown(cx, "fleet-card-news") && !shown(cx, "fleet-card-changes"));
+    assert!(shown(cx, "fleet-row-key_stand_in") && shown(cx, "fleet-card-open"));
 }
 
 #[gpui::test]
@@ -284,7 +390,8 @@ fn a_fixable_cannot_names_the_computer_and_offers_try_again_alone(cx: &mut TestA
     let title = workspace(&home, cx).read_with(cx, |workspace, _| workspace.fleet_header().map(kuvo::fleet::summary_words));
     assert_eq!(title.as_deref(), Some("devbox can’t update to beta.38"));
     click(cx, "fleet-chip");
-    assert!(shown(cx, "fleet-card-detail-warning"), "the reason, in amber, where you can fix it");
+    assert!(!shown(cx, "fleet-card-detail"), "its reason said once, under its row, not again under the title");
+    assert!(shown(cx, "fleet-why-key_devbox"));
     let lines = lines(&home, cx);
     assert_eq!(line_of(&lines, "key_devbox"), ("beta.35 · There isn’t room to prepare the release.".into(), Some("Can’t update".to_owned())));
     assert_eq!(line_of(&lines, "key_more_0"), ("Ready for beta.38".into(), None));

@@ -109,11 +109,17 @@ struct State {
     lacks: Vec<String>,
     /// It answers a bot's job fields with a bare 404 though it says it has them.
     job_edits_unanswered: bool,
+    /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
+    folders_kept: Option<String>,
+    /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
+    reads_refused: Option<String>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
     /// that stands itself (no `computers.update.here`): the app brings it up with its installer.
     before_update_here: bool,
+    /// The release its Help's What's New is for, where a test or shot names one (else 0.8.0).
+    news_version: Option<String>,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     sessions_down: bool,
@@ -619,6 +625,31 @@ impl StandIn {
         self.state().lacks = lacks.iter().map(|name| (*name).to_owned()).collect();
     }
 
+    /// It has a reply you haven't read in `session` (its row's blue dot), since `at`.
+    pub fn unread(&self, session: &str, at: f64) {
+        let mut state = self.state();
+        if let Some(facts) = state.sessions.get_mut(session) {
+            facts["unread"] = json!(at);
+        }
+        state.list_changed();
+    }
+
+    /// It refuses Mark All as Read, in these words (its conversations can't be read now).
+    pub fn refuse_reads(&self, why: &str) {
+        self.state().reads_refused = Some(why.to_owned());
+    }
+
+    /// Whether `session` has a reply you haven't read, as its box has it.
+    pub fn is_unread(&self, session: &str) -> bool {
+        self.state().sessions.get(session).is_some_and(|facts| facts.get("unread").is_some_and(|at| !at.is_null()))
+    }
+
+    /// Remove Project's choice to delete the folder too can't be picked, for this reason (an agent
+    /// still working there, say), as its box says it.
+    pub fn keep_project_folders(&self, why: &str) {
+        self.state().folders_kept = Some(why.to_owned());
+    }
+
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
     /// would), though its `kuvo/info` says it has them: or answers them again.
     pub fn leave_job_edits_unanswered(&self, unanswered: bool) {
@@ -837,6 +868,11 @@ impl StandIn {
         if let Some(detail) = detail { summary["detail"] = json!(detail); }
         self.more_computers(0);
         self.fleet_update(summary, rows);
+    }
+
+    /// Its Help's What's New is for `version`, as a box that has just switched to it says.
+    pub fn news_for(&self, version: &str) {
+        self.state().news_version = Some(version.to_owned());
     }
 
     /// Try Again for a computer is refused with `words`, as a box whose release moved on says.
@@ -2360,6 +2396,11 @@ impl State {
         } else {
             actions.push(if pinned { json!({ "id": "unpin", "label": "Unpin" }) } else { json!({ "id": "pin", "label": "Pin" }) });
             actions.push(json!({ "id": "rename", "label": "Rename" }));
+            // Into a project, as the box offers it: a chat of its own, not held, of an agent that
+            // can move one (a coding agent's keeps its folder).
+            if facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session) {
+                actions.push(json!({ "id": "move", "label": "Move to Project…" }));
+            }
             actions.push(json!({ "id": "archive", "label": "Archive" }));
             actions.push(delete);
         }
@@ -2717,12 +2758,74 @@ impl StandIn {
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
         }
+        // An agent's update notice seen: no longer pending on this computer (`agents.updates.notices`).
+        if method == "DELETE" && route.starts_with("kuvo/agents/api/kuvo/updates/notices/") {
+            return answer(200, json!({}));
+        }
+        // Mark All as Read (`sessions.read`): every conversation here read, or one project's
+        // (`?project=`, `sessions.read.project`); asks still wait.
+        if (method, route) == ("POST", "kuvo/sessions/read") {
+            if let Some(why) = &state.reads_refused {
+                return answer(503, json!({ "message": why }));
+            }
+            let project = query(path, "project").map(decoded);
+            let mut read = 0;
+            for facts in state.sessions.values_mut() {
+                let of_it = project.as_ref().is_none_or(|project| facts["project"] == json!(project));
+                if of_it && facts.get("unread").is_some_and(|at| !at.is_null()) {
+                    if let Some(fields) = facts.as_object_mut() {
+                        fields.remove("unread");
+                    }
+                    read += 1;
+                }
+            }
+            state.list_changed();
+            return answer(200, json!({ "read": read }));
+        }
+        // What Remove Project asks first, in the box's words (`projects.remove`): its confirm, and
+        // the choice to move the folder to the Trash too.
+        if (method, route) == ("GET", "kuvo/projects/remove") {
+            let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
+                return answer(400, json!({ "message": "Say which folder (directory)." }));
+            };
+            let computer = state.name();
+            let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
+                .unwrap_or_else(|| directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
+            let mut choice = json!({
+                "directory": directory,
+                "label": "Also delete the source folder",
+                "button": "Remove and Delete Folder",
+                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                "can": true,
+            });
+            if let Some(why) = &state.folders_kept {
+                choice["can"] = json!(false);
+                choice["message"] = json!(why);
+            }
+            return answer(200, json!({
+                "confirm": {
+                    "title": format!("Remove {name}?"),
+                    "body": format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+                    "button": "Remove",
+                },
+                "deleteFolder": choice,
+            }));
+        }
         // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
-        // project off the list; nothing on disk is touched.
+        // project off the list; nothing on disk is touched (its folder, picked, is only said to go
+        // to the Trash, where it's exactly the project's own and can go).
         if (method, route) == ("DELETE", "kuvo/projects") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
+            if let Some(folder) = body.get("deleteFolder") {
+                if folder.as_str() != Some(directory.as_str()) {
+                    return answer(400, json!({ "message": "Confirm the project’s exact source folder before deleting it." }));
+                }
+                if let Some(why) = &state.folders_kept {
+                    return answer(400, json!({ "message": why }));
+                }
+            }
             let mut archived = Vec::new();
             for (id, facts) in state.sessions.iter_mut() {
                 if facts["kind"] == json!("project") && facts["project"] == json!(directory) && facts["archived"] != json!(true) {
@@ -2820,7 +2923,7 @@ impl StandIn {
                     "docs": "https://www.kuvo.run/code/docs/",
                     "feedback": "https://github.com/serhatandic/kuvo/issues/new?template=feedback.yml&environment=Kuvo%200%2E8%2E0%20%C2%B7%20Mac%2C%20Linux",
                 },
-                "news": { "version": "0.8.0", "show": false, "highlights": [
+                "news": { "version": state.news_version.clone().unwrap_or_else(|| "0.8.0".to_owned()), "show": false, "highlights": [
                     { "group": "Your computers", "title": "One window for all your computers", "body": "Sessions, bots and projects from every computer show together, each row naming its computer.", "icon": "computer" },
                     { "group": "Your computers", "title": "Updates move together", "body": "Every computer gets ready, then all switch at once, and one that was off catches up by itself." },
                     { "group": "Conversations", "title": "Messages while the agent works", "body": "What you send shows at once with a quiet line until the agent has it, and editing a waiting one never sends it twice.", "icon": "message" },
@@ -2830,7 +2933,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                 ]);

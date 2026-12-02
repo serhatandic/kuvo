@@ -17,7 +17,7 @@ use kuvo_agents::{
 };
 use kuvo_engine::{
     AgentAsk, AgentCall, AgentEdit, AgentEvent, AgentEventHub, AgentEvents, AgentLineEdit,
-    AgentLinePrompt, AgentPrompt, AgentSessionPatch,
+    AgentLinePrompt, AgentListedRow, AgentListingRead, AgentPrompt, AgentSessionPatch,
     AgentSessionRead, AgentSessionRow, AgentSessionSource, AgentTakeBack, AgentWaiting,
     NewAgentSession,
 };
@@ -275,6 +275,40 @@ impl AgentSessionSource for Inventory {
                         header,
                         running: false,
                     })),
+                    Err(error) => {
+                        eprintln!("Kuvo could not read OpenCode's conversations: {error}")
+                    }
+                }
+            }
+            Ok(rows)
+        })
+    }
+
+    fn listing(&self) -> AgentListingRead<'_> {
+        Box::pin(async move {
+            let active = self.running.as_ref().map(SessionRuns::running);
+            let saved = self.store.listing().await?;
+            let mut rows: Vec<_> = saved
+                .iter()
+                .map(|saved| AgentListedRow {
+                    header: Arc::clone(saved.shared_fields()),
+                    running: active.as_ref().is_some_and(|active| active.contains(saved.id())),
+                })
+                .collect();
+            // (And OpenCode's older ones the store doesn't have, read again only once its
+            // database is written: none of them runs.)
+            if let Some(history) = &self.opencode {
+                match history.all().await {
+                    Ok(older) => rows.extend(
+                        older
+                            .iter()
+                            .filter(|header| {
+                                header.get("id").and_then(Value::as_str).is_some_and(|id| {
+                                    saved.binary_search_by(|saved| saved.id().cmp(id)).is_err()
+                                })
+                            })
+                            .map(|header| AgentListedRow { header: Arc::clone(header), running: false }),
+                    ),
                     Err(error) => {
                         eprintln!("Kuvo could not read OpenCode's conversations: {error}")
                     }

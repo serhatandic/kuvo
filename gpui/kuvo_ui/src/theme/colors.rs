@@ -207,8 +207,8 @@ pub fn look_tint(color: &str) -> Hsla {
 }
 
 /// A fill's step under the pointer or pressed: `fill` mixed towards `toward`, or, where that
-/// changes nothing (a white fill lightened, a black one darkened), the other way, so every step
-/// shows.
+/// changes nothing (a white fill lightened, a black one darkened), a small step the other way, so
+/// every step shows and its words still read (High Contrast's white primary).
 fn step(fill: Hsla, toward: Hsla, amount: f32) -> Hsla {
     let stepped = mix(fill, toward, amount);
     let (a, b): (Rgba, Rgba) = (fill.into(), stepped.into());
@@ -217,7 +217,7 @@ fn step(fill: Hsla, toward: Hsla, amount: f32) -> Hsla {
         return stepped;
     }
     let other = if toward.l > 0.5 { black() } else { white() };
-    mix(fill, other, amount.max(0.08))
+    mix(fill, other, amount.clamp(0.08, 0.16))
 }
 
 fn white() -> Hsla {
@@ -248,7 +248,11 @@ impl Colors {
         // stay readable; the primary lightens (it's dark in light themes, light in dark ones,
         // and lighter reads as "on" either way).
         let (primary_hover, primary_pressed) = if dark {
-            (step(p.primary, white(), 0.6), step(p.primary, black(), 0.1))
+            let hover = step(p.primary, white(), 0.6);
+            // A white primary can't lighten: it darkens a step under the pointer, and pressed, a
+            // step more.
+            let pressed = if hover.l < p.primary.l { mix(p.primary, black(), 0.24) } else { step(p.primary, black(), 0.1) };
+            (hover, pressed)
         } else {
             (step(p.primary, white(), 0.08), step(p.primary, black(), 0.3))
         };

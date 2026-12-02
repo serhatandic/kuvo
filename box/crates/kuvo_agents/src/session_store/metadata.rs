@@ -105,7 +105,7 @@ impl SessionStore {
             let previous = super::read_agent(folder)?;
             let mut agent = previous.clone();
             let threads = super::slots(folder, &super::SessionHeader {
-                id: session.clone(), fields: header.clone(),
+                id: session.clone(), fields: std::sync::Arc::new(header.clone()),
             }, &mut agent)?;
             threads.clear();
             for key in ["snapshots", "revertNow", "revertAt", "revertFiles"] {
@@ -185,13 +185,17 @@ impl SessionStore {
             .and_then(Value::as_str)
             .ok_or(ErrorKind::InvalidInput)?;
         let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
-        tokio::task::spawn_blocking(move || {
+        let id = id.to_owned();
+        let made = tokio::task::spawn_blocking(move || {
             files::write_new(
                 &folder.join("session.json"),
                 &serde_json::to_vec(&FORMAT.encode(header))?,
             )
         })
-        .await?
+        .await?;
+        // (Listed again at once, not only once the folder's watch tells of it.)
+        self.listed.written(&id);
+        made
     }
 
     /// Save a new conversation's header. Answers it as saved.

@@ -42,6 +42,9 @@ test("saved agent transcript pages honor order and cursor without reopening the 
       original = readFileSync(file);
     }, async (listener, home) => {
       const log = [];
+      // (A box with Edit and resend, `agents.edit-resend`, says of each of your messages whether it
+      // can be: this one, with no snapshot of its files kept, can't. The reference has no Edit and resend.)
+      const shown = message => !boxBinary().typescript && message.type === "user" ? { ...message, canEdit: false } : message;
       for (const [query, data, next] of [
         ["limit=1", [messages[2]], "desc:msg_c"],
         ["cursor=desc%3Amsg_c&limit=2", [messages[1], messages[0]]],
@@ -51,7 +54,7 @@ test("saved agent transcript pages honor order and cursor without reopening the 
       ]) {
         const answer = await request(listener, "GET", `${route}?${query}`, undefined, { "x-kuvo-from": "app" });
         assert.equal(answer.status, 200, answer.text);
-        assert.deepEqual(answer.json, { data, cursor: next ? { next } : {} });
+        assert.deepEqual(answer.json, { data: data.map(shown), cursor: next ? { next } : {} });
         log.push({ status: answer.status, data: answer.json.data, cursor: answer.json.cursor });
       }
       const file = readFileSync(path.join(folderOf(home), "messages-v1.sqlite"));
@@ -178,7 +181,10 @@ test("starting a coding agent's conversation saves it with the agent's notes and
   { timeout: 60000 }, t => {
     const trace = process.env.KUVO_CONFORMANCE_AGENT_START;
     return withAgentFixture(t, home => {
+      // (Its folder is a project listed here: a folder no project holds is a chat, never a project
+      // of its own, PROTOCOL.md "Session lists".)
       mkdirSync(path.join(home, "work"), { recursive: true });
+      write(path.join(home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: path.join(home, "work") }] }));
     }, async (listener, home) => {
       const app = { "x-kuvo-from": "app" };
       const folder = path.join(home, "work");
