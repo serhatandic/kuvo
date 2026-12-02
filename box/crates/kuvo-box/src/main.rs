@@ -83,7 +83,7 @@ fn run() -> Outcome {
                 ))?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::SshKnownHosts => {
+        Command::SshKnownHosts(args) => {
             let path = named_home()?.root().join("ssh/known_hosts");
             match std::fs::File::open(path) {
                 Ok(mut file) => {
@@ -91,6 +91,12 @@ fn run() -> Outcome {
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
+            }
+            if let Some((program, args)) = args.split_first() {
+                // OpenSSH invokes this command directly, with its own config's
+                // tokens expanded. Keep the user's lookup and its failure status.
+                let status = std::process::Command::new(program).args(args).status()?;
+                return Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)));
             }
             Ok(ExitCode::SUCCESS)
         }
