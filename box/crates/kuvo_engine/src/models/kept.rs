@@ -20,8 +20,17 @@ pub(crate) struct Raw {
     pub providers: Vec<Value>,
     pub models: Vec<Value>,
     pub accounts: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub fallback: Option<Value>,
+}
+
+// An explicit null says the server confirmed that no default runs; an absent field is unknown.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// Where a kept list came from, best first.
@@ -81,7 +90,7 @@ fn write(home: &Path, kept: &Kept) {
     let same = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
-        .is_some_and(|old| old.source == kept.source && old.raw == kept.raw);
+        .is_some_and(|old| old.source == kept.source && old.agent == kept.agent && old.raw == kept.raw);
     if same {
         return;
     }
@@ -136,7 +145,9 @@ pub(crate) fn read(home: &Path) -> Option<(Source, Raw)> {
         }
     }
     if let Some(kept) = kept {
-        return Some((kept.source, kept.raw));
+        // A mutation followed by a failed read keeps an unknown marker, not an inventory.
+        // Do not replace it with an older inferred list from before the mutation.
+        return (kept.raw != Raw::default()).then_some((kept.source, kept.raw));
     }
     let raw = made(&database(home), None)?;
     write(home, &Kept { source: Source::Disk, agent: 0, raw: raw.clone() });

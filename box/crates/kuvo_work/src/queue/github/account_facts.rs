@@ -10,8 +10,6 @@ use std::collections::BTreeSet;
 
 use super::providers::offered;
 
-/// Web search services OpenCode lists among its sign-ins.
-const SEARCH_SERVICES: &[&str] = &["exa", "firecrawl", "parallel", "tavily", "tinyfish"];
 /// OpenCode's own way to a coding agent's plan.
 const AGENT_DUPLICATES: &[&str] = &["claude-agent"];
 const AGENT_SERVICES: &[&str] = &["claude", "codex", "grok", "cursor", "antigravity", "opencode"];
@@ -91,7 +89,7 @@ fn kind(account: &Value, agents: bool) -> (&'static str, bool) {
     if account["metadata"]["source"] == "mcp" {
         return ("mcp", false);
     }
-    if SEARCH_SERVICES.contains(&id) {
+    if kuvo_engine::is_search_integration(id) {
         return ("search", false);
     }
     if AGENT_DUPLICATES.contains(&id) {

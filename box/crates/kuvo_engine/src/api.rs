@@ -141,11 +141,10 @@ impl Engine {
         if let Some(accounts) = self.live_opencode_accounts().await {
             return accounts;
         }
-        let home = self.home.clone();
-        tokio::task::spawn_blocking(move || crate::models::kept::read(&home).map(|(_, raw)| raw.accounts))
+        self.catalogs
+            .kept(self)
             .await
-            .ok()
-            .flatten()
+            .map(|raw| raw.accounts)
             .unwrap_or_default()
     }
 
