@@ -75,14 +75,7 @@ impl Program {
 
     /// Its home (CODEX_HOME): an added account's own, or yours.
     pub fn codex_home(&self) -> Option<PathBuf> {
-        if let Some(managed) = &self.managed {
-            return Some(managed.clone());
-        }
-        let env: Environment = std::env::vars_os().collect();
-        env_value(Platform::current(), &env, "CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| self.your_codex())
+        codex_home(self.managed.as_deref())
     }
 
     pub fn added(&self) -> bool {
@@ -653,4 +646,16 @@ mod tests {
             "next"
         );
     }
+}
+
+/// Resolve the native transcript home exactly as Codex is launched.
+pub(crate) fn codex_home(managed: Option<&Path>) -> Option<PathBuf> {
+    if let Some(managed) = managed {
+        return Some(managed.to_owned());
+    }
+    let env: Environment = std::env::vars_os().collect();
+    env_value(Platform::current(), &env, "CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Program::user_home(&env).map(|home| home.join(".codex")))
 }

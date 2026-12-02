@@ -785,7 +785,7 @@ impl AgentMove {
     }
     pub async fn remove_retired(&self, session: &str) -> Result<(), MoveEngineError> {
         self.source
-            .delete(session)
+            .retire_moved(session)
             .await
             .map_err(MoveEngineError::Storage)?;
         self.forget_queues(session).await

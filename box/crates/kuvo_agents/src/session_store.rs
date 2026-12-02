@@ -25,6 +25,7 @@ mod handover;
 mod line;
 mod listed;
 mod metadata;
+mod native_delete;
 pub use metadata::can_move_project;
 mod pictures;
 mod projection;
@@ -782,6 +783,46 @@ impl SessionStore {
     }
 
     pub async fn delete(&self, id: &str) -> io::Result<bool> {
+        self.delete_with_native(id, async {}).await
+    }
+
+    /// Serialize explicit deletions across the store, including a maker's
+    /// native API. Otherwise two conversations sharing a native ID could both
+    /// see the other's reference and leave the transcript behind.
+    pub async fn delete_with_native(
+        &self,
+        id: &str,
+        native: impl std::future::Future<Output = ()> + Send,
+    ) -> io::Result<bool> {
+        let Some(folder) = self.folder(id) else { return Ok(false) };
+        if !native_delete::folder_is_plain(&self.root, &folder)? {
+            return Ok(false);
+        }
+        let lock = self.root.join(".native-delete.lock");
+        let _deleting = tokio::task::spawn_blocking(move || {
+            OwnedLock::acquire(&lock, Duration::from_secs(120))
+        }).await??;
+        if !native_delete::folder_is_plain(&self.root, &folder)? {
+            return Ok(false);
+        }
+        if self.edit_pending(id) {
+            return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
+        }
+        native.await;
+        let root = self.root.clone();
+        let id_owned = id.to_owned();
+        self.mutate_existing(id, move |folder| {
+            // Ambiguous, inaccessible or old native state must never prevent
+            // the portable conversation from being deleted.
+            if let Err(error) = native_delete::retire(&root, folder, &id_owned) {
+                eprintln!("Could not identify native conversation files for {id_owned}: {error}");
+            }
+            sqlite::retire_agent_session(folder)
+        }).await
+    }
+
+    /// A moved conversation keeps its native files until the move's rollback window expires.
+    pub async fn retire_moved(&self, id: &str) -> io::Result<bool> {
         self.mutate_existing(id, sqlite::retire_agent_session).await
     }
 
