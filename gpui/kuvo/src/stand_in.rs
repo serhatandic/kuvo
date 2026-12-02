@@ -2771,6 +2771,9 @@ impl StandIn {
             let name = state.name();
             let now = if method == "GET" { made } else { now_ms() };
             let state = &mut *state;
+            // (One Integrations list, as a box with the feature answers; an older box's otherwise.)
+            state.marketplace.integrations = !state.older && !state.lacks.iter().any(|lacks| lacks == kuvo_box::marketplace::INTEGRATIONS);
+            let route = &route.split('/').map(percent_decode).collect::<Vec<_>>().join("/");
             if let Some((status, kind, bytes)) = state.marketplace.answer(method, route, &asked, &body, &name, &mut state.bots, now) {
                 if method == "POST" && route.ends_with("/add") && status == 201 {
                     state.sync_bots();
@@ -3002,6 +3005,7 @@ impl StandIn {
                     "queue", "asks", "file.info", "sign-in.return", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
+                    kuvo_box::marketplace::INTEGRATIONS,
                 ]);
                 features.extend(state.queue.features());
                 if !state.before_update_here { features.push("computers.update.here"); }
