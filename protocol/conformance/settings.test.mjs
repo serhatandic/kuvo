@@ -1266,6 +1266,11 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   // Its tools, listed with the sign-in it gave; discovery, a client registered, the code exchanged.
   await until(()=>server.calls.some(c=>c.method==="tools/list"&&c.authorization.startsWith("Bearer ")),()=>`Its tools were never listed: ${JSON.stringify(server.calls)}`,30000,100);
   for (const step of ["GET /.well-known/oauth-protected-resource","GET /.well-known/oauth-authorization-server","POST /register","POST /token"]) assert.ok(server.asked.includes(step),`${step}: ${JSON.stringify(server.asked)}`);
+  assert.deepEqual(server.registrations.map(({client_name, client_uri, logo_uri}) => ({client_name, client_uri, logo_uri})), [{
+    client_name: "Kuvo", client_uri: "https://www.kuvo.run/", logo_uri: "https://www.kuvo.run/code/icon.png",
+  }]);
+  assert.ok(server.initializers.length >= 2);
+  assert.ok(server.initializers.every(info => info.name === "Kuvo"));
   assert.deepEqual(server.tokens,["authorization_code"]);
   // Kept by the box, privately, and given to no settings file.
   const kept=path.join(box.home,"keys/mcp-oauth.json");
