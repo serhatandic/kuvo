@@ -2367,6 +2367,10 @@ impl Driver {
         let staged = IncomingBundle::open(&self.staged(&row.id), size)?;
         let bundle = staged.verify()?;
         let mut manifest = archive::read_manifest(bundle).map_err(io::Error::other)?;
+        // An older computer sent its Work Queue items too: refused, so it keeps them.
+        if manifest.work_queue.is_some() {
+            return Err(self.queue_carried(&row.peer));
+        }
         if row.kind == Some(Kind::Group) {
             return self.place_group(row, bundle, manifest).await;
         }
@@ -2380,8 +2384,6 @@ impl Driver {
                 .as_deref()
                 .is_some_and(|folder| folder != row.thing)
             || manifest.lane.is_some() != row.lane
-            // An older computer sent its Work Queue items too: refused, so it keeps them.
-            || manifest.work_queue.is_some()
         {
             return Err(io::Error::other("What came isn’t a move."));
         }
@@ -2561,6 +2563,17 @@ impl Driver {
 
     /// A group has no conversation exports or native files to install. Its
     /// held record travels in the verified bundle's manifest.
+    /// A move from a computer on an older Kuvo Code, which sent its Work Queue items along: the
+    /// main computer keeps them now, so that computer updates first and keeps them till then.
+    fn queue_carried(&self, peer: &str) -> io::Error {
+        let name = decode_exact(peer)
+            .and_then(|key| self.reader.view().roster.member(&key).map(|member| member.name.clone()))
+            .unwrap_or_else(|| "the computer it came from".to_owned());
+        io::Error::other(format!(
+            "Update Kuvo Code on {name} first, so its Work Queue items go to your main computer, then move it again."
+        ))
+    }
+
     async fn place_group(
         &self,
         row: &mut Journal,
@@ -2575,8 +2588,6 @@ impl Driver {
             || manifest.lane.is_some()
             || manifest.session_notes.is_some()
             || manifest.decided.is_some()
-            // An older computer sent its Work Queue items too: refused, so it keeps them.
-            || manifest.work_queue.is_some()
             || manifest
                 .queues
                 .as_ref()
