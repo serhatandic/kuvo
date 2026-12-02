@@ -50,8 +50,7 @@ public enum MenuBarMark {
     }
 }
 
-/// The desktop app's colours (gpui/kuvo_ui/src/theme.rs), light and dark: the panel is drawn in
-/// the app's own look, not as a menu of the system's.
+/// The desktop app's Kuvo Light and Kuvo Dark colours (`gpui/kuvo_ui/src/theme/palette.rs`, #5268).
 struct Palette {
     let dark: Bool
 
@@ -59,24 +58,35 @@ struct Palette {
         Color(.sRGB, red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255, opacity: alpha)
     }
 
-    var card: Color { dark ? hex(0x1E1E1E) : hex(0xFFFFFF) }
-    var text: Color { dark ? hex(0xECECEC) : hex(0x292929) }
-    var muted: Color { dark ? hex(0xA3A3A3) : hex(0x5D5D5D) }
-    var faint: Color { dark ? hex(0x6E6E6E) : hex(0x9E9E9E) }
-    var icon: Color { dark ? hex(0x8F8F8F) : hex(0x7D7D7D) }
-    var border: Color { dark ? hex(0x262626) : hex(0xEBEBEB) }
-    var hover: Color { dark ? hex(0xFFFFFF, 0.05) : hex(0x292929, 0.04) }
-    var success: Color { dark ? hex(0x4CC27A) : hex(0x2E9E5B) }
-    var warning: Color { dark ? hex(0xE0A43A) : hex(0xC7820E) }
-    var danger: Color { dark ? hex(0xF06363) : hex(0xD93B3B) }
+    var elevated: Color { dark ? hex(0x26262B) : hex(0xFFFFFF) }
+    var border: Color { dark ? hex(0x2B2B30) : hex(0xE6E6EA) }
+    var edge: Color { dark ? hex(0x3A3A41) : hex(0xD5D5DB) }
+    var text: Color { dark ? hex(0xEDEDF0) : hex(0x1D1D21) }
+    var muted: Color { dark ? hex(0xA8A8B0) : hex(0x5A5A62) }
+    var faint: Color { dark ? hex(0x7A7A83) : hex(0x7E7E87) }
+    var icon: Color { dark ? hex(0x8F8F98) : hex(0x74747C) }
+    var hover: Color { dark ? hex(0xFFFFFF, 0x0A / 255) : hex(0x16161D, 0x08 / 255) }
+    var success: Color { dark ? hex(0x49A876) : hex(0x23884F) }
+    var warning: Color { dark ? hex(0xDFA244) : hex(0xB7780B) }
+    var warningText: Color { dark ? hex(0xE8B562) : hex(0x8C5800) }
+    var danger: Color { dark ? hex(0xEE6E71) : hex(0xCC3137) }
 
-    /// A ring's colour, by the box's word for how close it is: a word this doesn't know is quiet.
-    func level(_ word: String) -> Color {
-        switch word {
-        case "calm": success
-        case "near": warning
-        case "over": danger
-        default: muted
+    /// A ring's arc fill, by the box card's tone (green / amber / red, as the Ledger's `tone_color`).
+    func fill(_ tone: AccountTone) -> Color {
+        switch tone {
+        case .calm: success
+        case .warning: warning
+        case .danger: danger
+        case .unknown: muted
+        }
+    }
+
+    /// A tile's percent and reset line colour: calm quiet, amber/red for attention.
+    func subtitle(_ tone: AccountTone) -> Color {
+        switch tone {
+        case .warning: warningText
+        case .danger: danger
+        case .calm, .unknown: faint
         }
     }
 }
@@ -93,68 +103,170 @@ public struct MenuBarActions {
     }
 }
 
-/// The item's panel (option A, picked 11-16; every computer, option B, #781): each of your
-/// computers, this Mac first, with whether it's reached, what needs you there, what's at work (with
-/// the bot it works for) and the rings of the accounts signed in there; a click opens the desktop
-/// app at that computer or session. Then Open Kuvo, and Stop, for this Mac alone.
+/// The item's panel (#5320, direction B: rings across the top): usage tiles once per account at the
+/// top (this Mac's accounts with numbers, grouped from three per agent), then only the computers
+/// with work (one-line session rows with project · bot at the right and full title in a tooltip),
+/// idle and unreachable computers folded into quiet lines, and then Open Kuvo and Stop.
 public struct MenuBarPanel: View {
-    let look: MenuBarLook
-    let actions: MenuBarActions
-    @Environment(\.colorScheme) private var scheme
+    public static let width: CGFloat = 340
+    /// Computer names and session titles always cut at the end, never in the middle.
+    public static let nameTruncation: Text.TruncationMode = .tail
 
-    /// The most rows of each kind it lists for a computer: the rest are counted ("2 more"); fewer
-    /// for each where there are several.
-    static func most(of computers: Int) -> Int { computers > 1 ? 3 : 6 }
+    /// What the panel draws for one active computer.
+    public struct ComputerGroup: Equatable, Sendable {
+        public var computer: AtWork.Computer
+        public var workingCount: Int
+        public var shownAsking: [AtWork.Asking]
+        public var moreAsking: Int
+        public var shownWorking: [AtWork.Session]
+        public var moreWorking: Int
+    }
 
-    /// The tallest its computers get before they scroll.
-    static let tallest: CGFloat = 460
+    /// The exact rows and tiles the panel renders for a `MenuBarLook`.
+    public struct Plan: Equatable, Sendable {
+        public var accounts: [UsageTile]
+        public var groups: [ComputerGroup]
+        public var quiet: [QuietLine]
 
-    /// How tall the computers are drawn, from their rows' fixed heights.
-    static func height(of computers: [AtWork.Computer], most: Int) -> CGFloat {
-        computers.enumerated().reduce(0) { height, each in
-            let (index, computer) = each
-            let asking = computer.asking.prefix(most).count, sessions = computer.sessions.prefix(most).count
-            var rows = CGFloat(30 + 2) + CGFloat(asking + sessions) * 28 + (index > 0 ? 9 : 0)
-            if asking > 0, max(computer.waiting ?? 0, computer.asking.count) > asking { rows += 22 }
-            if sessions > 0, (computer.working ?? 0) > sessions { rows += 22 }
-            if asking + sessions == 0, computer.isHere || computer.reach != "away" { rows += 24 }
-            let accounts = min(computer.rings.count, 6)
-            if accounts > 0 { rows += CGFloat((accounts + 1) / 2) * 37 + 4 }
-            return height + rows
+        /// Total sessions at work accounted for across every displayed computer group.
+        public var totalWorking: Int {
+            groups.reduce(0) { $0 + $1.workingCount }
         }
     }
 
-    public init(look: MenuBarLook, actions: MenuBarActions) {
+    /// How many working session rows each busy computer lists so every computer's header,
+    /// count, and `"N more on …"` stay in sight without scrolling.
+    public static func sessionCap(workingComputers: Int) -> Int {
+        switch workingComputers {
+        case ...1: return 5
+        case 2...3: return 2
+        case 4...6: return 1
+        default: return 0
+        }
+    }
+
+    /// How many asking session rows each computer lists.
+    public static func askingCap(askingComputers: Int) -> Int {
+        switch askingComputers {
+        case ...1: return 5
+        case 2...3: return 2
+        default: return 1
+        }
+    }
+
+    /// Splits the top usage tiles into balanced rows of at most three tiles.
+    public static func tileRows(for tiles: [UsageTile]) -> [[UsageTile]] {
+        guard !tiles.isEmpty else { return [] }
+        if tiles.count <= 3 { return [tiles] }
+        if tiles.count == 4 { return [Array(tiles[0..<2]), Array(tiles[2..<4])] }
+        return stride(from: 0, to: tiles.count, by: 3).map { Array(tiles[$0..<min($0 + 3, tiles.count)]) }
+    }
+
+    /// Cleaned session title, falling back to `"A session"` when missing or whitespace-only.
+    static func displayTitle(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "A session" : trimmed
+    }
+
+    /// Full-title tooltip for a working session row.
+    public static func tooltip(for session: AtWork.Session) -> String {
+        let title = displayTitle(session.title)
+        let place = session.place
+        return place.isEmpty ? title : "\(title)\n\(place)"
+    }
+
+    /// Full-title tooltip for a session waiting on you.
+    public static func tooltip(for asking: AtWork.Asking) -> String {
+        let title = displayTitle(asking.title)
+        let detail = [asking.place, asking.asks].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return detail.isEmpty ? title : "\(title)\n\(detail)"
+    }
+
+    /// Builds the panel's presentation plan directly from `look`.
+    public static func plan(for look: MenuBarLook) -> Plan {
+        guard look.atWork != nil else { return Plan(accounts: [], groups: [], quiet: []) }
+        let active = look.activeComputers
+        let workingComputers = active.filter { MenuBarLook.workingCount(of: $0) > 0 }.count
+        let askingComputers = active.filter { MenuBarLook.waitingCount(of: $0) > 0 }.count
+        let workCap = sessionCap(workingComputers: workingComputers)
+        let askCap = askingCap(askingComputers: askingComputers)
+
+        let groups = active.map { computer -> ComputerGroup in
+            let workingCount = MenuBarLook.workingCount(of: computer)
+            let waitingCount = MenuBarLook.waitingCount(of: computer)
+            let shownAsking = Array(computer.asking.prefix(askCap))
+            let moreAsking = max(0, waitingCount - shownAsking.count)
+            let shownWorking = Array(computer.sessions.prefix(workCap))
+            // Only show "N more on <computer>" when rows are listed above it; when heads-only
+            // (0 rows), the computer header's "N at work" already accounts for every session.
+            let moreWorking = shownWorking.isEmpty ? 0 : max(0, workingCount - shownWorking.count)
+            return ComputerGroup(
+                computer: computer,
+                workingCount: workingCount,
+                shownAsking: shownAsking,
+                moreAsking: moreAsking,
+                shownWorking: shownWorking,
+                moreWorking: moreWorking
+            )
+        }
+        return Plan(accounts: look.usageTiles, groups: groups, quiet: look.quietLines)
+    }
+
+    let look: MenuBarLook
+    let actions: MenuBarActions
+    let staticSpinner: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    public init(look: MenuBarLook, actions: MenuBarActions, staticSpinner: Bool = false) {
         self.look = look
         self.actions = actions
+        self.staticSpinner = staticSpinner
     }
 
     public var body: some View {
         let p = Palette(dark: scheme == .dark)
+        let plan = Self.plan(for: look)
         VStack(alignment: .leading, spacing: 0) {
             if look.atWork == nil {
+                TransitionRow(stage: look.stage, staticSpinner: staticSpinner, p: p)
+            } else {
                 HStack {
                     Text("Kuvo on this Mac").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.text)
                     Spacer()
-                    Status(word: look.status, color: look.stage == .stopping ? p.faint : p.warning, p: p)
+                    Status(word: look.status, color: p.success, p: p)
                 }
                 .padding(.horizontal, 10).frame(height: 30)
-            } else {
-                let most = Self.most(of: look.computers.count)
-                let list = VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(look.computers.enumerated()), id: \.element.key) { index, computer in
-                        if index > 0 { Divider(p: p) }
-                        ComputerSection(computer: computer, look: look, most: most, p: p, open: actions.open)
+
+                if !plan.accounts.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(Self.tileRows(for: plan.accounts).enumerated()), id: \.offset) { _, row in
+                            HStack(spacing: 4) {
+                                ForEach(Array(row.enumerated()), id: \.offset) { _, tile in
+                                    RingTile(tile: tile, p: p)
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                        }
                     }
                 }
-                // (Scrolled only past its tallest: every row's height is fixed, so that's known ahead.)
-                if Self.height(of: look.computers, most: most) > Self.tallest {
-                    ScrollView { list }.frame(height: Self.tallest)
-                } else {
-                    list
+
+                Hairline(p: p)
+
+                ForEach(Array(plan.groups.enumerated()), id: \.offset) { index, group in
+                    if index > 0 { Spacer().frame(height: 4) }
+                    ComputerGroupView(group: group, staticSpinner: staticSpinner, p: p, open: actions.open)
+                }
+
+                if !plan.groups.isEmpty, !plan.quiet.isEmpty {
+                    Spacer().frame(height: 2)
+                }
+
+                if !plan.quiet.isEmpty {
+                    QuietLinesView(lines: plan.quiet, p: p)
                 }
             }
-            Divider(p: p)
+
+            Hairline(p: p)
             ActionRow(symbol: "macwindow", title: "Open Kuvo", shortcut: "⌘O", tint: p.text, p: p) { actions.open(nil) }
                 .keyboardShortcut("o", modifiers: .command)
             ActionRow(symbol: "stop.circle", title: "Stop Kuvo on this Mac…", shortcut: nil, tint: p.text, p: p, action: actions.stop)
@@ -162,105 +274,251 @@ public struct MenuBarPanel: View {
                 .opacity(look.canStop ? 1 : 0.5)
         }
         .padding(6)
-        .frame(width: 300)
-        .background(p.card)
+        .frame(width: Self.width)
+        .background(p.elevated)
     }
 }
 
-/// A dot and a word: how a computer stands.
+/// Starting or stopping row while this Mac's box isn't answering.
+private struct TransitionRow: View {
+    let stage: MenuBarLook.Stage
+    let staticSpinner: Bool
+    let p: Palette
+    var body: some View {
+        HStack(spacing: 9) {
+            if stage == .stopping {
+                Circle().fill(p.faint).frame(width: 6, height: 6).frame(width: 14)
+                Text("Kuvo on this Mac is stopping…").font(.system(size: 13)).foregroundStyle(p.muted)
+            } else {
+                Spinner(p: p, staticFrame: staticSpinner).frame(width: 14)
+                Text("Kuvo on this Mac is starting…").font(.system(size: 13)).foregroundStyle(p.text)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 10).frame(height: 34)
+    }
+}
+
+/// A dot and a word: how Kuvo on this Mac stands.
 private struct Status: View {
-    let word: String?
+    let word: String
     let color: Color
     let p: Palette
     var body: some View {
         HStack(spacing: 5) {
             Circle().fill(color).frame(width: 6, height: 6)
-            if let word { Text(word).font(.system(size: 12)).foregroundStyle(p.muted) }
+            Text(word).font(.system(size: 12)).foregroundStyle(p.muted)
         }
         .accessibilityElement(children: .combine)
     }
 }
 
-/// One of your computers: its name and how it stands (a click opens it in the desktop app), what
-/// needs you there, what's at work, and its accounts' rings.
-private struct ComputerSection: View {
-    let computer: AtWork.Computer
-    let look: MenuBarLook
-    let most: Int
+/// One active computer: its head (name cut at the end, "This Mac" tag, "N at work"), its sessions
+/// waiting on you, its sessions at work, and any remaining count.
+private struct ComputerGroupView: View {
+    let group: MenuBarPanel.ComputerGroup
+    let staticSpinner: Bool
     let p: Palette
     let open: (OpenAt?) -> Void
 
-    /// Where the desktop app opens it: this Mac's by no key (the app's nearest), another's by its.
-    private func at(_ session: String? = nil) -> OpenAt { OpenAt(computer: computer.isHere ? nil : computer.key, session: session) }
+    private var computer: AtWork.Computer { group.computer }
+
+    private func at(_ session: String? = nil) -> OpenAt {
+        OpenAt(computer: computer.isHere ? nil : computer.key, session: session)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Hovered(p: p, action: { open(at()) }) {
-                HStack(spacing: 7) {
-                    Image(systemName: computer.kind == "mac" ? "laptopcomputer" : "server.rack").font(.system(size: 11, weight: .regular)).foregroundStyle(p.icon).frame(width: 14)
-                    Text(computer.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.middle)
-                    if computer.isHere { Text("This Mac").font(.system(size: 12)).foregroundStyle(p.faint).lineLimit(1).fixedSize() }
-                    Spacer(minLength: 8)
-                    standing
+                HStack(spacing: 0) {
+                    Image(systemName: computer.kind == "mac" ? "laptopcomputer" : "server.rack")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(p.icon)
+                        .frame(width: 14)
+                    Spacer().frame(width: 7)
+                    Text(computer.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text)
+                        .lineLimit(1)
+                        .truncationMode(MenuBarPanel.nameTruncation)
+                        .layoutPriority(2)
+                    if computer.isHere {
+                        Spacer().frame(width: 7)
+                        Text("This Mac")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.faint)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .layoutPriority(1)
+                    }
+                    Spacer(minLength: group.workingCount > 0 ? 8 : 0)
+                    if group.workingCount > 0 {
+                        Text("\(group.workingCount) at work")
+                            .font(.system(size: 12).monospacedDigit())
+                            .foregroundStyle(p.faint)
+                            .fixedSize()
+                            .layoutPriority(3)
+                    }
                 }
                 .padding(.horizontal, 10).frame(height: 30)
             }
+            .help(computer.name)
             .accessibilityLabel(spokenName)
             .accessibilityHint("Opens it in Kuvo")
-            if !computer.asking.isEmpty {
-                ForEach(computer.asking.prefix(most), id: \.id) { asking in
-                    Hovered(p: p, action: { open(at(asking.id)) }) {
-                        Line(title: asking.title ?? "A session", detail: nil, p: p) { Circle().fill(p.warning).frame(width: 7, height: 7) }
-                    }
-                    .accessibilityLabel("\(asking.title ?? "A session"), \(asking.asks ?? "waits on you")")
-                    .help(asking.asks ?? "")
-                }
-                More(count: max(computer.waiting ?? 0, computer.asking.count) - min(computer.asking.count, most), p: p)
-            }
-            if !computer.sessions.isEmpty {
-                ForEach(computer.sessions.prefix(most), id: \.id) { session in
-                    Hovered(p: p, action: { open(at(session.id)) }) {
-                        Line(title: session.title ?? "A session", detail: session.bot, p: p) { Spinner(p: p) }
-                    }
-                    .accessibilityLabel([session.title ?? "A session", "at work", session.bot.map { "for \($0)" }].compactMap { $0 }.joined(separator: ", "))
-                }
-                More(count: (computer.working ?? 0) - min(computer.sessions.count, most), p: p)
-            }
-            // (Away says so beside its name: nothing more under it.)
-            if computer.asking.isEmpty, computer.sessions.isEmpty, computer.isHere || computer.reach != "away" {
-                Text(quiet).font(.system(size: 12)).foregroundStyle(p.faint)
-                    .padding(.leading, 33).padding(.trailing, 10).frame(height: 24, alignment: .leading)
-            }
-            if !computer.rings.isEmpty {
-                Accounts(accounts: computer.rings, p: p)
-            }
-        }
-        .padding(.bottom, 2)
-    }
 
-    /// How it stands: this Mac's Kuvo running; another reached (a dot alone), being reached, or away.
-    @ViewBuilder private var standing: some View {
-        if computer.isHere {
-            Status(word: look.status, color: look.stage == .stopping ? p.faint : p.success, p: p)
-        } else {
-            switch computer.reach {
-            case "connected": Status(word: nil, color: p.success, p: p)
-            case "connecting": Status(word: "Connecting…", color: p.warning, p: p)
-            default: Status(word: "Away", color: p.faint, p: p)
+            ForEach(group.shownAsking, id: \.id) { asking in
+                let title = MenuBarPanel.displayTitle(asking.title)
+                let trimmedAsks = asking.asks?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let asks = trimmedAsks.flatMap { $0.isEmpty ? nil : $0 }
+                Hovered(p: p, action: { open(at(asking.id)) }) {
+                    OneLineRow(
+                        title: title,
+                        trailing: asks ?? (asking.place.isEmpty ? nil : asking.place),
+                        trailingColor: asks != nil ? p.warningText : p.faint,
+                        p: p
+                    ) {
+                        Circle().fill(p.warning).frame(width: 7, height: 7)
+                    }
+                }
+                .help(MenuBarPanel.tooltip(for: asking))
+                .accessibilityLabel([title, asks ?? "waits on you", asking.place.isEmpty ? nil : asking.place].compactMap { $0 }.joined(separator: ", "))
+            }
+
+            if group.moreAsking > 0 {
+                let text = group.shownAsking.isEmpty
+                    ? "\(group.moreAsking) waiting on \(computer.name)"
+                    : "\(group.moreAsking) more waiting on \(computer.name)"
+                MoreLine(text: text, p: p)
+            }
+
+            ForEach(group.shownWorking, id: \.id) { session in
+                let title = MenuBarPanel.displayTitle(session.title)
+                let place = session.place
+                Hovered(p: p, action: { open(at(session.id)) }) {
+                    OneLineRow(
+                        title: title,
+                        trailing: place.isEmpty ? nil : place,
+                        trailingColor: p.faint,
+                        p: p
+                    ) {
+                        Spinner(p: p, staticFrame: staticSpinner)
+                    }
+                }
+                .help(MenuBarPanel.tooltip(for: session))
+                .accessibilityLabel([title, "at work", place.isEmpty ? nil : place].compactMap { $0 }.joined(separator: ", "))
+            }
+
+            if group.moreWorking > 0 {
+                MoreLine(text: "\(group.moreWorking) more on \(computer.name)", p: p)
             }
         }
     }
 
     private var spokenName: String {
-        let standing = computer.isHere ? "this Mac, \(look.status)" : computer.reach == "connected" ? "connected" : computer.reach == "connecting" ? "connecting" : "away"
-        return "\(computer.name), \(standing)"
+        var parts = [computer.name]
+        if computer.isHere { parts.append("this Mac") }
+        if group.workingCount > 0 { parts.append("\(group.workingCount) at work") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// Measures its child at its natural width, capped at `maxWidth`, so short trailing labels don't
+/// reserve unused space away from the session title.
+private struct CappedWidth: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let cap = min(proposal.width ?? maxWidth, maxWidth)
+        let size = view.sizeThatFits(ProposedViewSize(width: cap, height: proposal.height))
+        return CGSize(width: min(size.width, cap), height: size.height)
     }
 
-    /// What's said where nothing is listed.
-    private var quiet: String {
-        if computer.working == nil { return computer.reach == "connecting" ? "Reaching it…" : "Update Kuvo there to see its work" }
-        if computer.isHere, (look.atWork?.background ?? 0) > 0 { return "Work is running in the background" }
-        return "Nothing at work"
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let view = subviews.first else { return }
+        view.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// One-line session row: lead indicator, title cut at the end, and project · bot (or what it asks) at the right.
+private struct OneLineRow<Lead: View>: View {
+    let title: String
+    let trailing: String?
+    let trailingColor: Color
+    let p: Palette
+    @ViewBuilder let lead: () -> Lead
+
+    var body: some View {
+        let hasTrailing = trailing.map { !$0.isEmpty } ?? false
+        HStack(spacing: 0) {
+            lead().frame(width: 14)
+            Spacer().frame(width: 9)
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(p.text)
+                .lineLimit(1)
+                .truncationMode(MenuBarPanel.nameTruncation)
+            Spacer(minLength: hasTrailing ? 10 : 0)
+            if let trailing, !trailing.isEmpty {
+                CappedWidth(maxWidth: 120) {
+                    Text(trailing)
+                        .font(.system(size: 12))
+                        .foregroundStyle(trailingColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .layoutPriority(1)
+            }
+        }
+        .padding(.horizontal, 10).frame(height: 28)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MoreLine: View {
+    let text: String
+    let p: Palette
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(p.faint)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.leading, 33)
+            .padding(.trailing, 10)
+            .frame(height: 24, alignment: .leading)
+    }
+}
+
+/// Folded quiet lines for idle, reaching, older, and away computers.
+private struct QuietLinesView: View {
+    let lines: [QuietLine]
+    let p: Palette
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                HStack(spacing: 9) {
+                    Circle().fill(dotColor(line)).frame(width: 6, height: 6).frame(width: 14)
+                    Text(line.words)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.faint)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10).frame(height: 26)
+                .help(line.words)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func dotColor(_ line: QuietLine) -> Color {
+        switch line {
+        case .idle, .everywhere, .background: p.success
+        case .reaching: p.warning
+        case .away, .older: p.faint
+        }
     }
 }
 
@@ -281,36 +539,10 @@ private struct Hovered<Content: View>: View {
     }
 }
 
-private struct Divider: View {
-    let p: Palette
-    var body: some View { Rectangle().fill(p.border).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 4) }
-}
-
-private struct More: View {
-    let count: Int
+private struct Hairline: View {
     let p: Palette
     var body: some View {
-        if count > 0 {
-            Text("\(count) more").font(.system(size: 12)).foregroundStyle(p.faint).padding(.leading, 33).frame(height: 22)
-        }
-    }
-}
-
-private struct Line<Lead: View>: View {
-    let title: String
-    let detail: String?
-    let p: Palette
-    @ViewBuilder let lead: () -> Lead
-    var body: some View {
-        HStack(spacing: 9) {
-            lead().frame(width: 14)
-            Text(title).font(.system(size: 13)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 8)
-            // (The bot's name keeps up to a third of the row; the title gives way first.)
-            if let detail { Text(detail).font(.system(size: 12)).foregroundStyle(p.faint).lineLimit(1).truncationMode(.tail).frame(maxWidth: 96, alignment: .trailing).layoutPriority(1) }
-        }
-        .padding(.horizontal, 10).frame(height: 28)
-        .accessibilityElement(children: .combine)
+        Rectangle().fill(p.border).frame(height: 1).padding(.horizontal, 10).padding(.vertical, 4)
     }
 }
 
@@ -342,16 +574,25 @@ private struct ActionRow: View {
 /// A turning arc, as the desktop app's spinner.
 private struct Spinner: View {
     let p: Palette
+    var staticFrame = false
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
-        TimelineView(.animation(paused: still)) { time in
-            let turn = still ? 0 : time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
-            ZStack {
-                Circle().stroke(p.border, lineWidth: 1.5)
-                Arc(used: 0.28).stroke(p.icon, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).rotationEffect(.degrees(turn))
+        if staticFrame || still {
+            ring(turn: 0)
+        } else {
+            TimelineView(.animation(paused: false)) { time in
+                let turn = time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
+                ring(turn: turn)
             }
-            .frame(width: 11, height: 11)
         }
+    }
+
+    private func ring(turn: Double) -> some View {
+        ZStack {
+            Circle().stroke(p.edge, lineWidth: 1.5)
+            Arc(used: 0.3).stroke(p.icon, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).rotationEffect(.degrees(turn))
+        }
+        .frame(width: 11, height: 11)
         .accessibilityHidden(true)
     }
 }
@@ -365,71 +606,77 @@ struct Arc: Shape {
     }
 }
 
-/// Each account's rings, as the desktop app's rail draws them: the short window outside, the long
-/// one inside, each filled with what's left of it, coloured by the box's word; its name, and
-/// what's left of the short window.
-private struct Accounts: View {
-    let accounts: [AtWork.Account]
+/// One usage tile across the top: double ring, account name (with faint count when grouped), and "% · reset".
+private struct RingTile: View {
+    let tile: UsageTile
     let p: Palette
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), alignment: .leading)], alignment: .leading, spacing: 8) {
-            ForEach(Array(accounts.prefix(6).enumerated()), id: \.offset) { _, account in
-                HStack(spacing: 7) {
-                    Rings(account: account, p: p)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(account.title).font(.system(size: 12, weight: .medium)).foregroundStyle(p.text).lineLimit(1)
-                        if let shown = account.short ?? account.long {
-                            Text("\(Int(((1 - min(max(shown.used, 0), 1)) * 100).rounded()))% left").font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(shown.level == "calm" ? p.faint : p.level(shown.level))
-                        }
-                    }
+        VStack(spacing: 5) {
+            RingsView(service: tile.service, rings: tile.rings, p: p)
+            HStack(spacing: 4) {
+                Text(tile.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(p.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let count = tile.count, count > 1 {
+                    Text("\(count)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(p.faint)
+                        .fixedSize()
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Self.spoken(account))
             }
+            Text(tile.subtitle)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(p.subtitle(tile.tone))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-    }
-
-    static func spoken(_ account: AtWork.Account) -> String {
-        let shares = [account.short, account.long].compactMap { $0 }.map { "\(Int(((1 - min(max($0.used, 0), 1)) * 100).rounded())) percent left" }
-        return ([account.title] + shares).joined(separator: ", ")
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .help(tile.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(tile.spoken)
     }
 }
 
-private struct Rings: View {
-    let account: AtWork.Account
+/// The rail's double rings: short window outside, long inside, each filled with what's left and
+/// coloured by the box card's tone. Never renders an empty ring with no numbers.
+private struct RingsView: View {
+    let service: String
+    let rings: [UsageTile.ArcRing]
     let p: Palette
-    let size: CGFloat = 26
-    let stroke: CGFloat = 2.5
+    let size: CGFloat = 36
+    let stroke: CGFloat = 3
+
     var body: some View {
-        let rings = [account.short, account.long].compactMap { $0 }
         ZStack {
-            if rings.isEmpty { ring(nil, size) }
             ForEach(Array(rings.enumerated()), id: \.offset) { index, ring in
-                self.ring(ring, size - (stroke + 1.5) * 2 * CGFloat(index))
+                let side = size - (stroke + 1.5) * 2 * CGFloat(index)
+                let track = ring.tone == .danger ? p.danger.opacity(0.24) : (p.dark ? p.edge : p.border)
+                ZStack {
+                    Circle().stroke(track, lineWidth: stroke)
+                    if ring.left > 0.005 {
+                        Arc(used: ring.left).stroke(p.fill(ring.tone), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                    }
+                }
+                .frame(width: side - stroke, height: side - stroke)
             }
-            // The service's mark, as the desktop app's rail has it; one Kuvo has no mark for (a
-            // service a newer box names), its first letter.
-            if let mark = ServiceMark.image(account.service) {
-                // The files are framed so a mark's size is its slot's (gpui/kuvo_ui/src/icon.rs, `Mark`):
-                // 63% of the circle inside the innermost ring, as the desktop app's rail draws it.
-                let inner = size - (stroke + 1.5) * 2 * CGFloat(max(rings.count - 1, 0)) - stroke * 2
-                Image(nsImage: mark).renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: inner * 0.63, height: inner * 0.63).foregroundStyle(p.muted)
+            let inner = size - (stroke + 1.5) * 2 * CGFloat(max(rings.count - 1, 0)) - stroke * 2
+            if let mark = ServiceMark.image(service) {
+                Image(nsImage: mark)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: inner * 0.6, height: inner * 0.6)
+                    .foregroundStyle(p.muted)
             } else {
-                Text(account.service.prefix(1).uppercased()).font(.system(size: rings.count > 1 ? 7 : 9, weight: .semibold)).foregroundStyle(p.muted)
+                Text(service.prefix(1).uppercased())
+                    .font(.system(size: inner * 0.42, weight: .semibold))
+                    .foregroundStyle(p.muted)
             }
         }
         .frame(width: size, height: size)
-    }
-
-    private func ring(_ ring: AtWork.Ring?, _ side: CGFloat) -> some View {
-        ZStack {
-            Circle().stroke(p.border, lineWidth: stroke)
-            if let ring { Arc(used: 1 - ring.used).stroke(p.level(ring.level), style: StrokeStyle(lineWidth: stroke, lineCap: .round)) }
-        }
-        .frame(width: side - stroke, height: side - stroke)
     }
 }
 #endif
