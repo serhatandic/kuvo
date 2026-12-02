@@ -4,6 +4,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Received {
     pub(super) refresh: Option<ComputerKey>,
+    /// This peer's bot names changed, potentially changing our at-work announcements.
+    pub(super) bot_names_changed: bool,
     pub(super) ask: bool,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
@@ -261,11 +263,7 @@ pub(super) async fn publish_round(
     let mut active = view.at_work();
     let working = active.len();
     active.truncate(20);
-    let mut asking = view
-        .local
-        .list
-        .as_ref()
-        .map_or_else(Vec::new, lists::LocalList::asking);
+    let mut asking = view.asking();
     let waiting = asking.len();
     asking.truncate(10);
     // (And where a bot deleted here ends up: Kuvo Code's own trash folder, so a computer that lists

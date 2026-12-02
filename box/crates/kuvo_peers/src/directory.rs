@@ -154,6 +154,14 @@ pub struct AnnouncedAgent {
     pub unfinished: Option<bool>,
 }
 
+impl AnnouncedAgent {
+    /// The id, own session and name of a bot other computers can name in their work.
+    pub(crate) fn work_bot(&self) -> Option<(&str, &str, &str)> {
+        (self.kind == AgentKind::Bot && self.unfinished != Some(true))
+            .then_some((self.id.as_deref()?, self.session.as_str(), self.name.as_str()))
+    }
+}
+
 /// A bot's look: its colour, shape and face, each one of the words a bot can have.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Look {
@@ -576,16 +584,18 @@ fn active_session(value: &Value) -> Option<AtWork> {
     Some(AtWork {
         id: id.into(),
         title,
+        project: value.get("project").and_then(Value::as_str).and_then(work_title),
+        bot: value.get("bot").and_then(Value::as_str).and_then(work_title),
     })
 }
 
 fn asking_session(value: &Value) -> Option<Asking> {
-    let AtWork { id, title } = active_session(value)?;
+    let AtWork { id, title, project, bot } = active_session(value)?;
     let asks = value
         .get("asks")
         .and_then(Value::as_str)
         .and_then(work_title);
-    Some(Asking { id, title, asks })
+    Some(Asking { id, title, project, bot, asks })
 }
 
 pub(crate) fn work_title(text: &str) -> Option<String> {

@@ -187,11 +187,13 @@ export const BOX_APP = object({
 });
 
 /** One of an account's rings as `kuvo/box/at-work` says it: how much of its window is gone (0 to 1),
- * and how close that is (`calm`, `near`, `over`; a word a client doesn't know is drawn quietly). */
-const AT_WORK_RING = object({ used: number, level: string });
+ * and how close that is (`calm`, `near`, `over`); the card tone (`calm`, `warning`, `danger`,
+ * `unknown`) and formatted reset time, when known. */
+const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string });
 
-/** An account's rings, by its service's id and its name as the box names it. */
-const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WORK_RING, "long?": AT_WORK_RING });
+/** An account's rings, by its service's id and its name as the box names it; its card tone
+ * and the reset of the ring needing attention (short first on equal tone), when known. */
+const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WORK_RING, "long?": AT_WORK_RING, "tone?": string, "reset?": string });
 
 /** One of your computers as the menu bar shows it (`kuvo/box/at-work`'s `computers`, #781): its key
  * (`""` for this box while it has none) and name, what it is, whether it's this box (`here`), and
@@ -201,16 +203,16 @@ const AT_WORK_ACCOUNT = object({ service: string, title: string, "short?": AT_WO
  * signed in there. */
 const AT_WORK_COMPUTER = object({
   key: string, name: string, kind: words("mac", "machine"), "here?": literal(true), reach: words("connected", "connecting", "away"),
-  "working?": number, sessions: list(object({ id: string, "title?": string, "bot?": string })),
-  "waiting?": number, asking: list(object({ id: string, "title?": string, "asks?": string })),
+  "working?": number, sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  "waiting?": number, asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   rings: list(AT_WORK_ACCOUNT),
 });
 
 /** What's at work in Kuvo on this computer now, as facts for what's always on screen there (Kuvo
  * Helper's menu bar item, `kuvo/box/at-work`, PROTOCOL.md "This computer's box"): whether this box has
  * such an item (`applies`: a Mac's own box in a home of its own, which Kuvo Helper runs); its
- * sessions at work (how many, and the latest few, by id and title, with the bot each works for, by
- * name); those waiting on you (the latest few, with what each asks in the box's words); what waits
+ * sessions at work (how many, and the latest few, by id and title, with the project and bot each works for, by
+ * name); those waiting on you (the latest few, with the same names and what each asks in the box's words); what waits
  * on you in each area (`kuvo/waiting`'s counts); how many sessions have work running besides their
  * turn (`background`); whether anything would stop with Kuvo here (`busy`); each account's
  * rings, in the box's order (its plan limits' `rows`), named as the box names them; and each of
@@ -218,8 +220,8 @@ const AT_WORK_COMPUTER = object({
 export const AT_WORK = object({
   applies: bool,
   working: number,
-  sessions: list(object({ id: string, "title?": string, "bot?": string })),
-  asking: list(object({ id: string, "title?": string, "asks?": string })),
+  sessions: list(object({ id: string, "title?": string, "project?": string, "bot?": string })),
+  asking: list(object({ id: string, "title?": string, "project?": string, "bot?": string, "asks?": string })),
   waiting: object({ sessions: number, bots: number, queue: number }),
   background: number,
   busy: bool,
@@ -472,7 +474,7 @@ export const LISTED_COMPUTER = object({
   // words to show.
   "agents?": object({ state: words("running", "restarting", "down"), "why?": string }),
   via: words("here", "relay"), "address?": string, "relay?": string, "ssh?": list(string), "sshDistro?": string, "wsl?": WSL_FACTS,
-  "working?": number, "atWork?": list(object({ id: string, "title?": string })), limits: list(string), limitServices: list(object({ id: string, title: string })),
+  "working?": number, "atWork?": list(object({ id: string, "title?": string, "project?": string, "bot?": string })), limits: list(string), limitServices: list(object({ id: string, title: string })),
   actions: list(COMPUTER_ACTION),
   "update?": COMPUTER_UPDATE,
   "fleetUpdate?": FLEET_UPDATE,

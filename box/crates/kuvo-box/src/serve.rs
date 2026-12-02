@@ -1301,6 +1301,7 @@ async fn publish_local_sessions(
     mut wakes: tokio::sync::watch::Receiver<u64>,
 ) {
     let mut views = peers.reader();
+    let mut bot_changes = bots.changes();
     // Whether this computer's own list may have changed; what its bots were last read from; when
     // they're read again after the view changed; when their states may change by themselves.
     let mut list_changed = true;
@@ -1359,7 +1360,8 @@ async fn publish_local_sessions(
                 tokio::time::Instant::now() + std::time::Duration::from_millis(after.max(1) as u64)
             });
             read_from = Some(view.activity_read());
-            if serde_json::to_value(&now).ok() != serde_json::to_value(&view.local.bots).ok() {
+            // Compare local metadata too: names (and the look/job) are omitted from peer lists.
+            if now != view.local.bots {
                 let mut local = (*view.local).clone();
                 local.bots = now;
                 peers.local(local).await;
@@ -1368,6 +1370,7 @@ async fn publish_local_sessions(
         drop(view);
         tokio::select! {
             changed = sessions.changed() => if changed { list_changed = true } else { break },
+            changed = bot_changes.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = wakes.changed(), if wakes_open => {
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }
             }

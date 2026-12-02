@@ -487,14 +487,18 @@ async fn connecting_client(url: &str, key: u8, peers: Vec<Host>) -> Relay {
 /// and asking facts belong to this boundary, not to an agent's transcript:
 /// a full resident would rightly replace them with its actual agent state.
 async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
+    start_peer_projection_with(home, url, &[1]).await
+}
+
+async fn start_peer_projection_with(home: &Path, url: &str, others: &[u8]) -> ResidentPeers {
     use kuvo_peers::directory::{Member, Roster};
-    let peer = host(1);
+    let peers = others.iter().copied().map(host).collect::<Vec<_>>();
     let relay = Relay::start(Config {
         url: url.into(),
         grants: HashMap::new(),
         key: [2; 32],
         secret: [52; 32],
-        peers: vec![peer.clone()],
+        peers: peers.clone(),
         legacy_enrollers: vec![],
         hello: BoxHello {
             v: 1,
@@ -510,13 +514,13 @@ async fn start_peer_projection(home: &Path, url: &str) -> ResidentPeers {
             here: Some(public(2)),
             main: Some(public(1)),
             name: "Computer 2".into(),
-            members: vec![Member {
+            members: others.iter().zip(&peers).map(|(number, peer)| Member {
                 id: None,
                 key: peer.key,
                 address: Some(peer.address),
-                name: "Computer 1".into(),
+                name: format!("Computer {number}"),
                 kind: ComputerKind::Machine,
-            }],
+            }).collect(),
         },
         Some(relay),
         None,
@@ -914,6 +918,115 @@ async fn another_computers_session_is_in_the_first_state_after_restart_and_stays
         assert_eq!(peers[1]["working"], 1);
         assert_eq!(peers[1]["atWork"], json!([{"id":ACTIVE,"title":"Active session"}]));
     }).await.expect("two boxes share the session and reopen its kept snapshot");
+}
+
+#[tokio::test]
+async fn menu_bar_shows_peer_projects_and_bots_and_accepts_older_announcements() {
+    time::timeout(Duration::from_secs(20), async {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture_roster(&a, &url, 1, &[1, 2, 3]);
+        fixture_roster(&b, &url, 2, &[1, 2, 3]);
+        write(&b, "run/lists/sessions.json", json!({
+            "epoch":"b","seq":1,"floor":0,"gone":{},"sessions":{
+                "ses_active":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/worktree",
+                    "title":"Earlier title","bot":"bot_scout","created":10,"updated":21,"running":true,
+                },"place":"bridge"},
+                "ses_remote":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Work for another computer's bot","bot":"bot_remote","created":10,"updated":17,"running":true,
+                },"place":"bridge"},
+                "ses_remoteask":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Question for another computer's bot","bot":"bot_remote","created":10,"updated":17,"asked":25,
+                },"place":"bridge"},
+                "ses_ask":{"seq":1,"facts":{
+                    "kind":"project","project":"/scratch/project","directory":"/scratch/project",
+                    "title":"Waiting session","bot":"bot_scout","created":10,"updated":20,"asked":30,
+                },"place":"bridge"}
+            },"projects":{"/scratch/project":{"name":"Named project","asking":2,"working":2}},
+            "needsYou":[
+                {"session":"ses_ask","asks":{"kind":"question","summary":"asks for a choice"}},
+                {"session":"ses_remoteask","asks":{"kind":"question","summary":"asks for another choice"}}
+            ]
+        }));
+        let (_resident, record) = start(&a).await;
+        let _relay = run_relay(listener);
+        let b_process = start_peer_projection_with(&b, &url, &[1, 3]).await;
+        let mut local = kuvo_peers::lists::Local::load(&b.join("run"));
+        local.bots = Some(serde_json::from_value(json!({
+            "bot_scout":{"session":"ses_bot","name":"Scout","now":{"asking":0,"working":0,"state":"idle","since":1}}
+        })).unwrap());
+        // The updated title identifies this exact publication even when the bot field regresses.
+        let active = local.list.as_mut().unwrap().sessions.get_mut("ses_active").unwrap();
+        Arc::make_mut(active).facts.title = Some("Active session".into());
+        b_process.local(local.clone()).await;
+        let older = connecting_client(&url, 3, vec![host(1), host(2)]).await;
+        let at = system_clock();
+        let mail = json!({"at":at,"agents":{"at":at,"list":[
+            {"session":"ses_remotebot","kind":"bot","id":"bot_remote","name":"Remote Scout"}
+        ],"computer":{
+            "working":1,"atWork":[{"id":"ses_old","title":"Old active"}],
+            "waiting":1,"asking":[{"id":"ses_oldask","title":"Old waiting","asks":"asks a question"}]
+        }}});
+        older.sender.mail(host(1), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        older.sender.mail(host(2), Envelope(mail.as_object().unwrap().clone())).await.unwrap();
+        let (status, mut states) = request_start(&record, "GET", "kuvo/box/at-work/events", None, false).await;
+        assert_eq!(status, 200);
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            let old = &state["computers"][2];
+            // Wait for the latest publication, not the first announcement while the bot list
+            // is still being read. The older computer never reports a project or a bot.
+            if b["sessions"][0]["title"] == "Active session" && old["working"] == 1 {
+                assert_eq!(b["sessions"][0], json!({
+                    "id":"ses_active","title":"Active session","project":"Named project","bot":"Scout"
+                }));
+                assert_eq!(b["asking"][0], json!({
+                    "id":"ses_ask","title":"Waiting session","project":"Named project","bot":"Scout","asks":"asks for a choice"
+                }));
+                assert_eq!(old["sessions"], json!([{"id":"ses_old","title":"Old active"}]));
+                assert_eq!(old["asking"], json!([{"id":"ses_oldask","title":"Old waiting","asks":"asks a question"}]));
+                break;
+            }
+        }
+        // A bot name changes without changing the state or title of any linked conversation.
+        local.bots.as_mut().unwrap().get_mut("bot_scout").unwrap().name = Some("Renamed Scout".into());
+        b_process.local(local).await;
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            if b["sessions"][0]["bot"] == "Renamed Scout" && b["sessions"][1]["bot"] == "Remote Scout" {
+                assert_eq!(b["sessions"][1], json!({
+                    "id":"ses_remote","title":"Work for another computer's bot","project":"Named project","bot":"Remote Scout"
+                }));
+                assert_eq!(b["asking"][1], json!({
+                    "id":"ses_remoteask","title":"Question for another computer's bot","project":"Named project","bot":"Remote Scout","asks":"asks for another choice"
+                }));
+                assert_eq!(b["asking"][0]["bot"], "Renamed Scout");
+                assert_eq!(b["sessions"][0]["project"], "Named project");
+                break;
+            }
+        }
+        let mut renamed = mail;
+        renamed["at"] = (at + 1).into();
+        renamed["agents"]["at"] = (at + 1).into();
+        renamed["agents"]["list"][0]["name"] = "Renamed Remote Scout".into();
+        older.sender.mail(host(2), Envelope(renamed.as_object().unwrap().clone())).await.unwrap();
+        loop {
+            let state = next_line(&mut states).await;
+            let b = &state["computers"][1];
+            if b["sessions"][1]["bot"] == "Renamed Remote Scout" {
+                assert_eq!(b["asking"][1]["bot"], "Renamed Remote Scout");
+                break;
+            }
+        }
+    }).await.expect("menu bar shows the current and older peer announcements");
 }
 
 #[tokio::test]
