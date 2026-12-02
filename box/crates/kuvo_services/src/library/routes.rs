@@ -253,7 +253,7 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                 return forward_bytes(p.as_deref(), computer, &format!("{id}/file"), false).await;
             }
             let (service, item) = h.item(&id)?;
-            let bytes = service.bytes(&item).ok_or_else(|| Refusal::new(StatusCode::GONE, "It's no longer on this computer."))?;
+            let bytes = service.bytes(&item).ok_or_else(|| Refusal::new(StatusCode::GONE, if service.there(&item) { "This file can't be opened." } else { "This file was deleted" }))?;
             Ok(bytes_reply(&item.mime, bytes, false))
         }
     });
@@ -295,7 +295,8 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                 Some(Value::Bool(b)) => *b,
                 Some(_) => return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say whether it's removed (hidden).")),
             };
-            let updated = service.store().hide(&item.id, hidden).unwrap_or(item);
+            let updated = service.store().hide(&item.id, hidden)
+                .ok_or_else(|| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the Library change."))?;
             Ok(RouteReply::json_as_kept::<200>(service.client_item(&updated)))
         }
     });
@@ -357,11 +358,35 @@ async fn forward_bytes<R: ByteStatus<200>>(
     item: &str,
     no_cache: bool,
 ) -> Result<RouteReply<R>, Refusal> {
-    let val = ask_remote(peers, computer, "GET", item, None).await?;
-    let (Some(mime), Some(data)) = (val.get("type").and_then(Value::as_str), val.get("data").and_then(Value::as_str)) else {
-        return Err(Refusal::new(StatusCode::BAD_GATEWAY, "That computer returned an unreadable file."));
-    };
-    let bytes = STANDARD.decode(data)
-        .map_err(|_| Refusal::new(StatusCode::BAD_GATEWAY, "That computer returned an unreadable file."))?;
-    Ok(bytes_reply(mime, bytes, no_cache))
+    use sha2::{Digest, Sha256};
+    let unreadable = || Refusal::new(StatusCode::BAD_GATEWAY, "That computer returned an unreadable file.");
+    let mut bytes = Vec::new();
+    let mut mime = String::new();
+    let mut digest = None::<String>;
+    loop {
+        let val = ask_remote(peers, computer, "GET", item,
+            Some(Map::from_iter([("offset".into(), json!(bytes.len()))]))).await?;
+        let kind = val.get("type").and_then(Value::as_str).ok_or_else(unreadable)?;
+        let data = val.get("data").and_then(Value::as_str).ok_or_else(unreadable)?;
+        let received_digest = val.get("digest").and_then(Value::as_str);
+        if bytes.is_empty() {
+            mime = kind.to_owned();
+            digest = received_digest.map(str::to_owned);
+        } else if mime != kind || digest.as_deref() != received_digest {
+            return Err(unreadable());
+        }
+        let chunk = STANDARD.decode(data).map_err(|_| unreadable())?;
+        if bytes.len() + chunk.len() > crate::artifacts::store::COPY_LIMIT as usize { return Err(unreadable()); }
+        let previous = bytes.len();
+        bytes.extend_from_slice(&chunk);
+        match val.get("nextOffset") {
+            None => break,
+            Some(next) if digest.is_some() && next.as_u64() == Some(bytes.len() as u64) && bytes.len() > previous => {}
+            Some(_) => return Err(unreadable()),
+        }
+    }
+    if digest.is_some_and(|d| d != hex::encode(Sha256::digest(&bytes))) {
+        return Err(unreadable());
+    }
+    Ok(bytes_reply(&mime, bytes, no_cache))
 }

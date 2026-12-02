@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::{
-    store::{Filter, Handover, How, Item, LibraryStore, LibraryStoreError},
+    store::{Filter, Handover, How, Item, LibraryKind, LibraryStore, LibraryStoreError},
     thumbnails::{Thumbnail, ThumbnailPlatform, Thumbnails},
 };
 use crate::artifacts::{
@@ -102,6 +102,7 @@ impl LibraryService {
     }
 
     pub fn artifact_copy(&self, item: &Item) -> Option<Vec<u8>> {
+        if item.original_path.is_some() { return None; }
         let artifacts = self.artifacts.as_ref()?;
         let artifact = artifacts.at(&item.path)?;
         let latest = artifact.versions.iter().rev().find(|v| v.kept)?;
@@ -117,7 +118,7 @@ impl LibraryService {
 
     pub fn there(&self, item: &Item) -> bool {
         fs::metadata(&item.path).is_ok_and(|m| m.is_file())
-            || self.artifacts.as_ref().and_then(|a| a.at(&item.path)).is_some_and(|a| a.versions.iter().any(|v| v.kept))
+            || item.original_path.is_none() && self.artifacts.as_ref().and_then(|a| a.at(&item.path)).is_some_and(|a| a.versions.iter().any(|v| v.kept))
     }
 
     pub fn client_item(&self, item: &Item) -> Value {
@@ -131,6 +132,10 @@ impl LibraryService {
             obj.shift_remove("hidden");
         }
         obj.insert("there".into(), json!(there));
+        obj.insert("missing".into(), json!(!there));
+        if item.kind == LibraryKind::Image {
+            obj.insert("stored".into(), json!(item.original_path.is_some() && Path::new(&item.path).is_file()));
+        }
         obj.insert("thumbnail".into(), json!(there && self.thumbnailable(item)));
         val
     }
@@ -151,7 +156,7 @@ impl LibraryService {
         let all = self.store.list(filter, |id| self.bot(id).name, &computer);
         let more = all.len() > limit;
         let items: Vec<Value> = all.into_iter().take(limit).map(|item| self.client_item(&item)).collect();
-        json!({ "items": items, "more": more, "sources": self.sources_json() })
+        json!({ "items": items, "more": more, "sources": self.sources_json(), "storeBytes": self.store.store_bytes(), "storeLimitBytes": super::store::IMAGE_STORE_LIMIT })
     }
 
     pub fn peer_copy_json(&self) -> Value {
@@ -165,7 +170,7 @@ impl LibraryService {
             }
             self.client_item(item)
         }).collect();
-        json!({ "items": client_items, "sources": self.sources_json(), "botNames": Value::Object(bot_names) })
+        json!({ "items": client_items, "sources": self.sources_json(), "botNames": Value::Object(bot_names), "storeBytes": self.store.store_bytes(), "storeLimitBytes": super::store::IMAGE_STORE_LIMIT })
     }
 
     /// One-time backfill from saved conversations and artifact timeline.
@@ -197,6 +202,11 @@ impl LibraryService {
         }
         found.sort_by_key(|h| h.at.map_or(0, Timestamp::as_millisecond));
         for handover in found {
+            // History is not a new handover. Don't resurrect a removed item or
+            // rewrite a copy already kept for the same (or later) handover.
+            if self.store.get(&LibraryStore::id_of(&handover.path)).is_some_and(|known|
+                known.hidden.is_some() || handover.at.is_none_or(|at| known.at >= crate::artifacts::store::stamp(at)))
+            { continue; }
             let exists = Path::new(&handover.path).exists()
                 || self.artifacts.as_ref().and_then(|a| a.at(&handover.path)).is_some_and(|a| a.versions.iter().any(|v| v.kept));
             if exists { self.store.hand(handover); }

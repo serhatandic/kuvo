@@ -219,7 +219,13 @@ impl ResidentLibraryArtifacts {
         );
         let (library_handle, handed) = match lib_res {
             Ok(service) => {
-                service.backfill();
+                let backfill = service.clone();
+                tasks.push(tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        backfill.store().backfill_images();
+                        backfill.backfill();
+                    }).await;
+                }));
                 let svc = service.clone();
                 (LibraryHandle::Ready(service), Some(Arc::new(move |h| svc.handed(h)) as _))
             }

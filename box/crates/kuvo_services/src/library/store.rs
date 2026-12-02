@@ -1,9 +1,9 @@
-//! This computer's Library index (`library/log.jsonl`), matching `box/src/link/library/store.ts` 1:1.
+//! This computer's Library index (`library/log.jsonl`) and its owned images.
 
 use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -18,10 +18,12 @@ use tokio::sync::broadcast;
 use crate::artifacts::{
     kinds::{basename, extension, strip_folder_prefix, type_of},
     policy::useful_file,
-    store::{Clock, stamp, system_clock},
+    store::{COPY_LIMIT, Clock, stamp, system_clock},
 };
 
 pub const LIBRARY_INDEX_FORMAT: ObjectFormat = ObjectFormat::additive("Library index");
+/// Images are never evicted while referenced. When full, a new image keeps its source path.
+pub const IMAGE_STORE_LIMIT: u64 = 5 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +49,8 @@ pub enum How { Shown, Generated, Attached }
 pub struct Item {
     pub id: String,
     pub path: String,
+    #[serde(rename = "originalPath", default, skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
     pub name: String,
     pub kind: LibraryKind,
     #[serde(rename = "type")]
@@ -159,6 +163,26 @@ struct Inner {
     items: HashMap<String, Item>,
     lines: usize,
     changes: broadcast::Sender<Item>,
+    images: Option<Images>,
+}
+
+#[derive(Default)]
+struct Images {
+    by_hash: HashMap<String, Blob>,
+    bytes: u64,
+}
+
+struct Blob {
+    path: PathBuf,
+    size: u64,
+}
+
+/// Only files named by this store are managed or rebased.
+fn blob_hash(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let (hash, ext) = name.split_once('.')?;
+    (hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && library_kind(&format!("image.{ext}")) == LibraryKind::Image).then_some(hash)
 }
 
 #[derive(Clone)]
@@ -175,6 +199,7 @@ impl LibraryStore {
             items: HashMap::new(),
             lines: 0,
             changes,
+            images: None,
         };
         inner.load()?;
         Ok(Self { inner: Arc::new(Mutex::new(inner)) })
@@ -198,6 +223,7 @@ impl LibraryStore {
             id: id.clone(),
             mime: type_of(&handover.path, false).to_owned(),
             path: handover.path,
+            original_path: None,
             name, kind,
             how: handover.how,
             bot: handover.bot,
@@ -208,10 +234,21 @@ impl LibraryStore {
             at,
             hidden: None,
         };
-        inner.items.insert(id, item.clone());
-        let _ = inner.write(&item);
-        let _ = inner.changes.send(item.clone());
-        Some(item)
+        let mut item = item;
+        if kind == LibraryKind::Image {
+            inner.keep_image(&mut item);
+            // A repeated handover may arrive after the original has disappeared, or while the
+            // store is full. In neither case discard the copy already kept for this item.
+            if item.original_path.is_none()
+                && let Some(known) = inner.items.get(&id)
+                && known.original_path.is_some()
+                && Path::new(&known.path).is_file()
+            {
+                item.path = known.path.clone();
+                item.original_path = known.original_path.clone();
+            }
+        }
+        inner.commit(item)
     }
 
     pub fn hide(&self, id: &str, hidden: bool) -> Option<Item> {
@@ -220,15 +257,46 @@ impl LibraryStore {
             return inner.items.get(id).cloned();
         }
         let now = stamp((inner.clock)());
-        let item = {
-            let item = inner.items.get_mut(id)?;
-            item.hidden = hidden.then_some(now);
-            item.clone()
-        };
-        let _ = inner.write(&item);
-        let _ = inner.changes.send(item.clone());
-        Some(item)
+        let mut item = inner.items.get(id)?.clone();
+        item.hidden = hidden.then_some(now);
+        if !hidden && item.kind == LibraryKind::Image
+            && (item.original_path.is_none() || !Path::new(&item.path).is_file())
+        {
+            // A hidden row remembers its digest, but does not pin the blob. If
+            // another visible row still owns it, putting this row back is free.
+            if let Some(original) = item.original_path.take() { item.path = original; }
+            inner.keep_image(&mut item);
+        }
+        inner.commit(item)
     }
+
+    /// Backfill old visible images, committing each item independently. The committed item
+    /// is the checkpoint; there is no cursor that could skip an image after a restart.
+    /// Missing sources and failed copies can be retried at a later startup.
+    pub fn backfill_images(&self) -> usize { self.backfill_images_batch(usize::MAX) }
+
+    /// As above, but stop at a bounded number of successful migrations. Each image releases
+    /// the store lock before the next so normal Library traffic can proceed during backfill.
+    pub fn backfill_images_batch(&self, limit: usize) -> usize {
+        let mut ids: Vec<_> = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.images();
+            inner.items.values().filter(|item| item.kind == LibraryKind::Image && item.hidden.is_none())
+                .map(|item| item.id.clone()).collect()
+        };
+        ids.sort();
+        let mut migrated = 0;
+        for id in ids {
+            if migrated == limit { break; }
+            let mut inner = self.inner.lock().unwrap();
+            let Some(mut item) = inner.items.get(&id).cloned() else { continue };
+            if item.hidden.is_some() || item.original_path.is_some() && Path::new(&item.path).is_file() { continue; }
+            if inner.keep_image(&mut item) && inner.commit(item).is_some() { migrated += 1; }
+        }
+        migrated
+    }
+
+    pub fn store_bytes(&self) -> u64 { self.inner.lock().unwrap().images().bytes }
 
     pub fn list(&self, filter: &Filter, bot_name: impl Fn(&str) -> Option<String>, computer: &str) -> Vec<Item> {
         let inner = self.inner.lock().unwrap();
@@ -255,12 +323,115 @@ fn encode_item(item: &Item) -> io::Result<String> {
 }
 
 impl Inner {
-    fn write(&mut self, item: &Item) -> io::Result<()> {
-        let mut file = OpenOptions::new().create(true).append(true).open(self.root.join("log.jsonl"))?;
-        writeln!(file, "{}", encode_item(item)?)?;
-        drop(file);
-        self.lines += 1;
+    /// Build the inventory lazily, off the startup path. An interruption after the blob
+    /// was published but before its index record was committed leaves an orphan, not a
+    /// broken entry. Reclaim these (and interrupted atomic-write drafts) on next use.
+    fn images(&mut self) -> &mut Images {
+        if self.images.is_none() {
+            let mut images = Images::default();
+            let folder = self.root.join("images");
+            let used: std::collections::HashSet<_> = self.items.values()
+                .filter(|item| item.original_path.is_some() && item.hidden.is_none()).map(|item| PathBuf::from(&item.path)).collect();
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Some(hash) = blob_hash(&path) else {
+                    if entry.file_name().to_string_lossy().starts_with(".kuvo-write-") { let _ = fs::remove_file(path); }
+                    continue;
+                };
+                if !used.contains(&path) && fs::remove_file(&path).is_ok() { continue; }
+                if let Ok(meta) = entry.metadata() && meta.is_file() {
+                    images.bytes = images.bytes.saturating_add(meta.len());
+                    images.by_hash.insert(hash.to_owned(), Blob { path, size: meta.len() });
+                }
+            }
+            self.images = Some(images);
+        }
+        self.images.as_mut().unwrap()
+    }
+
+    fn keep_image(&mut self, item: &mut Item) -> bool {
+        let original = item.original_path.as_deref().unwrap_or(&item.path);
+        if !fs::metadata(original).is_ok_and(|meta| meta.is_file() && meta.len() <= COPY_LIMIT) { return false; }
+        let Ok(file) = File::open(original) else { return false };
+        if !file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= COPY_LIMIT) { return false; }
+        // A changing source must not defeat the size limit. Buffer only the maximum
+        // file that the Library can serve; this lets duplicate/full-store checks happen
+        // before writing a new blob, without ever exceeding the disk budget.
+        let mut bytes = Vec::new();
+        if file.take(COPY_LIMIT + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > COPY_LIMIT { return false; }
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let folder = self.root.join("images");
+        let images = self.images();
+        let path = if let Some(blob) = images.by_hash.get(&hash)
+            && blob.path.is_file()
+        {
+            blob.path.clone()
+        } else {
+            if let Some(old) = images.by_hash.remove(&hash) { images.bytes = images.bytes.saturating_sub(old.size); }
+            let size = bytes.len() as u64;
+            if images.bytes.saturating_add(size) > IMAGE_STORE_LIMIT { return false; }
+            let path = folder.join(format!("{hash}.{}", extension(original)));
+            if kuvo_store::files::write_secret(&path, &bytes).is_err() {
+                // Publishing may have succeeded before the final directory sync failed.
+                // Count that file against the limit until startup reclaims it.
+                if let Ok(meta) = fs::metadata(&path) && meta.is_file() {
+                    images.bytes = images.bytes.saturating_add(meta.len());
+                    images.by_hash.insert(hash, Blob { path, size: meta.len() });
+                }
+                return false;
+            }
+            images.bytes += size;
+            images.by_hash.insert(hash, Blob { path: path.clone(), size });
+            path
+        };
+        item.original_path = Some(original.to_owned());
+        item.path = path.to_string_lossy().into_owned();
+        true
+    }
+
+    fn release_image(&mut self, item: &Item) {
+        if item.original_path.is_none() || self.items.values().any(|other| other.original_path.is_some() && other.hidden.is_none() && other.path == item.path) {
+            return;
+        }
+        let path = Path::new(&item.path);
+        let Some(hash) = blob_hash(path) else { return };
+        if path.parent() != Some(self.root.join("images").as_path()) { return; }
+        let images = self.images();
+        if fs::remove_file(path).is_ok() || !path.exists() {
+            if let Some(blob) = images.by_hash.remove(hash) { images.bytes = images.bytes.saturating_sub(blob.size); }
+        }
+    }
+
+    fn commit(&mut self, item: Item) -> Option<Item> {
+        if self.write(&item).is_err() {
+            // The append could have reached the disk before its final sync failed.
+            // Leave the copy until a restart can determine whether it is referenced.
+            return None;
+        }
+        if let Some(previous) = self.items.insert(item.id.clone(), item.clone()) {
+            self.release_image(&previous);
+        }
         if self.lines > 1000 && self.lines > self.items.len() * 2 { self.compact(); }
+        let _ = self.changes.send(item.clone());
+        Some(item)
+    }
+
+    fn write(&mut self, item: &Item) -> io::Result<()> {
+        let path = self.root.join("log.jsonl");
+        let new = !path.exists();
+        let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+        // A killed writer can leave an incomplete final line. Never append a valid record
+        // to that partial JSON: separate it first so the next load can ignore just that line.
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' { file.write_all(b"\n")?; }
+        }
+        file.write_all(format!("{}\n", encode_item(item)?).as_bytes())?;
+        file.sync_all()?;
+        if new { kuvo_store::files::sync_parent(&path)?; }
+        self.lines += 1;
         Ok(())
     }
 
@@ -270,8 +441,9 @@ impl Inner {
             let mut out = File::create(&tmp)?;
             for item in self.items.values() { writeln!(out, "{}", encode_item(item)?)?; }
             out.flush()?;
+            out.sync_all()?;
             drop(out);
-            fs::rename(&tmp, &file)?;
+            kuvo_store::files::replace_synced(&tmp, &file)?;
             self.lines = self.items.len();
             Ok(())
         })();
@@ -285,7 +457,15 @@ impl Inner {
             let Ok(saved) = serde_json::from_str::<Value>(line) else { continue };
             if !saved.is_object() { continue; }
             let decoded = LIBRARY_INDEX_FORMAT.decode(saved)?;
-            let Ok(item) = serde_json::from_value::<Item>(Value::Object(decoded.fields)) else { continue };
+            let Ok(mut item) = serde_json::from_value::<Item>(Value::Object(decoded.fields)) else { continue };
+            // The Library is portable: its copied files live below its own root, never
+            // below the old computer's home from a restored index.
+            if item.original_path.is_some() {
+                let name = basename(&item.path);
+                if blob_hash(Path::new(name)).is_some() {
+                    item.path = self.root.join("images").join(name).to_string_lossy().into_owned();
+                }
+            }
             if !item.id.is_empty() && !item.path.is_empty() && !item.at.is_empty() {
                 self.items.insert(item.id.clone(), item);
             }
