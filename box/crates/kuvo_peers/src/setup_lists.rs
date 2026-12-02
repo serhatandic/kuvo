@@ -1285,6 +1285,32 @@ mod announced_tests {
         assert!(!view.unchanged_since(&published), "a conversation waiting to move");
     }
 
+    #[test]
+    fn move_features_distinguish_starting_workers_from_missing_ones() {
+        let run = tempfile::tempdir().unwrap();
+        let mut view = Resident::load(run.path().to_owned(), other_computer(), false, None).view;
+        view.served = ["moves", "moves.check", "moves.two-computers", "moves.agents"].into();
+        let starting = view.features();
+        assert!(starting.contains(&crate::moves::STARTING));
+        assert!(starting.contains(&crate::moves::AGENTS_STARTING));
+        assert!(!starting.contains(&"moves"));
+        assert!(!starting.contains(&"moves.agents"));
+        view.transfers = true;
+        let transfers = view.features();
+        assert!(transfers.contains(&"moves"));
+        assert!(!transfers.contains(&crate::moves::STARTING));
+        assert!(transfers.contains(&crate::moves::AGENTS_STARTING));
+        view.agent_moves = true;
+        let ready = view.features();
+        assert!(ready.contains(&"moves.agents"));
+        assert!(!ready.contains(&crate::moves::AGENTS_STARTING));
+        view.served = ["moves"].into();
+        view.agent_moves = false;
+        let no_agents = view.features();
+        assert!(!no_agents.contains(&crate::moves::AGENTS_STARTING));
+        assert!(!no_agents.contains(&"moves.agents"));
+    }
+
     fn other_computer() -> Roster {
         let other = crate::directory::Member {
             id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
