@@ -630,6 +630,23 @@ pub struct SettingsModel {
 }
 
 impl Engine {
+    /// Look at the model lists again before Settings reads them (`?refresh-models=1`), as the
+    /// picker does when asked to: OpenCode's while it runs (never started for it), and with
+    /// `agents` the coding agents' too. What's read anew is what the next read finds.
+    pub async fn refresh_settings_models(&self, agents: bool) {
+        let read_engine = async {
+            if let Some(lease) = self.opencode(Demand::Passive).await {
+                self.catalogs.get(self, &lease, "", true).await;
+            }
+        };
+        let read_agents = async {
+            if agents && let Some(source) = self.agent_models.as_ref() {
+                let _ = source.catalog(true).await;
+            }
+        };
+        tokio::join!(read_engine, read_agents);
+    }
+
     /// The engine models used by its own Agents settings: from the shared catalog while OpenCode
     /// runs, else as it's kept from its last run (the picker's). Reading Settings never starts it;
     /// none where it never ran here.
