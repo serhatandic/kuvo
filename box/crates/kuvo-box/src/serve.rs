@@ -744,6 +744,15 @@ pub async fn run(
         kuvo_work::groups::routes::register(&mut routes, groups);
     }
     let bots_settled = bots.settle_at_start();
+    // Bots are told again what their personality is when you change one, here or elsewhere.
+    let bots_retold = {
+        let (bots, mut changes) = (bots.clone(), setup.handle().personality_changes());
+        tokio::spawn(async move {
+            while changes.changed().await {
+                bots.freshen_all().await;
+            }
+        })
+    };
     usage::notices(&limits, work.notices.clone());
     work.register(&mut routes);
     let work_watch = work.watch();
@@ -1157,6 +1166,7 @@ pub async fn run(
     }
     firing.stop().await;
     bots_settled.abort();
+    bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();
     insights_watch.abort();
