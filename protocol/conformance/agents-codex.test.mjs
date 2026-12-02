@@ -120,6 +120,33 @@ describe("Codex's account and models", { skip }, () => {
     }, seedModelSession);
   });
 
+  test("Custom Auto's model choice, asked to look again, lists a Codex model that came since the last read", { timeout: 60000 }, async () => {
+    await withCodex({}, async (codex) => {
+      await startForModels(codex);
+      assert.deepEqual((await offered(codex.listener)).map((model) => model.id), ["gpt-test", "gpt-mini"]);
+      const ask = (method, route, body) => request(codex.listener, method, route, body, headers, 45000);
+      // A list to add models to, from Settings' Custom Auto.
+      const rows = (page) => page.groups.flatMap((group) => group.rows.flatMap((row) => [row, ...(row.items ?? [])]));
+      const page = await ask("GET", "kuvo/settings/custom-auto");
+      assert.equal(page.status, 200, page.text);
+      const lists = rows(page.json).find((row) => row.id === "lists");
+      const add = lists.actions.find((action) => action.id === "add");
+      const added = await ask("POST", "kuvo/settings/custom-auto/lists/add", { was: add.form?.revision ?? lists.revision, values: { name: "Features" } });
+      assert.equal(added.status, 200, added.text);
+      const id = rows(added.json).find((row) => row.title === "Features").id.replace(/^(list|models)-/, "");
+      const choices = (page) => rows(page).find((row) => row.id === `models-${id}`).actions.find((action) => action.id === "add-model")
+        .form.fields.find((field) => field.id === "model").choices.filter((choice) => choice.model.providerID === provider).map((choice) => choice.model.id).sort();
+      // Codex lists another model now: the form, asked to look again, has it.
+      write(path.join(codex.root, "codex-models.json"), JSON.stringify([[
+        { id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true, hidden: false, supportedReasoningEfforts: [] },
+        { id: "gpt-new", model: "gpt-new", displayName: "GPT New", hidden: false, supportedReasoningEfforts: [] },
+      ]]));
+      const again = await ask("GET", "kuvo/settings/custom-auto?refresh-models=1");
+      assert.equal(again.status, 200, again.text);
+      assert.deepEqual(choices(again.json), ["gpt-new", "gpt-test"]);
+    }, seedModelSession);
+  });
+
   test("the definitive catalog survives a restart without starting another app-server", { timeout:60000, skip:boxBinary().typescript }, async () => {
     await withCodex({}, async codex => {
       await startForModels(codex);
