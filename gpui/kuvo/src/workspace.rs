@@ -395,9 +395,12 @@ pub struct Workspace {
     create_project: Option<(Entity<crate::create_project::CreateProject>, Subscription)>,
     /// Remove Project's confirm, while it's open.
     pub(crate) removing_project: Option<crate::remove_project::Removing>,
+    /// How many times Remove Project was asked for: only the last one's confirm opens.
+    pub(crate) removals_asked: u64,
     /// Whether the Work Queue shows, as this computer's box was last told (none: not told since it
-    /// was reached).
+    /// was reached), and whether it's being told now.
     queue_told: Option<bool>,
+    queue_telling: bool,
     /// Keep the bot strip beside a session opened with the compact sidebar's search.
     session_with_bot_strip: bool,
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
@@ -687,7 +690,9 @@ impl Workspace {
             quick_search: None,
             create_project: None,
             removing_project: None,
+            removals_asked: 0,
             queue_told: None,
+            queue_telling: false,
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
@@ -969,25 +974,32 @@ impl Workspace {
     /// while it's hidden (`work-queue.preferences`).
     fn tell_queue_shown(&mut self, cx: &mut Context<Self>) {
         let visible = crate::yours::now(cx).appearance.shows_area(Area::Queue.slug());
-        if self.queue_told == Some(visible) || !matches!(self.box_state, BoxState::Connected) {
+        // (Only this computer's own box keeps it: a window on another computer's tells nothing.
+        // One told at a time, so a quick Hide and Show arrive in order.)
+        if self.queue_told == Some(visible) || self.queue_telling || !self.client.here() || !matches!(self.box_state, BoxState::Connected) {
             return;
         }
         self.queue_told = Some(visible);
+        self.queue_telling = true;
         let client = self.client.clone();
-        // (Not told: told again as it's next reached, or the choice next changes.)
-        let done = move |this: &mut Self, told: kuvo_box::Result<bool>| {
-            if told.is_err() && this.queue_told == Some(visible) {
+        // (Not told: told again as it's next reached, or the choice next changes. Told, and the
+        // choice changed meanwhile: told that too.)
+        let done = move |this: &mut Self, told: kuvo_box::Result<bool>, cx: &mut Context<Self>| {
+            this.queue_telling = false;
+            if told.is_err() {
                 this.queue_told = None;
+            } else {
+                this.tell_queue_shown(cx);
             }
         };
         if !self.live {
             let told = client.tell_work_queue_shown(visible);
-            done(self, told);
+            done(self, told, cx);
             return;
         }
         self.tasks.push(cx.spawn(async move |this, cx| {
             let told = cx.background_executor().spawn(async move { client.tell_work_queue_shown(visible) }).await;
-            this.update(cx, |this, _| done(this, told)).ok();
+            this.update(cx, |this, cx| done(this, told, cx)).ok();
         }));
     }
 
