@@ -93,6 +93,34 @@ pub struct SetupHandle {
     pub(crate) restarts: kuvo_server::supervised::Restarts,
 }
 
+fn personalities_of(view: &View) -> Vec<Value> {
+    view.personalities
+        .as_ref()
+        .ok()
+        .and_then(|library| library["personalities"].as_array().cloned())
+        .unwrap_or_default()
+}
+
+/// Your personalities as they change (`SetupHandle::personality_changes`).
+pub struct PersonalityChanges {
+    views: watch::Receiver<View>,
+    last: Vec<Value>,
+}
+
+impl PersonalityChanges {
+    /// Waits for your personalities to be other than they were; `false` once the setup stops.
+    pub async fn changed(&mut self) -> bool {
+        while self.views.changed().await.is_ok() {
+            let now = personalities_of(&self.views.borrow_and_update());
+            if now != self.last {
+                self.last = now;
+                return true;
+            }
+        }
+        false
+    }
+}
+
 impl SetupHandle {
     pub fn with_legacy(mut self, devices: kuvo_peers::devices::Devices) -> Self {
         self.legacy = Some(devices);
@@ -261,13 +289,12 @@ impl SetupHandle {
 
     /// Your personalities as the library has them now (each its `id`, `name` and `description`).
     pub fn personalities(&self) -> Vec<Value> {
-        self.views
-            .borrow()
-            .personalities
-            .as_ref()
-            .ok()
-            .and_then(|library| library["personalities"].as_array().cloned())
-            .unwrap_or_default()
+        personalities_of(&self.views.borrow())
+    }
+
+    /// Hears each change to your personalities, made here or anywhere in the setup.
+    pub fn personality_changes(&self) -> PersonalityChanges {
+        PersonalityChanges { last: self.personalities(), views: self.views.clone() }
     }
 
     /// This computer's id in its link, where it has one.
