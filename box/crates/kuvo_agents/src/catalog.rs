@@ -21,6 +21,9 @@ pub struct Model {
     pub name: String,
     pub aliases: Vec<String>,
     pub efforts: Vec<String>,
+    /// The agent's reported default, not a user's selected level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
     pub speeds: Vec<Speed>,
     pub hidden: bool,
     pub retiring: bool,

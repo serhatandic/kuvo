@@ -381,7 +381,7 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   const response = await request(record, "GET", "kuvo/sessions/models?sessions=ses_free,ses_key,ses_choose,ses_missing");
   assert.equal(response.status, 200, response.text);
   assert.deepEqual(response.json.sessions, {
-    ses_free: { model: free, name: "Free", runs: true },
+    ses_free: { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) },
     ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
@@ -438,7 +438,7 @@ test("only known folders use a project’s models, and session readiness uses it
   await assertStarting(worktree, reference("own-worktree", "local"));
   const ready = await request(record, "GET", "kuvo/sessions/models?sessions=ses_folder");
   assert.equal(ready.status, 200, ready.text);
-  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true } });
+  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true, ...(rust && { effectiveEffort: "default" }) } });
   await until(async () => (await picker(chat)).json?.starting?.providerID === "own-chat", "the session folder to join the picker");
   for (const folder of [null, stranger, "relative/folder", path.join(here.home, "missing")]) await assertStarting(folder, plain);
   projects(project, true);
@@ -464,7 +464,7 @@ test("session readiness retries a default the engine could not answer", { timeou
     assert.equal(reply.status, 200, reply.text);
     return reply.json.sessions;
   };
-  const ready = { model, name: "Base", runs: true };
+  const ready = { model, name: "Base", runs: true, ...(rust && { effectiveEffort: "default" }) };
   assert.deepEqual(await read(), { ses_explicit: ready });
   here.engine.defaultUnavailable = false;
   here.engine.defaultModel = model;
@@ -515,8 +515,8 @@ test("an unloaded model catalog leaves session readiness and the picker start un
     return state.json?.sessions?.ses_loading?.runs && state.json.sessions;
   }, "the provider and model to be known");
   assert.deepEqual(settled, {
-    ses_loading: { model, name: "Ready", runs: true },
-    ...(!rust && { ses_default: { model, name: "Ready", runs: true } }),
+    ses_loading: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) },
+    ...(!rust && { ses_default: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) } }),
   });
   assert.deepEqual((await offered()).json.starting, model);
 });
@@ -568,8 +568,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_grokKey.refusal, "Grok 4.7 needs an xAI key: add one, or choose another model (with a SuperGrok plan, one under Grok).");
   assert.equal(start.ses_grokKey.action.do, "addKey");
   assert.equal(start.ses_paid.missing, "signIn");
-  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true });
-  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true });
+  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, ...(rust && { effectiveEffort: "default" }) });
   assert.equal(start.ses_disabled.missing, "gone");
   assert.equal(start.ses_disabled.refusal, "Previous is no longer among Ollama’s models: choose another model.");
 
@@ -578,8 +578,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   here.engine.emit({ type: "provider.updated", data: {} });
   await until(async () => (await read()).ses_key?.runs, "the engine’s own credentials to reach the picker");
   const next = await read();
-  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true });
-  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true });
+  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const picker = await request(record, "GET", "kuvo/models/offered?provider=openai&model=main");
   assert.ok(picker.json.models.some(model => model.providerID === "openai" && model.id === "main"));
   assert.deepEqual(picker.json.starting, openai);
@@ -596,7 +596,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   const first = here.start();
   const route = "kuvo/sessions/models?sessions=ses_named";
   const before = await request(await first.ready(), "GET", route);
-  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true });
+  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const file = path.join(here.home, "box/model-names.json");
   await until(() => fs.existsSync(file), "the name to be retained");
   const kept = [
@@ -605,7 +605,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   ];
   fs.writeFileSync(file, JSON.stringify({ names: kept }));
   const added = await request(await first.ready(), "GET", "kuvo/sessions/models?sessions=ses_newName");
-  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true });
+  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const retained = await until(() => {
     const { names } = JSON.parse(fs.readFileSync(file));
     return names.at(-1)?.[2] === "Model Two" && names;

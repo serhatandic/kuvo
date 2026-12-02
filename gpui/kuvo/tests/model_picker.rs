@@ -555,3 +555,27 @@ fn an_open_picker_refills_when_the_agents_confirm_their_models(cx: &mut TestAppC
     assert!(shown(cx, "model-picker"));
     assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)), ["opus"]);
 }
+
+#[gpui::test]
+fn the_composer_names_its_agents_implicit_thinking_level(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let state = |effort: Option<&str>| {
+        let mut state = json!({
+            "model": {"providerID": "anthropic", "id": "claude-opus-5-5"},
+            "name": "Claude Opus 5.5", "runs": true
+        });
+        if let Some(effort) = effort {
+            state["effectiveEffort"] = json!(effort);
+        }
+        state
+    };
+    stand_in.set_model_state("ses_signup", state(Some("medium")));
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let words = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, _| composer.chip_words("Claude Opus 5.5".into()).effort);
+    assert_eq!(words(cx).as_deref(), Some("Medium"));
+    assert_eq!(composer.read_with(cx, |composer, _| composer.model().unwrap().variant), None, "the selection stays implicit");
+    stand_in.set_model_state("ses_signup", state(None));
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    assert_eq!(words(cx).as_deref(), Some("Default"));
+}

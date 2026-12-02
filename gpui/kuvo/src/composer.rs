@@ -2742,7 +2742,14 @@ impl Composer {
     /// conversation asks first for now, where it does.
     pub fn chip_words(&self, name: String) -> crate::model_picker::ChipWords {
         let model = self.model().filter(|_| !self.needs_model());
-        let effort = model.as_ref().and_then(|model| model.variant.as_deref()).filter(|_| !self.efforts().is_empty()).map(effort_title);
+        let effort = model.as_ref().and_then(|model| {
+            if matches!(self.target, Target::Session { .. }) {
+                let effective = self.models.state.as_ref().and_then(|state| state.effective_effort.as_deref());
+                Some(effort_title(model.variant.as_deref().or(effective).filter(|level| !level.trim().is_empty()).unwrap_or("default")))
+            } else {
+                model.variant.as_deref().filter(|_| !self.efforts().is_empty()).map(effort_title)
+            }
+        });
         // (Where it asks first for now is said on the mode's chip, beside it: #5269.)
         crate::model_picker::ChipWords { provider: model.map(|model| model.provider_id), name, effort, holding: None }
     }

@@ -55,6 +55,9 @@ pub struct Action {
 pub struct ModelState {
     /// The model it runs on (its own, else the engine's default); none when there's none to run on.
     pub model: Option<ModelRef>,
+    /// The agent's effective thinking level when the selection is implicit.
+    #[serde(default, rename = "effectiveEffort")]
+    pub effective_effort: Option<String>,
     /// As its provider or coding agent lists it.
     #[serde(default)]
     pub name: Option<String>,
@@ -92,6 +95,7 @@ impl ModelState {
     /// runs, as far as this client says, with no refusal of its own.
     pub fn unsaid(&mut self) {
         self.runs = true;
+        self.effective_effort = None;
         self.missing = None;
         self.account = None;
         self.plan = None;
