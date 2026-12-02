@@ -35,6 +35,10 @@ pub struct Actions {
     pub held: Option<String>,
 }
 
+/// The feature of a box that marks one project's conversations read alone (`POST
+/// kuvo/sessions/read?project=`).
+pub const READ_PROJECT: &str = "sessions.read.project";
+
 /// The feature of a box that words Remove Project's confirm and offers to delete the folder.
 pub const REMOVE_PREVIEW: &str = "projects.remove";
 
@@ -96,6 +100,21 @@ impl BoxClient {
     pub fn read_session(&self, session: &str) -> Result<bool> {
         let answer: Value = self.value(&Request::post(format!("kuvo/sessions/{}/read", segment(session)), json!({})))?;
         Ok(answer["read"] == true)
+    }
+
+    /// Mark All as Read on this computer (`POST kuvo/sessions/read`): its conversations,
+    /// subagents, bots and group chats, or, given `project` (its folder here), only that
+    /// project's. A project is only ever asked of a box that reads one alone
+    /// ([`READ_PROJECT`]): an older box would mark everything read. `None`: it can't (an older
+    /// box, given a project); else how many it marked read.
+    pub fn read_all(&self, project: Option<&str>) -> Result<Option<u64>> {
+        let route = match project {
+            Some(_) if !self.has_feature(READ_PROJECT)? => return Ok(None),
+            Some(project) => format!("kuvo/sessions/read?project={}", crate::paths::query_value(project)),
+            None => "kuvo/sessions/read".to_owned(),
+        };
+        let answer: Value = self.value(&Request::post(route, json!({})))?;
+        Ok(Some(answer["read"].as_u64().unwrap_or_default()))
     }
 
     /// Archives it, or brings it back.

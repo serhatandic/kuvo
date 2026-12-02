@@ -39,7 +39,7 @@ impl Removing {
 impl Workspace {
     /// The box of the project `key` names, and its folder there (none: its computer can't be
     /// reached now).
-    fn project_box(&self, key: &str) -> Option<(BoxClient, String)> {
+    pub(crate) fn project_box(&self, key: &str) -> Option<(BoxClient, String)> {
         match kuvo_box::sessions::project_elsewhere(key) {
             Some((on, folder)) => self.client().peer(on).map(|client| (client, folder.to_owned())),
             None => Some((self.client().clone(), key.to_owned())),
