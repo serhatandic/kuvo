@@ -507,9 +507,10 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
         let line = &row.standing.line;
         let off = line.phase == Some(crate::fleet::Phase::Off);
         let wants_you = line.tone == crate::fleet::Tone::Warning;
-        // (At the right, its few words where the box gives them, else its line; all of it on resting there.)
-        let state = crate::fleet::short_words(line).map(str::to_owned).unwrap_or_else(|| crate::fleet::words(line));
+        // (At the right, the box's few words for it; all of it on resting there.)
+        let state = crate::fleet::brief_words(line);
         let full = crate::fleet::words(line);
+        let fewer = state != full;
         let state_color = if wants_you { c.warning_text } else if off { c.text_faint } else { c.text_muted };
         let selector = format!("fleet-row-{}", row.key);
         checklist.push(
@@ -530,7 +531,7 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                     div().debug_selector(move || selector).flex_none().max_w(px(180.)).truncate().text_ui(TypeSize::Caption).text_color(state_color).child(state)
                 })
                 // (All its words on resting there, where fewer are shown: its few words, or a long line cut.)
-                .when(!wants_you && (crate::fleet::short_words(line).is_some() || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
+                .when(!wants_you && (fewer || full.chars().count() > CUT_FROM), |d| d.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(full.clone()).build(cx)))
                 .into_any_element(),
         );
         // The reason, only under the one that needs you; Try Again beside it where the box offers it.
@@ -615,9 +616,9 @@ fn fleet_card(workspace: &Workspace, summary: &kuvo_box::areas::FleetUpdateSumma
                 .flex_col()
                 .gap(space::S0_5)
                 .child(div().debug_selector(|| "fleet-card-title".into()).text_ui(TypeSize::Small).medium().text_color(c.text).child(crate::fleet::summary_words(summary)))
-                // (The box's line under it, quiet; where one can't update, that line is its reason,
-                // said once, under its row.)
-                .children(summary.detail.as_ref().filter(|_| summary.warning != Some(true)).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),
+                // (The box's quiet line under it; from a box before it, its line, but where one can't
+                // update, that's its reason, said once, under its row.)
+                .children(summary.note.as_ref().or_else(|| summary.detail.as_ref().filter(|_| summary.warning != Some(true))).map(|words| div().debug_selector(|| "fleet-card-detail".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(words.clone()))),
         )
         // (Many computers: the list scrolls, the sentence and the foot stay.)
         .when(news.is_none(), |d| d.child(div().id("fleet-card-rows").max_h(px(360.)).overflow_y_scroll().flex().flex_col().children(checklist)))

@@ -296,3 +296,49 @@ fn an_old_account_among_several_is_muted_and_the_rest_keep_their_colour(cx: &mut
     click(cx, "ledger-antigravity-Studio");
     assert!(shown(cx, "card-antigravity-Studio-line-gemini-5h-muted") && shown(cx, "card-antigravity-Studio-line-gemini-weekly-muted"));
 }
+
+/// What a closed row shows, and what the foot names, are the box's (`strip[].line`, `insights`),
+/// not this app's guess: Max, running out on its 5-hour, shows the week the box names, calm, and
+/// the foot names only what the box does.
+#[gpui::test]
+fn a_closed_row_and_the_foot_say_what_the_box_says(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ledger-claude-Max-percent-calm") && !shown(cx, "ledger-claude-Max-percent-warning"), "the window the box names");
+    assert!(shown(cx, "ledger-foot-claude-$20-five_hour"));
+    assert!(!shown(cx, "ledger-foot-claude-Max-five_hour"), "nothing the box didn't name");
+}
+
+/// An account whose sign-in has expired offers the box's Sign In in its row's numbers' place, and
+/// nothing to open (no chevron, as drawn); pressing it opens Accounts and leaves the row as it was.
+#[gpui::test]
+fn a_signed_out_account_offers_sign_in_which_opens_accounts(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
+    rest_on(cx, "ring-0");
+    let row = bounds(cx, "ledger-claude-$20").expect("$20's row");
+    let button = bounds(cx, "card-claude-$20-action").expect("Sign In");
+    assert!(row.contains(&button.center()) && button.left() > row.center().x, "in its numbers' place");
+    assert!(!shown(cx, "ledger-claude-$20-percent-danger"));
+    assert!(!shown(cx, "card-claude-Max-action"), "only where the box offers it");
+    click(cx, "card-claude-$20-action");
+    assert!(shown(cx, "account-claude-code"), "Accounts opens");
+    // (The row wasn't opened by the press: shown again, it's as it was.)
+    rest_on(cx, "ring-0");
+    assert!(shown(cx, "ledger-claude-$20-closed") && !shown(cx, "card-claude-$20-line-five_hour"));
+}
+
+/// A row's tooltip and each window's reset are the box's words (`tip`, `resets`), the reset
+/// written in this computer's time: within a day, how long until it.
+#[gpui::test]
+fn a_rows_tooltip_and_its_resets_are_the_boxs_words(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::CardsSaid);
+    rest_on(cx, "ring-0");
+    let row = bounds(cx, "ledger-claude-Max").expect("Max's row");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, "tooltip-This Mac · Weekly"), "the box's tooltip");
+    click(cx, "ledger-claude-Max");
+    assert!(shown(cx, "card-claude-Max-line-five_hour-when-2h 30m"), "how long until it resets, as the box says to write it");
+}
