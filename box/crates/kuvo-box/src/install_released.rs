@@ -11,7 +11,7 @@ use std::{
 };
 
 use kuvo_keeper::{
-    manifest::{SignedRelease, UPDATE_KEY, local_target},
+    manifest::{SignedRelease, local_target, update_keys},
     staging::{self, MAX_ENVELOPE},
 };
 use kuvo_os::platform::{Account, Platform};
@@ -138,7 +138,7 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     let test_key = kuvo_keeper::prepare_command::is_scratch(&home)?
         .then(|| std::env::var("KUVO_TEST_RELEASE_KEY").ok())
         .flatten();
-    let signed = SignedRelease::verify(&envelope, &[test_key.as_deref().unwrap_or(UPDATE_KEY)])?;
+    let signed = SignedRelease::verify(&envelope, &update_keys(test_key.as_deref()))?;
     if !signed.launches_rust() {
         return Err(io::Error::other("The selected release does not start Rust.").into());
     }
