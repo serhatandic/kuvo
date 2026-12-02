@@ -114,13 +114,11 @@ impl Entry {
                 match answer {
                     Some(Ok(models)) => cache.last = Some(models),
                     None => cache.last = None,
-                    Some(Err(_)) => {}
+                    Some(Err(_)) => cache.last = None,
                 }
             }
-            let mut models = runnable.then(|| cache.last.clone()).flatten();
-            if unavailable && let Some(models) = &mut models {
-                models.complete = false;
-            }
+            // A failed current read is not confirmation of the previous list.
+            let models = (runnable && !unavailable).then(|| cache.last.clone()).flatten();
             return CatalogEntry {
                 account: self.account.clone(),
                 status,
