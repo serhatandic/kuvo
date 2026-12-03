@@ -179,7 +179,8 @@ impl Work {
         }
         answered.sort_by(|a, b| num(&b["at"]).total_cmp(&num(&a["at"])));
         answered.truncate(100);
-        let projects = read(&self.home.join("box/projects.json"));
+        let projects = kuvo_store::projects::ProjectList::<Value>::read(&self.home.join("box/projects.json"))
+            .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
         let limits = here
             .described
             .get("work")
@@ -188,7 +189,7 @@ impl Work {
             "bot": bot, "activity": activity, "sessions": sessions, "today": today, "answered": answered,
             "limits": limits,
             "asks": self.asks().into_iter().filter(|ask| ask["bot"] == bot).collect::<Vec<_>>(),
-            "projects": list(&projects["projects"]).filter(|each| each["removed"] != true && each["madeBy"]["bot"] == bot).collect::<Vec<_>>(),
+            "projects": projects.projects.iter().filter(|each| each["removed"] != true && each["madeBy"]["bot"] == bot).collect::<Vec<_>>(),
         }))
     }
 }

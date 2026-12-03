@@ -1959,10 +1959,9 @@ where
 }
 
 pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Registry) -> Delivery {
-    let name = std::fs::read(engine.home.join("run/link.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|link| link["name"].as_str().map(str::to_owned))
+    let name = kuvo_store::link::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
+        .map_err(|error| eprintln!("{error}")).ok().flatten()
+        .and_then(|link| link.name)
         .unwrap_or_else(|| "this computer".into());
     let delivery = Delivery::start(engine.clone(), list, name);
     register_edit::<remove::Spec>(routes, engine, &delivery, Edit::TakeBack);
