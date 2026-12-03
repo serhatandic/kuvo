@@ -2367,19 +2367,36 @@ test("queue writers use the resident PID to reclaim a dead owner and wait for a 
     child.once("error", reject);
     child.once("exit", code => code === 0 ? resolve(child.pid) : reject(new Error("The marker fixture did not exit.")));
   });
-  const placeMarker = (lock, pid) => write(path.join(lock, `owner-${pid}-ee00ee00ee00ee00`), "");
+  // Publish the simulated older writer's complete directory just as a real
+  // writer does. Creating a marker in the live lock path can race the
+  // resident's release (it may remove the folder between mkdir and write).
+  const placeMarker = async (lock, pid) => {
+    const stage = lock + ".fixture-" + pid;
+    write(path.join(stage, `owner-${pid}-ee00ee00ee00ee00`), "");
+    try {
+      await until(() => {
+        try { renameSync(stage, lock); return true; }
+        catch (error) {
+          if (["EEXIST", "ENOTEMPTY", "EPERM", "EACCES"].includes(error.code)) return false;
+          throw error;
+        }
+      }, () => `Could not publish the older writer marker: ${existsSync(lock) ? readdirSync(lock).join(", ") : "lock absent"}`, 10000);
+    } finally {
+      rmSync(stage, {recursive:true, force:true});
+    }
+  };
   const writer = path.join(queue, ".lock");
-  placeMarker(writer, dead);
+  await placeMarker(writer, dead);
   const replaced = await add("replace-dead-queue-writer");
   assert.equal(replaced.status, 200, replaced.text);
 
   const ledger = path.join(queue, ".numbers.json.lock");
-  placeMarker(ledger, dead);
+  await placeMarker(ledger, dead);
   const numbered = await add("replace-dead-number-writer");
   assert.equal(numbered.status, 200, numbered.text);
   assert.ok(await numberOf(numbered) > firstNumber);
 
-  placeMarker(writer, process.pid);
+  await placeMarker(writer, process.pid);
   const waiting = ask("POST", "kuvo/work-queue/items", {
     operation: "wait-for-living-queue-writer", title: "Wait for the live writer",
     files: [{ name: "waiting.txt", uri: "data:text/plain;base64,d2FpdGluZw==" }],

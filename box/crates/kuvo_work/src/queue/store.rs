@@ -55,6 +55,15 @@ pub(super) struct Store {
     parsed: Arc<Mutex<Option<Parsed>>>,
     /// The read copy of the main computer's items, read as `parsed` is (`copies`).
     copied: Arc<Mutex<Option<Parsed>>>,
+    /// A read crossing an authority rename must not mix the two snapshots.
+    transition_epoch: Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub(super) struct TransitionGuard<'a>(&'a std::sync::atomic::AtomicU64);
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// All the items as `items` gives them, with the Work Queue writes made here and the stamps of the
@@ -71,7 +80,7 @@ impl Store {
     }
 
     pub fn at(root: PathBuf) -> Self {
-        Self { root, parsed: Arc::default(), copied: Arc::default() }
+        Self { root, parsed: Arc::default(), copied: Arc::default(), transition_epoch: Arc::default() }
     }
 
     /// The items this computer keeps itself, as saved: on the main (or a computer alone), the whole
@@ -83,6 +92,10 @@ impl Store {
     /// `kept`, shared: for reading only, without a copy of each. Read again only after a queue
     /// file changed.
     pub fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+        self.stable_read(|| self.read_shared_items())
+    }
+
+    fn read_shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         match migration::migrate(&self.root) {
             Err(error @ Error::Format(format::Error::Unsupported { .. })) => return Err(error),
             Err(error) => eprintln!(
@@ -101,15 +114,46 @@ impl Store {
     /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
     /// main itself, or where there's no main that keeps the queue.
     pub fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
-        Self::parse_folder(&super::copies::files::copy_queues(self), &self.copied, true)
+        self.stable_read(|| self.read_copy_items())
+    }
+
+    fn read_copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+        let copy = Self::parse_folder(&super::copies::files::copy_queues(self), &self.copied, true)?;
+        match std::fs::symlink_metadata(self.root.join("copy-merges")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(copy),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let Some(mark) = super::copies::files::checked_mark(self)? else { return Ok(copy) };
+        let pending = super::copies::files::pending_merges(self, &mark.setup)?;
+        if pending.is_empty() { return Ok(copy) }
+        let mut items = copy.as_ref().clone();
+        let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
+        for row in pending {
+            let Some(mut item) = Item::read(&row.owner, &row.item) else { continue };
+            item.on_main = true;
+            if let Some(index) = positions.get(&item.id).copied() {
+                if changed_at(&item) > changed_at(&items[index]) {
+                    items[index] = item;
+                }
+            } else {
+                positions.insert(item.id.clone(), items.len());
+                items.push(item);
+            }
+        }
+        Ok(Arc::new(items))
     }
 
     /// Every item this computer shows: the main's queue on the main, its read copy of it elsewhere
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
     /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Vec<Item>, Error> {
-        let own = self.shared_items()?;
-        let copy = self.copy_items()?;
+        self.stable_read(|| self.read_items())
+    }
+
+    fn read_items(&self) -> Result<Vec<Item>, Error> {
+        let own = self.read_shared_items()?;
+        let copy = self.read_copy_items()?;
         let mut all = if copy.is_empty() {
             own.as_ref().clone()
         } else {
@@ -129,6 +173,34 @@ impl Store {
         };
         super::copies::waiting::overlay(self, &mut all)?;
         Ok(all)
+    }
+
+    pub(super) fn transition_guard(&self) -> TransitionGuard<'_> {
+        self.transition_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        TransitionGuard(&self.transition_epoch)
+    }
+
+    // The durable journal fences interrupted writes; this per-store epoch
+    // catches a live transition that starts and finishes during a read.
+    fn stable_read<T>(&self, mut read: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+        use std::time::{Duration, Instant};
+        let until = Instant::now() + Duration::from_millis(250);
+        loop {
+            let before = self.transition_epoch.load(std::sync::atomic::Ordering::Acquire);
+            if before % 2 == 0 && !super::copies::files::transition_pending(self)? {
+                let value = read();
+                if !super::copies::files::transition_pending(self)?
+                    && before == self.transition_epoch.load(std::sync::atomic::Ordering::Acquire) {
+                    return value;
+                }
+            }
+            if Instant::now() >= until {
+                return Err(Error::Migration("The Work Queue is changing computers. Try again in a moment.".into()));
+            }
+            // Live small copy commits should not make a normal read refuse.
+            // A journal which cannot settle is still a refusal, never empty.
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn parse_folder(

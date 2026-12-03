@@ -9,6 +9,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
 - Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
+- Managed skills survive interruptions during an update or a move to and from Recently Deleted; a previous package stays available until its replacement is kept.
+
+- Vault changes and the activity that records them recover together after an interrupted save, without recording the same change twice.
+
+- A group chat recovers an answer still owed by another computer after restarting, without asking its bot twice. An interrupted Stop remains owed to the computer running the bot.
+
+- When the main computer changes, Work Queue items and their copies recover together after an interruption, and a confirmed later change is kept until the new main has it.
+
 - A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
 
 - Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.

@@ -5,7 +5,7 @@ use super::{
     changes, clock,
     discussion::{Discussion, Next, Outcome},
     rules,
-    store::{Kept, Kind, Message, Status, Store, Turning},
+    store::{Kept, Kind, Message, RemoteSettlement, RemoteTurning, Status, Store, Turning},
     view::{self, Member, State},
     voice::{Port, Posted, Progress, Told, Watch},
 };
@@ -223,7 +223,7 @@ pub fn start_notifying(
 impl Runner {
     async fn run(mut self, mut read: mpsc::Receiver<Command>) {
         if self.persistence_fault.is_none()
-            && self.kept.record.turning.is_some()
+            && (self.kept.record.turning.is_some() || self.kept.record.remote_turning.is_some())
             && self.kept.record.visible()
             && !self.kept.record.restore_review
         {
@@ -580,7 +580,7 @@ impl Runner {
                 if self.turn.as_ref().is_some_and(|turn| {
                     !turn.guest && !self.kept.record.group.members.contains(&turn.bot)
                 }) {
-                    self.cancel_turn();
+                    self.cancel_turn().map_err(unavailable)?;
                 }
                 for (bot, seat) in edited.leaving {
                     let key = self
@@ -672,7 +672,7 @@ impl Runner {
                 self.store.save_record(&record).map_err(unavailable)?;
                 self.kept.record = record;
                 if self.turn.as_ref().is_some_and(|turn| turn.bot == bot) {
-                    self.cancel_turn();
+                    self.cancel_turn().map_err(unavailable)?;
                 }
                 if let Some(seat) = seat {
                     self.retire_seat(bot, seat, key);
@@ -748,13 +748,38 @@ impl Runner {
             ));
         }
         if cancel_split {
-            self.cancel_turn();
+            self.cancel_turn()?;
         }
         self.publish();
         self.next()
     }
 
-    fn cancel_turn(&mut self) {
+    /// A durable Stop intent precedes the outbox entry, which in turn precedes
+    /// retiring the turn. Recovery never reissues an intentionally stopped turn.
+    fn stop_remote(&mut self, mut remote: RemoteTurning) -> io::Result<()> {
+        let network = self.network.as_ref()
+            .ok_or_else(|| io::Error::other("The group peer connection is unavailable."))?;
+        let key = kuvo_wire::keys::decode_exact::<32>(&remote.peer)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The saved group peer is not a computer key."))?;
+        if !remote.stopping {
+            remote.stopping = true;
+            let mut record = self.kept.record.clone();
+            record.remote_turning = Some(remote.clone());
+            self.store.save_record(&record)?;
+            self.kept.record = record;
+        }
+        network.stop_turn(key, &remote.turn)?;
+        let mut record = self.kept.record.clone();
+        record.remote_turning = None;
+        self.store.save_record(&record)?;
+        self.kept.record = record;
+        Ok(())
+    }
+
+    fn cancel_turn(&mut self) -> io::Result<()> {
+        if let Some(remote) = self.kept.record.remote_turning.clone() {
+            self.stop_remote(remote)?;
+        }
         if let Some(turn) = &self.turn {
             turn.cancel.cancel();
         }
@@ -765,6 +790,7 @@ impl Runner {
         self.state.speaking = None;
         self.state.busy = false;
         self.state.activity.clear();
+        Ok(())
     }
 
     fn quiesce(&mut self) -> io::Result<()> {
@@ -778,7 +804,7 @@ impl Runner {
     }
 
     fn stop(&mut self) -> io::Result<()> {
-        self.cancel_turn();
+        self.cancel_turn()?;
         self.discussion = None;
         self.meeting_start = None;
         self.state.paused = false;
@@ -1085,15 +1111,7 @@ impl Runner {
         network: super::peer::Network,
     ) -> io::Result<()> {
         use super::peer::{Kind as TurnKind, Turn as PeerTurn};
-        let Some(commands) = self.commands.upgrade() else {
-            return Ok(());
-        };
-        let Ok(id) = super::peer::turn_id() else {
-            return Ok(());
-        };
-        self.generation += 1;
-        let generation = self.generation;
-        let cancel = CancellationToken::new();
+        let id = super::peer::turn_id()?;
         let asker = guest_of.as_deref().and_then(|id| {
             self.kept
                 .messages
@@ -1116,7 +1134,7 @@ impl Runner {
             self.retire_old_seat(&peer.id)?;
         }
         let heard = self.kept.messages.last().map(|message| message.id.clone());
-        let key = peer.key;
+        let durable = network.durable_turns(peer.key);
         let turn = PeerTurn {
             id: id.clone(),
             chat: self.context(),
@@ -1124,24 +1142,53 @@ impl Runner {
             kind,
             text,
             card: Some(card),
+            recoverable: durable,
         };
+        let pending = RemoteTurning {
+            peer: kuvo_wire::keys::encode(&peer.key),
+            turn,
+            heard,
+            split,
+            sent: Timestamp::now().as_millisecond(),
+            stopping: false,
+            settlement: None,
+        };
+        let mut record = self.kept.record.clone();
+        record.remote_turning = Some(pending.clone());
+        self.store.save_record(&record)?;
+        self.kept.record = record;
+        self.follow_remote(network, pending, false)
+    }
+
+    fn follow_remote(&mut self, network: super::peer::Network, pending: RemoteTurning, recovering: bool) -> io::Result<()> {
+        use super::peer::Kind as TurnKind;
+        let Some(commands) = self.commands.upgrade() else { return Ok(()) };
+        let key = kuvo_wire::keys::decode_exact::<32>(&pending.peer)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The saved group peer is not a computer key."))?;
+        let turn = pending.turn;
+        if turn.chat.id != self.kept.record.group.id {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The saved peer turn belongs to another group."));
+        }
+        self.generation += 1;
+        let generation = self.generation;
+        let cancel = CancellationToken::new();
         self.turn = Some(Turn {
             generation,
-            bot: peer.id.clone(),
-            guest,
-            wrap_up,
-            split,
+            bot: turn.bot.clone(),
+            guest: turn.kind == TurnKind::Guest,
+            wrap_up: turn.kind == TurnKind::WrapUp,
+            split: pending.split,
             cancel: cancel.clone(),
-            heard,
-            remote: Some((key, id)),
+            heard: pending.heard,
+            remote: Some((key, turn.id.clone())),
         });
-        self.state.speaking = Some(peer.id);
+        self.state.speaking = Some(turn.bot.clone());
         self.state.busy = false;
         self.publish();
         tokio::spawn(async move {
             let events = commands.clone();
             let result = network
-                .turn(peer.key, turn, &cancel, move |state| {
+                .turn(key, turn, pending.sent, recovering, &cancel, move |state| {
                     let _ = events.try_send(Command::RemoteState { generation, state });
                 })
                 .await;
@@ -1277,7 +1324,9 @@ impl Runner {
         }
         let turn_prompt = self.kept.record.turning.take()
             .filter(|turning| turning.bot == turn.bot)
-            .map(|turning| turning.prompt);
+            .map(|turning| turning.prompt)
+            .or_else(|| turn.remote.as_ref().map(|(_, id)| id.clone()));
+        let remote = self.kept.record.remote_turning.take();
         self.state.speaking = None;
         self.state.busy = false;
         self.state.activity.clear();
@@ -1335,11 +1384,20 @@ impl Runner {
                         .iter_mut()
                         .find(|message| Some(&message.id) == turn.split.as_ref())
                 {
+                    if go {
+                        for task in &mut tasks {
+                            task.state = super::store::TaskState::Waiting;
+                            task.started = Some(stamp());
+                        }
+                    }
                     message.tasks = Some(tasks);
+                    if let Some((_, id)) = &turn.remote {
+                        message.other.insert("splitTurn".into(), json!(id));
+                    }
                     self.store
                         .save_messages(&self.kept.record.group.id, &self.kept.messages)?;
                     if go && let Some(wrap_up) = turn.split.as_deref() {
-                        self.start_work(wrap_up)?;
+                        self.start_ready(wrap_up)?;
                     }
                 }
             }
@@ -1409,9 +1467,50 @@ impl Runner {
         if let Some(discussion) = &mut self.discussion {
             discussion.answered(outcome, posted.as_ref());
         }
-        self.save()?;
+        if let Some(remote) = remote {
+            self.settle_remote(remote, posted.is_some())?;
+        } else {
+            self.save()?;
+        }
         self.publish();
         self.next()
+    }
+
+    fn settle_remote(&mut self, mut remote: RemoteTurning, posted: bool) -> io::Result<()> {
+        let network = self.network.as_ref()
+            .ok_or_else(|| io::Error::other("The group peer connection is unavailable."))?;
+        let key = kuvo_wire::keys::decode_exact::<32>(&remote.peer)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The saved group peer is not a computer key."))?;
+        if remote.settlement.is_none() {
+            remote.settlement = Some(if posted {
+                RemoteSettlement::Posted(Posted {
+                    group: self.kept.record.group.id.clone(),
+                    title: self.kept.record.group.name.clone(),
+                })
+            } else {
+                RemoteSettlement::Finished
+            });
+            // Even a turn with no transcript row has a terminal disposition
+            // before the peer is allowed to retire its result.
+            let mut record = self.kept.record.clone();
+            record.remote_turning = Some(remote.clone());
+            self.store.save_record(&record)?;
+            self.kept.record = record;
+        }
+        let posted = match remote.settlement {
+            Some(RemoteSettlement::Posted(posted)) => Some(posted),
+            _ => None,
+        };
+        if remote.turn.recoverable {
+            network.settled(key, remote.turn.id, posted)?;
+        } else if let Some(posted) = posted {
+            network.posted(key, remote.turn.id, posted);
+        }
+        let mut record = self.kept.record.clone();
+        record.remote_turning = None;
+        self.store.save_record(&record)?;
+        self.kept.record = record;
+        Ok(())
     }
 
     /// The answer `turn` posted, marked so in its bot's own conversation: here, or by word to the
@@ -1421,10 +1520,8 @@ impl Runner {
             group: self.kept.record.group.id.clone(),
             title: self.kept.record.group.name.clone(),
         };
-        if let Some((key, id)) = &turn.remote {
-            if let Some(network) = &self.network {
-                network.posted(*key, id.clone(), posted);
-            }
+        if turn.remote.is_some() {
+            // The durable settlement below includes Posted for remote turns.
             return;
         }
         let (voices, bot) = (self.voices.clone(), turn.bot.clone());
@@ -1835,6 +1932,25 @@ impl Runner {
     /// The answer a bot was giving when Kuvo stopped, followed in its own conversation: never
     /// asked again. A seat's turn from before bots spoke in their own conversations is let go.
     fn recover(&mut self) -> io::Result<()> {
+        if let Some(remote) = self.kept.record.remote_turning.clone() {
+            if remote.stopping {
+                return self.stop_remote(remote);
+            }
+            if remote.settlement.is_some() {
+                return self.settle_remote(remote, false);
+            }
+            // A transcript write (including a persisted split with stable task IDs)
+            // can precede the retirement of its peer request.
+            if let Some(message) = self.kept.messages.iter().find(|message| ["turnPrompt", "splitTurn"].iter().any(|field|
+                message.other.get(*field).and_then(Value::as_str) == Some(remote.turn.id.as_str())))
+            {
+                let posted = message.author.as_deref() == Some(remote.turn.bot.as_str())
+                    && message.other.get("turnPrompt").and_then(Value::as_str) == Some(remote.turn.id.as_str());
+                return self.settle_remote(remote, posted);
+            }
+            let network = self.network.clone().ok_or_else(|| io::Error::other("The group peer connection is unavailable."))?;
+            return self.follow_remote(network, remote, true);
+        }
         let Some(turning) = self.kept.record.turning.clone() else {
             return Ok(());
         };

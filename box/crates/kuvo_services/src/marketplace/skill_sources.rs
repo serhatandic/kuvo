@@ -4,6 +4,7 @@ use std::{collections::{BTreeMap, HashSet}, fs, io, path::{Path, PathBuf}};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use kuvo_store::files;
 
 use crate::{
     config::{ConfigPaths, SettingsRead},
@@ -167,9 +168,17 @@ pub fn folder_skills(home: &Path, account_home: &Path, skills_dir: &Path, config
 }
 
 pub fn archived_skill(trash_dir: &Path, id: &str) -> Option<ArchivedSkill> {
-    skill_trash_entry(id)?;
-    let parsed: ArchivedSkill = serde_json::from_str(&fs::read_to_string(trash_record(trash_dir, id)).ok()?).ok()?;
-    (is_skill_folder(&parsed.name) && Path::new(&parsed.folder).is_absolute()).then_some(parsed)
+    archived_skill_checked(trash_dir, id).ok().flatten()
+}
+
+pub fn archived_skill_checked(trash_dir: &Path, id: &str) -> io::Result<Option<ArchivedSkill>> {
+    let Some(entry) = skill_trash_entry(id) else { return Ok(None) };
+    let Some(raw) = files::read(&trash_record(trash_dir, id))? else { return Ok(None) };
+    let parsed: ArchivedSkill = serde_json::from_slice(&raw).map_err(io::Error::other)?;
+    if entry.folder != parsed.name || !Path::new(&parsed.folder).is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid skill archive record"));
+    }
+    Ok(Some(parsed))
 }
 
 fn copy_tree_verbatim(from: &Path, to: &Path) -> io::Result<()> {
@@ -183,46 +192,210 @@ fn copy_tree_verbatim(from: &Path, to: &Path) -> io::Result<()> {
         for entry in fs::read_dir(from)? { let e = entry?; copy_tree_verbatim(&e.path(), &to.join(e.file_name()))?; }
         return Ok(());
     }
+    if !meta.is_file() { return Err(io::ErrorKind::InvalidData.into()); }
     fs::copy(from, to)?;
     Ok(())
 }
 
-fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-            let mut nonce = [0u8; 8];
-            let _ = getrandom::fill(&mut nonce);
-            let staged = to.parent().unwrap_or_else(|| Path::new(".")).join(format!(".kuvo-skill-{}", hex::encode(nonce)));
-            let res = copy_tree_verbatim(from, &staged).and_then(|()| fs::rename(&staged, to)).and_then(|()| fs::remove_dir_all(from).or_else(|_| fs::remove_file(from)));
-            let _ = fs::remove_dir_all(&staged).or_else(|_| fs::remove_file(&staged));
-            res
-        }
-        Err(err) => Err(err),
+fn exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
-pub fn archive_skill(trash_dir: &Path, folder: &Path, name: &str, key: &str) -> io::Result<()> {
-    kuvo_store::files::create_private_dirs(trash_dir)?;
-    let mut when = now_secs();
-    let mut id = format!("{name}-{when}");
-    while fs::symlink_metadata(trash_dir.join(&id)).is_ok() || trash_record(trash_dir, &id).exists() { when += 1; id = format!("{name}-{when}"); }
-    let rec = ArchivedSkill { folder: folder.to_string_lossy().into_owned(), name: name.into(), key: key.into(), managed: kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL)).is_some() };
-    let rec_path = trash_record(trash_dir, &id);
-    kuvo_store::files::write_atomic(&rec_path, &serde_json::to_vec(&rec).map_err(io::Error::other)?)?;
-    let away = trash_dir.join(&id);
-    if let Err(err) = move_folder(folder, &away) {
-        if fs::symlink_metadata(&away).is_err() { let _ = fs::remove_file(&rec_path); }
-        return Err(err);
+// The public .<id>.json record keeps its released format. This private intent
+// survives the move (including a cross-volume copy) until both names and the
+// archive record have settled.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum MovePhase { Moving, Staged, Copied }
+
+#[derive(Deserialize, Serialize)]
+struct ArchiveMove {
+    record: ArchivedSkill,
+    restore: bool,
+    phase: MovePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
+}
+
+fn move_record(trash: &Path, id: &str) -> PathBuf {
+    trash.join(format!(".{id}.move.json"))
+}
+
+fn save_move(trash: &Path, id: &str, intent: &ArchiveMove) -> io::Result<()> {
+    files::write_atomic(&move_record(trash, id), &serde_json::to_vec(intent).map_err(io::Error::other)?)
+}
+
+fn seal_tree(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    files::sync_tree(path, parent)?;
+    files::sync_parent(path)
+}
+
+// Reserve an exclusive staging container on the destination volume. Its name
+// is private to this move, not derived from the skill or the trash ID.
+fn reserve_stage(parent: &Path, id: &str) -> io::Result<String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+    let name = format!(".kuvo-skill-{}", hex::encode(nonce));
+    let folder = parent.join(&name);
+    fs::create_dir(&folder)?;
+    files::private_folder(&folder)?;
+    files::write_new(&folder.join("owner"), id.as_bytes())?;
+    Ok(name)
+}
+
+fn stage_path(parent: &Path, intent: &ArchiveMove) -> io::Result<Option<PathBuf>> {
+    let Some(name) = &intent.stage else { return Ok(None) };
+    if !name.strip_prefix(".kuvo-skill-").is_some_and(|nonce| nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid archive staging name"));
+    }
+    Ok(Some(parent.join(name)))
+}
+
+fn check_stage(stage: &Path, id: &str) -> io::Result<()> {
+    let owner = stage.join("owner");
+    if !fs::symlink_metadata(stage)?.is_dir() || !fs::symlink_metadata(&owner)?.is_file() || files::read(&owner)?.as_deref() != Some(id.as_bytes()) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "The archive staging folder belongs to another operation"));
     }
     Ok(())
+}
+
+fn retire_stage(stage: &Path, id: &str) -> io::Result<()> {
+    if !exists(stage)? { return files::remove_empty_dir_synced(stage) }
+    // An empty container left after removing its owner can still be retired.
+    // Never recursively delete a name whose ownership is now ambiguous.
+    if !fs::symlink_metadata(stage)?.is_dir() { return Err(io::ErrorKind::InvalidData.into()); }
+    let entries = files::list_checked(stage)?;
+    if !entries.is_empty() {
+        check_stage(stage, id)?;
+        if entries.len() != 1 || entries[0] != "owner" {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Unexpected archive staging contents"));
+        }
+        files::remove_file_synced(&stage.join("owner"))?;
+    }
+    files::remove_empty_dir_synced(stage)
+}
+
+fn finish_move(trash: &Path, id: &str, mut intent: ArchiveMove) -> io::Result<()> {
+    if skill_trash_entry(id).is_none_or(|entry| entry.folder != intent.record.name)
+        || !Path::new(&intent.record.folder).is_absolute() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid skill archive move"));
+    }
+    let away = trash.join(id);
+    let folder = Path::new(&intent.record.folder).to_owned();
+    let (from, to) = if intent.restore { (&away, &folder) } else { (&folder, &away) };
+    let rec_path = trash_record(trash, id);
+    if !intent.restore {
+        files::write_atomic(&rec_path, &serde_json::to_vec(&intent.record).map_err(io::Error::other)?)?;
+    }
+    let parent = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let collision = || io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill folder already exists at {}.", to.display()));
+    if intent.phase == MovePhase::Moving {
+        match (exists(from)?, exists(to)?) {
+            (true, true) => return Err(collision()),
+            (false, false) => return Err(io::ErrorKind::NotFound.into()),
+            // A same-volume rename already happened; re-seal both names below.
+            (false, true) if intent.stage.is_none() => {},
+            (false, true) => return Err(collision()),
+            (true, false) => {
+                if intent.stage.is_none() {
+                    seal_tree(from)?;
+                    match files::replace_synced(from, to) {
+                        Ok(()) => {},
+                        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
+                            intent.stage = Some(reserve_stage(parent, id)?);
+                            save_move(trash, id, &intent)?;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                if let Some(stage) = stage_path(parent, &intent)? {
+                    check_stage(&stage, id)?;
+                    let payload = stage.join("payload");
+                    // A partial copy under our reserved container is not yet
+                    // an authoritative copy.
+                    files::remove_tree_synced(&payload)?;
+                    copy_tree_verbatim(from, &payload)?;
+                    seal_tree(&payload)?;
+                    intent.phase = MovePhase::Staged;
+                    save_move(trash, id, &intent)?;
+                }
+            }
+        }
+    }
+    if intent.phase == MovePhase::Staged {
+        let stage = stage_path(parent, &intent)?.ok_or(io::ErrorKind::InvalidData)?;
+        check_stage(&stage, id)?;
+        let payload = stage.join("payload");
+        match (exists(&payload)?, exists(to)?) {
+            (true, false) => files::replace_synced(&payload, to)?,
+            (false, true) => files::sync_parent(&payload)?,
+            (true, true) => return Err(collision()),
+            (false, false) => return Err(io::ErrorKind::NotFound.into()),
+        }
+        seal_tree(to)?;
+        intent.phase = MovePhase::Copied;
+        save_move(trash, id, &intent)?;
+    }
+    // Only the durable "copied" phase authorizes retiring a remaining source.
+    // On retry this may be a partially deleted tree, so never copy it again.
+    seal_tree(to)?;
+    if intent.phase == MovePhase::Copied {
+        files::remove_tree_synced(from)?;
+    } else {
+        files::sync_parent(from)?;
+    }
+    if let Some(stage) = stage_path(parent, &intent)? {
+        retire_stage(&stage, id)?;
+    }
+    if intent.restore {
+        files::remove_file_synced(&rec_path)?;
+    }
+    files::remove_file_synced(&move_record(trash, id))
+}
+
+/// Restore unfinished namespace changes before discovering/projecting skills.
+/// An unreadable intent is not an empty set of moves.
+pub fn recover_archives(trash: &Path) -> io::Result<()> {
+    for name in files::list_checked(trash)? {
+        let Some(name) = name.to_str() else { continue };
+        let Some(id) = name.strip_prefix('.').and_then(|s| s.strip_suffix(".move.json")) else { continue };
+        let path = trash.join(name);
+        let intent = serde_json::from_slice(&fs::read(&path)?).map_err(io::Error::other)?;
+        files::seal_file(&path)?;
+        finish_move(trash, id, intent)?;
+    }
+    Ok(())
+}
+
+pub fn archive_skill(trash_dir: &Path, folder: &Path, name: &str, key: &str) -> io::Result<()> {
+    files::create_private_dirs(trash_dir)?;
+    let mut when = now_secs();
+    let mut id = format!("{name}-{when}");
+    while exists(&trash_dir.join(&id))? || exists(&trash_record(trash_dir, &id))? || exists(&move_record(trash_dir, &id))? {
+        when += 1;
+        id = format!("{name}-{when}");
+    }
+    let record = ArchivedSkill {
+        folder: folder.to_string_lossy().into_owned(), name: name.into(), key: key.into(),
+        managed: files::read(&folder.join(MARKETPLACE_SKILL))?.is_some(),
+    };
+    let intent = ArchiveMove { record, restore: false, phase: MovePhase::Moving, stage: None };
+    save_move(trash_dir, &id, &intent)?;
+    finish_move(trash_dir, &id, intent)
 }
 
 pub fn restore_archive(trash_dir: &Path, id: &str, rec: &ArchivedSkill) -> io::Result<()> {
     let dest = Path::new(&rec.folder);
-    if let Some(p) = dest.parent() { fs::create_dir_all(p)?; }
-    if fs::symlink_metadata(dest).is_ok() { return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill folder already exists at {}.", rec.folder))); }
-    move_folder(&trash_dir.join(id), dest)?;
-    let _ = fs::remove_file(trash_record(trash_dir, id));
-    Ok(())
+    if exists(dest)? {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill folder already exists at {}.", rec.folder)));
+    }
+    let intent = ArchiveMove { record: rec.clone(), restore: true, phase: MovePhase::Moving, stage: None };
+    save_move(trash_dir, id, &intent)?;
+    finish_move(trash_dir, id, intent)
 }

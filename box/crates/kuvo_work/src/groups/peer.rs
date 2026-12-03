@@ -22,7 +22,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 const SEAT_LIMIT: usize = 512 * 1024;
@@ -115,7 +115,12 @@ pub struct Turn {
     /// What the card in the bot's conversation shows; an older owner sends none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<String>,
+    /// The host will retry this exact request after restarting, and settle it
+    /// after its transcript is durable. Older hosts keep the short-lived cache.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub recoverable: bool,
 }
+fn is_false(value: &bool) -> bool { !*value }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum State {
@@ -198,6 +203,11 @@ pub enum Mail {
     },
     Stop {
         id: String,
+    },
+    Settled {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        posted: Option<Posted>,
     },
     Work {
         work: WorkGiven,
@@ -335,6 +345,8 @@ struct KeptTurn {
     at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -346,7 +358,20 @@ struct KeptTurn {
     /// The rows of the bot's conversation its answer is from, marked once the host posts it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rows: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    recoverable: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    settled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    stop_requested: bool,
 }
+
+#[derive(Debug)]
+struct TurnStorageError(io::Error);
+impl std::fmt::Display for TurnStorageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }
+}
+impl std::error::Error for TurnStorageError {}
 
 #[derive(Serialize, Deserialize)]
 struct Letter {
@@ -370,6 +395,7 @@ struct Inbound {
     host: ComputerKey,
     cancel: CancellationToken,
     states: Vec<State>,
+    done: watch::Sender<bool>,
 }
 #[derive(Debug, thiserror::Error)]
 #[error("couldn't read the kept group report: {0}")]
@@ -386,6 +412,7 @@ struct Inner {
     relay: RelayHandle,
     parts: Mutex<SeatParts>,
     incoming: Mutex<HashMap<String, Inbound>>,
+    stopping: Mutex<HashSet<(ComputerKey, String)>>,
     outgoing: Mutex<HashMap<String, Outbound>>,
     journal: Mutex<Option<BTreeMap<String, KeptTurn>>>,
     away: Mutex<HashMap<ComputerKey, i64>>,
@@ -410,6 +437,7 @@ impl Network {
             relay: relay.clone(),
             parts: Mutex::new(SeatParts::default()),
             incoming: Mutex::new(HashMap::new()),
+            stopping: Mutex::new(HashSet::new()),
             outgoing: Mutex::new(HashMap::new()),
             journal: Mutex::new(None),
             away: Mutex::new(HashMap::new()),
@@ -520,7 +548,9 @@ impl Network {
                     && letter.peer == from
                     && (receipt["ok"] == true || receipt["retry"] != true)
                 {
-                    let _ = std::fs::remove_file(file);
+                    if let Err(error) = kuvo_store::files::remove_file_synced(&file) {
+                        eprintln!("Kuvo could not retire group mail: {error}");
+                    }
                 }
             }
             return;
@@ -555,7 +585,19 @@ impl Network {
                 }
             }
             Mail::Turn { turn } => self.take_turn(key, turn),
-            Mail::Stop { id } => self.take_stop(key, &id),
+            Mail::Stop { id } => self.take_stop(key, id, letter),
+            Mail::Settled { id, posted } => {
+                if valid_turn_id(&id) {
+                    let network = self.clone();
+                    tokio::spawn(async move {
+                        let result = network.take_settled(key, &id, posted).await;
+                        if let Err(error) = &result {
+                            eprintln!("Kuvo could not settle a group answer: {error}");
+                        }
+                        network.receipt(key, letter, result.is_ok()).await;
+                    });
+                }
+            }
             Mail::Posted { id, posted } => self.take_posted(key, &id, posted),
             Mail::Work { work } => self.take_work(key, work, letter, false),
             Mail::Held { ref task, .. } => {
@@ -610,6 +652,50 @@ impl Network {
         }
     }
 
+    pub fn durable_turns(&self, host: ComputerKey) -> bool {
+        self.0.peers.view().advertises(&host, kuvo_peers::GROUPS_DURABLE_TURNS)
+    }
+
+    pub fn stop_turn(&self, host: ComputerKey, turn: &Turn) -> io::Result<()> {
+        let mail = Mail::Stop { id: turn.id.clone() };
+        if turn.recoverable {
+            // Stable letter identity across a crash between publication of
+            // the outbox and retirement of the owner's stop intent.
+            let id = format!("stop-{}", turn.id);
+            self.durable_letter(host, mail, id)?;
+        } else {
+            // Older peers don't acknowledge group Stop mail.
+            self.say(host, mail);
+        }
+        Ok(())
+    }
+
+    pub fn settled(&self, host: ComputerKey, id: String, posted: Option<Posted>) -> io::Result<()> {
+        let letter = format!("settled-{id}");
+        self.durable_letter(host, Mail::Settled { id, posted }, letter)
+    }
+
+    async fn take_settled(&self, host: ComputerKey, id: &str, posted: Option<Posted>) -> io::Result<()> {
+        let Some(record) = self.kept(id)? else {
+            // A duplicate receipt may arrive after the peer already aged out
+            // an acknowledged result. No result is created by settlement.
+            return Ok(());
+        };
+        if record.host != kuvo_wire::keys::encode(&host) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if record.settled {
+            return Ok(());
+        }
+        if record.ended.is_none() {
+            return Err(io::Error::other("The group turn has not ended."));
+        }
+        if let Some(posted) = posted {
+            self.apply_posted(host, id, posted).await?;
+        }
+        self.keep(id, host, |record| record.settled = true)
+    }
+
     /// The host's one outstanding turn. The same turn id is retried; a reply
     /// from a different authenticated computer is never taken. A bot busy with
     /// something else answers when that ends: its computer's heartbeat keeps it.
@@ -617,10 +703,12 @@ impl Network {
         &self,
         host: ComputerKey,
         turn: Turn,
+        sent: i64,
+        recovering: bool,
         cancel: &CancellationToken,
         state: impl Fn(State),
     ) -> io::Result<Answer> {
-        if self
+        if !turn.recoverable && !recovering && self
             .0
             .away
             .lock()
@@ -628,6 +716,21 @@ impl Network {
             .is_some_and(|away| away.get(&host).is_some_and(|at| now() - at < 5 * 60_000))
         {
             return Err(io::Error::other("Its computer can’t be reached now."));
+        }
+        // An old receiver forgets IDs after a day. Replaying beyond that
+        // horizon could ask its bot a second time; report instead of guessing.
+        let expired = || {
+            let legacy = !turn.recoverable
+                || self.0.peers.view().lacks(&host, kuvo_peers::GROUPS_DURABLE_TURNS);
+            legacy && now().saturating_sub(sent) >= TURN_KEPT
+        };
+        // After the old dedup window, wait for a positive capability
+        // announcement before transmitting. An absent announcement during
+        // startup isn't proof that the peer still supports the new protocol.
+        let may_send = || now().saturating_sub(sent) < TURN_KEPT
+            || self.durable_turns(host);
+        if expired() {
+            return Err(io::Error::other("The earlier turn can no longer be recovered from that computer."));
         }
         if !fits(&turn) {
             return Err(io::Error::other(
@@ -640,25 +743,33 @@ impl Network {
             .outgoing
             .lock()
             .map_err(|_| io::Error::other("Group turns unavailable"))?
-            .insert(id.clone(), Outbound { host, answer });
+            .insert(id.clone(), Outbound { host, answer: answer.clone() });
         let result = async {
-            self.send(host, Mail::Turn { turn: turn.clone() }).await;
+            if may_send() {
+                self.send(host, Mail::Turn { turn: turn.clone() }).await;
+            }
             let mut heard = tokio::time::Instant::now();
             let mut retry = tokio::time::interval(RETRY);
             retry.tick().await;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => {
-                        self.say(host, Mail::Stop { id: id.clone() });
+                        // Detaching the local follower is not a Stop. The
+                        // owner's explicitly committed cancellation sends that mail.
                         return Err(io::ErrorKind::Interrupted.into());
                     }
                     _ = retry.tick() => {
-                        if heard.elapsed() >= AWAY {
+                        if expired() {
+                            return Err(io::Error::other("The earlier turn can no longer be recovered from that computer."));
+                        }
+                        if !turn.recoverable && !recovering && heard.elapsed() >= AWAY {
                             if let Ok(mut away) = self.0.away.lock() { away.insert(host, now()); }
                             self.say(host, Mail::Stop { id: id.clone() });
                             return Err(io::Error::other("Its computer can’t be reached now."));
                         }
-                        self.send(host, Mail::Turn { turn: turn.clone() }).await;
+                        if may_send() {
+                            self.send(host, Mail::Turn { turn: turn.clone() }).await;
+                        }
                     }
                     reply = replies.recv() => {
                         let Some(reply) = reply else { return Err(io::ErrorKind::BrokenPipe.into()); };
@@ -673,7 +784,9 @@ impl Network {
             }
         }
         .await;
-        if let Ok(mut outgoing) = self.0.outgoing.lock() {
+        if let Ok(mut outgoing) = self.0.outgoing.lock()
+            && outgoing.get(&id).is_some_and(|out| out.answer.same_channel(&answer))
+        {
             outgoing.remove(&id);
         }
         result
@@ -688,25 +801,24 @@ impl Network {
     /// The answer to turn `id`, which `host` asked of a bot here, marked as posted in its
     /// conversation.
     fn take_posted(&self, host: ComputerKey, id: &str, posted: Posted) {
-        if !valid_turn_id(id) || !group_id(&posted.group) {
-            return;
-        }
-        let Some(KeptTurn {
-            bot: Some(bot),
-            rows,
-            ..
-        }) = self
-            .kept(id)
-            .filter(|kept| kept.host == kuvo_wire::keys::encode(&host))
-        else {
-            return;
-        };
-        let voices = self.0.voices.clone();
+        let (network, id) = (self.clone(), id.to_owned());
         tokio::spawn(async move {
-            if let Err(error) = voices.posted(&bot, &rows, posted).await {
+            if let Err(error) = network.apply_posted(host, &id, posted).await {
                 eprintln!("Kuvo could not mark a group answer as posted: {error}");
             }
         });
+    }
+
+    async fn apply_posted(&self, host: ComputerKey, id: &str, posted: Posted) -> io::Result<()> {
+        if !valid_turn_id(id) || !group_id(&posted.group) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if let Some(KeptTurn { bot: Some(bot), session, rows, .. }) = self.kept(id)?
+            .filter(|kept| kept.host == kuvo_wire::keys::encode(&host))
+        {
+            self.0.voices.posted_in(&bot, session.as_deref(), &rows, posted).await?;
+        }
+        Ok(())
     }
 
     pub fn drop_seat(&self, key: ComputerKey, seat: String, bot: String, chat: String) {
@@ -1148,7 +1260,13 @@ impl Network {
             .join(format!("{id}.json"))
     }
     fn durable(&self, key: ComputerKey, mail: Mail) -> io::Result<()> {
-        let id = turn_id()?;
+        self.durable_letter(key, mail, turn_id()?)
+    }
+
+    fn durable_letter(&self, key: ComputerKey, mail: Mail, id: String) -> io::Result<()> {
+        if !valid_letter(&id) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let letter = Letter {
             peer: kuvo_wire::keys::encode(&key),
             seat: mail,
@@ -1164,7 +1282,18 @@ impl Network {
                 .letters_disk
                 .lock()
                 .map_err(|_| io::Error::other("Group mail unavailable"))?;
-            kuvo_store::files::write_secret(&self.letter_file(&id), &serde_json::to_vec(&letter)?)?;
+            let file = self.letter_file(&id);
+            if let Some(bytes) = kuvo_store::files::read(&file)? {
+                let existing: Letter = serde_json::from_slice(&bytes)?;
+                if existing.peer != letter.peer
+                    || serde_json::to_value(&existing.seat)? != serde_json::to_value(&letter.seat)?
+                {
+                    return Err(io::Error::other("That group mail ID already names another letter."));
+                }
+                kuvo_store::files::seal_file(&file)?;
+            } else {
+                kuvo_store::files::write_secret(&file, &serde_json::to_vec(&letter)?)?;
+            }
             if let Mail::Memory { memory } = &letter.seat {
                 for (prior, old) in self.pending_letters() {
                     if prior != id
@@ -1214,6 +1343,7 @@ impl Network {
                 };
                 let network = Network(inner);
                 let mut pending = false;
+                let mut pending_stop = false;
                 let step = last.elapsed().min(Duration::from_secs(300)).as_millis() as i64;
                 last = tokio::time::Instant::now();
                 let view = network.0.peers.view();
@@ -1229,6 +1359,7 @@ impl Network {
                         if view.roster.member(&key).is_none() {
                             continue;
                         }
+                        pending_stop |= matches!(&letter.seat, Mail::Stop { .. } | Mail::Settled { .. });
                         if view.relay_connected {
                             letter.aged += step;
                             // A report or work part still remembered by the group remains
@@ -1263,7 +1394,7 @@ impl Network {
                     }
                 }
                 drop(network);
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                tokio::time::sleep(if pending_stop { RETRY } else { Duration::from_secs(60) }).await;
             }
         }));
     }
@@ -1292,33 +1423,38 @@ impl Network {
         let _ = self.0.relay.sender.mail(host, envelope).await;
     }
 
-    fn kept(&self, id: &str) -> Option<KeptTurn> {
+    fn kept(&self, id: &str) -> io::Result<Option<KeptTurn>> {
         self.with_journal(|all| all.get(id).cloned(), false)
-            .ok()
-            .flatten()
     }
-    fn keep(
+    fn keep<T>(
         &self,
         id: &str,
         host: ComputerKey,
-        change: impl FnOnce(&mut KeptTurn),
-    ) -> io::Result<()> {
+        change: impl FnOnce(&mut KeptTurn) -> T,
+    ) -> io::Result<T> {
         self.with_journal(
             |all| {
                 let record = all.entry(id.into()).or_insert_with(|| KeptTurn {
                     host: kuvo_wire::keys::encode(&host),
                     at: now(),
                     bot: None,
+                    session: None,
                     prompt: None,
                     sent: None,
                     result: None,
                     ended: None,
                     rows: Vec::new(),
+                    recoverable: false,
+                    settled: false,
+                    stop_requested: false,
                 });
-                change(record);
+                if record.host != kuvo_wire::keys::encode(&host) {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(change(record))
             },
             true,
-        )
+        )?
     }
     fn with_journal<T>(
         &self,
@@ -1333,30 +1469,42 @@ impl Network {
             .map_err(|_| io::Error::other("Group turn records unavailable"))?;
         if journal.is_none() {
             *journal = Some(match kuvo_store::files::read(&file)? {
-                Some(bytes) => serde_json::from_slice(&bytes)?,
+                Some(bytes) => {
+                    let all = serde_json::from_slice(&bytes)?;
+                    kuvo_store::files::seal_file(&file)?;
+                    all
+                },
                 None => BTreeMap::new(),
             });
         }
-        let all = journal
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Group turn records unavailable"))?;
+        let mut all = journal
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Group turn records unavailable"))?.clone();
         let at = now();
-        all.retain(|_, record| at.saturating_sub(record.at) <= TURN_KEPT);
+        // Stop tombstones are tiny and also cover a Turn delivered after its
+        // cancellation; never erase one and mistake that old ID for new work.
+        all.retain(|_, record| record.stop_requested || (record.recoverable && !record.settled)
+            || at.saturating_sub(record.ended.unwrap_or(record.at)) <= TURN_KEPT);
         for record in all.values_mut() {
-            if record
+            if (!record.stop_requested || record.settled) && (!record.recoverable || record.settled) && record
                 .ended
                 .is_some_and(|ended| at.saturating_sub(ended) > RESULT_KEPT)
             {
                 record.result = None;
                 record.bot = None;
+                record.session = None;
                 record.prompt = None;
                 record.sent = None;
                 record.rows.clear();
             }
         }
-        let result = change(all);
+        let result = change(&mut all);
         if save {
-            kuvo_store::files::write_secret(&file, &serde_json::to_vec_pretty(all)?)?;
+            if let Err(error) = kuvo_store::files::write_secret(&file, &serde_json::to_vec_pretty(&all)?) {
+                *journal = None;
+                return Err(error);
+            }
+            *journal = Some(all);
         }
         Ok(result)
     }
@@ -1398,14 +1546,29 @@ impl Network {
                     host,
                     cancel: cancel.clone(),
                     states: vec![State::Taken],
+                    done: watch::channel(false).0,
                 },
             );
         }
         let network = self.clone();
         tokio::spawn(async move {
-            let prior = network.kept(&id);
+            let prior = match network.kept(&id) {
+                Ok(prior) => prior,
+                Err(error) => {
+                    eprintln!("Kuvo could not read a peer group turn: {error}");
+                    network.finish_inbound(&id);
+                    return;
+                }
+            };
             if let Some(prior) = &prior {
                 if prior.host != kuvo_wire::keys::encode(&host) {
+                    network.finish_inbound(&id);
+                    return;
+                }
+                if prior.stop_requested {
+                    network.send(host, Mail::Result {
+                        id: id.clone(), result: Answer::failed("it was stopped.".into()),
+                    }).await;
                     network.finish_inbound(&id);
                     return;
                 }
@@ -1434,15 +1597,20 @@ impl Network {
                     let rows = std::mem::take(&mut said.rows);
                     let result = fit_result(&id, Answer::success(said));
                     let mut stored = result.clone();
-                    if stored.ok {
+                    if stored.ok && !turn.recoverable {
                         stored.steps = Some(vec![]);
                     }
-                    let _ = network.keep(&id, host, |record| {
+                    let kept = network.keep(&id, host, |record| {
+                        if record.stop_requested { return false; }
                         record.ended = Some(now());
+                        record.recoverable |= turn.recoverable;
                         record.result = Some(stored);
                         record.rows = rows;
+                        true
                     });
-                    if !cancel.is_cancelled() {
+                    if let Err(error) = kept.as_ref() {
+                        eprintln!("Kuvo could not keep a peer group answer: {error}");
+                    } else if matches!(kept, Ok(true)) && !cancel.is_cancelled() {
                         network
                             .send(
                                 host,
@@ -1454,13 +1622,21 @@ impl Network {
                             .await;
                     }
                 }
+                Err(error) if error.get_ref().is_some_and(|error| error.is::<TurnStorageError>()) => {
+                    eprintln!("Kuvo could not keep a peer group turn: {error}");
+                }
                 Err(error) => {
                     let result = Answer::failed(error.to_string());
-                    let _ = network.keep(&id, host, |record| {
+                    let kept = network.keep(&id, host, |record| {
+                        if record.stop_requested { return false; }
                         record.ended = Some(now());
+                        record.recoverable |= turn.recoverable;
                         record.result = Some(result.clone());
+                        true
                     });
-                    if !cancel.is_cancelled() {
+                    if let Err(error) = kept.as_ref() {
+                        eprintln!("Kuvo could not keep a peer group answer: {error}");
+                    } else if matches!(kept, Ok(true)) && !cancel.is_cancelled() {
                         network
                             .send(
                                 host,
@@ -1477,8 +1653,10 @@ impl Network {
         });
     }
     fn finish_inbound(&self, id: &str) {
-        if let Ok(mut all) = self.0.incoming.lock() {
-            all.remove(id);
+        if let Ok(mut all) = self.0.incoming.lock()
+            && let Some(inbound) = all.remove(id)
+        {
+            inbound.done.send_replace(true);
         }
     }
     fn state(&self, key: ComputerKey, id: &str, state: State) {
@@ -1515,16 +1693,40 @@ impl Network {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let voices = &self.0.voices;
-        let resume = prior
-            .filter(|record| record.bot.as_deref() == Some(turn.bot.as_str()))
-            .and_then(|record| record.prompt);
+        let session = voices.session_of(&turn.bot)?;
+        let resume = if let Some(prior) = prior {
+            if prior.bot.as_deref().is_some_and(|bot| bot != turn.bot)
+                || prior.session.as_deref().is_some_and(|previous| previous != session)
+            {
+                return Err(io::Error::other("Its conversation changed before this group turn could be recovered."));
+            }
+            if prior.session.is_none()
+                && let Some(prompt) = prior.prompt.as_deref()
+                && !voices.has_prompt_in(&turn.bot, Some(&session), prompt).await?
+            {
+                // Earlier journals didn't identify the conversation. A known
+                // prompt proves the current one is the right one; absence
+                // doesn't authorize sending it into a potentially reset bot.
+                return Err(io::Error::other("The earlier group turn could not be found in its conversation."));
+            }
+            prior.prompt
+        } else {
+            None
+        };
         let prompt = resume.clone().map_or_else(|| voices.message_id(), Ok)?;
-        self.keep(&turn.id, host, |record| {
+        let reserved = self.keep(&turn.id, host, |record| {
+            if record.stop_requested { return false; }
             record.bot = Some(turn.bot.clone());
+            record.session = Some(session.clone());
             record.prompt = Some(prompt.clone());
             record.sent = Some(now());
-        })?;
-        if resume.is_none() || !voices.has_prompt(&turn.bot, &prompt).await? {
+            record.recoverable |= turn.recoverable;
+            true
+        }).map_err(|error| io::Error::other(TurnStorageError(error)))?;
+        if !reserved || cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if resume.is_none() || !voices.has_prompt_in(&turn.bot, Some(&session), &prompt).await? {
             // (An older owner sends the whole chat each turn, in a seat's budget: its end is told.
             // Goes with the releases that made seats.)
             let (text, card) = match &turn.card {
@@ -1540,9 +1742,9 @@ impl Network {
                 card: Some(card),
                 group: Some(turn.chat.id.clone()),
             };
-            voices.tell(&turn.bot, &prompt, told).await?;
+            voices.tell_in(&turn.bot, Some(&session), &prompt, told).await?;
         } else {
-            voices.grouped(&turn.bot, &prompt, &turn.chat.id).await;
+            voices.grouped_in(&turn.bot, Some(&session), &prompt, &turn.chat.id).await;
         }
         let events = self.clone();
         let id = turn.id.clone();
@@ -1571,7 +1773,7 @@ impl Network {
             }
         })
         .with_activity();
-        let follow = voices.follow(&turn.bot, &prompt, &cancel, Some(watch));
+        let follow = voices.follow_in(&turn.bot, Some(&session), &prompt, &cancel, Some(watch));
         tokio::pin!(follow);
         let mut heartbeat = tokio::time::interval(HEARTBEAT);
         let said = loop {
@@ -1592,38 +1794,73 @@ impl Network {
             }
         };
         if resume.is_some() {
-            voices.grouped(&turn.bot, &prompt, &turn.chat.id).await;
+            voices.grouped_in(&turn.bot, Some(&session), &prompt, &turn.chat.id).await;
         }
         said
     }
-    fn take_stop(&self, host: ComputerKey, id: &str) {
-        if !valid_turn_id(id) {
+    fn take_stop(&self, host: ComputerKey, id: String, letter: Option<String>) {
+        if !valid_turn_id(&id) {
             return;
         }
-        if let Ok(all) = self.0.incoming.lock()
-            && let Some(run) = all.get(id)
-        {
-            if run.host == host {
-                run.cancel.cancel();
-            }
+        let identity = (host, id.clone());
+        let Ok(mut stopping) = self.0.stopping.lock() else { return };
+        if !stopping.insert(identity.clone()) {
             return;
         }
+        drop(stopping);
         let network = self.clone();
-        let id = id.to_owned();
         tokio::spawn(async move {
-            if let Some(record) = network.kept(&id).filter(|record| {
-                record.host == kuvo_wire::keys::encode(&host) && record.ended.is_none()
-            }) {
-                if let (Some(bot), Some(prompt)) = (&record.bot, &record.prompt) {
-                    let _ = network.0.voices.stop(bot, prompt).await;
-                }
-                let _ = network.keep(&id, host, |record| {
-                    record.ended = Some(now());
-                    record.result = Some(Answer::failed("it was stopped.".into()));
-                });
+            let result = network.stop_inbound(host, &id).await;
+            if let Err(error) = &result {
+                eprintln!("Kuvo could not stop a peer group turn: {error}");
+            }
+            network.receipt(host, letter, result.is_ok()).await;
+            if let Ok(mut stopping) = network.0.stopping.lock() {
+                stopping.remove(&identity);
             }
         });
     }
+
+    async fn stop_inbound(&self, host: ComputerKey, id: &str) -> io::Result<()> {
+        // Publish even when Turn hasn't arrived yet. A delayed or duplicate
+        // Turn cannot reserve a prompt after this tombstone.
+        let record = self.keep(id, host, |record| {
+            record.stop_requested = true;
+            record.clone()
+        })?;
+        if record.settled && record.ended.is_some() {
+            return Ok(());
+        }
+        // Let any dispatch already in flight finish before withdrawing its
+        // prompt. A retry after a crash repeats the same withdrawal by ID.
+        let done = {
+            let all = self.0.incoming.lock().map_err(|_| io::Error::other("Group turns unavailable"))?;
+            all.get(id).filter(|run| run.host == host).map(|run| {
+                run.cancel.cancel();
+                run.done.subscribe()
+            })
+        };
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|done| *done).await;
+        }
+        if record.ended.is_none()
+            && let (Some(bot), Some(prompt)) = (&record.bot, &record.prompt)
+        {
+            let session = record.session.as_deref()
+                .ok_or_else(|| io::Error::other("The earlier group turn has no recorded conversation."))?;
+            self.0.voices.stop_in(bot, Some(session), prompt).await?;
+        }
+        self.keep(id, host, |record| {
+            record.ended.get_or_insert_with(now);
+            record.result = Some(Answer::failed("it was stopped.".into()));
+            record.rows.clear();
+            record.bot = None;
+            record.session = None;
+            record.prompt = None;
+            record.settled = true;
+        })
+    }
+
 }
 
 #[cfg(test)]

@@ -324,6 +324,7 @@ fn strip_as(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<
     }
     migration::migrate(&store.root)?;
     let _queues = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3))?;
+    super::copies::files::recover_transition(store)?;
     strip_locked(store, removed, actor)
 }
 
@@ -351,6 +352,7 @@ fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
 async fn prepare_strip(store: Store) -> Result<(OwnedLock, OwnerDocuments), Refusal> {
     super::routes::blocking(move || {
         let guard = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3))?;
+        super::copies::files::recover_transition(&store)?;
         let documents = owner_documents(&store)?;
         Ok((guard, documents))
     })
