@@ -37,7 +37,7 @@ impl Delivery {
 pub struct SavedReceipt {
     pub provider: String,
     pub receipt: ReceiptFields,
-    /// No adapter receipt was available; only the transcript or a user's explicit retry can settle it.
+    /// No conclusive native refusal is available; only positive evidence or explicit retry can settle it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

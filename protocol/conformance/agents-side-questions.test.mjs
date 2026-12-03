@@ -1,6 +1,7 @@
 // Side threads are stored on their own, and one-off answers do not write a parent message.
 import assert from "node:assert/strict";
 import path from "node:path";
+import fs from "node:fs";
 import { test } from "node:test";
 import { boxBinary, openLine, readJSON, request, until, write } from "./adapter.mjs";
 import { headers } from "./claude.mjs";
@@ -121,4 +122,62 @@ test("a pending side answer resumes once, and Custom Auto uses the first availab
     assert.deepEqual(ordered.map(thread=>thread.id),[newThread.json.data.id,old]);
     assert.deepEqual((await codex.rows(session)).map(row=>row.id),["msg_saved","msg_idle"]);
   }catch(error){throw new Error(error.message+"\n"+codex.log()+"\n"+JSON.stringify(codex.heard().slice(-8)),{cause:error});}finally{await codex.close();}
+});
+
+const session="ses_sideDurable";
+const route="kuvo/agents/api/kuvo/btw/"+session;
+const prior={id:"btw_saved",session,thread:"btw_saved",question:"Saved?",state:"answered",answer:"Yes.",asked:1,answered:2};
+test("a malformed side-question store is unavailable, not an empty editable list",{skip:boxBinary().typescript,timeout:60000},async()=>{
+  const codex=await scriptedCodex();
+  try{
+    codex.seed(session);
+    const file=path.join(codex.home,"agents/side-questions.json"), bytes=JSON.stringify([prior,null]);
+    write(file,bytes);
+    await codex.start();
+    const deleted=await request(codex.listener,"DELETE",route+"/btw_saved",undefined,headers);
+    assert.equal(deleted.status,503,deleted.text);
+    assert.equal(fs.readFileSync(file,"utf8"),bytes);
+    const shown=await request(codex.listener,"GET",route+"/threads",undefined,headers);
+    assert.equal(shown.status,503,shown.text);
+  }finally{await codex.close();}
+});
+test("a failed side-question deletion cannot report success",{skip:boxBinary().typescript,timeout:60000},async()=>{
+  const codex=await scriptedCodex();
+  try{
+    codex.seed(session);
+    const file=path.join(codex.home,"agents/side-questions.json"), bytes=JSON.stringify([prior]);
+    write(file,bytes);
+    await codex.start();
+    const shown=await request(codex.listener,"GET",route+"/threads",undefined,headers);
+    assert.equal(shown.json.threads[0].questions[0].answer,"Yes.");
+    fs.unlinkSync(file);fs.mkdirSync(file);
+    try{
+      const deleted=await request(codex.listener,"DELETE",route+"/btw_saved",undefined,headers);
+      assert.equal(deleted.status,503,deleted.text);
+    }finally{fs.rmdirSync(file);write(file,bytes);}
+    await codex.stop();await codex.start();
+    const restored=await request(codex.listener,"GET",route+"/threads",undefined,headers);
+    assert.equal(restored.json.threads[0].questions[0].answer,"Yes.");
+  }finally{await codex.close();}
+});
+
+test("legacy side-question pictures remain saved if a pending answer cannot use them",{skip:boxBinary().typescript,timeout:60000},async()=>{
+  const codex=await scriptedCodex();
+  try{
+    codex.seed(session);
+    const file=path.join(codex.home,"agents/side-questions.json");
+    const picture={name:"sample.png",uri:"data:image/png;base64,AA=="};
+    write(file,JSON.stringify([{...prior,id:"btw_picture",thread:"btw_picture",state:"answering",answer:undefined,answered:undefined,files:["sample.png"],attached:[picture]}]));
+    await codex.start();
+    const failed=await until(async()=>{
+      const got=await request(codex.listener,"GET",route+"/threads",undefined,headers);
+      assert.equal(got.status,200,got.text);
+      const row=got.json.threads[0]?.questions[0];
+      return row?.state==="failed"&&row;
+    },"Legacy picture did not settle.",20000);
+    assert.match(failed.error,/not pictures/);
+    assert.deepEqual(readJSON(file)[0].attached,[picture]);
+    assert.deepEqual(failed.files,["sample.png"]);
+    assert.equal(codex.sent("turn/start").length,0);
+  }finally{await codex.close();}
 });

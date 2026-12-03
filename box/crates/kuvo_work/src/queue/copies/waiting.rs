@@ -5,7 +5,7 @@ use crate::queue::store::{self, Error, Item, Store};
 use kuvo_store::format::{Fields, ObjectFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, io, path::PathBuf};
+use std::{io, path::PathBuf};
 
 const ENTRY: ObjectFormat = ObjectFormat::additive("Work Queue change waiting for the main");
 /// The fields a waiting change shows before the main takes it.
@@ -72,45 +72,49 @@ fn valid(id: &str) -> bool {
 
 pub fn stage(store: &Store, entry: &Waiting) -> Result<(), Error> {
     let fields: Fields = serde_json::from_value(json!(entry)).map_err(io::Error::other)?;
-    fs::create_dir_all(folder(store))?;
     store::write(&folder(store).join(format!("{}.json", entry.id)), ENTRY, fields)?;
     Ok(())
 }
 
 /// Every waiting change, oldest first.
-pub fn entries(store: &Store) -> Vec<Waiting> {
-    let mut all: Vec<Waiting> = store::queue_files(&folder(store))
-        .into_iter()
-        .filter_map(|path| {
-            let fields = store::read(&path, ENTRY).ok()??;
-            serde_json::from_value::<Waiting>(Value::Object(fields)).ok()
-        })
-        .filter(|entry| valid(&entry.id))
-        .collect();
+pub fn entries(store: &Store) -> Result<Vec<Waiting>, Error> {
+    let mut all = Vec::new();
+    for path in store::queue_files_checked(&folder(store))? {
+        let Some(id) = path.file_stem().and_then(|name| name.to_str()).filter(|id| valid(id)) else {
+            continue;
+        };
+        let Some(bytes) = kuvo_store::files::read(&path)? else {
+            continue;
+        };
+        let value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let record = ENTRY.decode(value)?;
+        let entry: Waiting =
+            serde_json::from_value(Value::Object(record.fields)).map_err(io::Error::other)?;
+        if entry.id != id {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Waiting Work Queue change has the wrong ID",
+            ).into());
+        }
+        all.push(entry);
+    }
     all.sort_by(|left, right| (left.at, &left.id).cmp(&(right.at, &right.id)));
-    all
+    Ok(all)
 }
 
 pub fn remove(store: &Store, id: &str) -> Result<(), Error> {
     if !valid(id) {
         return Ok(());
     }
-    match fs::remove_file(folder(store).join(format!("{id}.json"))) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => {
-            store::wrote();
-            Ok(())
-        }
-    }
+    kuvo_store::files::remove_file_synced(&folder(store).join(format!("{id}.json")))?;
+    store::wrote();
+    Ok(())
 }
 
 /// The waiting changes shown on the items they change, and the items they make, each marked as
 /// waiting for the main (`waitingFor`).
-pub fn overlay(store: &Store, items: &mut Vec<Item>) {
-    if !folder(store).exists() {
-        return;
-    }
-    for entry in entries(store) {
+pub fn overlay(store: &Store, items: &mut Vec<Item>) -> Result<(), Error> {
+    for entry in entries(store)? {
         let shown = &entry.shown;
         let stamp = json!({"at":entry.at,"by":shown.by.clone()});
         let index = items.iter().position(|item| item.id == shown.item);
@@ -161,6 +165,7 @@ pub fn overlay(store: &Store, items: &mut Vec<Item>) {
             None => items.push(item),
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -183,12 +188,12 @@ mod tests {
         let made = format!("wqi_{}", "b".repeat(20));
         stage(&store, &Waiting { id: new_id(6).unwrap(), at: 6, act: json!({}), session: None, main: "Studio".into(),
             shown: Shown { item: made.clone(), create: true, fields, by, ..Shown::default() } }).unwrap();
-        overlay(&store, &mut items);
+        overlay(&store, &mut items).unwrap();
         assert_eq!((items[0].status.as_str(), items[0].number, items[0].waiting), ("done", Some(7.0), true));
         assert_eq!(items[0].notes.last().unwrap()["text"], "Shipped");
         assert_eq!(items[0].saved["waitingFor"], "Studio");
         assert_eq!((items[1].id.as_str(), items[1].title.as_str(), items[1].number), (made.as_str(), "New one", None));
-        remove(&store, &entries(&store)[0].id).unwrap();
-        assert_eq!(entries(&store).len(), 1);
+        remove(&store, &entries(&store).unwrap()[0].id).unwrap();
+        assert_eq!(entries(&store).unwrap().len(), 1);
     }
 }

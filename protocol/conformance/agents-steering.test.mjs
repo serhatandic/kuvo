@@ -1,4 +1,4 @@
-// A busy conversation hears its next message before its old turn finishes on its own.
+// A busy conversation hears native steers without interruption; other adapters wait for completion.
 // The stand-ins gate a real tool completion or hold the current turn open. The Rust
 // resident, its queue, and all its agent adapters run for real.
 import assert from "node:assert/strict";
@@ -34,34 +34,38 @@ for (const [name, provider] of Object.entries(providers)) {
     return acp;
   }
   const heard = (acp, text) => acp.sent("session/prompt").filter(message => JSON.stringify(message.params.prompt).includes(text));
-  test(`${name}: a letter reaches an active prompt immediately via Send Now`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: Send Now waits for a natural prompt end when native steering is unavailable`, { skip, timeout: 90000 }, async t => {
     const acp = await fixture(t);
-    acp.script("First task", [acpWords("Working first"), "hang"]);
+    acp.script("First task", [acpWords("Working first"), { until: "first-done" }, acpWords("First finished")]);
     acp.script("Now letter", [acpWords("Heard the letter")]);
     await acp.prompt(target, "First task");
     await until(async () => texts(await acp.rows(target)).join("").includes("Working first"), "First turn didn't start");
     const answer = await sendLetter(acp, "Now letter");
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.json.delivery, "steered", answer.text);
+    assert.equal(heard(acp, "Now letter").length, 0);
+    assert.equal(acp.sent("session/cancel").length, 0);
+    acp.go("first-done");
     await until(() => heard(acp, "Now letter").length === 1, () => "The letter never reached the agent: " + acp.log());
-    assert.equal(acp.sent("session/cancel").length, 1);
-    await acp.idles(target, 2);
+    assert.equal(acp.sent("session/cancel").length, 0);
+    const rows = await acp.idles(target, 2);
+    assert.ok(texts(rows).join("").includes("First finished"), "The first task was cut short");
     acp.script("Idle letter", [acpWords("Heard the idle letter")]);
     const idle = await sendLetter(acp, "Idle letter");
     assert.equal(idle.status, 200, idle.text);
     assert.equal(idle.json.delivery, "started a turn", idle.text);
     await until(() => heard(acp, "Idle letter").length === 1, "The idle letter did not begin a turn");
-    assert.equal(acp.sent("session/cancel").length, 1);
+    assert.equal(acp.sent("session/cancel").length, 0);
     await acp.idles(target, 3);
   });
-  test(`${name}: a next-step message waits for the tool to end, not the turn`, { skip, timeout: 90000 }, async t => {
+  test(`${name}: a next-step message waits through tool completion and the rest of the prompt`, { skip, timeout: 90000 }, async t => {
     const acp = await fixture(t);
     acp.script("Second task", [
       acpWords("Working second"),
       { update: { sessionUpdate: "tool_call", toolCallId: "tool1", kind: "execute", title: "Run make", status: "in_progress", rawInput: { command: "make" } } },
       { until: "tool-ended" },
       { update: { sessionUpdate: "tool_call_update", toolCallId: "tool1", status: "completed", rawOutput: { stdout: "done", exit_code: 0 } } },
-      "hang",
+      acpWords("Continuing after tool"), { until: "turn-ended" }, acpWords("Task completed."),
     ]);
     acp.script("Next step message", [acpWords("Heard next step")]);
     await acp.prompt(target, "Second task");
@@ -74,9 +78,14 @@ for (const [name, provider] of Object.entries(providers)) {
     assert.equal(heard(acp, "Next step message").length, 0, "Sent before the step ended");
     assert.equal(acp.sent("session/cancel").length, 0);
     acp.go("tool-ended");
-    await until(() => heard(acp, "Next step message").length === 1, () => "The tool ended but the message never went: " + acp.log(), 15000);
-    assert.equal(acp.sent("session/cancel").length, 1);
-    await acp.idles(target, 2);
+    await until(async () => texts(await acp.rows(target)).join("").includes("Continuing after tool"), "The tool did not complete naturally");
+    assert.equal(heard(acp, "Next step message").length, 0);
+    assert.equal(acp.sent("session/cancel").length, 0);
+    acp.go("turn-ended");
+    await until(() => heard(acp, "Next step message").length === 1, () => "The finished prompt did not take the message: " + acp.log(), 15000);
+    assert.equal(acp.sent("session/cancel").length, 0);
+    const rows = await acp.idles(target, 2);
+    assert.ok(texts(rows).join("").includes("Task completed."));
   });
   test(`${name}: a letter explicitly queued for after the turn doesn't cancel it at a tool boundary`, { skip, timeout: 90000 }, async t => {
     const acp = await fixture(t);
@@ -162,13 +171,13 @@ test("Codex: letters and messages for the next step reach the same running turn"
   await codex.idles(target);
 });
 
-test("Codex: a confirmed native refusal uses the same Send Now fallback", { skip, timeout: 90000 }, async t => {
+test("Codex: a confirmed native refusal waits without stopping the running turn", { skip, timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   seed(codex, (id, options) => codex.seed(id, options));
   codex.script("First task", [
     ["item/completed", { item: { type: "agentMessage", id: "working", text: "Working" } }],
-    "stop",
+    { until: "end" },
   ]);
   codex.script("Now letter", [["item/completed", { item: { type: "agentMessage", id: "heard", text: "Heard the letter" } }]]);
   await codex.start();
@@ -178,14 +187,18 @@ test("Codex: a confirmed native refusal uses the same Send Now fallback", { skip
   const answer = await sendLetter(codex, "Now letter");
   assert.equal(answer.status, 200, answer.text);
   assert.equal(answer.json.delivery, "steered", answer.text);
-  await until(() => codex.sent("turn/start").length === 2, "A refused steer never went as Send Now");
+  await until(() => codex.sent("turn/steer").length === 1, "Codex never saw the steer");
+  assert.equal(codex.sent("turn/start").length, 1);
+  assert.equal(codex.sent("turn/interrupt").length, 0);
+  codex.go("end");
+  await until(() => codex.sent("turn/start").length === 2, "A refused steer never went at the natural end");
   assert.equal(codex.sent("turn/steer").length, 1);
-  assert.equal(codex.sent("turn/interrupt").length, 1);
+  assert.equal(codex.sent("turn/interrupt").length, 0);
   assert.ok(JSON.stringify(codex.sent("turn/start")[1]).includes("Now letter"));
   await codex.idles(target, 2);
 });
 
-test("Antigravity: a completed hidden tool is still a next-step boundary", { skip, timeout: 90000 }, async t => {
+test("Antigravity: completing a hidden tool does not interrupt the prompt", { skip, timeout: 90000 }, async t => {
   const acp = await scriptedAcp({ names: ["agy"], agy: true, grok: false });
   t.after(() => acp.close());
   seed(acp, (id, options) => acp.seed(id, providers.agy, options));
@@ -194,7 +207,7 @@ test("Antigravity: a completed hidden tool is still a next-step boundary", { ski
     { update: { sessionUpdate: "tool_call", toolCallId: "hidden", kind: "other", title: "start_subagent", status: "in_progress", rawInput: { name: "start_subagent" } } },
     { until: "hidden-ended" },
     { update: { sessionUpdate: "tool_call_update", toolCallId: "hidden", status: "completed" } },
-    "hang",
+    acpWords("Working after hidden tool"), { until: "hidden-turn-ended" },
   ]);
   await acp.start();
   await acp.prompt(target, "Hidden task");
@@ -203,9 +216,13 @@ test("Antigravity: a completed hidden tool is still a next-step boundary", { ski
   assert.equal(next.status, 200, next.text);
   assert.equal(acp.sent("session/cancel").length, 0);
   acp.go("hidden-ended");
+  await until(async () => texts(await acp.rows(target)).join("").includes("Working after hidden tool"), "The hidden tool never completed");
+  assert.equal(acp.sent("session/prompt").length, 1);
+  assert.equal(acp.sent("session/cancel").length, 0);
+  acp.go("hidden-turn-ended");
   await until(() => acp.sent("session/prompt").some(message => JSON.stringify(message.params.prompt).includes("Next step message")),
-    "A hidden tool completed without delivering the next-step message");
-  assert.equal(acp.sent("session/cancel").length, 1);
+    "The message did not reach the next prompt");
+  assert.equal(acp.sent("session/cancel").length, 0);
   await acp.idles(target, 2);
 });
 
@@ -236,32 +253,38 @@ test("Antigravity: closing a failed turn isn't a next-step boundary", { skip, ti
   assert.equal(acp.sent("session/cancel").length, 0);
 });
 
-test("Cursor: a letter reaches an active turn immediately, next-step waits for the tool to end, and queued waits for the turn", { skip, timeout: 90000 }, async (t) => {
+test("Cursor: messages for Send Now, next-step and after-turn do not cut off a running tool or turn", { skip, timeout: 90000 }, async (t) => {
   const cur = await scriptedCursor({ signedIn: true });
   t.after(() => cur.close());
   seed(cur, (id, options) => cur.seed(id, options));
   await cur.start();
 
-  // 1. Default letter uses Send Now: cancels active turn immediately.
-  cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, "hang"] });
+  // 1. Send Now on a local Cursor run waits for the turn to finish.
+  cur.script("Cursor first", { steps: [{ type: "text-delta", text: "Working first" }, { until: "cursor-first-ended" }, { type: "text-delta", text: "Finished first." }] });
   cur.script("Cursor now letter", { steps: [{ type: "text-delta", text: "Heard now letter" }] });
   await cur.prompt(target, "Cursor first");
   await until(async () => texts(await cur.rows(target)).join("").includes("Working first"), "Cursor first turn didn't start");
   const nowAns = await sendLetter(cur, "Cursor now letter");
   assert.equal(nowAns.status, 200, nowAns.text);
   assert.equal(nowAns.json.delivery, "steered", nowAns.text);
+  assert.equal(cur.sent().filter(e => e.text.includes("Cursor now letter")).length, 0);
+  assert.equal(cur.cancels().length, 0);
+  cur.go("cursor-first-ended");
   await until(() => cur.sent().some((e) => e.text.includes("Cursor now letter")), () => "Now letter didn't reach Cursor: " + cur.log());
-  assert.equal(cur.cancels().length, 1);
-  await cur.idles(target, 2);
+  assert.equal(cur.cancels().length, 0);
+  const firstRows = await cur.idles(target, 2);
+  assert.ok(texts(firstRows).join("").includes("Finished first."));
 
-  // 2. Explicit next-step (delivery: "steer") waits for tool-call-completed StepBoundary, not the turn.
+  // 2. Explicit next-step on local Cursor also waits for natural completion.
   cur.script("Cursor second", {
     steps: [
       { type: "text-delta", text: "Working second" },
       { type: "tool-call-started", callId: "ct1", toolCall: { type: "shell", args: { command: "make" } } },
       { until: "cursor-tool-ended" },
       { type: "tool-call-completed", callId: "ct1", toolCall: { type: "shell", args: { command: "make" }, result: { status: "success", value: { exitCode: 0, stdout: "done" } } } },
-      "hang",
+      { type: "text-delta", text: "Still working second" },
+      { until: "cursor-second-ended" },
+      { type: "text-delta", text: "Finished second." },
     ],
   });
   cur.script("Cursor next step", { steps: [{ type: "text-delta", text: "Heard next step" }] });
@@ -270,11 +293,16 @@ test("Cursor: a letter reaches an active turn immediately, next-step waits for t
   const next = await send(cur, "msg_cursorNextStep", "Cursor next step", "steer");
   assert.equal(next.status, 200, next.text);
   assert.equal(cur.sent().filter((e) => e.text.includes("Cursor next step")).length, 0, "Sent before tool completed");
-  assert.equal(cur.cancels().length, 1);
+  assert.equal(cur.cancels().length, 0);
   cur.go("cursor-tool-ended");
-  await until(() => cur.sent().some((e) => e.text.includes("Cursor next step")), () => "Next-step didn't fire at tool boundary: " + cur.log(), 15000);
-  assert.equal(cur.cancels().length, 2);
-  await cur.idles(target, 4);
+  await until(async () => texts(await cur.rows(target)).join("").includes("Still working second"), "The tool never completed");
+  assert.equal(cur.sent().filter(e => e.text.includes("Cursor next step")).length, 0);
+  assert.equal(cur.cancels().length, 0);
+  cur.go("cursor-second-ended");
+  await until(() => cur.sent().some((e) => e.text.includes("Cursor next step")), () => "Next-step didn't go after the turn: " + cur.log(), 15000);
+  assert.equal(cur.cancels().length, 0);
+  const secondRows = await cur.idles(target, 4);
+  assert.ok(texts(secondRows).join("").includes("Finished second."));
 
   // 3. Explicit after-turn (delivery: "queue") does NOT cancel at tool boundary and waits for turn end.
   cur.script("Cursor third", {
@@ -297,9 +325,9 @@ test("Cursor: a letter reaches an active turn immediately, next-step waits for t
   cur.go("cursor-tool2-ended");
   await until(async () => texts(await cur.rows(target)).join("").includes("Still going"), "Third turn tool didn't finish");
   assert.equal(cur.sent().filter((e) => e.text.includes("Cursor after turn")).length, 0);
-  assert.equal(cur.cancels().length, 2);
+  assert.equal(cur.cancels().length, 0);
   cur.go("cursor-turn3-ended");
   await until(() => cur.sent().some((e) => e.text.includes("Cursor after turn")), "Queued letter didn't reach next Cursor turn");
   await cur.idles(target, 6);
-  assert.equal(cur.cancels().length, 2);
+  assert.equal(cur.cancels().length, 0);
 });

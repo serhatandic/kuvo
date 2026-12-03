@@ -133,8 +133,12 @@ impl Bots {
                 project
             })
             .collect();
+        let library = self.inner.setup.personalities().ok_or_else(|| kuvo_server::Refusal::new(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            super::setup::PERSONALITIES_UNAVAILABLE,
+        ))?;
         Ok(kit.templates_answer(
-            &self.inner.setup.personalities(),
+            &library,
             machine,
             self.inner.is_mac,
             starting,
@@ -250,8 +254,12 @@ impl Bots {
             .or_else(|| template.as_ref()?.get("personality"))
             .cloned()
             .unwrap_or(Value::Null);
+        let library = self.inner.setup.personalities();
+        if library.is_none() && super::setup::custom_personality(Some(&personality_id)) {
+            return no(503, super::setup::PERSONALITIES_UNAVAILABLE);
+        }
         let personality = kit
-            .personalities(&self.inner.setup.personalities())
+            .personalities(library.as_deref().unwrap_or_default())
             .into_iter()
             .find(|each| personality_id.as_str() == Some(each.id.as_str()));
         if truthy(&personality_id) && personality.is_none() {

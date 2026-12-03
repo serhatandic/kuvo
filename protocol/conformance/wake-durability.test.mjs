@@ -97,3 +97,30 @@ test("a watch's durable pending alert is replayed before its next check and take
   assert.equal(heard("Watch alert once"), 1);
   assert.equal(fs.readFileSync(path.join(watch, "last"), "utf8"), "2/kept");
 });
+
+test("a wake cancelled by the conversation's tool stays cancelled when its staged copy returns", opts, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-tool-cancel");
+  fs.mkdirSync(path.join(here.home, "bin"), {recursive: true});
+  const script = path.join(here.home, "bin", "kuvo-wake");
+  fs.copyFileSync(new URL("../../box/src/keeper/kuvo-wake", import.meta.url), script);
+  fs.chmodSync(script, 0o755);
+  const due = Math.floor(Date.now() / 1000) + 3600;
+  const name = due + "-Cancel3";
+  write(path.join(folder, "wakes", name), "Do not wake me");
+  const child = here.start();
+  const record = await child.ready();
+  const cancelled = await request(record, "POST", "kuvo/agent-tools",
+    {name: "cancel_wake_up", arguments: {id: name}, session, operation: "cancel-tool-cut"}, headers);
+  assert.equal(cancelled.status, 200, cancelled.text);
+  assert.equal(cancelled.json.isError, false, cancelled.text);
+  assert.equal(cancelled.json.text, "Canceled " + name + ".");
+  await child.stop();
+  // The cancellation was confirmed, but power loss restored an older inbox stage.
+  const stale = Math.floor(Date.now() / 1000) - 5;
+  write(path.join(folder, ".taking", "wakes", stale + "-Cancel3"), "Do not wake me");
+  write(path.join(folder, ".taking", "wakes", stale + "-Keep003"), "Wake me instead");
+  await here.start().ready();
+  await until(() => heard("Wake me instead") === 1, "The unrelated wake was not replayed.", 20000);
+  assert.equal(heard("Do not wake me"), 0);
+  assert.equal(fs.existsSync(path.join(folder, ".cancelled", "Cancel3")), true);
+});

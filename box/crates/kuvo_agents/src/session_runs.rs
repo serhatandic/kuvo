@@ -214,7 +214,6 @@ struct Conversation {
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
-    /// Native steers whose confirmed refusal should use Send Now's fallback.
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
     auto_resume: Option<AutoCheckpoint>,
@@ -655,7 +654,7 @@ impl SessionRuns {
         .await
     }
 
-    /// Shared queue delivery: native steering, or interrupt/resume for Send Now.
+    /// Shared queue delivery: native steering, or selection after the current turn.
     pub async fn advance_line(&self, session: String, id: String, now: bool) -> io::Result<()> {
         self.advance_line_retry(session, id, now, now).await
     }

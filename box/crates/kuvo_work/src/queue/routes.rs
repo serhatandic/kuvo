@@ -59,7 +59,16 @@ pub async fn register(
         numbers::check(&startup)?;
         let _ = kuvo_store::files::create_private_dirs(&startup.root.join("forward"));
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;
-        startup.kept()?;
+        match startup.kept() {
+            Ok(_) => {}
+            // A newer layout still holds startup, as before. An unreadable
+            // owner instead holds only the Work Queue: routes refuse reads and
+            // mutations until its bytes can be read again.
+            Err(error @ Error::Format(kuvo_store::format::Error::Unsupported { .. })) => {
+                return Err(error);
+            }
+            Err(error) => eprintln!("Work Queue unavailable on startup: {error}"),
+        }
         Ok::<_, Error>(())
     })
     .await??;
