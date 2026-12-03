@@ -10,10 +10,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - OpenCode Go shares readings for the same confirmed sign-in across computers and distinguishes saved keys from subscriptions.
 
 - Integrations you connect work at once in conversations already running.
+- A renewed subscription shows as active again without reconnecting.
+
 - Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
 - The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Kuvo writes far less to disk while agents work.
 
+- Kuvo's browser names itself as regular Chrome, so sites ask you to prove you're human less often.
 - Activity shows the model provider on sessions from older computers as soon as their rows appear.
 
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.
