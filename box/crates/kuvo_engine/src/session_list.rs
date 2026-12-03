@@ -242,10 +242,6 @@ impl<'a> ListedRow<'a> {
         serde_json::to_value(self.0).unwrap_or_default()
     }
 
-    /// Its facts as the list's route answers them.
-    pub fn facts_value(&self) -> Value {
-        serde_json::to_value(&self.0.facts).unwrap_or_default()
-    }
 }
 
 struct ListTasks {

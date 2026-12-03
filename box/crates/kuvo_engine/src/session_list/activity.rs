@@ -22,13 +22,6 @@ pub struct Activity {
     pub ancestors: Vec<String>,
 }
 
-impl Activity {
-    /// The root's own turn is excluded from its background activity.
-    pub fn works_under(&self, root: &str) -> bool {
-        self.session != root && self.ancestors.iter().any(|ancestor| ancestor == root)
-    }
-}
-
 impl crate::Engine {
     /// A fresh, complete list for settling the status of migrated Work Queue items: the
     /// conversations whose turns run now.

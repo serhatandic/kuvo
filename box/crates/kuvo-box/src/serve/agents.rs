@@ -242,25 +242,6 @@ impl AgentModelSource for Models {
         Some(self.limits.as_ref()?.subscribe())
     }
 
-    fn signed_out_name<'a>(&'a self, provider: &'a str) -> CatalogRead<'a, Option<String>> {
-        Box::pin(async move {
-            let Some(provider) = Provider::of_model(provider) else {
-                return Ok(None);
-            };
-            let roster = self.agents.roster();
-            let Some(entry) = roster.find(&provider) else {
-                return Ok(None);
-            };
-            let Ok(status) = entry.status(false).await else {
-                return Ok(None);
-            };
-            Ok(
-                (provider.kind.in_accounts() && status.installed && !status.signed_in)
-                    .then(|| provider.kind.display_name().to_owned()),
-            )
-        })
-    }
-
     fn catalog(&self, refresh: bool) -> CatalogRead<'_, AgentCatalog> {
         Box::pin(async move {
             let roster = self.agents.roster();
