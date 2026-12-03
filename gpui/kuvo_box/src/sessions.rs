@@ -33,7 +33,7 @@ pub struct Kind(pub String);
 
 impl Kind {
     /// A project's session.
-    pub fn is_project(&self) -> bool {
+    pub(crate) fn is_project(&self) -> bool {
         self.0 == "project"
     }
     /// A conversation of no project.
@@ -436,12 +436,6 @@ impl Listing {
         )
     }
 
-    /// The unread target ids under a project (or Chats, with no project key), for folded rows
-    /// and the Show more row to draw against the current visible root ids.
-    pub fn unread_under<'a>(&'a self, project: Option<&'a str>) -> impl Iterator<Item = &'a UnreadTarget> {
-        self.unread_sessions.iter().flatten().filter(move |target| target.project.as_deref() == project)
-    }
-
     /// Project `key` as the box lists it.
     pub fn project(&self, key: &str) -> Option<&Project> {
         self.projects.get(key)
@@ -622,7 +616,7 @@ pub fn project_name(directory: &str, projects: &HashMap<String, Project>) -> Str
 }
 
 /// Finder's order for names: case-insensitive, numbers by their value ("web2" before "web10").
-pub fn finder_order(a: &str, b: &str) -> Ordering {
+pub(crate) fn finder_order(a: &str, b: &str) -> Ordering {
     let (mut left, mut right) = (a.chars().peekable(), b.chars().peekable());
     loop {
         match (left.peek().copied(), right.peek().copied()) {
