@@ -189,7 +189,103 @@ Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in w
         tools.extend(queue);
         (tools, note)
     }
+    // Check the same schemas that tools/list publishes, before a handler can
+    // ignore a misspelled field or make any changes. Use the full static schema
+    // for browser tools, including fields hidden when the vault is disabled.
+    async fn check_fields(
+        &self,
+        name: &str,
+        arguments: &Value,
+        cancel: CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let Some(args) = arguments.as_object().filter(|args| !args.is_empty()) else {
+            return Ok(None);
+        };
+        let dynamic;
+        let tools = if name.starts_with("queue_") {
+            dynamic = self.list("kuvo/work-queue/tools", cancel).await.0;
+            &dynamic
+        } else if name.starts_with("vault_") {
+            dynamic = self.list("kuvo/vault/tools", cancel).await.0;
+            &dynamic
+        } else {
+            &self.definitions.tools
+        };
+        let Some(properties) = tools.iter().find(|tool| tool["name"] == name)
+            .and_then(|tool| tool["inputSchema"]["properties"].as_object())
+        else {
+            return Ok(None); // The handler reports an unavailable or unknown tool.
+        };
+        // Published by older releases, no longer acted on. Keep stale agent
+        // tool lists working, but make it clear the old field had no effect.
+        let retired = match name {
+            "start_session" => &["mode", "step", "wait"][..],
+            "send_message" => &["wait"][..],
+            "queue_labels" => &["save"][..],
+            _ => &[],
+        };
+        let unknown = args.keys().filter(|key| !properties.contains_key(*key));
+        let (mut former, mut invalid): (Vec<_>, Vec<_>) = unknown.partition(|key| retired.contains(&key.as_str()));
+        former.sort();
+        invalid.sort();
+        let words = |keys: &[&String]| keys.iter().map(|key| format!("'{key}'")).collect::<Vec<_>>().join(", ");
+        if !invalid.is_empty() {
+            let mut why = format!("{name} has no {}", words(&invalid));
+            if name.starts_with("queue_") && invalid.iter().any(|key| key.as_str() == "lane") && properties.contains_key("labels") {
+                if let Some(label) = args["lane"].as_str() {
+                    why.push_str(&format!("; use labels: {}", json!([label])));
+                } else {
+                    why.push_str("; use labels instead");
+                }
+            }
+            if name.starts_with("queue_") && invalid.iter().any(|key| key.as_str() == "category") && properties.contains_key("labels") {
+                why.push_str("; use status for where it stands and labels for what kind of work it is");
+            }
+            let valid = properties.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            why.push_str(&format!(". Valid parameters: {}.", if valid.is_empty() { "none" } else { &valid }));
+            return Err(why);
+        }
+        let mut import_category = false;
+        for (key, value) in args {
+            if let Some(schema) = properties.get(key) {
+                if let Some(why) = nested_unknown(value, schema, key, name == "queue_import", &mut import_category) {
+                    return Err(format!("{name} {why}"));
+                }
+            }
+        }
+        let mut warnings = Vec::new();
+        if !former.is_empty() {
+            warnings.push(format!("Warning: {name} no longer uses {}. These parameters were ignored.", words(&former)));
+        }
+        if import_category {
+            warnings.push("Warning: queue_import accepts the older 'category' field; use status or label instead.".into());
+        }
+        Ok((!warnings.is_empty()).then(|| warnings.join("\n")))
+    }
+
     async fn call(
+        &self,
+        session: Option<&str>,
+        session_bound: bool,
+        params: &Value,
+        cancel: CancellationToken,
+        progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
+    ) -> Value {
+        let name = params["name"].as_str().unwrap_or_default();
+        let warning = match self.check_fields(name, &params["arguments"], cancel.clone()).await {
+            Ok(warning) => warning,
+            Err(why) => return text(why, true),
+        };
+        let mut answer = self.dispatch_call(session, session_bound, params, cancel, progress).await;
+        if let Some(warning) = warning
+            && let Some(content) = answer["content"].as_array_mut()
+        {
+            content.push(json!({"type":"text","text":warning}));
+        }
+        answer
+    }
+
+    async fn dispatch_call(
         &self,
         session: Option<&str>,
         session_bound: bool,
@@ -392,6 +488,35 @@ fn fresh() -> String {
     let _ = getrandom::fill(&mut bytes);
     hex::encode(bytes)
 }
+// Only descend into structures with declared fields or items. Some schemas
+// deliberately leave a value open-ended; do not guess its contents.
+fn nested_unknown(value: &Value, schema: &Value, path: &str, import: bool, import_category: &mut bool) -> Option<String> {
+    if let (Some(fields), Some(properties)) = (value.as_object(), schema["properties"].as_object()) {
+        for (key, field) in fields {
+            let next = format!("{path}.{key}");
+            let Some(property) = properties.get(key) else {
+                if import && path.starts_with("items[") && path.ends_with(']') && key == "category" {
+                    *import_category = true;
+                    continue;
+                }
+                let valid = properties.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                return Some(format!("has no '{next}'. Valid parameters in {path}: {}.", if valid.is_empty() { "none" } else { &valid }));
+            };
+            if let Some(why) = nested_unknown(field, property, &next, import, import_category) {
+                return Some(why);
+            }
+        }
+    }
+    if let (Some(items), Some(schema)) = (value.as_array(), schema.get("items")) {
+        for (index, item) in items.iter().enumerate() {
+            if let Some(why) = nested_unknown(item, schema, &format!("{path}[{index}]"), import, import_category) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn text(words: impl Into<String>, error: bool) -> Value {
     json!({"content":[{"type":"text","text":words.into()}],"isError":error})
 }

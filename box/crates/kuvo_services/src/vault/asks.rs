@@ -163,12 +163,12 @@ impl Book {
             .is_some_and(|open| open.sender.send(answer).is_ok())
     }
 
-    pub fn answer_for(&self, session: &str, id: &str, answer: Answer) -> bool {
+    pub(crate) fn answer_for(&self, session: &str, id: &str, answer: Answer) -> bool {
         self.take_matching(id, Some(session))
             .is_some_and(|open| open.sender.send(answer).is_ok())
     }
 
-    pub fn cancel_for(&self, session: &str, id: &str) -> bool {
+    pub(crate) fn cancel_for(&self, session: &str, id: &str) -> bool {
         self.take_matching(id, Some(session)).is_some()
     }
 

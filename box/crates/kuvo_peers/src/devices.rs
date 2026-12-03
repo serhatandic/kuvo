@@ -57,6 +57,10 @@ use crate::{
     session::{BoxHello, ComputerKind},
 };
 
+use kuvo_store::link::{self, SetupView};
+
+type Link = link::Link<SetupView, DeviceRoster>;
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeviceKind {
@@ -83,18 +87,6 @@ pub struct Device {
 pub struct Revocation {
     pub key: String,
     pub pairing: String,
-}
-
-#[derive(Clone, Deserialize)]
-struct Setup {
-    id: String,
-    primary: String,
-    #[serde(default)]
-    aside: bool,
-    #[serde(default)]
-    managed: bool,
-    #[serde(default)]
-    checkpointed: bool,
 }
 
 #[derive(Deserialize)]
@@ -125,29 +117,11 @@ struct Shared {
     computer_names: Option<Accepted<HashMap<String, String>>>,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
-struct Link {
-    #[serde(rename = "formatVersion", skip_serializing_if = "Option::is_none")]
-    version: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    relay: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    key: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    secret: Option<String>,
-    #[serde(default)]
-    phones: Vec<Device>,
-    #[serde(default)]
-    removed: Vec<Revocation>,
-    #[serde(flatten)]
-    extra: serde_json::Map<String, Value>,
-}
-
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct DeviceRoster {
+    #[serde(default, rename = "phones")]
     pub devices: Vec<Device>,
+    #[serde(default)]
     pub removed: Vec<Revocation>,
 }
 
@@ -304,6 +278,7 @@ enum Command {
 
 struct Store {
     path: PathBuf,
+    kind: ComputerKind,
     link: Link,
     authority: Authority,
     configured: bool,
@@ -367,7 +342,7 @@ impl Devices {
     }
 
     /// Follows the released Macs' roster as it changes.
-    pub fn legacy_watch(&self) -> watch::Receiver<Arc<LegacyRoster>> {
+    pub(crate) fn legacy_watch(&self) -> watch::Receiver<Arc<LegacyRoster>> {
         self.legacy.clone()
     }
 
@@ -588,21 +563,11 @@ type Loaded = (Store, Roster, Option<IdentityKeys>, Option<relay::Config>);
 
 fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Loaded> {
     let path = home.join("run/link.json");
-    let mut link: Link = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Link::default(),
-        Err(error) => return Err(error),
-    };
-    if link.version.is_some_and(|version| version > 1) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Unsupported run/link.json format version",
-        ));
+    let mut link: Link = link::read(&path)?.unwrap_or_default();
+    if link.format_version > 1 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unsupported run/link.json format version"));
     }
-    let setup = link
-        .extra
-        .get("setup")
-        .and_then(|value| serde_json::from_value::<Setup>(value.clone()).ok());
+    let setup = link.setup.clone().filter(|setup| setup.primary.is_some());
     let shared: Option<Shared> = link
         .extra
         .get("shared")
@@ -610,7 +575,7 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
     let checkpoint = setup.as_ref().is_some_and(|setup| {
         !setup.aside
             && setup.checkpointed
-            && link.extra.get("sharedSetup").and_then(Value::as_str) == Some(&setup.id)
+            && link.shared_setup.as_deref() == Some(setup.id.as_str())
     });
     let key: Option<[u8; 32]> = link.key.as_deref().and_then(decode_exact);
     let secret: Option<[u8; 32]> = link.secret.as_deref().and_then(decode_exact);
@@ -623,7 +588,7 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
         .unwrap_or(fallback_name);
     let main = setup
         .as_ref()
-        .and_then(|setup| decode_exact(&setup.primary));
+        .and_then(|setup| setup.primary.as_deref().and_then(decode_exact));
     let mut members = vec![];
     if checkpoint
         && let Some(shared) = shared
@@ -659,10 +624,10 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
             });
         }
     }
-    if setup.is_none() {
+    if link.setup.is_none() {
         members = legacy::members(&link.extra, here);
     }
-    let enrollers = legacy::enrollers(&link.extra);
+    let enrollers = if link.setup.is_none() { legacy::enrollers(&link.extra) } else { vec![] };
     let mut box_keys: BTreeSet<_> = members.iter().map(|member| encode(&member.key)).collect();
     box_keys.extend(enrollers.iter().map(|key| encode(key)));
     box_keys.extend(here.map(|key| encode(&key)));
@@ -679,12 +644,12 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
     let authority = match setup {
         Some(setup) if setup.aside => Authority::Aside,
         Some(setup) if setup.managed || main != here => Authority::Managed,
-        _ if link.extra.contains_key("setup") || !enrollers.is_empty() => Authority::Managed,
+        _ if link.setup.is_some() || !enrollers.is_empty() => Authority::Managed,
         _ if configured => Authority::Standalone,
         _ => Authority::Unconfigured,
     };
     if matches!(authority, Authority::Aside) {
-        link.phones.clear();
+        link.devices.clear();
     }
     // Mac setup supplies its own device switch and identity. Loading a projected link alone
     // cannot authorize an SSH pairing or bootstrap while that switch is unavailable.
@@ -700,10 +665,7 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
         .zip(key)
         .map(|((url, secret), key)| {
             let grants = if enabled {
-                let state = DeviceRoster {
-                    devices: link.phones.clone(),
-                    removed: link.removed.clone(),
-                };
+                let state = &link.details;
                 state
                     .devices
                     .iter()
@@ -739,6 +701,7 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
     Ok((
         Store {
             path,
+            kind,
             link,
             authority,
             configured,
@@ -752,11 +715,16 @@ fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Lo
 }
 
 impl Store {
+    fn edit<T, E: From<io::Error>>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T, E>) -> Result<T, E> {
+        let _lock = link::lock(&self.path)?;
+        let home = self.path.parent().and_then(Path::parent).expect("link is under run");
+        let (latest, _, _, _) = load(home, String::new(), self.kind)?;
+        *self = latest;
+        edit(self)
+    }
+
     fn state(&self) -> DeviceRoster {
-        DeviceRoster {
-            devices: self.link.phones.clone(),
-            removed: self.link.removed.clone(),
-        }
+        self.link.details.clone()
     }
 
     async fn run(
@@ -772,28 +740,28 @@ impl Store {
             let work = tokio::task::spawn_blocking(move || {
                 match command {
                     Command::LegacyMail(mac, payload, now, answer) => {
-                        let result = self.take_legacy(mac, payload, now);
+                        let result = self.edit(|store| store.take_legacy(mac, payload, now));
                         if matches!(result, Ok(Some(_))) {
                             legacy.send_replace(Arc::new(self.legacy_roster()));
                         }
                         let _ = answer.send(result);
                     }
                     Command::LeaveLegacy(mac, answer) => {
-                        let result = self.leave_legacy(mac);
+                        let result = self.edit(|store| store.leave_legacy(mac));
                         if matches!(result, Ok(true)) {
                             legacy.send_replace(Arc::new(self.legacy_roster()));
                         }
                         let _ = answer.send(result);
                     }
                     Command::Pair(device, now, answer) => {
-                        let result = self.pair(device, now);
+                        let result = self.edit(|store| store.pair(device, now));
                         if result.is_ok() {
                             published.send_replace(Arc::new(self.state()));
                         }
                         let _ = answer.send(result);
                     }
                     Command::Remove(devices, actor, answer) => {
-                        let result = self.remove(devices, actor);
+                        let result = self.edit(|store| store.remove(devices, actor));
                         if result.is_ok() {
                             published.send_replace(Arc::new(self.state()));
                         }
@@ -821,6 +789,7 @@ impl Store {
     }
 
     fn legacy_roster(&self) -> LegacyRoster {
+        if self.link.setup.is_some() { return LegacyRoster::default(); }
         LegacyRoster {
             macs: legacy::enrollers(&self.link.extra),
             members: legacy::members(&self.link.extra, self.here()),
@@ -828,12 +797,13 @@ impl Store {
     }
 
     fn leave_legacy(&mut self, mac: ComputerKey) -> io::Result<bool> {
+        if self.link.setup.is_some() { return Ok(false); }
         let mut next = self.link.clone();
         if !legacy::leave(&mut next.extra, mac) {
             return Ok(false);
         }
-        next.version = Some(1);
-        kept::write_durable(&self.path, &next)?;
+        next.format_version = 1;
+        link::write(&self.path, &next)?;
         self.link = next;
         let roster = self.legacy_roster();
         self.box_keys = roster
@@ -853,12 +823,13 @@ impl Store {
         payload: serde_json::Map<String, Value>,
         now: Millis,
     ) -> io::Result<Option<Vec<Member>>> {
+        if self.link.setup.is_some() { return Ok(None); }
         let mut next = self.link.clone();
         if !legacy::take(&mut next.extra, mac, &payload, now) {
             return Ok(None);
         }
-        next.version = Some(1);
-        kept::write_durable(&self.path, &next)?;
+        next.format_version = 1;
+        link::write(&self.path, &next)?;
         let here = next
             .key
             .as_deref()
@@ -895,7 +866,7 @@ impl Store {
         if !self.configured {
             return Err(Error::NoRelay);
         }
-        if self.link.phones.len() >= 64 {
+        if self.link.devices.len() >= 64 {
             return Err(Error::Full);
         }
         let mut bytes = [0; 12];
@@ -962,14 +933,12 @@ impl Store {
     }
 
     fn save(&mut self, devices: Vec<Device>, removed: Vec<Revocation>) -> io::Result<()> {
-        let mut next = serde_json::to_value(&self.link)?;
-        next["formatVersion"] = 1.into();
-        next["phones"] = serde_json::to_value(&devices)?;
-        next["removed"] = serde_json::to_value(&removed)?;
-        kept::write_durable(&self.path, &next)?;
-        self.link.version = Some(1);
-        self.link.phones = devices;
-        self.link.removed = removed;
+        let mut next = self.link.clone();
+        next.format_version = 1;
+        next.devices = devices;
+        next.removed = removed;
+        link::write(&self.path, &next)?;
+        self.link = next;
         Ok(())
     }
 }

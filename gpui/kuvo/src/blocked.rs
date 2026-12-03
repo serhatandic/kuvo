@@ -80,7 +80,7 @@ pub fn render(blocked: &Blocked, cx: &mut Context<Workspace>) -> AnyElement {
 }
 
 /// The words for a computer that can't be reached, where the box says nothing more: what to do.
-pub fn unreached_words(name: &str) -> (String, String) {
+pub(crate) fn unreached_words(name: &str) -> (String, String) {
     (format!("Can’t reach {name}"), "Make sure it’s on and connected, then Try Again.".to_owned())
 }
 

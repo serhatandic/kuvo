@@ -114,7 +114,7 @@ impl ConversationView {
 
     /// Esc, or Cancel: the bubble back as it was, the keyboard in the composer. (Not once it's on
     /// its way.)
-    pub fn cancel_edit_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_edit_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.edit_sent.as_ref().is_none_or(EditSent::busy) {
             return;
         }
@@ -123,7 +123,7 @@ impl ConversationView {
     }
 
     /// Send: the edited words to the box of the conversation's computer, in the message's place.
-    pub fn send_edit_sent(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send_edit_sent(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = self.edit_sent.as_mut().filter(|edit| !edit.busy()) else { return };
         let text = edit.field.read(cx).text().to_owned();
         // (All that's marked pasted now, where anything is or was.)

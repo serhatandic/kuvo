@@ -176,7 +176,7 @@ impl Item {
         value
     }
 
-    pub fn usable_on(&self, host: &str) -> bool {
+    pub(crate) fn usable_on(&self, host: &str) -> bool {
         self.sites.iter().any(|site| {
             host == site
                 || (site.contains('.')
@@ -223,7 +223,7 @@ fn sites(given: &Value) -> Result<Vec<String>> {
     Ok(unique)
 }
 
-pub fn site_of(given: &str) -> Option<String> {
+pub(crate) fn site_of(given: &str) -> Option<String> {
     let given = given.trim().to_lowercase();
     let has_scheme = given.split_once("://").is_some_and(|(scheme, _)| {
         scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())

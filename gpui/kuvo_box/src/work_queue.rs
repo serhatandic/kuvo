@@ -126,7 +126,7 @@ pub struct Counts {
     #[serde(default, rename = "needsYouAt")]
     pub needs_you_at: Option<Vec<i64>>,
     /// Each label's open items, by its id, over the whole queue whatever narrows the view. None
-    /// from an older box, or where another computer's part is known to be incomplete.
+    /// from an older box; for its sidebar view we fill these from the known open rows.
     #[serde(default)]
     pub labels_open: Option<HashMap<String, usize>>,
     /// The whole queue's open items, whatever narrows the view (None as for `labels_open`).
@@ -169,6 +169,12 @@ pub struct Stamp {
 /// A note or a comment; a reply names the comment it answers by when that was written.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Note {
+    /// Its id, to edit or delete it by (`work-queue.notes.edit`; none from an older box).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Its number on the item, as the box gives it: it stays when another note is deleted.
+    #[serde(default)]
+    pub number: Option<u64>,
     #[serde(default)]
     pub at: f64,
     #[serde(default)]
@@ -281,6 +287,10 @@ pub const PAGE: usize = 100;
 
 /// The feature of a box that keeps whether its computer's app shows the Work Queue.
 pub const QUEUE_PREFERENCES: &str = "work-queue.preferences";
+
+/// The box edits and deletes an item's notes (`noteEdit`, `noteDelete`): you any note, an agent
+/// its own.
+pub const NOTES_EDIT: &str = "work-queue.notes.edit";
 
 /// The Work Queue's choices as a box keeps them (`kuvo/work-queue/preferences`). `use_work_queue`
 /// is for all your computers: whether sessions work from their linked items and keep their status
@@ -463,6 +473,8 @@ pub struct Whole {
     pub mentions: Vec<Mention>,
     pub relations: Vec<ItemRelation>,
     pub can_link_items: bool,
+    /// Its notes may be edited and deleted now (`canEditNotes`: not deleted, not on its way).
+    pub can_edit_notes: bool,
 }
 
 /// An owner in a view: what it is, and its title.
@@ -680,7 +692,39 @@ impl BoxClient {
     /// Every queue on the box and on each other of your computers, with the box's counts (of all
     /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
-        self.queue_view(&Narrow::default().route())
+        let mut said = self.queue_view(&Narrow::default().route())?;
+        // Compatibility with older boxes (including beta.57, which omits these two counts
+        // when a peer's last summary is incomplete). Only the unfiltered view can supply them.
+        // Retire this fallback once every supported box supplies both counts.
+        if said.counts.labels_open.is_none() {
+            let open = |id: &str, statuses: &[Status]| id != "removed" && statuses.iter()
+                .find(|status| status.id == id).is_none_or(|status| !status.closed);
+            // If open rows were paged, ask only further down those statuses, not the entire
+            // closed history. Keep the first page for drawing. A failed read leaves the known
+            // rows countable rather than hiding the sidebar again.
+            let more: std::collections::BTreeMap<_, _> = said.more.iter()
+                .filter(|(status, _)| open(status, &said.statuses))
+                .map(|(status, count)| (status.clone(), PAGE.saturating_add(*count)))
+                .collect();
+            let further = if more.is_empty() {
+                None
+            } else {
+                self.queue_view(&Narrow { more, ..Narrow::default() }.route()).ok()
+            };
+            let known = further.as_ref().unwrap_or(&said);
+            let labels_open = known.counts.labels_open.clone().unwrap_or_else(|| {
+                known.labels.iter().map(|label| {
+                    let count = known.items.iter().filter(|item| open(&item.status, &known.statuses) && item.labels.contains(&label.id)).count();
+                    (label.id.clone(), count)
+                }).collect()
+            });
+            // Both fallback counts come from the same read, even if an item changed meanwhile.
+            let open_total = known.counts.open_total.unwrap_or(known.counts.open);
+            said.counts.labels_open = Some(labels_open);
+            said.counts.open_total.get_or_insert(open_total);
+        }
+        said.counts.open_total.get_or_insert(said.counts.open);
+        Ok(said)
     }
 
     /// A conversation's queue and the items linked to it, for resolving chat references.
@@ -735,6 +779,7 @@ impl BoxClient {
             mentions: read_all(said.get("bodyMentions")),
             relations: read_all(said.get("itemRelations")),
             can_link_items: said.get("canLinkItems").and_then(Value::as_bool).unwrap_or(false),
+            can_edit_notes: said.get("canEditNotes").and_then(Value::as_bool).unwrap_or(false),
         })
     }
 
@@ -798,6 +843,18 @@ impl BoxClient {
             return Err(Error::BadAnswer("The picture couldn’t be removed. Update Kuvo on the computer that keeps this item, then try again.".into()));
         }
         Self::answered_item(answer)
+    }
+
+    /// Changes what one of an item's notes says, by its id ([`NOTES_EDIT`]).
+    pub fn edit_work_note(&self, item: &str, note: &str, text: &str) -> Result<Item> {
+        let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(json!({ "noteEdit": { "id": note, "text": text } })) };
+        self.item_answer(request)
+    }
+
+    /// Deletes one of an item's notes, by its id ([`NOTES_EDIT`]): its activity says one was.
+    pub fn delete_work_note(&self, item: &str, note: &str) -> Result<Item> {
+        let request = Request { method: "PATCH".into(), path: item_route(item), headers: Vec::new(), body: Some(json!({ "noteDelete": { "id": note } })) };
+        self.item_answer(request)
     }
 
     /// Deletes an item (the box keeps it a while, to bring back).

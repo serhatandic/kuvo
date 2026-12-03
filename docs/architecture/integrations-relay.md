@@ -13,6 +13,9 @@ conversation's authenticated loopback HTTP connection.
   remote header is projected to agent config or environment. The resident's Marketplace
   connection service owns OAuth, refresh and requests to the provider; it rechecks the
   installation and local credential on every request. Open apps use this same path.
+  A member withdraws the integration on deletion only after the main computer confirms
+  the committed removal. A re-added integration cannot inherit the removed installation's
+  credential, even if a computer missed the removal while away.
 - On each `tools/list`, read that index afresh, select the apps available in the conversation's
   folder (including Marketplace bot scope), and collect their MCP tool descriptors. A failure
   in one app does not remove the rest. The names are `integration_<app-id>__<tool>` under the

@@ -110,11 +110,9 @@ impl ObjectFormat {
             path: path.into(),
             source,
         };
-        let Some(bytes) = files::read(path).map_err(|err| unreadable(Box::new(err)))? else {
+        let Some(value) = files::read_json(path).map_err(|err| unreadable(Box::new(err)))? else {
             return Ok(None);
         };
-        let value = serde_json::from_str(&String::from_utf8_lossy(&bytes))
-            .map_err(|err| unreadable(Box::new(err)))?;
         match self.decode(value) {
             Ok(record) => Ok(Some(record)),
             Err(error @ Error::Unsupported { .. }) => Err(error),

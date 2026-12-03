@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -17,16 +16,6 @@ const PROOF_FOR: u64 = 300_000;
 pub(super) struct Clients {
     link: PathBuf,
     nonces: HashMap<String, u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Link {
-    id: String,
-    #[serde(default)]
-    macs: Vec<String>,
-    #[serde(default)]
-    mac_signs: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -49,7 +38,7 @@ impl Clients {
         self.check_client(vault, request, true)
     }
 
-    pub fn check_client(
+    pub(crate) fn check_client(
         &mut self,
         vault: &mut Vault,
         request: &DispatchRequest,
@@ -91,7 +80,7 @@ impl Clients {
             .map(|_| "mac".into())
     }
 
-    pub fn key_request(&mut self, given: serde_json::Map<String, serde_json::Value>) -> bool {
+    pub(crate) fn key_request(&mut self, given: serde_json::Map<String, serde_json::Value>) -> bool {
         serde_json::from_value(serde_json::Value::Object(given))
             .ok()
             .and_then(|proof| self.proved(proof, "kuvo-vault-key", "", true))
@@ -119,16 +108,18 @@ impl Clients {
         if self.nonces.contains_key(&proof.nonce) {
             return None;
         }
-        let link: Link = serde_json::from_slice(&fs::read(&self.link).ok()?).ok()?;
-        if !link.macs.contains(&proof.mac) {
+        let link: kuvo_store::link::Link = kuvo_store::link::read(&self.link).map_err(|error| eprintln!("{error}")).ok()??;
+        let macs: Vec<String> = serde_json::from_value(link.extra.get("macs")?.clone()).ok()?;
+        if !macs.contains(&proof.mac) {
             return None;
         }
+        let mac_signs: BTreeMap<String, String> = serde_json::from_value(link.extra.get("macSigns")?.clone()).ok()?;
         let bytes = URL_SAFE_NO_PAD
-            .decode(link.mac_signs.get(&proof.mac)?)
+            .decode(mac_signs.get(&proof.mac)?)
             .ok()?;
         let key = VerifyingKey::from_bytes(&bytes.try_into().ok()?).ok()?;
         let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(proof.proof).ok()?).ok()?;
-        let message = format!("{tag}\0{}\0{at}\0{}{rest}", link.id, proof.nonce);
+        let message = format!("{tag}\0{}\0{at}\0{}{rest}", link.id?, proof.nonce);
         key.verify_strict(message.as_bytes(), &signature).ok()?;
         if consume {
             self.nonces.insert(proof.nonce, now + PROOF_FOR * 2);

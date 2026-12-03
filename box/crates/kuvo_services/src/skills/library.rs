@@ -64,7 +64,7 @@ pub struct SkillLibrary {
 }
 
 impl SkillLibrary {
-    pub fn for_store(store: &SkillStore) -> Self {
+    pub(crate) fn for_store(store: &SkillStore) -> Self {
         let test = in_test_folder(&store.home, &store.account_home)
             .then(|| std::env::var("KUVO_TEST_GITHUB").ok().filter(|v| !v.is_empty())).flatten();
         let (api, raw) = test.map_or_else(|| ("https://api.github.com".into(), "https://raw.githubusercontent.com".into()), |b| (b.clone(), b));
@@ -115,7 +115,7 @@ impl SkillLibrary {
         Ok(repo)
     }
 
-    pub async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
+    pub(crate) async fn skills_in(&self, repo: &SkillRepository) -> Result<(Vec<RepositorySkill>, bool), SkillFailure> {
         let resp = self.github(&format!("{}/repos/{}/{}/git/trees/{}?recursive=1", self.api, repo.owner, repo.name, utf8_percent_encode(&repo.branch, SEG)), true).await?;
         if resp.status() != StatusCode::OK { return Err(SkillFailure::new(404, format!("{} wasn’t found on GitHub.", repo.id))); }
         let tree: GitHubTree = resp.json().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
@@ -142,7 +142,7 @@ impl SkillLibrary {
         Ok((skills.into_iter().filter(|s| !(is_hidden(s) && shown.contains(&s.name))).collect(), tree.truncated))
     }
 
-    pub async fn about_skill(&self, repo: &SkillRepository, folder: &str) -> SkillAbout {
+    pub(crate) async fn about_skill(&self, repo: &SkillRepository, folder: &str) -> SkillAbout {
         let key = format!("{}@{}:{folder}", repo.id.to_ascii_lowercase(), repo.branch);
         if let Some(hit) = self.abouts.lock().ok().and_then(|m| m.get(&key).cloned()) { return hit; }
         let _permit = self.about_sem.acquire().await.ok();
@@ -206,7 +206,7 @@ impl SkillLibrary {
     }
 }
 
-pub async fn limited_bytes(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, SkillFailure> {
+pub(crate) async fn limited_bytes(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, SkillFailure> {
     if resp.content_length().is_some_and(|n| n as usize > limit) { return Err(SkillFailure::new(422, "Response exceeded size limit.")); }
     let (mut out, mut stream) = (Vec::new(), resp.bytes_stream());
     while let Some(chunk) = stream.next().await {

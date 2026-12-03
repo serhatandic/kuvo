@@ -48,7 +48,8 @@ try {
   // (A shell with no profile to ask questions, whoever runs the tests.)
   const shell = { SHELL: "/bin/bash", BASH_SILENCE_DEPRECATION_WARNING: "1" };
   const a = await computer("A", undefined, () => shell);
-  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600" } : {}) }));
+  const search = process.env.KUVO_TEST_BROWSER_SEARCH;
+  const b = await computer("B", undefined, () => ({ ...shell, ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
   if (process.env.KUVO_TEST_AGENT_UPDATE === "1") {
     // Both computers only consult a local registry. Only B has a newer Grok release.
     const registry = http.createServer((ask, answer) => {

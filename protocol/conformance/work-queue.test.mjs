@@ -860,16 +860,75 @@ test("setup waiting counts follow Needs you and linked questions on both compute
   }, app);
   assert.equal(sent.status, 200, sent.text);
   await queueFrame(3);
+  if (!boxBinary().typescript) {
+    await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "needs-you",
+      "An open question didn't move the linked item to Needs you.");
+  }
   await check(member, 3, "The asking session's open linked item counts once, not the closed or removed items");
   const asks = await member("GET", `kuvo/sessions/${session}/asks`, undefined, app);
   assert.equal(asks.status, 200, asks.text);
   const dismissed = await member("POST", `kuvo/sessions/${session}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app);
   assert.equal(dismissed.status, 200, dismissed.text);
   await queueFrame(2);
+  if (!boxBinary().typescript) {
+    await until(async () => (await member("GET", "kuvo/work-queue/items/" + rows[1].id)).json.item.status === "in-progress",
+      "Answering the question didn't return the linked item to In progress.");
+  }
   const edited = await member("PATCH", "kuvo/work-queue/items/" + rows[0].id, { status: "todo" }, app);
   assert.equal(edited.status, 200, edited.text);
   await queueFrame(1);
   await check(member, 1, "Changing an item's status removes it from the waiting count");
+});
+
+test("linked work waits for all its questions, and an unlinked question stops holding it", { timeout: 45000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust linked ask lifecycle");
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const first = "ses_QueueAskFirst", second = "ses_QueueAskSecond", editor = "ses_QueueAskEditor";
+  for (const id of [first, second, editor]) lab.agents.seed(id, { title: id, directory: lab.home });
+  for (const id of [first, second]) {
+    lab.agents.script("Question " + id, [
+      { ask: ["_x.ai/ask_user_question", { toolCallId: id, questions: [{ id: "answer", question: "Which step?", options: [{ label: "Continue" }] }] }] },
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Continuing." } } },
+    ]);
+  }
+  const id = "wqi_twoasksfixture000001", stamp = { at: 1, by: { user: true } };
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [{
+    id, owner: "usr_you", title: "Two questions", number: 1, status: "todo", order: 1,
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [first, second].map(session => ({ session, since: 1 })),
+  }] }));
+  const ask = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const read = async () => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  const question = async session => {
+    const response = await ask("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_" + (session === first ? "firstquestion" : "secondquestion"), text: "Question " + session }, app);
+    assert.equal(response.status, 200, response.text);
+    await until(async () => {
+      const item = await read();
+      return item.status === "needs-you" && item.updated.by.session === session;
+    }, "The linked question did not hold the item");
+  };
+  const dismiss = async session => {
+    const asks = await ask("GET", `kuvo/sessions/${session}/asks`, undefined, app);
+    assert.equal(asks.status, 200, asks.text);
+    const answer = await ask("POST", `kuvo/sessions/${session}/asks/${asks.json.asks[0].id}`, { dismiss: true }, app);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  await question(first);
+  await question(second);
+  await dismiss(first);
+  await until(async () => {
+    const item = await read();
+    return item.status === "needs-you" && item.updated.by.session === first;
+  }, "Answering one question must not release the other");
+  const args = { item: id, unlink: [second] };
+  await lab.agents.holdTurn(editor, { name: "queue_update", args });
+  const unlinked = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: editor });
+  assert.equal(unlinked.json.isError, false, unlinked.text);
+  assert.equal((await read()).status, "in-progress");
+  await dismiss(second);
+  await lab.agents.finishTurn(editor);
 });
 
 // Another computer's Work Queue is asked of it, a page at a time, never cut (#5334).
@@ -1863,6 +1922,47 @@ test("a session an agent starts is linked to the item it names before it sees it
   assert.equal(JSON.parse(readFileSync(path.join(lab.home, "agents", "sessions", byTask, "session.json"), "utf8")).metadata.kuvo.startedBy, scout.id);
 });
 
+test("a linked turn ending leaves work in progress until the agent explicitly requests review", { timeout: 45000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust linked turn lifecycle");
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const author = "ses_QueueTurnAuthor", barrier = "ses_QueueTurnBarrier";
+  lab.agents.seed(author, { title: "Author" });
+  lab.agents.seed(barrier, { title: "Barrier" });
+  const stamp = { at: 1, by: { user: true } };
+  const item = (id, title, session, number) => ({
+    id, owner: "usr_you", title, number, order: number, status: "todo",
+    created: stamp, updated: stamp, events: [], notes: [], sessions: [{ session, since: 1 }],
+  });
+  const first = item("wqi_turnauthorfixture001", "Author work", author, 1);
+  const second = item("wqi_turnbarrierfixture01", "Barrier work", barrier, 2);
+  write(path.join(lab.home, "run/work-queue/model.json"), JSON.stringify({ model: 2, at: 1 }));
+  write(path.join(lab.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [first, second] }));
+  const ask = lab.connect(await lab.start().ready());
+  const route = id => "kuvo/work-queue/items/" + id;
+  const read = async id => (await ask("GET", route(id))).json.item;
+  const progress = async id => until(async () => (await read(id)).status === "in-progress", "Linked turn did not start work");
+  await lab.agents.holdTurn(author);
+  await progress(first.id);
+  await lab.agents.finishTurn(author);
+  // Lifecycle events are processed in order. A later linked start proves the
+  // preceding idle was handled; an immediate read after idle alone could race.
+  await lab.agents.holdTurn(barrier);
+  await progress(second.id);
+  assert.equal((await read(first.id)).status, "in-progress");
+  assert.deepEqual((await read(first.id)).notes, []);
+  const args = { item: first.id, status: "In review" };
+  await lab.agents.holdTurn(author, { name: "queue_update", args });
+  const changed = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", arguments: args, session: author });
+  assert.equal(changed.json.isError, false, changed.text);
+  assert.equal((await read(first.id)).status, "in-review");
+  await lab.agents.finishTurn(author);
+  await lab.agents.holdTurn(author);
+  assert.equal((await read(first.id)).status, "in-review");
+  await lab.agents.finishTurn(author);
+  await lab.agents.finishTurn(barrier);
+});
+
 test("a running agent adds, lists and reads its numbered work with an attachment", { timeout: 45000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const lab = await computer("Lab");
@@ -1921,13 +2021,10 @@ test("a running agent adds, lists and reads its numbered work with an attachment
 
   const status = "In progress";
   if (!boxBinary().typescript) {
-    const ended = await until(async () => {
-      const item = (await ask("GET", "kuvo/work-queue/items/" + number)).json?.item;
-      return item?.status === "in-review" && item;
-    }, "The finished turn didn't reach the Work Queue.");
-    assert.equal(ended.notes.at(-1).text, 'Session "Author" ended its turn.');
+    const ended = (await ask("GET", "kuvo/work-queue/items/" + number)).json.item;
+    assert.equal(ended.status, "in-progress");
   }
-  // These tool calls start another turn, so the reviewed item is working again.
+  // Starting another turn leaves the item working.
   const callWhileWorking = async (name, args) => {
     await lab.agents.holdTurn(session.id, { name, args });
     await until(async () => (await ask("GET", "kuvo/work-queue/items/" + number)).json?.item?.status === "in-progress",
@@ -1966,6 +2063,13 @@ test("a running agent adds, lists and reads its numbered work with an attachment
   const repeatedImport = await call("queue_import", imports);
   assert.equal(repeatedImport.json.isError, false, repeatedImport.text);
   assert.match(repeatedImport.json.text, /#171 \(already in the Work Queue here\)/);
+  if (!boxBinary().typescript) {
+    const reviewed = await call("queue_update", { item: Number(number), status: "In review" });
+    assert.equal(reviewed.json.isError, false, reviewed.text);
+    await lab.agents.finishTurn(session.id);
+    await lab.agents.holdTurn(session.id);
+    assert.equal((await ask("GET", "kuvo/work-queue/items/" + number)).json.item.status, "in-review");
+  }
 });
 
 test("an agent records work edits and only restores agent deletions", { timeout: 45000 }, async t => {
@@ -4048,6 +4152,29 @@ test("a temporarily unreadable owner file remains in place without losing its wo
   assert.deepEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items.map(item => item.title), ["Precious"]);
 });
 
+test("open sidebar counts include known rows even when an older peer left rows out", { timeout: 60000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust box sidebar counts.");
+  const { computer, relay } = await bench(t);
+  const studio = await computer("Studio");
+  const { member } = seedPeerSetup(studio.home, relay.url);
+  const root = path.join(studio.home, "run", "work-queue");
+  const stamp = { at: Date.now() - 60000, by: { user: true } };
+  const label = { id: "lbl_design", name: "Design", color: "sky" };
+  const row = (number, status) => ({ id: "wqi_" + String(number).padStart(20, "0"), owner: "usr_you", number, title: "Item " + number, status, order: number, priority: "normal", labels: [label.id], sessions: [], fileCount: 0, noteCount: 0, linkCount: 0, created: stamp, updated: stamp });
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(root, "labels.json"), JSON.stringify({ formatVersion: 1, labels: [label] }));
+  write(path.join(root, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [row(1, "todo"), row(2, "done")] }));
+  write(path.join(root, "peers", member.key + ".json"), JSON.stringify({ formatVersion: 1, id: "wqt_abcdefgh", at: stamp.at, heard: stamp.at + 100, kind: "machine", items: [row(3, "todo"), row(4, "canceled")], untold: 54, owners: [], labels: [label] }));
+  const ask = studio.connect(await studio.start().ready());
+  for (const suffix of ["", "&statuses=done&rows=0"]) {
+    const answer = await ask("GET", "kuvo/work-queue?owner=all&glance=1&counts=1" + suffix);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.computers.find(row => row.key === member.key).untold, 54);
+    assert.equal(answer.json.counts.open_total, 2);
+    assert.deepEqual(answer.json.counts.labels_open, { [label.id]: 2 });
+  }
+});
+
 test("a kept summary from an older computer is shown, and a future one is refused and survives unlink", { timeout: 60000 }, async t => {
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio");
@@ -5065,6 +5192,47 @@ async function nativeQueueMcp(home, session, name, args, claim) {
   const words = await response.text();
   return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
 }
+
+test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native MCP");
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const session = "ses_ToolFields";
+  lab.agents.seed(session, { title: "Tool fields" });
+  const ask = lab.connect(await lab.start().ready());
+  const call = async (name, args) => {
+    await lab.agents.holdTurn(session, { name, args });
+    return nativeQueueMcp(lab.home, session, name, args, session);
+  };
+  const invalid = await call("queue_add", { title: "Must not be saved", lane: "Immediate" });
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /queue_add has no 'lane'; use labels: \["Immediate"\]/);
+  assert.match(invalid.content[0].text, /Valid parameters: .*labels/);
+  const before = await ask("GET", "kuvo/work-queue?owner=all");
+  assert.equal(before.json.items.some(item => item.title === "Must not be saved"), false);
+  const valid = await call("queue_add", { title: "Saved correctly" });
+  assert.equal(valid.isError, false, JSON.stringify(valid));
+  assert.equal((await ask("GET", "kuvo/work-queue?owner=all")).json.items.some(item => item.title === "Saved correctly"), true);
+  for (const name of ["browser_snapshot", "schedule_wake_up", "start_session"]) {
+    const refused = await call(name, { stray: true });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, new RegExp(name + " has no 'stray'"));
+  }
+  const nested = await call("queue_import", { items: [{ number: 171, title: "Must not import", lane: "Immediate" }] });
+  assert.equal(nested.isError, true);
+  assert.match(nested.content[0].text, /queue_import has no 'items\[0\]\.lane'/);
+  const legacyImport = await call("queue_import", { items: [{ number: 171, title: "Old import", category: "Done" }] });
+  assert.equal(legacyImport.isError, false, JSON.stringify(legacyImport));
+  assert.match(legacyImport.content.map(c => c.text).join("\n"), /Warning: queue_import accepts the older 'category'/);
+  assert.equal((await ask("GET", "kuvo/work-queue/items/171")).json.item.status, "done");
+  // Older tool definitions advertised wait on send_message and start_session.
+  // A stale caller still gets the ordinary answer, with a warning.
+  const legacy = await call("start_session", { task: "Legacy caller", title: "Legacy caller", chat: true, model: "grok-cli/acp-test", wait: false, mode: "build" });
+  assert.equal(legacy.isError, false, JSON.stringify(legacy));
+  assert.match(legacy.content[0].text, /Started "Legacy caller"/);
+  assert.match(legacy.content.map(c => c.text).join("\n"), /Warning: start_session no longer uses 'mode', 'wait'/);
+  await lab.agents.finishTurn(session);
+});
 
 async function nativeQueueChild(t, askFirst = false, extraRules = []) {
   const { computer } = await bench(t, { agents: true });

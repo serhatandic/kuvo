@@ -31,8 +31,10 @@ use antigravity_refusals::{Kind as RefusalKind, Refusals};
 mod cursor;
 #[path = "standalone_google.rs"]
 mod google;
-pub use google::antigravity_legacy;
-pub use google::antigravity_summary;
+#[cfg(test)]
+use google::antigravity_legacy;
+#[cfg(test)]
+use google::antigravity_summary;
 #[cfg(test)]
 #[path = "standalone_tests.rs"]
 mod tests;

@@ -95,20 +95,25 @@ pub struct TwoComputers {
 
 impl TwoComputers {
     pub fn start() -> TwoComputers {
-        TwoComputers::with(None, false)
+        TwoComputers::with(None, false, None)
     }
 
     /// B with a browser: a Chrome for Testing build as a box keeps one (`chromium-version` beside it).
     pub fn with_browser(build: &Path) -> TwoComputers {
-        TwoComputers::with(Some(build), false)
+        TwoComputers::with(Some(build), false, None)
+    }
+
+    /// B's browser uses a test-local search engine instead of an external service.
+    pub fn with_browser_search(build: &Path, search: &str) -> TwoComputers {
+        TwoComputers::with(Some(build), false, Some(search))
     }
 
     /// B has a newer release of its scripted Grok, from a stand-in registry.
     pub fn with_agent_update() -> TwoComputers {
-        TwoComputers::with(None, true)
+        TwoComputers::with(None, true, None)
     }
 
-    fn with(chrome: Option<&Path>, agent_update: bool) -> TwoComputers {
+    fn with(chrome: Option<&Path>, agent_update: bool, search: Option<&str>) -> TwoComputers {
         let one = ONE_PAIR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let script = manifest.join("../../protocol/conformance/two-computers.mjs");
@@ -127,6 +132,9 @@ impl TwoComputers {
         }
         if let Some(chrome) = chrome {
             command.env("KUVO_TEST_CHROME_BUILD", chrome);
+        }
+        if let Some(search) = search {
+            command.env("KUVO_TEST_BROWSER_SEARCH", search);
         }
         let mut child = command.spawn().expect("node runs the two computers' fixture (it must be on the PATH, as for the conformance cases)");
         let output = child.stdout.take().expect("its output");

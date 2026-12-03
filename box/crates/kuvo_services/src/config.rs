@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 pub const SERVERS: &[&str] = &["mcp", "servers"];
 pub const CHANGED_SINCE: &str = "It changed since you read it.";
-pub const UNOWNED_SETTINGS: &str = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
+pub(crate) const UNOWNED_SETTINGS: &str = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
 const BAD_CHANGES: &str = r#"Send {"changes": [{"path": [keys…], "value": …}]}."#;
 
 fn shared_agents(home: &Path, settings: &mut Map<String, Value>) -> io::Result<()> {
@@ -32,7 +32,7 @@ pub fn is_key_name(name: &str) -> bool {
     name.strip_prefix("KUVO_KEY_").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
-pub fn in_test_folder(home: &Path, account_home: &Path) -> bool {
+pub(crate) fn in_test_folder(home: &Path, account_home: &Path) -> bool {
     let loc = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let resolved = loc(home);
     resolved != loc(&account_home.join(".kuvo-code"))
@@ -58,7 +58,7 @@ pub fn box_env(home: &Path, var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.is_empty())
 }
 
-pub fn app_key_files(home: &Path) -> Option<String> {
+pub(crate) fn app_key_files(home: &Path) -> Option<String> {
     box_env(home, "KUVO_KEYS").map(|v| v.trim_end_matches('/').to_owned()).filter(|v| !v.is_empty())
 }
 
@@ -123,7 +123,7 @@ impl SettingsChanged {
     }
 }
 
-pub fn problem_refusal(problem: &str) -> Refusal {
+pub(crate) fn problem_refusal(problem: &str) -> Refusal {
     Refusal::json(StatusCode::CONFLICT, json!({ "message": format!("The engine's settings file can't be changed from here: {problem}"), "problem": problem }))
 }
 
@@ -168,7 +168,7 @@ pub fn map_value_at<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'
     value_at(map.get(first)?, rest)
 }
 
-pub fn setting_at(object: &Map<String, Value>, keys: &[String], value: Value) -> Map<String, Value> {
+pub(crate) fn setting_at(object: &Map<String, Value>, keys: &[String], value: Value) -> Map<String, Value> {
     let Some((first, rest)) = keys.split_first() else { return object.clone() };
     let mut next = object.clone();
     if rest.is_empty() {
@@ -180,7 +180,7 @@ pub fn setting_at(object: &Map<String, Value>, keys: &[String], value: Value) ->
     next
 }
 
-pub fn sorted_keys(value: &Value) -> Value {
+pub(crate) fn sorted_keys(value: &Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.iter().map(sorted_keys).collect()),
         Value::Object(map) => {
@@ -194,7 +194,7 @@ pub fn sorted_keys(value: &Value) -> Value {
 
 pub fn sorted_json(value: &Value) -> String { serde_json::to_string(&sorted_keys(value)).unwrap_or_default() }
 
-pub fn rewrite_key_refs(value: &Value, keys_named: &str, include_env: bool) -> Value {
+pub(crate) fn rewrite_key_refs(value: &Value, keys_named: &str, include_env: bool) -> Value {
     match value {
         Value::String(s) => Value::String(rewrite_key_refs_str(s, keys_named, include_env)),
         Value::Array(items) => Value::Array(items.iter().map(|i| rewrite_key_refs(i, keys_named, include_env)).collect()),
@@ -233,7 +233,7 @@ fn link_target(file: &Path) -> PathBuf {
     target
 }
 
-pub fn write_settings_file(settings: &Map<String, Value>, changes: &[SettingChange], file: &Path, keys_named: &str) -> SettingsChanged {
+pub(crate) fn write_settings_file(settings: &Map<String, Value>, changes: &[SettingChange], file: &Path, keys_named: &str) -> SettingsChanged {
     let next = changes.iter().fold(settings.clone(), |acc, ch| setting_at(&acc, &ch.path, rewrite_key_refs(&ch.value, keys_named, false)));
     if file.ends_with(kuvo_store::settings::FILE) && let Err(error) = kuvo_store::settings::validate(&next) {
         return SettingsChanged::Err { status: 400, message: format!("Invalid settings: {error}"), problem: None };
@@ -258,11 +258,11 @@ fn parse_changes(raw: &Value) -> Option<Vec<SettingChange>> {
     }).collect()
 }
 
-pub fn change_settings_file(raw: &Value, file: &Path, lock: &Path, keys_named: &str) -> SettingsChanged {
+pub(crate) fn change_settings_file(raw: &Value, file: &Path, lock: &Path, keys_named: &str) -> SettingsChanged {
     change_settings_recorded(raw,file,lock,keys_named,|_,_,_|{})
 }
 
-pub fn change_settings_recorded(raw: &Value, file: &Path, lock: &Path, keys_named: &str,
+pub(crate) fn change_settings_recorded(raw: &Value, file: &Path, lock: &Path, keys_named: &str,
     record: impl FnOnce(&Map<String,Value>,&Map<String,Value>,&[SettingChange])) -> SettingsChanged {
     let Some(parsed) = parse_changes(raw) else {
         return SettingsChanged::Err { status: 400, message: BAD_CHANGES.into(), problem: None };

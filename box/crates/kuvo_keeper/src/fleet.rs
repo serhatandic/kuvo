@@ -1221,5 +1221,10 @@ mod tests {
         assert!(!candidate.primary_may_switch(&home, 5_000, 1, 2).unwrap());
         let kept: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
         assert_eq!(kept["at"], 5_000, "the wait starts again from this round");
+        std::fs::write(&clock, b"{").unwrap();
+        assert!(!candidate.primary_may_switch(&home, 6_000, 1, 2).unwrap());
+        let rebuilt: Value = serde_json::from_slice(&std::fs::read(&clock).unwrap()).unwrap();
+        assert_eq!(rebuilt["at"], 6_000);
+        assert_eq!(rebuilt["release"], kept["release"]);
     }
 }

@@ -190,6 +190,28 @@ async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
     relay.shutdown().await;
 }
 
+async fn persisted_relay(record: &Path, range_start: u16) -> (ToolRelay, u16) {
+    // Choose a non-ephemeral port so another test's outbound socket cannot
+    // take it during the intentional gap between residents. Confirm that the
+    // first listener has it before giving any agent a credential.
+    let start = std::process::id() % 3_000;
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    for offset in 0..3_000 {
+        let port = range_start + ((start + offset) % 3_000) as u16;
+        let Ok(reservation) = std::net::TcpListener::bind(("127.0.0.1", port)) else {
+            continue;
+        };
+        std::fs::write(record, json!({"port":port}).to_string()).unwrap();
+        drop(reservation);
+        let relay = ToolRelay::new(Some(record.to_owned()), program("said", None)).unwrap();
+        if relay.port().await.unwrap() == port {
+            return (relay, port);
+        }
+        relay.shutdown().await;
+    }
+    panic!("a loopback port for the restart fixture");
+}
+
 // toolrelay.test.ts: "an agent that outlived its bridge (held through an
 // update) reaches its tools at the same address with the same key; a key the
 // new bridge took up no agent for is turned down"
@@ -197,35 +219,109 @@ async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
 async fn an_agent_that_outlived_its_resident_reaches_its_tools_at_the_same_address_and_key() {
     let scratch = tempfile::tempdir().unwrap();
     let record = scratch.path().join("run/agents/relay.json");
-    // Reserve an available, non-ephemeral loopback port for this fixture.
-    // Port zero can be reallocated to any concurrent test's outbound socket
-    // during the intentional gap where neither resident is listening.
-    let start = std::process::id() % 10_000;
-    let (port, reservation) = (0..10_000)
-        .map(|offset| (20_000 + (start + offset) % 10_000) as u16)
-        .find_map(|port| {
-            std::net::TcpListener::bind(("127.0.0.1", port))
-                .ok()
-                .map(|listener| (port, listener))
-        })
-        .expect("a loopback port for the restart fixture");
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    std::fs::write(&record, json!({"port":port}).to_string()).unwrap();
-    drop(reservation);
-    let first = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    let (first, port) = persisted_relay(&record, 20_000).await;
     let one = first.relayed_tools("ses_one", 1).await.unwrap().unwrap();
     assert_eq!(one.url, format!("http://127.0.0.1:{port}/mcp"));
     let two = first.relayed_tools("ses_two", 1).await.unwrap().unwrap();
     first.shutdown().await;
     drop(first);
     // The next resident took up ses_one's agent; ses_two's was gone by then.
+    // Two replacements (an update trial and rollback): the held client
+    // never receives a new credential or re-registers with either resident.
+    for _ in 0..2 {
+        let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+        assert_eq!(next.port().await.unwrap(), port);
+        next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
+        let (status, answer) = call(&one, 1, None).await;
+        assert_eq!(status, 200);
+        assert_eq!(said(&answer), "ses_one");
+        assert_eq!(call(&two, 2, None).await.0, 401);
+        next.shutdown().await;
+    }
+}
+
+// When a restart cannot read every holder, it cannot conclude that an agent is gone.
+#[tokio::test]
+async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomplete() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = scratch.path().join("run/agents/relay.json");
+    let (first, port) = persisted_relay(&record, 26_000).await;
+    let one = first.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let background = first.relayed_tools("ses_background", 2).await.unwrap().unwrap();
+    let idle = first.relayed_tools("ses_idle", 3).await.unwrap().unwrap();
+    let gone = first.relayed_tools("ses_gone", 4).await.unwrap().unwrap();
+    let acp = first.relayed_tools("ses_acp_idle", 5).await.unwrap().unwrap();
+    first.shutdown().await;
+    let home = kuvo_store::home::Home::new(scratch.path().to_owned()).unwrap();
+    let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
+    let unreadable = home.run().join("agents/hold/0123456789ab.json");
+    std::fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
+    std::fs::write(&unreadable, b"unreadable holder record").unwrap();
+    let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    let inventory = runtime.take_up_tools(&next).await;
+    assert_eq!(next.port().await.unwrap(), port);
+    let (status, answer) = call(&one, 1, None).await;
+    assert_eq!(status, 200, "an incomplete inventory must not revoke a running agent’s key");
+    assert_eq!(said(&answer), "ses_one");
+    assert!(inventory.is_err());
+    // A real on-disk holder record, with the live test process standing in for
+    // the holder (no agent process or credentials from the real computer).
+    let pid = std::process::id();
+    let identity = kuvo_os::process::ProcessIdentity::read(pid).unwrap().unwrap();
+    let holder = json!({
+        "proto":"hold/1", "holder":"kuvo-box/1", "id":"0123456789ab",
+        "kind":"jsonrpc", "pid":pid, "program":"fixture", "started":0,
+        "generation":1, "key":"fixture", "process":identity,
+        "meta": {"turns":{"thread":{"session":"ses_one","from":0,"turn":"active"}},
+            "backgroundSessions":{"ses_background":{}}, "session":"ses_idle",
+            "sessions":{"native-acp":{"session":"ses_acp_idle"}}}
+    });
+    std::fs::write(&unreadable, holder.to_string()).unwrap();
+    runtime.take_up_tools(&next).await.unwrap();
+    for (tools, session) in [(&one, "ses_one"), (&background, "ses_background"), (&idle, "ses_idle"), (&acp, "ses_acp_idle")] {
+        let (status, answer) = call(tools, 3, None).await;
+        assert_eq!(status, 200);
+        assert_eq!(said(&answer), session);
+    }
+    assert_eq!(call(&gone, 4, None).await.0, 401);
+    // Once the inventory is complete and the agent is gone, its key is revoked.
+    std::fs::remove_file(unreadable).unwrap();
+    let backup = record.with_extension("saved");
+    std::fs::rename(&record, &backup).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    // Revocation is effective in memory, but a failed write must be retried.
+    assert!(runtime.take_up_tools(&next).await.is_err());
+    assert_eq!(call(&one, 2, None).await.0, 401);
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(&backup, &record).unwrap();
+    runtime.take_up_tools(&next).await.unwrap();
+    next.shutdown().await;
+    let last = ToolRelay::new(Some(record), program("said", None)).unwrap();
+    assert_eq!(last.port().await.unwrap(), port);
+    assert_eq!(call(&one, 5, None).await.0, 401);
+    last.shutdown().await;
+}
+
+// A key must not be handed to an agent before the next resident can read it.
+#[tokio::test]
+async fn a_relay_does_not_issue_a_key_it_cannot_keep() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = scratch.path().join("relay.json");
+    let (relay, port) = persisted_relay(&record, 23_000).await;
+    assert_eq!(relay.port().await.unwrap(), port);
+    std::fs::remove_file(&record).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    assert!(relay.relayed_tools("ses_one", 1).await.is_err(),
+        "a key that cannot survive a restart must not be issued");
+    std::fs::remove_dir(&record).unwrap();
+    let one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    relay.shutdown().await;
     let next = ToolRelay::new(Some(record), program("said", None)).unwrap();
-    assert_eq!(next.relayed_tools("ses_one", 9).await.unwrap().unwrap(), one);
-    next.keep_keys(&BTreeSet::from(["ses_one".to_owned()]));
+    next.port().await.unwrap();
+    next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
     let (status, answer) = call(&one, 1, None).await;
     assert_eq!(status, 200);
     assert_eq!(said(&answer), "ses_one");
-    assert_eq!(call(&two, 2, None).await.0, 401);
     next.shutdown().await;
 }
 

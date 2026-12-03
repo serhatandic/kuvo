@@ -7,7 +7,7 @@ use crate::{
         catalog::CatalogStore, connections::Connections, installations::InstallationsStore,
     },
     skills::{library::SkillLibrary, store::SkillStore},
-    vault::{Launch, Resident as VaultResident},
+    vault::Resident as VaultResident,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
@@ -33,6 +33,9 @@ use tokio_rustls::{
 struct Network {
     computers: Mutex<HashMap<String, Weak<MarketplaceService>>>,
     lab_away: AtomicBool,
+    legacy_lab: AtomicBool,
+    keys: Mutex<HashMap<String, String>>,
+    removal_reply: Mutex<Option<(u16, Value)>>,
 }
 struct Peer {
     key: String,
@@ -43,13 +46,14 @@ impl MarketplacePeers for Peer {
         ["Studio", "Desk", "Lab"]
             .into_iter()
             .map(|name| MarketplaceComputer {
-                key: name.into(),
+                key: self.network.keys.lock().unwrap().get(name).cloned().unwrap_or_else(|| name.into()),
                 name: name.into(),
                 here: name == self.key,
                 available: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
                 supports_integrations: true,
                 supports_fleet: true,
+                supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
             })
             .collect()
     }
@@ -57,15 +61,21 @@ impl MarketplacePeers for Peer {
         HashMap::new()
     }
     fn forward<'a>(&'a self, key: &'a str, act: PeerAct) -> PeerActFuture<'a> {
-        let peer = self
-            .network
-            .computers
-            .lock()
-            .unwrap()
-            .get(key)
-            .and_then(Weak::upgrade)
-            .unwrap();
-        Box::pin(async move { peer.marketplace_for_peer(act).await })
+        if act.item == "remove-app"
+            && let Some(reply) = self.network.removal_reply.lock().unwrap().clone()
+        {
+            return Box::pin(async move { reply });
+        }
+        let name = self.network.keys.lock().unwrap().iter()
+            .find_map(|(name, known)| (key == known).then(|| name.clone()))
+            .unwrap_or_else(|| key.into());
+        let peer = self.network.computers.lock().unwrap().get(&name).and_then(Weak::upgrade);
+        Box::pin(async move {
+            match peer {
+                Some(peer) => peer.marketplace_for_peer(act).await,
+                None => (503, json!({"message":"That computer is away."})),
+            }
+        })
     }
 }
 
@@ -272,6 +282,7 @@ async fn computer(
     name: &str,
     network: Arc<Network>,
     client: reqwest::Client,
+    setup: Option<kuvo_setup::SetupHandle>,
 ) -> (
     Arc<MarketplaceService>,
     Arc<VaultResident>,
@@ -285,19 +296,12 @@ async fn computer(
     let config = ConfigPaths::for_home(&home, false);
     let skills = Arc::new(SkillStore::for_home(&home, &account));
     let library = Arc::new(SkillLibrary::for_store(&skills));
-    let vault = VaultResident::new(
-        &home,
-        false,
-        Launch::default(),
-        account.clone(),
-        &account,
-        Some(name.into()),
-    );
+    let vault = VaultResident::new_fixture(&home, account.clone(), &account, Some(name.into()));
     vault.with_vault(|v| v.make()).unwrap();
     let installs = Arc::new(InstallationsStore::new(
         &home,
         &account,
-        None,
+        setup,
         skills.clone(),
         config.clone(),
     ));
@@ -372,12 +376,15 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     let network = Arc::new(Network {
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(true),
+        keys: Default::default(),
+        removal_reply: Default::default(),
     });
     let (provider, client, server) = provider().await;
-    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone()).await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
     let (b, b_vault, b_relay) =
-        computer(root.path(), "Desk", network.clone(), client.clone()).await;
-    let (c, c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), client.clone()).await;
+        computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (c, c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), client.clone(), None).await;
     let (status, added) = ask(
         &a,
         http::Method::POST,
@@ -388,6 +395,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(status, 200, "{added}");
     let app = a.require_app("example").unwrap();
     assert_eq!(app.auth, "oauth");
+    assert!(app.installation.is_none(), "initial app must use beta.57 wire and credential formats");
     async fn finish(svc: &Arc<MarketplaceService>, flow: &Value, client: &reqwest::Client) {
         let response = client
             .get(flow["opens"].as_str().unwrap())
@@ -812,5 +820,200 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     a_relay.stop().await;
     b_relay.stop().await;
     c_relay.stop().await;
+    server.abort();
+}
+
+// The away computer misses the deletion entirely, and receives only the next
+// installation snapshot. Its previous sign-in must not sign the new app in.
+#[tokio::test]
+async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(false),
+        legacy_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (_, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client.clone(), None).await;
+    let (c, c_vault, c_relay) = computer(root.path(), "Lab", network.clone(), client, None).await;
+    let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"token"});
+    assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
+    let app = a.require_app("example").unwrap();
+    assert_eq!(c.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    assert_eq!(ask(&c, http::Method::POST, "example/connect", Some(json!({"token":"fixture-token"}))).await.0, 200);
+    assert_eq!(ask(&c, http::Method::GET, "example", None).await.1["connection"], "ready");
+    let index = root.path().join("Lab/box/marketplace/mcp-tools-v1.json");
+    let catalog = || serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap();
+    let old_tools = catalog();
+    assert!(old_tools["marketplace-example"]["url"].is_string());
+
+    network.lab_away.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&a, http::Method::DELETE, "example", None).await.0, 200);
+    assert_eq!(ask(&a, http::Method::GET, "example", None).await.0, 404);
+    let (_, check) = ask(&a, http::Method::POST, "custom", Some(json!({"input":"https://example.test/mcp","title":"Example","check":true}))).await;
+    assert_eq!(check["nameTaken"], false);
+    assert_eq!(ask(&a, http::Method::POST, "custom", Some(body)).await.0, 200);
+
+    network.lab_away.store(false, Ordering::SeqCst);
+    network.legacy_lab.store(true, Ordering::SeqCst);
+    let (_, fleet) = ask(&a, http::Method::GET, "example/connections", None).await;
+    assert_eq!(fleet["computers"][2]["state"], "unavailable");
+    network.legacy_lab.store(false, Ordering::SeqCst);
+
+    // Deliver the latest setup snapshot directly, as if the computer had missed
+    // the intermediate revision. No local deletion route has run on Lab.
+    let latest = a.installations.read().unwrap();
+    assert!(matches!(c.installations.save(|_| Ok(latest.clone())).await, SaveOutcome::Saved { .. }));
+    c.reconcile(None, &[]);
+    c.connections.clean_removed_connections();
+    network.lab_away.store(false, Ordering::SeqCst);
+    assert_eq!(ask(&c, http::Method::GET, "example", None).await.1["connection"], "sign-in");
+    assert!(c_vault.with_vault(|v| v.named(&crate::marketplace::connections::credentials_name(&app))).unwrap().is_none());
+    assert_eq!(catalog(), json!({}), "the new installation must not inherit old tools");
+    assert_eq!(ask(&c, http::Method::POST, "example/connect", Some(json!({"token":"new-fixture-token"}))).await.0, 200);
+    assert_ne!(catalog(), old_tools, "the new installation has a new connection key");
+    // An older main may rewrite a Marketplace record without the new optional
+    // fields. The existing name and sign-in must still work, not be deleted.
+    let mut legacy = c.installations.read().unwrap();
+    legacy.apps[0].installation = None;
+    legacy.removed_apps.clear();
+    assert!(matches!(c.installations.save(|_| Ok(legacy.clone())).await, SaveOutcome::Saved { .. }));
+    c.reconcile(None, &[]);
+    c.connections.clean_removed_connections();
+    assert_eq!(ask(&c, http::Method::GET, "example", None).await.1["connection"], "ready");
+    a_relay.stop().await;
+    b_relay.stop().await;
+    c_relay.stop().await;
+    drop(b);
+    server.abort();
+}
+
+// The setup actors and Marketplace routes are real; the network delivers peer operations but
+// deliberately does not deliver automatic shared replication. This reproduces a member with an
+// old (or absent) Marketplace revision without timing the relay.
+#[tokio::test]
+async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal() {
+    use kuvo_setup::SetupRuntime;
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let main_home = root.path().join("Studio");
+    let member_home = root.path().join("Desk");
+    let start = |home: std::path::PathBuf, name: &'static str| async move {
+        SetupRuntime::prepare(&home, name.into(), false, None).await.unwrap().start(None).unwrap()
+    };
+    let main = start(main_home.clone(), "Studio").await;
+    let old_member = start(member_home.clone(), "Desk").await;
+    let link = |home: &Path| -> Value {
+        serde_json::from_slice(&fs::read(home.join("run/link.json")).unwrap()).unwrap()
+    };
+    let first = link(&main_home);
+    let mut second = link(&member_home);
+    let primary_key = first["setup"]["primary"].as_str().unwrap().to_owned();
+    let member_key = second["setup"]["primary"].as_str().unwrap().to_owned();
+    drop(old_member);
+    // The receiver is a member of Studio's setup, with its own identity and a stale shared copy.
+    let member_row = second["shared"]["membershipAndAccess"]["value"]["boxes"][0].clone();
+    second["setup"] = first["setup"].clone();
+    second["setup"]["role"] = json!("member");
+    second["sharedSetup"] = first["setup"]["id"].clone();
+    second["leadership"] = first["leadership"].clone();
+    second["shared"] = first["shared"].clone();
+    let membership = &mut second["shared"]["membershipAndAccess"];
+    membership["value"]["boxes"].as_array_mut().unwrap().push(member_row);
+    membership["sequence"] = json!(membership["sequence"].as_u64().unwrap()+1);
+    second["mac"] = json!(primary_key);
+    second["macs"] = json!([primary_key]);
+    second["macSigns"] = json!({(primary_key.clone()): first["setup"]["sign"]});
+    let checkpoints = "run/setup-checkpoints";
+    fs::create_dir_all(member_home.join(checkpoints)).unwrap();
+    for entry in fs::read_dir(main_home.join(checkpoints)).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), member_home.join(checkpoints).join(entry.file_name())).unwrap();
+    }
+    fs::write(member_home.join("run/link.json"), second.to_string()).unwrap();
+    let member = start(member_home.clone(), "Desk").await;
+    assert!(!member.handle().marketplace_setup().unwrap().main_here);
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        keys: Mutex::new(HashMap::from([("Studio".into(), primary_key), ("Desk".into(), member_key)])),
+        removal_reply: Default::default(),
+    });
+    let (_, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), Some(main.handle())).await;
+    let (b, _, b_relay) = computer(root.path(), "Desk", network.clone(), client, Some(member.handle())).await;
+    let body = json!({"title":"Example","url":"https://example.test/mcp","auth":"open"});
+    assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
+    assert!(b.installations.read().unwrap().apps.is_empty(), "the member is deliberately behind");
+    // A stale member must forward even if its view has no item to delete.
+    let (status, removed) = ask(&b, http::Method::DELETE, "example", None).await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(ask(&a, http::Method::GET, "example", None).await.0, 404);
+    assert_eq!(ask(&b, http::Method::GET, "example", None).await.0, 404);
+    let old_snapshot = a.installations.snapshot(None).await.unwrap();
+
+    assert_eq!(ask(&a, http::Method::POST, "custom", Some(body.clone())).await.0, 200);
+    assert_eq!(ask(&b, http::Method::GET, "example", None).await.0, 200);
+    let index = member_home.join("box/marketplace/mcp-tools-v1.json");
+    let catalog = || serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap();
+    let connected = catalog();
+    assert!(connected["marketplace-example"]["url"].is_string());
+    for reply in [
+        (409, json!({"message":"not the main"})),
+        (200, json!({"installed":false})),
+        (200, json!({"installationSnapshot":old_snapshot,"receipt":removed["receipt"]})),
+    ] {
+        *network.removal_reply.lock().unwrap() = Some(reply);
+        let (status, result) = ask(&b, http::Method::DELETE, "example", None).await;
+        assert_eq!(status, 409, "a refusal or uncommitted answer must not be success: {result}");
+        assert_eq!(ask(&a, http::Method::GET, "example", None).await.0, 200);
+        assert_eq!(catalog(), connected, "an unconfirmed removal must not remove the member's integration tools");
+    }
+    *network.removal_reply.lock().unwrap() = None;
+    assert_eq!(ask(&b, http::Method::DELETE, "example", None).await.0, 200);
+    assert_eq!(catalog(), json!({}), "confirmed removal withdraws the member's integration tools");
+    let (_, check) = ask(&b, http::Method::POST, "custom", Some(json!({"input":"https://example.test/mcp","title":"Example","check":true}))).await;
+    assert_eq!(check["nameTaken"], false);
+    assert_eq!(ask(&b, http::Method::POST, "custom", Some(body)).await.0, 200);
+    assert_eq!(ask(&a, http::Method::GET, "example", None).await.0, 200);
+    a_relay.stop().await;
+    b_relay.stop().await;
+    server.abort();
+}
+
+// A reserved computer has a setup handle but no accepted setup. Even with an
+// old standalone file on disk it must not report a shared installation/deletion.
+#[tokio::test]
+async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("Studio");
+    std::fs::write(root.path().join(".kuvo-code-adding"), []).unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Studio".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    assert!(setup.handle().marketplace_setup().is_none());
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (_, client, server) = provider().await;
+    let (svc, _, relay) = computer(root.path(), "Studio", network, client, Some(setup.handle())).await;
+    let file = home.join("box/marketplace/standalone-v1.json");
+    let old = json!({"format":1,"apps":[{"id":"example","title":"Example","category":"Yours","summary":"Custom MCP server.","url":"https://example.test/mcp","auth":"open","origin":"custom"}],"skills":[]});
+    std::fs::write(&file, old.to_string()).unwrap();
+    assert!(svc.installations.read().is_err());
+    let (status, list) = svc.catalog_view(&HashMap::new()).await;
+    assert_eq!(status, 200);
+    assert!(!list["areas"][0]["items"].as_array().unwrap().iter().any(|row| row["id"] == "example"));
+    assert_eq!(ask(&svc, http::Method::GET, "example", None).await.0, 503);
+    assert_eq!(ask(&svc, http::Method::DELETE, "example", None).await.0, 503);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), old);
+    relay.stop().await;
     server.abort();
 }

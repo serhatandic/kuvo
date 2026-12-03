@@ -57,7 +57,10 @@ impl Service {
             wanted.extend(node.parent.iter().chain(node.starters.iter()).cloned());
             headers.insert(id, (folder, session));
         }
-        let mut observed = self.observed_stamps.lock().expect("usage file observations");
+        let mut observed = self
+            .observed_stamps
+            .lock()
+            .expect("usage file observations");
         let mut observations = Vec::new();
         let tx = db.transaction()?;
         let changes = tx.total_changes();
@@ -114,9 +117,13 @@ impl Service {
             let bot_name = line.name.as_deref();
             // A session's updated timestamp changes on each turn, but its attribution
             // usually does not. Only that relevant header signature forces re-attribution.
-            let agent = kuvo_store::files::text_of(&folder.join("agent.json"))
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_default();
+            let agent = match kuvo_agents::session_store::read_agent(folder) {
+                Ok(saved) => Value::Object(saved),
+                Err(error) => {
+                    eprintln!("{error}");
+                    continue;
+                }
+            };
             let transcript_changes = tx.total_changes();
             let transcript_sequence = seq;
             let threads = native_index::threads(&tx, id, &agent)?;
@@ -197,9 +204,9 @@ impl Service {
                 let input = tokens.as_ref().and_then(|t| t.input);
                 let output = tokens.as_ref().and_then(|t| t.output);
                 let cached = tokens.as_ref().and_then(|t| t.cache_read);
-                let creation = tokens
-                    .as_ref()
-                    .and_then(|t| super::super::insight_mail::total([t.cache_write_5m, t.cache_write_1h]));
+                let creation = tokens.as_ref().and_then(|t| {
+                    super::super::insight_mail::total([t.cache_write_5m, t.cache_write_1h])
+                });
                 let count = super::super::insight_mail::total([input, output, creation]);
                 let processed = super::super::insight_mail::total([count, cached]);
                 let mut body = json!({"key":key,"at":at,"session":id,"call":call,"computer":computer,"provider":provider,"account":account});
@@ -324,7 +331,9 @@ impl Service {
                 }
                 read.commit()?;
             } else {
-                for message in kuvo_agents::session_store::legacy_insight(&folder.join("messages.json"))? {
+                for message in
+                    kuvo_agents::session_store::legacy_insight(&folder.join("messages.json"))?
+                {
                     accept(message)?;
                     decoded += 1;
                 }
@@ -352,7 +361,7 @@ impl Service {
         set(&tx, "sequence", &json!(seq))?;
         // The catch-up and every changed checkpoint land atomically with the data.
         // Merely confirming that the index is up to date doesn't need a disk write.
-        if repair || tx.total_changes() != changes {
+        if tx.total_changes() != changes || get(&tx, "rust-local-scan")?.is_none() {
             set(
                 &tx,
                 "rust-portable-scan",

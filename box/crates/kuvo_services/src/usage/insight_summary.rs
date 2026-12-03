@@ -8,15 +8,15 @@ pub(super) struct Kept {
     revision: u64,
     value: Value,
 }
-/// A bounded snapshot of the last complete summary, separate from the busy index.
-/// It is consulted only when catch-up is still running and only under the same
-/// admitted computer set. Routine ready reads remain mutation-invalidated SQL.
-#[derive(Deserialize, Serialize)]
+/// A bounded snapshot of the last usable summary, separate from the busy index.
+/// It is bound to the admitted computer set. The next read checks the committed index,
+/// even while the transcript and native usage readers are still catching up.
+#[derive(Clone, Deserialize, Serialize)]
 struct Snapshot {
     at: i64,
     data: Value,
 }
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct KeptSummaries(BTreeMap<String, Snapshot>);
 impl KeptSummaries {
     fn load(path: &Path) -> Self {
@@ -30,10 +30,19 @@ impl KeptSummaries {
             return None;
         }
         let mut answer = found.data.clone();
-        answer["data"]["asOf"] = json!(found.at);
+        if answer["data"]["asOf"].is_null() {
+            answer["data"]["asOf"] = json!(found.at);
+        }
         Some(answer)
     }
-    fn keep(&mut self, path: &Path, key: String, now: i64, answer: &Value) -> Result<()> {
+    fn keep(&mut self, key: String, now: i64, answer: &Value) -> bool {
+        if self
+            .0
+            .get(&key)
+            .is_some_and(|old| old.at > now || old.data == *answer)
+        {
+            return false;
+        }
         self.0.insert(
             key,
             Snapshot {
@@ -52,8 +61,7 @@ impl KeptSummaries {
             };
             self.0.remove(&oldest);
         }
-        kuvo_store::files::write_atomic(path, &serde_json::to_vec(self)?)?;
-        Ok(())
+        true
     }
 }
 const SUMS: &str = "COALESCE(SUM(cost),0),COALESCE(SUM(processed),0),COALESCE(SUM(cache_read),0),COALESCE(SUM(input),0)+COALESCE(SUM(cache_read),0)+COALESCE(SUM(cache_write),0)";
@@ -290,8 +298,23 @@ fn where_summary(
     }
     Ok(filter)
 }
+struct Query {
+    params: BTreeMap<String, String>,
+    now: i64,
+    period: i32,
+    zone: TimeZone,
+    bounds: Vec<(String, i64)>,
+    scope: crate::usage::insight_mail::Scope,
+    keys: Vec<String>,
+    selected: Vec<String>,
+    kept_key: String,
+    cache_key: String,
+    ready: bool,
+    revision: u64,
+    fresh: bool,
+}
 impl Service {
-    pub(super) fn summary(&self, params: BTreeMap<String, String>) -> Result<Value> {
+    fn summary_query(&self, params: BTreeMap<String, String>) -> Result<Query> {
         let now = super::super::limits::now() as i64;
         let period = params
             .get("period")
@@ -319,48 +342,149 @@ impl Service {
             selected,
             zone.iana_name()
         ]));
-        let kept_path = self.home.join("agents/usage/insights-kept-rust.json");
-        if !fresh && !self.ready() {
-            let mut slot = self.kept_summary.lock().expect("kept Insights summary");
-            let kept = slot.get_or_insert_with(|| KeptSummaries::load(&kept_path));
-            if let Some(previous) = kept.previous(&kept_key) {
-                return Ok(previous);
-            }
-        }
-        let _gate = self.gate.lock().expect("insights gate");
-        let mut db = self.open()?;
-        self.ensure(&mut db, now)?;
-        let scope = self.scope();
-        let (keys, selected) = self.keys(&scope, params.get("computer").map(String::as_str));
-        let kept_key = hash(&json!([
-            narrowed,
-            scope.setup,
-            keys,
-            selected,
-            zone.iana_name()
-        ]));
-        let pending =
-            self.pending_computers(&db, &scope, params.get("computer").map(String::as_str))?;
-        let named = self.computers(&scope);
+        let ready = self.ready();
         let revision = self
             .summary_revision
             .load(std::sync::atomic::Ordering::Acquire);
         let cache_key = hash(&json!([
+            kept_key,
+            bounds[period as usize].1,
+            ready,
+            scope.connected
+        ]));
+        Ok(Query {
             params,
+            now,
+            period,
+            zone,
+            bounds,
+            scope,
             keys,
             selected,
-            bounds[period as usize].1,
-            zone.iana_name()
-        ]));
-        if !fresh && self.ready() && pending.is_empty() {
-            let cache = self.summary_cache.lock().expect("Insights summary cache");
-            if let Some(kept) = cache
-                .get(&cache_key)
-                .filter(|kept| kept.revision == revision && kept.until >= now)
-            {
-                return Ok(kept.value.clone());
-            }
+            kept_key,
+            cache_key,
+            ready,
+            revision,
+            fresh,
+        })
+    }
+
+    fn current_summary(&self, query: &Query) -> Option<Value> {
+        if query.fresh {
+            return None;
         }
+        self.summary_cache
+            .lock()
+            .expect("Insights summary cache")
+            .get(&query.cache_key)
+            .filter(|kept| kept.revision == query.revision && kept.until >= query.now)
+            .map(|kept| kept.value.clone())
+    }
+
+    fn kept_summary(&self, query: &Query) -> Option<Value> {
+        if query.fresh {
+            return None;
+        }
+        let mut slot = self.kept_summary.lock().expect("kept Insights summary");
+        slot.get_or_insert_with(|| {
+            KeptSummaries::load(&self.home.join("agents/usage/insights-kept-rust.json"))
+        })
+        .previous(&query.kept_key)
+    }
+
+    /// The route returns the last usable projection immediately; a dirty or
+    /// expired projection is refreshed independently, once per query.
+    pub(super) fn summary_reply(&self, params: BTreeMap<String, String>) -> Result<Value> {
+        let query = self.summary_query(params)?;
+        if let Some(answer) = self.current_summary(&query) {
+            return Ok(answer);
+        }
+        if let Some(answer) = self.kept_summary(&query) {
+            let key = query.cache_key.clone();
+            if self
+                .summary_refreshing
+                .lock()
+                .expect("Insights summary refresh")
+                .insert(key.clone())
+            {
+                let service = self.clone();
+                tokio::spawn(async move {
+                    let reader = service.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        reader.summarize(query).map_err(|e| e.to_string())
+                    })
+                    .await;
+                    if !matches!(result, Ok(Ok(_))) {
+                        eprintln!("Couldn't refresh Insights summary: {result:?}");
+                    }
+                    service
+                        .summary_refreshing
+                        .lock()
+                        .expect("Insights summary refresh")
+                        .remove(&key);
+                });
+            }
+            return Ok(answer);
+        }
+        self.summarize(query)
+    }
+
+    #[cfg(test)]
+    pub(super) fn summary(&self, params: BTreeMap<String, String>) -> Result<Value> {
+        let query = self.summary_query(params)?;
+        self.summarize(query)
+    }
+
+    fn summarize(&self, query: Query) -> Result<Value> {
+        let Query {
+            params,
+            now,
+            period,
+            zone,
+            bounds,
+            scope,
+            keys,
+            selected,
+            kept_key,
+            cache_key,
+            ready,
+            revision,
+            ..
+        } = query;
+        // Never join a writer's catch-up gate, or scan transcripts here. WAL readers
+        // see the last committed index, including peer pages already taken, while
+        // the writers are still folding new records. One transaction keeps all
+        // the groups and the trend on the same SQLite snapshot.
+        let path = self.home.join("agents/usage/insights.sqlite");
+        let empty_index = || -> Result<Connection> {
+            // First run: the writer creates the durable database independently.
+            let db = Connection::open_in_memory()?;
+            db.execute_batch(SQL)?;
+            Ok(db)
+        };
+        let mut db = if path.exists() {
+            let db = kuvo_store::sqlite::open_index(&path, std::time::Duration::from_millis(100))?;
+            // A first-run writer may have created the file but not published
+            // the schema yet. An absent table in a versioned index is an error.
+            let has_events: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='event')",
+                [],
+                |row| row.get(0),
+            )?;
+            let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            kuvo_store::format::check_version("Insights database", Some(&json!(version)), 0, 1)?;
+            if !has_events && version == 0 {
+                empty_index()?
+            } else {
+                db
+            }
+        } else {
+            empty_index()?
+        };
+        let db = db.transaction()?;
+        let pending =
+            self.pending_computers(&db, &scope, params.get("computer").map(String::as_str))?;
+        let named = self.computers(&scope);
 
         let start = bounds[period as usize].1;
         let filter = where_summary(&db, &keys, &selected, &params, start, now, bounds[0].1)?;
@@ -620,31 +744,65 @@ impl Service {
         }
         let scoped = params.contains_key("session") || params.contains_key("bot");
         let counted = self.counted(&db)?;
-        let ready = self.ready() && pending.is_empty();
-        let mut answer = json!({"data":{"state":if !ready{"loading"}else if rows.is_empty(){"empty"}else{"ready"},"period":period,"zone":zone.iana_name().unwrap_or("UTC"),"pendingComputers":pending,"totals":measures(&total,overall),"change":change,"trend":trend,"lists":[{"key":if scoped{"sessions"}else{"bots"},"name":if scoped{"Sessions"}else{"Bots"},"rows":sessions},{"key":"providers","name":"Providers","rows":providers},{"key":"models","name":"Models","rows":models},{"key":"computers","name":"Computers","rows":computers}],"standouts":standouts(&tops,overall)}});
+        let complete = ready && pending.is_empty();
+        let state = if !rows.is_empty() {
+            "ready"
+        } else if ready || counted.is_some() {
+            "empty"
+        } else {
+            "loading"
+        };
+        let mut answer = json!({"data":{"state":state,"period":period,"zone":zone.iana_name().unwrap_or("UTC"),"pendingComputers":pending,"totals":measures(&total,overall),"change":change,"trend":trend,"lists":[{"key":if scoped{"sessions"}else{"bots"},"name":if scoped{"Sessions"}else{"Bots"},"rows":sessions},{"key":"providers","name":"Providers","rows":providers},{"key":"models","name":"Models","rows":models},{"key":"computers","name":"Computers","rows":computers}],"standouts":standouts(&tops,overall)}});
         if let Some(counted) = counted {
             answer["data"]["countedAt"] = json!(counted);
         }
-        if ready {
-            // Take the on-disk snapshot only once per completed view, not during
-            // an incremental scan. Its failure must not make a valid summary fail.
-            {
-                let mut slot = self.kept_summary.lock().expect("kept Insights summary");
-                let kept = slot.get_or_insert_with(|| KeptSummaries::load(&kept_path));
-                let _ = kept.keep(&kept_path, kept_key, now, &answer);
-            }
+        if !complete && state != "loading" {
+            answer["data"]["asOf"] = json!(counted.unwrap_or(now));
+        }
+        // Persist a usable answer even if another computer has not sent its part.
+        // The current computer's figures must survive the next restart too.
+        drop(db);
+        if state != "loading" {
             let mut cache = self.summary_cache.lock().expect("Insights summary cache");
             if cache.len() >= 24 {
                 cache.clear();
             }
-            cache.insert(
-                cache_key,
-                Kept {
-                    until: now + 10_000,
-                    revision,
-                    value: answer.clone(),
-                },
-            );
+            if !cache
+                .get(&cache_key)
+                .is_some_and(|kept| kept.revision > revision)
+            {
+                cache.insert(
+                    cache_key,
+                    Kept {
+                        until: now + 60_000,
+                        revision,
+                        value: answer.clone(),
+                    },
+                );
+            }
+        }
+        if state != "loading" {
+            // Serialize writes, but the request path never waits for the disk sync
+            // while it clones the previous answer from the read cache.
+            let _persist = self
+                .summary_persist
+                .lock()
+                .expect("Insights snapshot writer");
+            let kept_path = self.home.join("agents/usage/insights-kept-rust.json");
+            let copy = {
+                let mut slot = self.kept_summary.lock().expect("kept Insights summary");
+                let kept = slot.get_or_insert_with(|| KeptSummaries::load(&kept_path));
+                kept.keep(kept_key, now, &answer).then(|| kept.clone())
+            };
+            if let Some(copy) = copy {
+                let write = || -> Result<()> {
+                    kuvo_store::files::write_atomic(&kept_path, &serde_json::to_vec(&copy)?)?;
+                    Ok(())
+                };
+                if let Err(error) = write() {
+                    eprintln!("Couldn't keep Insights summary: {error}");
+                }
+            }
         }
         Ok(answer)
     }
@@ -656,7 +814,65 @@ mod kept_tests {
     use std::sync::atomic::Ordering::Release;
 
     #[test]
-    fn a_completed_summary_survives_restart_and_does_not_wait_for_the_catch_up_gate() {
+    fn a_seeded_index_answers_during_a_restart_and_while_other_computers_are_pending() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = Service::new(
+            folder.path().into(),
+            "Fixture".into(),
+            "first".into(),
+            "fixture",
+        );
+        let at = Timestamp::now().as_millisecond() - 1000;
+        let db = service.open().unwrap();
+        let mut seq = 0;
+        save_event(&db, &mut seq, at,
+            json!({"key":"call","session":"ses_fixture","computer":"first","provider":"codex","model":"gpt-6-luna","at":at,"tokens":{"input":100,"output":50,"cacheRead":500,"cacheWrite5m":0,"cacheWrite1h":0}}),
+            Some(0.1), Some(150), Some(650), Some(100), Some(500), Some(0), Some(50)).unwrap();
+        set(&db, "rust-local-scan", &json!(at)).unwrap();
+        drop(db);
+        drop(service);
+
+        let reopened = Service::new(
+            folder.path().into(),
+            "Fixture".into(),
+            "first".into(),
+            "fixture",
+        );
+        reopened
+            .peer_roster(crate::usage::insight_mail::Scope {
+                setup: Some("fixture".into()),
+                own: Some("first".into()),
+                peers: BTreeMap::from([("second".into(), "Slow computer".into())]),
+                connected: BTreeSet::from(["second".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        let gate = reopened.gate.lock().unwrap();
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let read = reopened.clone();
+            scope.spawn(move || {
+                let query =
+                    BTreeMap::from([("period".into(), "7".into()), ("zone".into(), "UTC".into())]);
+                let _ = send.send(read.summary(query).map_err(|e| e.to_string()));
+            });
+            let answer = receive.recv_timeout(std::time::Duration::from_secs(1));
+            drop(gate);
+            let answer = answer
+                .expect("The seeded index must answer within a second of restart")
+                .unwrap();
+            assert_eq!(answer["data"]["state"], "ready");
+            assert_eq!(answer["data"]["totals"]["tokens"], 650);
+            assert_eq!(
+                answer["data"]["pendingComputers"],
+                json!([{"id":"second","name":"Slow computer"}])
+            );
+            assert!(answer["data"]["asOf"].is_i64());
+        });
+    }
+
+    #[tokio::test]
+    async fn a_completed_summary_survives_restart_and_does_not_wait_for_the_catch_up_gate() {
         let folder = tempfile::tempdir().unwrap();
         let service = Service::new(folder.path().into(), "Fixture".into(), "".into(), "fixture");
         let params = BTreeMap::from([("period".into(), "7".into()), ("zone".into(), "UTC".into())]);
@@ -673,13 +889,16 @@ mod kept_tests {
             let (send, receive) = std::sync::mpsc::channel();
             let read = reopened.clone();
             let query = params.clone();
+            let runtime = tokio::runtime::Handle::current();
             scope.spawn(move || {
-                send.send(read.summary(query).unwrap()).unwrap();
+                let _enter = runtime.enter();
+                let _ = send.send(read.summary_reply(query).map_err(|e| e.to_string()));
             });
-            let answer = receive.recv_timeout(std::time::Duration::from_secs(2));
+            let answer = receive.recv_timeout(std::time::Duration::from_secs(1));
             drop(gate);
-            let answer =
-                answer.expect("The previous summary must not wait for the catch-up worker");
+            let answer = answer
+                .expect("The previous summary must not wait for the catch-up worker")
+                .unwrap();
             assert_eq!(answer["data"]["state"], "empty");
             assert!(answer["data"]["asOf"].is_u64());
             assert_eq!(answer["data"]["totals"], first["data"]["totals"]);
@@ -688,7 +907,7 @@ mod kept_tests {
         let mut new_scope = reopened.scope();
         new_scope.setup = Some("different-setup".into());
         reopened.peer_roster(new_scope).unwrap();
-        let loading = reopened.summary(params.clone()).unwrap();
+        let loading = reopened.summary_reply(params.clone()).unwrap();
         assert_eq!(loading["data"]["state"], "loading");
         assert!(loading["data"].get("asOf").is_none());
     }

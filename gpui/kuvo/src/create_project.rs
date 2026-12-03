@@ -105,7 +105,7 @@ impl CreateProject {
     }
 
     /// Whether the computer can still be changed: only while no folder is listed.
-    pub fn computer_locked(&self) -> bool {
+    pub(crate) fn computer_locked(&self) -> bool {
         !self.folders.is_empty()
     }
 
@@ -178,7 +178,7 @@ impl CreateProject {
         cx.notify();
     }
 
-    pub fn remove_folder(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(crate) fn remove_folder(&mut self, path: &str, cx: &mut Context<Self>) {
         self.folders.retain(|folder| folder != path);
         cx.notify();
     }

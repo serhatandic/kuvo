@@ -72,7 +72,7 @@ impl Roster {
 
 impl Entry {
     /// Whether its last list is every model it runs (one missing from it is gone).
-    pub async fn lists_every_model(&self) -> bool {
+    pub(crate) async fn lists_every_model(&self) -> bool {
         self.model_cache
             .lock()
             .await

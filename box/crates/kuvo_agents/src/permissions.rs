@@ -8,8 +8,8 @@ mod tests;
 pub(crate) mod turn;
 
 pub use allowance::{covers, remember};
-pub(crate) use settings::{read_mcp_rules, settings_object};
-pub use settings::{ConfigLocation, read_blocks};
+pub(crate) use settings::{read_mcp_rules, settings_object, read_blocks};
+pub use settings::ConfigLocation;
 
 use crate::session::PermissionAsk;
 use serde::{Deserialize, Serialize};

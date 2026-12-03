@@ -201,16 +201,11 @@ impl<'a> Receipts<'a> {
             return Ok(Some((decode(record)?, path)));
         }
         let legacy = self.run.join("moves/ended.json");
-        match read_json(&legacy)? {
-            Some(Value::Object(mut records)) => records
+        match read_json::<serde_json::Map<String, Value>>(&legacy)? {
+            Some(mut records) => records
                 .remove(id)
                 .map(|value| Ok((decode(RECEIPT.decode(value)?)?, legacy)))
                 .transpose(),
-            Some(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Legacy move decisions could not be read",
-            )
-            .into()),
             None => Ok(None),
         }
     }
@@ -277,13 +272,7 @@ pub(super) fn dropped_here(
         Err(error) => return Err(error.into()),
     }
     let legacy = run.join("moves/ended.json");
-    if let Some(records) = read_json(&legacy)? {
-        let Value::Object(records) = records else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Legacy move decisions could not be read",
-            ).into());
-        };
+    if let Some(records) = read_json::<serde_json::Map<String, Value>>(&legacy)? {
         #[derive(Deserialize)]
         struct LegacyHint {
             #[serde(rename = "as")]

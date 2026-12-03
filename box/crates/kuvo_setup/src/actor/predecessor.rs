@@ -1,4 +1,4 @@
-use super::{LINK, new_setup, write_link};
+use super::{LINK, new_setup, update_link};
 use crate::{
     Error, checkpoint,
     lease::{Action, Client},
@@ -52,6 +52,7 @@ pub(super) async fn convert(
     {
         return Err(Error::Invalid("predecessor setup authority"));
     }
+    let before = link.clone();
     overlay.apply(&mut link);
     let own = Identity::read(&link)?;
     if own.public != previous.primary || own.sign != sign {
@@ -105,5 +106,5 @@ pub(super) async fn convert(
     )?;
     link.leadership.insert(next.epoch, certificate.envelope);
     link.setup = Some(new_setup(next, own.sign, Role::Primary));
-    write_link(files, &link, ComputerKind::Mac)
+    update_link(files, &before, &mut link, ComputerKind::Mac)
 }

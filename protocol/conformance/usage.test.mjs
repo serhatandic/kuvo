@@ -1752,6 +1752,21 @@ test('usage and Insights merge only admitted peer records, retain them across re
   await until(()=>leases.leaseFor(setup.json.setup),'History Studio did not claim its relay lease');
   const joined=await lab.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
+  if(!boxBinary().typescript){
+    // Lab has joined but its resident is still away. Studio's committed part
+    // is already readable without waiting for Lab's first usage page.
+    await until(async()=>{
+      const response=await main('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+      return response.status===200&&response.json.data.totals.processed===115
+        &&response.json.data.computers.some(c=>c.name==='HistoryLab');
+    },'Studio did not learn the joined, away computer and index its own usage',30000,250);
+    const started=performance.now();
+    const local=await main('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
+    assert.ok(performance.now()-started<1000,'The away computer delayed the local Insights summary');
+    assert.equal(local.status,200,local.text);
+    assert.equal(local.json.data.state,'ready');
+    assert.equal(local.json.data.totals.tokens,115);
+  }
   seed(lab,'ses_lab_history',40,0.02);
   let resident=lab.start();
   let view=lab.connect(await resident.ready());
@@ -5165,10 +5180,12 @@ test('The same ChatGPT identity merges native Codex and engine OAuth history, in
   let last;const merged=await until(async()=>{last=await read();const rows=last.rows.filter(r=>r.service==='codex'&&r.days.length);return rows.length===1&&rows[0].days.reduce((n,d)=>n+d.tokens,0)===170&&rows[0];},()=> 'Native and engine history did not merge '+JSON.stringify(last),30000,100);
   assert.ok(merged.identity);assert.equal(merged.boxes.length,2);assert.ok(merged.boxes.some(b=>b.provider==='openai'));assert.ok(merged.boxes.some(b=>b.provider==='codex-cli'));
   const index=path.join(box.home,'agents','usage','insights.sqlite'),checkpoint=()=>{const d=new DatabaseSync(index,{readOnly:true});try{return d.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%' ORDER BY key").all();}finally{d.close();}};
-  const before=checkpoint().filter(row=>!row.key.endsWith('/decoded'));assert.ok(before.length>0);
+  const before=checkpoint();assert.ok(before.some(row=>!row.key.endsWith('/decoded')));
   await call('POST',base+'/refresh?zone=UTC',{});const after=checkpoint();
-  assert.deepEqual(after.filter(row=>!row.key.endsWith('/decoded')),before,'An unchanged engine database changed its content checkpoint');
-  assert.ok(after.filter(row=>row.key.endsWith('/decoded')).length>0);assert.ok(after.filter(row=>row.key.endsWith('/decoded')).every(row=>JSON.parse(row.body)===0),'An unchanged engine database decoded maker rows again');
+  // The durable decoded count describes the last committed change, not each
+  // read-only refresh. A no-op refresh must not rewrite even its checkpoint.
+  assert.deepEqual(after,before,'An unchanged engine database rewrote its checkpoint');
+  const refreshed=await read();assert.equal(refreshed.rows.find(r=>r.service==='codex'&&r.days.length).days.reduce((n,d)=>n+d.tokens,0),170);
 });
 
 test('One Claude sign-in adds its history on two computers, then an account removed here leaves the other’s usage',{timeout:120000},async t=>{

@@ -26,7 +26,7 @@ pub(super) fn take(disk: &Disk, account_home: Option<&Path>) -> Result<(), Error
     let launch = disk.path("run/launch.env")?;
     let eligible = metadata(&global)?.is_some()
         || metadata(&keys)?.is_some()
-        || files::text_of(&launch).is_some_and(|launch| launch.lines().any(settings_line));
+        || files::read_text(&launch)?.is_some_and(|launch| launch.lines().any(settings_line));
     let mut current = settings_at(&saved)?;
     if matches!(current, Settings::Unreadable) {
         return Err(io::Error::new(
@@ -240,14 +240,13 @@ fn settings_line(line: &str) -> bool {
 }
 
 fn clear_launch_settings(path: &Path) -> Result<(), Error> {
-    if let Some(before) = files::read(path)? {
-        let text = String::from_utf8_lossy(&before);
-        let next = text
+    if let Some(before) = files::read_text(path)? {
+        let next = before
             .split('\n')
             .filter(|line| !settings_line(line))
             .collect::<Vec<_>>()
             .join("\n");
-        if next.as_bytes() != before {
+        if next != before {
             files::write_atomic(path, next.as_bytes())?;
         }
     }

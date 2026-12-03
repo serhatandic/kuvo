@@ -190,7 +190,47 @@ impl WorkBars {
             let updates = follow.updates().clone();
             bars._background_follow = Some(follow);
             bars.tasks.push(cx.spawn(async move |this, cx| {
-                while let Ok(update) = updates.recv().await {
+                let mut before = None;
+                let mut pending = None;
+                loop {
+                    let update = match pending.take() {
+                        Some(update) => update,
+                        None => match updates.recv().await {
+                            Ok(update) => update,
+                            Err(_) => break,
+                        }
+                    };
+                    // A legacy list's model facts must come before the row's first paint. Do
+                    // not hold the shared line or the UI thread while asking another computer.
+                    let update = match update {
+                        Followed::Now(mut background) => {
+                            if let Some(activity) = &mut background.activity {
+                                activity.keep_activity_models(before.as_ref());
+                            }
+                            let background = if background.activity.as_ref().is_some_and(Activity::needs_activity_models) {
+                                let client = client.clone();
+                                cx.background_executor().spawn(async move {
+                                    if let Some(activity) = &mut background.activity {
+                                        client.fill_activity_models(activity, &[]);
+                                    }
+                                    background
+                                }).await
+                            } else {
+                                background
+                            };
+                            before = background.activity.clone();
+                            // A newer snapshot may have come while we read the models.
+                            if let Ok(newer) = updates.try_recv() {
+                                pending = Some(newer);
+                                continue;
+                            }
+                            Followed::Now(background)
+                        }
+                        other => {
+                            before = None;
+                            other
+                        }
+                    };
                     if this.update(cx, |this, cx| this.take_background_update(update, cx)).is_err() {
                         break;
                     }
@@ -335,8 +375,15 @@ impl WorkBars {
         }
         self.background_reads += 1;
         let read = self.background_reads;
-        let (client, session) = (self.client.clone(), self.session.clone());
-        self.spawn(cx, move || client.session_background(&session), move |this, background, cx| {
+        let (client, session, before) = (self.client.clone(), self.session.clone(), self.background.activity.clone());
+        self.spawn(cx, move || {
+            let mut background = client.session_background(&session)?;
+            if let Some(activity) = &mut background.activity {
+                activity.keep_activity_models(before.as_ref());
+                client.fill_activity_models(activity, &[]);
+            }
+            Ok::<_, kuvo_box::Error>(background)
+        }, move |this, background, cx| {
             if this.background_reads == read
                 && let Ok(background) = background
             {
@@ -375,7 +422,15 @@ impl WorkBars {
         let (read, at) = (self.work_reads, self.work_target);
         self.work_pending = true;
         let client = self.client.clone();
-        self.spawn(cx, move || client.bot_work(&bot), move |this, work, cx| {
+        let before = self.work.as_ref().and_then(|work| work.activity.clone());
+        self.spawn(cx, move || {
+            let mut work = client.bot_work(&bot)?;
+            if let Some(activity) = &mut work.activity {
+                activity.keep_activity_models(before.as_ref());
+                client.fill_activity_models(activity, &work.sessions);
+            }
+            Ok::<_, kuvo_box::Error>(work)
+        }, move |this, work, cx| {
             if this.work_reads != read { return; }
             this.work_pending = false;
             if let Ok(work) = work {
@@ -428,14 +483,26 @@ impl WorkBars {
     /// What its box says now, read at once on this thread (tests and shots).
     #[cfg(feature = "stand-in")]
     pub fn read_at_once(&mut self, cx: &mut Context<Self>) {
-        let background = self.client.session_background(&self.session);
+        let background = self.client.session_background(&self.session).map(|mut background| {
+            if let Some(activity) = &mut background.activity {
+                activity.keep_activity_models(self.background.activity.as_ref());
+                self.client.fill_activity_models(activity, &[]);
+            }
+            background
+        });
         self.take_background_update(match background {
             Ok(value) => Followed::Now(value),
             Err(error) => Followed::Failed(error),
         }, cx);
         if let Some(bot) = &self.bot {
             match self.client.bot_work(bot) {
-                Ok(work) => self.take_work(work),
+                Ok(mut work) => {
+                    if let Some(activity) = &mut work.activity {
+                        activity.keep_activity_models(self.work.as_ref().and_then(|work| work.activity.as_ref()));
+                        self.client.fill_activity_models(activity, &work.sessions);
+                    }
+                    self.take_work(work);
+                }
                 Err(_) => self.work_stale(),
             }
         }
@@ -526,11 +593,11 @@ impl WorkBars {
             let mut ids = HashSet::new();
             for session in sessions.iter().filter(|row| row.session != self.session && row.is_at_work()) {
                 ids.insert(session.session.as_str());
-                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: None });
+                activity.sessions.push(ActivitySession { session: session.session.clone(), title: session.title.clone().unwrap_or_else(|| "Session".into()), state: session.state, computer: None, subagent: false, asking: None, provider: None, legacy_model: None, legacy_model_read: None });
             }
             for subagent in self.background.subagents.iter().filter(|row| row.session != self.session && ids.insert(&row.session)) {
                 let state = if subagent.asking { WorkState::Asking } else { WorkState::Working };
-                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: None });
+                activity.sessions.push(ActivitySession { session: subagent.session.clone(), title: subagent.title.clone().unwrap_or_else(|| "Subagent".into()), state, computer: None, subagent: true, asking: None, provider: None, legacy_model: None, legacy_model_read: None });
             }
             activity.asking = activity.sessions.iter().filter(|row| row.state == WorkState::Asking).count();
             activity.working = activity.sessions.len() - activity.asking;
@@ -540,7 +607,8 @@ impl WorkBars {
         // row first shows, never read after it. A bot's work, from an older box, says it there.)
         let (subagents, active): (Vec<_>, Vec<_>) = self.activity().sessions.iter().map(|row| {
             let provider = row.provider.as_deref().and_then(|provider| session_mark(provider)).map(|(service, _, _)| service.to_owned())
-                .or_else(|| sessions.iter().find(|session| session.session == row.session).and_then(work_session_provider));
+                .or_else(|| row.legacy_model.as_ref().and_then(provider_from_model_state))
+                .or_else(|| row.computer.is_none().then(|| sessions.iter().find(|session| session.session == row.session).and_then(work_session_provider)).flatten());
             SessionRow { id: row.session.clone(), title: row.title.clone(), state: row.state, provider, computer: row.computer.clone(), subagent: row.subagent }
         }).partition(|row| row.subagent);
         let recent = sessions.iter().filter(|session| session.session != self.session

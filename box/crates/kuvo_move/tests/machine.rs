@@ -408,3 +408,14 @@ fn move_child() {
     })
     .unwrap();
 }
+
+#[test]
+fn an_unreadable_launch_file_is_kept_instead_of_rewritten() {
+    let root = tempfile::tempdir().unwrap();
+    let home = seed(root.path());
+    let launch = root.path().join("run/launch.env");
+    let bad = b"KUVO_SETTINGS=before\nOTHER=\xff\n";
+    fs::write(&launch, bad).unwrap();
+    assert!(open(&home, |_| {}).is_err());
+    assert_eq!(fs::read(launch).unwrap(), bad);
+}

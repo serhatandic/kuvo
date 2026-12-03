@@ -345,16 +345,6 @@ impl Boxes {
         self.state().kept.connections.get(key).cloned().unwrap_or_default()
     }
 
-    /// Which remote route was last selected by this device.
-    pub fn connection_method(&self, key: &str) -> Option<ConnectionMethod> {
-        let state = self.state();
-        let linked = state.linked.get(key)?;
-        match &linked.selected {
-            Some(selected) => selected.active(),
-            None => linked.link.as_ref().map(|_| ConnectionMethod::Relay),
-        }
-    }
-
     /// Changes only this client's route to one of its computers.
     pub fn set_connection_preference(&self, key: &str, mut preference: ConnectionPreference) -> Result<()> {
         preference.destination = preference.destination.take().map(|address| address.trim().to_owned()).filter(|address| !address.is_empty());

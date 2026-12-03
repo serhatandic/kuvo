@@ -287,6 +287,7 @@ pub(super) fn open(
     relay: Option<String>,
     overlay: Option<mac_host::Overlay>,
 ) -> Result<(Link, Option<Identity>), Error> {
+    let _lock = files.lock_link()?;
     validate_disk(files)?;
     let mut link = files.read::<Link>(LINK)?.unwrap_or_default();
     let native = overlay.is_some();
@@ -429,18 +430,51 @@ pub(crate) fn remember_link_key(link: &mut Link, own: &Identity, kind: ComputerK
     true
 }
 
-pub(crate) fn write_link(files: &Files, link: &Link, kind: ComputerKind) -> Result<(), Error> {
-    if kind == ComputerKind::Mac {
-        let mut kept = link.clone();
-        kept.key = None;
-        kept.secret = None;
-        kept.sign = None;
-        kept.name = None;
-        kept.relay = None;
-        files.write(LINK, &kept)
-    } else {
-        files.write(LINK, link)
+fn disk_link(link: &Link, kind: ComputerKind) -> std::borrow::Cow<'_, Link> {
+    if kind != ComputerKind::Mac {
+        return std::borrow::Cow::Borrowed(link);
     }
+    let mut kept = link.clone();
+    kept.key = None;
+    kept.secret = None;
+    kept.sign = None;
+    kept.name = None;
+    kept.relay = None;
+    std::borrow::Cow::Owned(kept)
+}
+
+/// Save an actor change without replacing fields that another locked writer changed.
+pub(crate) fn update_link(files: &Files, before: &Link, next: &mut Link, kind: ComputerKind) -> Result<(), Error> {
+    let path = files.path(LINK);
+    let _lock = files.lock_link()?;
+    let before = disk_link(before, kind);
+    let after = disk_link(next, kind);
+    let mut saved = kuvo_store::link::merge(&path, before.as_ref(), after.as_ref(), kind == ComputerKind::Mac, |current| {
+        if kind == ComputerKind::Mac {
+            for key in ["key", "sign", "secret", "name", "relay"] { current.shift_remove(key); }
+        }
+        for key in ["sharedPending", "sharedInterrupted", "sharedReceipts"] { current.shift_remove(key); }
+        // Opening a machine may have supplied its relay before its first save.
+        if kind == ComputerKind::Machine && !current.contains_key("relay") {
+            if let Some(relay) = &after.relay { current.insert("relay".into(), json!(relay)); }
+        }
+    }).map_err(|source| Error::File { action: "save", path, source })?;
+    if kind == ComputerKind::Mac {
+        saved.key.clone_from(&next.key);
+        saved.sign.clone_from(&next.sign);
+        saved.secret.clone_from(&next.secret);
+        saved.name.clone_from(&next.name);
+        saved.relay.clone_from(&next.relay);
+    }
+    saved.devices_disabled = next.devices_disabled;
+    *next = saved;
+    Ok(())
+}
+
+pub(crate) fn write_link(files: &Files, link: &Link, kind: ComputerKind) -> Result<(), Error> {
+    let path = files.path(LINK);
+    kuvo_store::link::write(&path, disk_link(link, kind).as_ref())
+        .map_err(|source| Error::File { action: "save", path, source })
 }
 
 pub(crate) fn new_setup(position: Position, sign: String, role: Role) -> Setup {

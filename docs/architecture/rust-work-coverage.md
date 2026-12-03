@@ -491,7 +491,7 @@ Fixed in `allWakes`, with `box/test/wakes-events-shape.test.ts` (fails on the ol
 | `watch::stopping`: `Work::stop_work` (noted stopped, its wake-ups and watches ended, its turn stopped, what it left running ended), `end_background`, `has_wake_ups`, `at_work_now`, `lead_waiting_on` | `work/background.ts` `stopWork`, `endBackground`, `endWakeUps`, `hasWakeUps`, `atWorkNow`; `work/stopping.ts` `leadWaitingOn` |
 | `Work::stop_conversation`, reached from Stop (`POST kuvo/sessions/:id/stop`) through `kuvo_engine::WorkStops` for a session someone started | `work/stopping.ts` `stopConversation`, from `areas/queue.ts` |
 | `Work::stop_bot_work`, `POST kuvo/bots/:id/stop-all` | `work/stop.ts` `stopBotWork`, `areas/work.ts` |
-| `kuvo_engine::Engine::stop_work` (paused first where it holds, as Stop), `pause_for_user`; `stop_for_starter` now goes through `stop_work` | `engine/queue.ts` `stopSession`, `pauseForUser` |
+| `kuvo_engine::Engine::stop_work` (paused first where it holds, as Stop), `pause_for_user` | `engine/queue.ts` `stopSession`, `pauseForUser` |
 
 ### Proof
 

@@ -187,7 +187,7 @@ impl StoreInner {
 
 impl ArtifactStore {
     /// Outputs in a page's order, read only as far as `take` wants (`StoreInner::ordered_outputs`).
-    pub fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, take: impl FnMut(Summary) -> bool) {
+    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, take: impl FnMut(Summary) -> bool) {
         if let Some(inner) = self.history() {
             inner.lock().unwrap().ordered_outputs(sessions, words, kind, from, take);
         }

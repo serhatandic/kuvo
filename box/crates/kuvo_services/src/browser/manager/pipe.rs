@@ -65,7 +65,7 @@ impl Pipe {
     pub fn stop(&self) {
         self.stop.cancel();
     }
-    pub async fn stop_and_wait(&self) {
+    pub(crate) async fn stop_and_wait(&self) {
         self.stop();
         let mut finished = self.finished.clone();
         while !*finished.borrow() {
