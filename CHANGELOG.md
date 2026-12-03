@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Integrations you connect work at once in conversations already running.
+- Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
 - Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
 - The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Kuvo writes far less to disk while agents work.
