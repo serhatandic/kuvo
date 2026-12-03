@@ -45,7 +45,7 @@ impl Setup for NoSetup {
 }
 
 /// This computer's own clock's zone.
-pub fn own_clock() -> String {
+pub(crate) fn own_clock() -> String {
     jiff::tz::TimeZone::system()
         .iana_name()
         .filter(|name| !name.is_empty())

@@ -9,7 +9,7 @@ impl Sessions {
         Self(sessions.catalog())
     }
 
-    pub fn known_title(&self, id: &str) -> Option<&str> {
+    pub(crate) fn known_title(&self, id: &str) -> Option<&str> {
         self.0.title(id)
     }
 

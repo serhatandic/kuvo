@@ -150,7 +150,7 @@ impl ClientFiles {
         Ok(carried.into())
     }
 
-    pub fn stage_agent(
+    pub(crate) fn stage_agent(
         &self,
         store: &Store,
         given: Option<&Value>,
@@ -641,7 +641,7 @@ impl Staged {
         }).collect::<Result<Vec<_>,_>>().map(Value::from)
     }
 
-    pub fn with_ids(mut self, ids: impl Iterator<Item = String>) -> Self {
+    pub(crate) fn with_ids(mut self, ids: impl Iterator<Item = String>) -> Self {
         for (entry, id) in self.entries.iter_mut().zip(ids) {
             entry.id = Some(id);
         }

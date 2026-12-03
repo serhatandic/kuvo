@@ -71,7 +71,7 @@ fn verb_of(tool: &str) -> &'static str {
     }
 }
 
-pub fn tool_of(name: &str) -> Option<Tool> {
+pub(crate) fn tool_of(name: &str) -> Option<Tool> {
     Some(match name {
         "list_sessions" => Tool::ListSessions,
         "stop_session" => Tool::StopSession,
@@ -265,7 +265,7 @@ impl Work {
         }
     }
 
-    pub fn offline_words(&self, name: &str) -> String {
+    pub(crate) fn offline_words(&self, name: &str) -> String {
         let here = self.settings.here();
         let mut chars = here.chars();
         let here = chars
@@ -421,7 +421,7 @@ impl Work {
 
     /// Notes that `lead` started work on the computer `key`, so its sessions there are asked for
     /// before their first rows come.
-    pub fn note_started_on(&self, lead: &str, key: &ComputerKey) {
+    pub(crate) fn note_started_on(&self, lead: &str, key: &ComputerKey) {
         let (file, mut kept) = self.started_kept();
         let now = jiff::Timestamp::now().as_millisecond();
         kept.entry(lead.to_owned())
@@ -509,7 +509,7 @@ pub struct RowsThere {
     pub away: Option<String>,
 }
 
-pub fn older_words(name: &str) -> String {
+pub(crate) fn older_words(name: &str) -> String {
     format!(
         "{name} runs an older Kuvo Code that can't take work from other computers. Updating Kuvo Code on {name} lets it: ask the user."
     )

@@ -60,7 +60,7 @@ impl Watch {
             activity: false,
         }
     }
-    pub fn with_activity(mut self) -> Self {
+    pub(crate) fn with_activity(mut self) -> Self {
         self.activity = true;
         self
     }

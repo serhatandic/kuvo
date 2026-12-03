@@ -74,7 +74,7 @@ impl Reader {
     pub fn changes(&self) -> watch::Receiver<u64> { self.changed.subscribe() }
 
     /// An agent asking for a specific issue gets the full description and may retry a backed-off host.
-    pub async fn read_issue(
+    pub(crate) async fn read_issue(
         &self,
         issue: &crate::queue::refs::Issue<'_>,
         computer: &str,
@@ -161,7 +161,7 @@ impl Reader {
         found
     }
 
-    pub async fn read_seen(&self, refs: Arc<References>, items: Vec<Value>, wait: Duration) -> Option<i64> {
+    pub(crate) async fn read_seen(&self, refs: Arc<References>, items: Vec<Value>, wait: Duration) -> Option<i64> {
         let reader = self.clone();
         let following = wait.is_zero();
         let wishes = tokio::task::spawn_blocking(move || reader.requests(&refs, &items, following)).await;

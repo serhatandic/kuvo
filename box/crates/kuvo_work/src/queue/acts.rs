@@ -64,7 +64,7 @@ impl Acts {
         self.owners.work_queue_destination(peer).is_ok()
     }
 
-    pub fn legacy_label_main(&self, main: &str) -> Option<(ComputerKey, Value)> {
+    pub(crate) fn legacy_label_main(&self, main: &str) -> Option<(ComputerKey, Value)> {
         let peer = kuvo_wire::keys::decode_exact(main)?;
         let (view, _, _) = self.owners.work_queue_destination(peer).ok()?;
         if !view.advertises(&peer, "data.ownership") {
@@ -77,7 +77,7 @@ impl Acts {
         ))
     }
 
-    pub async fn owner_write(
+    pub(crate) async fn owner_write(
         &self,
         peer: ComputerKey,
         computer: Value,
@@ -105,7 +105,7 @@ impl Acts {
 
     /// A write made on the main (#5340): the app's request or an agent's tool call (`item`), with
     /// its id kept for each resend. The main's answer, whatever it says.
-    pub async fn main_call(
+    pub(crate) async fn main_call(
         &self,
         main: ComputerKey,
         computer: Value,
@@ -193,7 +193,7 @@ impl Acts {
         Ok((view, Some(setup), host))
     }
 
-    pub fn pairing_state(&self, key: &ComputerKey, pairing: &str) -> ownership::PairingState {
+    pub(crate) fn pairing_state(&self, key: &ComputerKey, pairing: &str) -> ownership::PairingState {
         self.owners.current_pairing(key, pairing)
     }
 

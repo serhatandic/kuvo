@@ -40,7 +40,7 @@ pub(super) struct Operation {
 }
 
 impl Operation {
-    pub fn for_call(headers: &HeaderMap, given: &Value) -> Result<Option<Self>, Refusal> {
+    pub(crate) fn for_call(headers: &HeaderMap, given: &Value) -> Result<Option<Self>, Refusal> {
         if given.get("operation").is_none() && !headers.contains_key("x-kuvo-operation") {
             return Ok(None);
         }
