@@ -549,6 +549,50 @@ pub async fn run(
         agent_settings_feed.clone(),
         work_queue.archive_forward(),
     );
+    let auto_archive = tokio::spawn({
+        let engine = engine.clone();
+        let sessions = sessions.clone();
+        let usage = usage_settings.clone();
+        let mut setup = setup.handle();
+        let mut pulls = sessions.pull_updates();
+        let mut listed = sessions.clone();
+        let peer_activity = peers.reader();
+        let peer_work: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync> = std::sync::Arc::new(move |session| {
+            peer_activity.view().peer_may_have_helper_work(session, peer_activity.now())
+        });
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![usage.file().to_owned()]);
+        async move {
+            let mut timer = tokio::time::interval(std::time::Duration::from_secs(300));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut previous = (None, false);
+            let mut ready = false;
+            loop {
+                let due = tokio::select! {
+                    _ = timer.tick() => true,
+                    changed = listed.changed(), if !ready => {
+                        if !changed { break; }
+                        sessions.catalog().is_listed()
+                    },
+                    changed = pulls.changed() => {
+                        if changed.is_err() { break; }
+                        previous.1
+                    },
+                    changed = setup.changed() => {
+                        if !changed { break; }
+                        false
+                    },
+                    _ = files.changed() => false,
+                };
+                ready = sessions.catalog().is_listed();
+                let chosen = usage.auto_archive();
+                if due || chosen != previous {
+                    engine.auto_archive_sessions(&sessions, chosen.0, chosen.1, peer_work.clone()).await;
+                }
+                previous = chosen;
+            }
+        }
+    });
     let places = kuvo_services::files::Places {
         home: account.clone(),
         box_home: home.to_owned(),
@@ -1290,6 +1334,8 @@ pub async fn run(
     session_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;
+    auto_archive.abort();
+    let _ = auto_archive.await;
     archive_source.abort();
     let _ = archive_source.await;
     if let Some(owner_requests) = owner_requests {
