@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
+
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
 - Work Queue attachments are kept when an edit cannot be saved; a group chat can recover a bot's report after restarting while that bot's computer is offline. An unreadable Library index no longer causes saved image copies to be removed. Vault changes keep their item details and values together through an interrupted save. A completed Edit and Resend is not undone by an interrupted cleanup.
 - Integrations show which computers are signed in, let you sign them in one at a time in one setup flow, and spot an existing integration with the same address before adding another.

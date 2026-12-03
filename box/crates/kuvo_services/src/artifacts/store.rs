@@ -261,7 +261,10 @@ impl ArtifactStore {
         self.history().map_or_else(Vec::new, |inner| inner.lock().unwrap().session_outputs(sessions))
     }
     pub fn timeline(&self, scope: &Scope, limit: usize, before: Option<&str>) -> (Vec<(ArtifactHeader, Version)>, Option<String>) {
-        self.history().map_or_else(Default::default, |inner| inner.lock().unwrap().timeline(scope, limit, before))
+        self.timeline_projected(scope, limit, before, |header, version| (header.clone(), version))
+    }
+    pub(crate) fn timeline_projected<T>(&self, scope: &Scope, limit: usize, before: Option<&str>, project: impl FnMut(&ArtifactHeader, Version) -> T) -> (Vec<T>, Option<String>) {
+        self.history().map_or_else(Default::default, |inner| inner.lock().unwrap().timeline(scope, limit, before, project))
     }
     pub fn storage(&self) -> Result<StorageInfo, StoreError> { Ok(self.inner()?.lock().unwrap().storage()) }
     pub fn set_budget(&self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {

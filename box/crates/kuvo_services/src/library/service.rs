@@ -19,7 +19,7 @@ use super::{
 };
 use crate::artifacts::{
     kinds::strip_folder_prefix,
-    prepare::{read_saved_session_headers, saved_messages},
+    prepare::{read_saved_session_headers, fold_saved_messages, may_have_handovers},
     recorder::{attached_paths, tool_name},
     store::{ArtifactStore, COPY_LIMIT, Clock, Scope, parse_seconds},
 };
@@ -182,14 +182,14 @@ impl LibraryService {
         if done || !self.artifacts_ready() { return; }
         let mut found = library_handovers(&self.sessions, &self.bots);
         if let Some(artifacts) = &self.artifacts {
-            for (artifact, version) in artifacts.timeline(&Scope::default(), 100_000, None).0 {
+            let (handovers, _) = artifacts.timeline_projected(&Scope::default(), 100_000, None, |artifact, version| {
                 let how = if version.via.iter().any(|v| v == "show_file") { How::Shown }
                     else if version.via.iter().any(|v| v == "generate_image") { How::Generated }
-                    else { continue };
+                    else { return None };
                 let group = version.group.as_ref().map(|g| g.id.clone());
                 let session = version.turn.as_ref().map(|t| t.session.clone()).or_else(|| artifact.where_.sessions.first().cloned());
-                found.push(Handover {
-                    path: artifact.path,
+                Some(Handover {
+                    path: artifact.path.clone(),
                     how,
                     bot: version.by.bot.or_else(|| artifact.where_.bots.first().cloned()),
                     session: group.is_none().then_some(session).flatten(),
@@ -197,8 +197,9 @@ impl LibraryService {
                     message: version.turn.and_then(|t| t.message),
                     part: None,
                     at: version.at.parse::<Timestamp>().ok(),
-                });
-            }
+                })
+            });
+            found.extend(handovers.into_iter().flatten());
         }
         found.sort_by_key(|h| h.at.map_or(0, Timestamp::as_millisecond));
         for handover in found {
@@ -232,6 +233,7 @@ pub fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Handover> 
     let bots_str = bots_dir.to_string_lossy().into_owned();
     let mut found = Vec::new();
     for session in headers {
+        if !may_have_handovers(&session.folder) { continue; }
         let dir = session.directory.as_deref();
         let kuvo = session.metadata.as_ref().and_then(|m| m.get("kuvo"));
         let seat = kuvo.and_then(|k| k.get("seat"));
@@ -251,7 +253,7 @@ pub fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Handover> 
         let make = |path: String, how: How, message: Option<String>, part: Option<String>, at: Option<Timestamp>| Handover {
             path, how, bot: bot.clone(), session: target_session.clone(), group: group.clone(), message, part, at,
         };
-        for message in saved_messages(&session.folder) {
+        let handovers: Vec<Handover> = fold_saved_messages(&session.folder, |found: &mut Vec<Handover>, message| {
             let at = message.pointer("/time/completed").or_else(|| message.pointer("/time/created"))
                 .and_then(Value::as_i64).and_then(|ms| Timestamp::from_millisecond(ms).ok());
             let msg_id = message.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -286,7 +288,8 @@ pub fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Handover> 
                 }
                 _ => {}
             }
-        }
+        });
+        found.extend(handovers);
     }
     found
 }
