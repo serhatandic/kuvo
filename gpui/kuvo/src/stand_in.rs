@@ -1607,6 +1607,16 @@ impl StandIn {
         self.state().browser.say(browser::picture(&params, jpeg));
     }
 
+    /// Its open browser socket says `method` with `params` (a password prompt, say).
+    pub fn browser_says(&self, method: &str, params: Value) {
+        self.state().browser.say(browser::fact(method, &params));
+    }
+
+    /// Its browser refuses a password prompt's answer with `why` (or answers it again).
+    pub fn browser_refuses_prompts(&self, why: Option<&str>) {
+        self.state().browser.refuses_prompts = why.map(str::to_owned);
+    }
+
     /// Each command the app sent its browser, in order, as JSON.
     pub fn browser_sent(&self) -> Vec<Value> {
         self.state().browser.sent.clone()

@@ -71,6 +71,7 @@ mod socket;
 pub mod ssh;
 pub mod transport;
 pub mod typed;
+pub mod vault;
 pub mod work_queue;
 
 pub use client::{BoxClient, Draft, Sent, WorkCounts};
