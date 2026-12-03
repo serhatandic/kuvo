@@ -107,6 +107,23 @@ fn extend_info(answers: &mut Answers, features: &[String]) -> Result<(), Box<dyn
     Ok(())
 }
 
+// Counts describe the full matching selection before the cursor; absent if a
+// computer is away or an older computer cannot supply an exact count.
+fn extend_outputs(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
+    for name in ["GET kuvo/setup/outputs", "GET kuvo/setup/outputs/events"] {
+        let route = answers.routes.iter_mut().find(|route| route.route == name)
+            .ok_or("The exported Outputs route has changed")?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200)
+            else { return Err("The exported Outputs shape has changed".into()); };
+        for name in ["total", "imageTotal"] {
+            fields.0.to_mut().push(shape::Field {
+                name: name.into(), optional: true, shape: serde_json::from_str(r#""number""#)?,
+            });
+        }
+    }
+    Ok(())
+}
+
 // Activity is authored by the Rust box. Keep its additive field in the Rust
 // route types until the frozen TypeScript box's exported shapes are retired.
 fn extend_activity(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
@@ -237,6 +254,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     }
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
+    extend_outputs(&mut answers)?;
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
     extend_session_unread(&mut answers)?;

@@ -9,7 +9,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{kinds::{Kind, PICTURE_EXTENSIONS}, store::{Artifact, ArtifactHeader, Scope, Version}};
+use super::{kinds::{Kind, PICTURE_EXTENSIONS}, store::{Artifact, ArtifactHeader, Scope, Summary, Version}};
 
 pub struct ArtifactIndex { log: PathBuf, db: Connection }
 
@@ -275,17 +275,15 @@ fn file_stamp_parts(meta: &fs::Metadata) -> (u64, u64, i128) {
 }
 
 impl ArtifactIndex {
-    /// The records in `sessions` (all, without), latest changed first (pinned before), from the
-    /// first at or below `from` (pinned, `updated`), each with every one of `words` in its path
-    /// (in ASCII any case); given to `take` one at a time while it wants more. A page of a long
-    /// list reads only as far as it shows, not the whole record.
+    /// The records in `sessions` (all, without), latest changed first (pinned before),
+    /// each with every one of `words` in its path (in ASCII any case). Stream only
+    /// the header and latest version, not the complete history of each output.
     pub fn ordered(
         &self,
         sessions: Option<&[String]>,
         words: &[String],
         kind: Option<Kind>,
-        from: Option<(i64, &str)>,
-        mut take: impl FnMut(Artifact) -> bool,
+        mut take: impl FnMut(Summary) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut clauses = Vec::new();
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -314,23 +312,24 @@ impl ArtifactIndex {
             }
             clauses.push(format!("({})", matches.join(" OR ")));
         }
-        if let Some((_, updated)) = from.filter(|_| kind.is_some()) {
-            clauses.push("updated <= ?".to_owned());
-            args.push(updated.to_owned().into());
-        } else if let Some((pinned, updated)) = from {
-            clauses.push("(pinned < ? OR (pinned = ? AND updated <= ?))".to_owned());
-            args.extend([i64::from(pinned > 0).into(), i64::from(pinned > 0).into(), updated.to_owned().into()]);
-        }
         let filter = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
         let pinned = if kind.is_some() { "" } else { "pinned DESC, " };
         let mut statement = self.db
-            .prepare(&format!("SELECT body FROM artifact{filter} ORDER BY {pinned}updated DESC, artifact.id DESC"))
+            .prepare(&format!("SELECT json_remove(body, '$.versions'), json_extract(body, '$.versions[#-1]'),
+                (SELECT count(*) FROM json_each(body, '$.versions') WHERE json_extract(value, '$.before') IS NOT 1)
+                FROM artifact{filter} ORDER BY {pinned}updated DESC, artifact.id DESC"))
             .map_err(io::Error::other)?;
         let mut rows = statement.query(rusqlite::params_from_iter(args)).map_err(io::Error::other)?;
         while let Some(row) = rows.next().map_err(io::Error::other)? {
-            let body: String = row.get(0).map_err(io::Error::other)?;
-            let Ok(artifact) = serde_json::from_str::<Artifact>(&body) else { continue };
-            if !take(artifact) { break; }
+            let versions: usize = row.get(2).map_err(io::Error::other)?;
+            if versions == 0 { continue; }
+            let header: String = row.get(0).map_err(io::Error::other)?;
+            let latest: String = row.get(1).map_err(io::Error::other)?;
+            take(Summary {
+                header: serde_json::from_str(&header).map_err(io::Error::other)?,
+                latest: serde_json::from_str(&latest).map_err(io::Error::other)?,
+                versions,
+            })?;
         }
         Ok(())
     }

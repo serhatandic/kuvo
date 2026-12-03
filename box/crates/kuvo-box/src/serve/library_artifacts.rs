@@ -302,9 +302,10 @@ impl ResidentLibraryArtifacts {
         if store.ensure_history().is_err() { return unreadable(); }
         self.news.asked_by(from);
         let store = store.clone();
+        if store.reconcile_output_pictures(ask.sessions.as_deref()).await.is_err() { return unreadable() }
         match tokio::task::spawn_blocking(move || outputs_page(&store, &ask, OUTPUTS_PAGE)).await {
-            Ok(page) => Answer { status: 200, value: json!(page) },
-            Err(_) => unreadable(),
+            Ok(Ok(page)) => Answer { status: 200, value: json!(page) },
+            _ => unreadable(),
         }
     }
 
@@ -527,10 +528,21 @@ impl OutputsPeers for PeerAdapter {
                         Ok(ask) if ask.kind.is_some() && !supports_kind => {
                             // Older page readers order pinned rows first and don't filter kinds.
                             // Filter their unfiltered first page locally, in the new answer's order.
-                            let unfiltered = OutputsAsk { kind: None, before: None, ..ask.clone() };
-                            match self.ask_outputs(key, &name, unfiltered).await {
-                                PeerOutputs::There(page) => PeerOutputs::There(page_of_rows(page.artifacts, &ask, OUTPUTS_PAGE)),
-                                other => other,
+                            let mut unfiltered = OutputsAsk { kind: None, before: None, ..ask.clone() };
+                            let mut rows = Vec::new();
+                            loop {
+                                match self.ask_outputs(key, &name, unfiltered.clone()).await {
+                                    PeerOutputs::There(page) => {
+                                        let next = page.artifacts.last().map(|row| kuvo_services::artifacts::routes::order_of(row, &unfiltered.computer, None));
+                                        rows.extend(page.artifacts);
+                                        if !page.more { break PeerOutputs::There(page_of_rows(rows, &ask, OUTPUTS_PAGE)) }
+                                        if next.is_none() || next == unfiltered.before {
+                                            break PeerOutputs::Failed(unreadable_outputs_message(&name))
+                                        }
+                                        unfiltered.before = next;
+                                    }
+                                    other => break other,
+                                }
                             }
                         }
                         Ok(ask) => self.ask_outputs(key, &name, ask).await,
