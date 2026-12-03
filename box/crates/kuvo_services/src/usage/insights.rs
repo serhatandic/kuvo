@@ -41,7 +41,7 @@ pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
 use views::*;
-pub use views::register_views;
+pub(crate) use views::register_views;
 #[cfg(test)]
 #[path = "insights_tests.rs"]
 mod tests;

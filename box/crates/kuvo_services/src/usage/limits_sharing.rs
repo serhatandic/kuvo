@@ -153,9 +153,6 @@ impl Service {
     pub fn remote_refreshes(&self) -> tokio::sync::broadcast::Receiver<bool> {
         self.remote_refresh.subscribe()
     }
-    pub fn peer_refresh_targets(&self, now: u64) -> BTreeMap<String, Vec<String>> {
-        self.peer_refresh_targets_for(now, false)
-    }
     pub fn peer_refresh_targets_for(
         &self,
         now: u64,

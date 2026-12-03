@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MINUTE: u64 = 60_000;
 pub const REFRESH_INTERVAL_MS: u64 = 5 * MINUTE;
-pub const FRESH_WINDOW_MS: u64 = 2 * REFRESH_INTERVAL_MS;
+pub(crate) const FRESH_WINDOW_MS: u64 = 2 * REFRESH_INTERVAL_MS;
 const JITTER: u64 = 5 * MINUTE;
 // Confidence in a raw early refill has a different purpose from the
 // display's age; it still needs corroboration inside this horizon.
@@ -47,7 +47,7 @@ impl Window {
     /// Makers can name the same plan window differently (for example an
     /// engine and its native CLI). Its semantic identity is what it counts
     /// and how long it lasts; only nameless, spanless limits fall back to ID.
-    pub fn limit_key(&self) -> String {
+    pub(crate) fn limit_key(&self) -> String {
         if self.model.is_none() && self.name.is_none() && self.minutes.is_none() {
             return format!("id:{}", self.id);
         }
@@ -58,7 +58,7 @@ impl Window {
             self.minutes.map(|m| m.to_string()).unwrap_or_default()
         )
     }
-    pub fn age_deadline(&self) -> Option<u64> {
+    pub(crate) fn age_deadline(&self) -> Option<u64> {
         self.minutes
             .filter(|m| *m > 0)
             .map(|m| self.read.saturating_add(u64::from(m) * MINUTE))
@@ -67,10 +67,10 @@ impl Window {
         self.age_deadline().is_some_and(|at| at <= now)
     }
     /// A window is current independently of whether the last request succeeded.
-    pub fn usable_at(&self, now: u64) -> bool {
+    pub(crate) fn usable_at(&self, now: u64) -> bool {
         self.read <= now && self.valid_kept() && !self.expired(now) && !self.aged_out(now)
     }
-    pub fn fresh_until(&self) -> u64 {
+    pub(crate) fn fresh_until(&self) -> u64 {
         self.read
             .saturating_add(FRESH_WINDOW_MS)
             .min(self.resets_at.unwrap_or(u64::MAX))
@@ -488,7 +488,7 @@ impl Trail {
     /// Hiding a metric makes its notice baseline dormant, without destroying
     /// the accepted reading or occurrence counters. A subsequent visible
     /// reading primes the baseline; merely disabling a trigger does not.
-    pub fn hide_notice(&mut self) {
+    pub(crate) fn hide_notice(&mut self) {
         self.notice_dormant = true;
         for milestone in [
             Milestone::UnderTenPercent,
@@ -653,7 +653,7 @@ impl Trail {
         self.fired.remove(&m);
         self.recovering.remove(&m);
     }
-    pub fn take_notice_state(&mut self, state: &NoticeState) {
+    pub(crate) fn take_notice_state(&mut self, state: &NoticeState) {
         if state.primed && state.resets_at == self.current.resets_at {
             for m in [
                 Milestone::UnderTenPercent,
@@ -683,13 +683,13 @@ impl Trail {
             }
         }
     }
-    pub fn clear_fired(&mut self) {
+    pub(crate) fn clear_fired(&mut self) {
         self.fired.clear();
         self.counts.clear();
         self.rearmed.clear();
         self.recovering.clear();
     }
-    pub fn mark_fired_at(&mut self, milestone: Milestone, at: u64) {
+    pub(crate) fn mark_fired_at(&mut self, milestone: Milestone, at: u64) {
         if self.rearmed.get(&milestone).is_some_and(|r| *r >= at) {
             return;
         }
@@ -731,7 +731,7 @@ impl Trail {
             }
         }
     }
-    pub fn check_at(&self) -> Option<u64> {
+    pub(crate) fn check_at(&self) -> Option<u64> {
         let reset = self.current.resets_at?;
         let mut due = reset.saturating_add(MINUTE);
         if let Some(candidate) = &self.candidate {

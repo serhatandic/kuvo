@@ -101,7 +101,7 @@ impl LibraryService {
         desc
     }
 
-    pub fn artifact_copy(&self, item: &Item) -> Option<Vec<u8>> {
+    pub(crate) fn artifact_copy(&self, item: &Item) -> Option<Vec<u8>> {
         if item.original_path.is_some() { return None; }
         let artifacts = self.artifacts.as_ref()?;
         let artifact = artifacts.at(&item.path)?;
@@ -121,7 +121,7 @@ impl LibraryService {
             || item.original_path.is_none() && self.artifacts.as_ref().and_then(|a| a.at(&item.path)).is_some_and(|a| a.versions.iter().any(|v| v.kept))
     }
 
-    pub fn client_item(&self, item: &Item) -> Value {
+    pub(crate) fn client_item(&self, item: &Item) -> Value {
         let there = self.there(item);
         let mut val = serde_json::to_value(item).unwrap();
         let obj = val.as_object_mut().unwrap();
@@ -140,7 +140,7 @@ impl LibraryService {
         val
     }
 
-    pub fn sources_json(&self) -> Value {
+    pub(crate) fn sources_json(&self) -> Value {
         let (bot_ids, you) = self.store.sources();
         let bots: Vec<Value> = bot_ids.into_iter().map(|id| {
             let desc = self.bot(&id);
@@ -151,7 +151,7 @@ impl LibraryService {
         json!({ "bots": bots, "you": you })
     }
 
-    pub fn listed_local(&self, filter: &Filter, limit: usize) -> Value {
+    pub(crate) fn listed_local(&self, filter: &Filter, limit: usize) -> Value {
         let computer = self.computer_name();
         let all = self.store.list(filter, |id| self.bot(id).name, &computer);
         let more = all.len() > limit;
@@ -220,7 +220,7 @@ impl LibraryService {
     }
 }
 
-pub fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Handover> {
+pub(crate) fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Handover> {
     let headers = read_saved_session_headers(sessions_dir);
     let parents: HashMap<String, Option<String>> = headers.iter().map(|h| (h.id.clone(), h.parent_id.clone())).collect();
     let root_of = |id: &str| {

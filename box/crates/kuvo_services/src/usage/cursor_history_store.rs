@@ -75,7 +75,7 @@ pub fn parse(body: &Value) -> Option<Page> {
     }
     Some(page)
 }
-pub fn merge_page(
+pub(crate) fn merge_page(
     uses: &mut BTreeMap<(i64, String), Counts>,
     start: i64,
     page: Page,
@@ -102,7 +102,7 @@ pub fn schema(db: &Connection) -> rusqlite::Result<()> {
       CREATE INDEX IF NOT EXISTS cursor_day_start ON cursor_day(start);
       CREATE INDEX IF NOT EXISTS cursor_use_day ON cursor_use(day);")
 }
-pub fn kept_days(db: &Connection, user: &str, now: i64) -> Result<BTreeMap<i64, bool>> {
+pub(crate) fn kept_days(db: &Connection, user: &str, now: i64) -> Result<BTreeMap<i64, bool>> {
     let mut q =
         db.prepare("SELECT start,complete FROM cursor_day WHERE user_key=? AND start>=?")?;
     let rows = q.query_map(
@@ -120,7 +120,7 @@ fn priced(model: &str, counts: &Counts, pricing: &Pricing) -> (Option<f64>, bool
         cost.is_none() && !model.is_empty() && counts.processed() > 0,
     )
 }
-pub fn save_day(
+pub(crate) fn save_day(
     db: &mut Connection,
     user: &str,
     day: Day,
@@ -195,7 +195,7 @@ pub fn account(
     db.execute("INSERT INTO cursor_account VALUES(?,?,?,?,?,?,?) ON CONFLICT(provider) DO UPDATE SET account=excluded.account,label=excluded.label,identity=excluded.identity,user_key=excluded.user_key,sign_mark=excluded.sign_mark,scanned=CASE WHEN excluded.user_key=cursor_account.user_key THEN COALESCE(excluded.scanned,cursor_account.scanned) ELSE excluded.scanned END",params![provider,account,label,identity,user,scanned,mark])?;
     Ok(())
 }
-pub fn forget_changed(db: &Connection, provider: &str, mark: &str) -> Result<bool> {
+pub(crate) fn forget_changed(db: &Connection, provider: &str, mark: &str) -> Result<bool> {
     Ok(db.execute(
         "DELETE FROM cursor_account WHERE provider=? AND sign_mark<>?",
         params![provider, mark],
