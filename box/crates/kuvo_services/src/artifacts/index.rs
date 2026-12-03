@@ -27,7 +27,7 @@ impl ArtifactIndex {
         Ok(Self { log, db })
     }
 
-    fn get_checked(&self, id: &str) -> io::Result<Option<Artifact>> {
+    pub fn get_checked(&self, id: &str) -> io::Result<Option<Artifact>> {
         let mut query = self.db.prepare_cached("SELECT body FROM artifact WHERE id = ?").map_err(io::Error::other)?;
         let body: Option<String> = query.query_row([id], |r| r.get(0)).optional().map_err(io::Error::other)?;
         body.map(|body| serde_json::from_str(&body).map_err(io::Error::other)).transpose()
@@ -113,21 +113,26 @@ impl ArtifactIndex {
         self.pair_query("SELECT id, json_extract(body, '$.path') AS path FROM artifact WHERE id > ? ORDER BY id LIMIT 64", after)
     }
 
-    pub fn months(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(&self.log).into_iter().flatten().flatten()
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.ends_with(".jsonl")).collect();
+    pub fn months_checked(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.log)? {
+            let entry = entry?;
+            if let Ok(name) = entry.file_name().into_string() && name.ends_with(".jsonl") {
+                if !entry.file_type()?.is_file() { return Err(io::ErrorKind::InvalidData.into()) }
+                names.push(name);
+            }
+        }
         names.sort();
-        names
+        Ok(names)
     }
-
     fn stamp(&self) -> io::Result<String> {
         let mut parts = Vec::new();
-        for name in self.months() {
+        for name in self.months_checked()? {
             let (ino, size, mtime_ns) = file_stamp_parts(&fs::metadata(self.log.join(&name))?);
             parts.push(serde_json::json!([name, ino.to_string(), size.to_string(), mtime_ns.to_string()]));
         }
-        serde_json::to_string(&parts).map_err(io::Error::other)
+        // Force an authoritative replay once on upgrade from tolerant journals.
+        serde_json::to_string(&parts).map(|stamp| format!("strict-v1:{stamp}")).map_err(io::Error::other)
     }
 
     pub fn update<T, E: From<io::Error>>(&mut self, work: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
@@ -169,6 +174,13 @@ impl ArtifactIndex {
     /// all retained versions must survive a replay.
     pub fn live_lines(&self) -> io::Result<usize> {
         self.db.query_row("SELECT COALESCE(SUM(MAX(1, COALESCE(json_array_length(body, '$.versions'), 0))), 0) FROM artifact", [], |row| row.get(0)).map_err(io::Error::other)
+    }
+
+    /// Mark a derived-only transaction stale before changing its rows. A
+    /// cut before checkpoint publication must replay the unchanged journal.
+    pub fn invalidate(&self) -> io::Result<()> {
+        self.db.execute("UPDATE state SET stamp = ''", []).map_err(io::Error::other)?;
+        Ok(())
     }
 
     pub fn compacted(&self, lines: usize) -> io::Result<()> {

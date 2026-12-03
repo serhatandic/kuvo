@@ -393,7 +393,7 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             let before_iso = given.get("before").and_then(Value::as_f64).filter(|v| v.is_finite())
                 .and_then(|s| jiff::Timestamp::from_millisecond((s * 1000.0) as i64).ok())
                 .map(super::store::stamp);
-            let cleared = store.clear_older(before_iso.as_deref());
+            let cleared = store.clear_older(before_iso.as_deref()).map_err(open_refusal)?;
             let mut obj = serde_json::to_value(store.storage().map_err(open_refusal)?).unwrap();
             obj.as_object_mut().unwrap().insert("cleared".into(), json!(cleared));
             Ok(RouteReply::json_as_kept::<200>(obj))
