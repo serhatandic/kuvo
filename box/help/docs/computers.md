@@ -14,7 +14,7 @@ Open **Computers** (⌃4) to see them all: how each is doing, what's at work the
 
 You can add a Mac or a Linux server you reach with SSH, like a Mac mini or a VPS.
 
-1. In **Computers**, click **Add a Machine…**
+1. In **Computers**, click **Add a Computer…**
 2. Type its **SSH host**, the way you'd type it after `ssh`, or pick one from your SSH config.
 3. Click **Add Machine**.
 
@@ -22,7 +22,7 @@ Kuvo installs itself there over SSH and shows each step. Once it's done, the com
 
 ## Sandbox
 
-A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Machine…** over SSH. Your agents can then work there instead of on your Mac.
+A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Computer…** over SSH. Your agents can then work there instead of on your Mac.
 
 ## The main computer
 

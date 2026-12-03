@@ -4,7 +4,7 @@
     "path": [
       "Sidebar",
       "Computers",
-      "Add a Machine…"
+      "Add a Computer…"
     ],
     "platforms": [
       "mac",
@@ -17,7 +17,7 @@
     "path": [
       "Sidebar",
       "Computers",
-      "Add a Machine…",
+      "Add a Computer…",
       "SSH host"
     ],
     "platforms": [

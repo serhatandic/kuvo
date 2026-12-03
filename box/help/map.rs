@@ -238,7 +238,7 @@ impl Navigation {
         // The control IDs are stable selectors, independent of what users see. Descendants
         // take the label from the same button or tab declaration, not a second spelling.
         for (old, file, id) in [
-            ("Add a Machine…", "computers.rs", "computers-add"),
+            ("Add a Computer…", "computers.rs", "computers-add"),
             ("New Bot", "areas.rs", "new-bot"),
             ("New Item", "queue/page.rs", "queue-new"),
             ("New Group", "areas.rs", "new-group"),
@@ -497,8 +497,8 @@ impl Navigation {
             }
             ("computers_manage.rs", "role_items") => &["{computer}", "Role in this setup"],
             ("computers_manage.rs", "head") => &["{computer}"],
-            ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Machine…"],
-            ("computers.rs", _) if section == Some("add") => &["Add a Machine…"],
+            ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Computer…"],
+            ("computers.rs", _) if section == Some("add") => &["Add a Computer…"],
             ("sidebar.rs", "project_menu") => &["Projects", "{project}", "Project actions"],
             ("sidebar.rs", "projects_menu") => &["Projects", "More actions"],
             ("bots/new.rs", _) => &["New Bot"],
