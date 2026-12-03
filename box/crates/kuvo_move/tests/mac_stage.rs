@@ -1699,6 +1699,7 @@ fn saved_sign_ins_remove_only_the_password_verified_in_the_vault() {
     let tool = bundle.join("Contents/MacOS/kuvo-keys");
     put(&tool, format!(r#"#!/bin/sh
 case "$1" in
+password-count) echo '{{"count":5}}' ;;
 passwords) exec /usr/bin/curl --silent --fail --noproxy '*' 'http://127.0.0.1:{port}/fixture/passwords' ;;
 delete-originals)
   [ "$4" = --password ] && [ "$5" = accepted.example ] && [ "$6" = --account ] && [ "$7" = tester ] || exit 90
@@ -1720,6 +1721,7 @@ esac
     );
 
     let expected = secret.clone();
+    let observing_home = Home::new(home.clone()).unwrap();
     let fixture = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         for (method, path) in [
@@ -1781,6 +1783,10 @@ esac
                     json!({"item":{"id":"v_new","kind":"login","sites":["accepted.example"],"username":"tester"}})
                 }
                 "/kuvo/vault/items/v_new/same" => {
+                    let status = kuvo_move::rehome_status(&observing_home);
+                    assert_eq!(status["signIns"]["state"], "asking");
+                    assert_eq!(status["signIns"]["total"], 5);
+                    assert_eq!(status["signIns"]["processed"], 0);
                     assert!(
                         request["values"]["password"].as_str() == Some(expected.as_str()),
                         "the added password must be verified"
@@ -1794,7 +1800,11 @@ esac
                     );
                     json!({})
                 }
-                _ => json!({"same":false}),
+                _ => {
+                    let status = kuvo_move::rehome_status(&observing_home);
+                    assert_eq!(status["signIns"]["processed"], 1);
+                    json!({"same":false})
+                },
             };
             let reply = zeroize::Zeroizing::new(serde_json::to_vec(&reply).unwrap());
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len()).unwrap();
@@ -1802,16 +1812,69 @@ esac
         }
     });
     let home = Home::new(home).unwrap();
+    assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account), Some(5));
+    assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account.join("somewhere-else")), None);
+    kuvo_move::mac::set_sign_ins_dismissed(&home, &account, true).unwrap();
+    assert_eq!(kuvo_move::rehome_status(&home)["signInsDismissed"], true);
+    kuvo_move::mac::set_sign_ins_dismissed(&home, &account, false).unwrap();
+    assert_eq!(kuvo_move::rehome_status(&home)["signInsDismissed"], false);
     let outcome = kuvo_move::mac::sign_ins(&home, &account).unwrap();
     assert_eq!(outcome.exit_code(), 0);
     fixture.join().unwrap();
     let status = kuvo_move::rehome_status(&home);
     assert_eq!(status["signIns"]["added"], 1);
     assert_eq!(status["signIns"]["kept"], 4);
+    assert_eq!(status["signIns"]["total"], 5);
+    assert_eq!(status["signIns"]["processed"], 5);
+    let skipped = status["signIns"]["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 4);
+    assert_eq!(skipped[0], json!({"site":"conflict.example","username":"tester","why":"The vault already has a different password for this sign-in."}));
+    assert_eq!(skipped[1]["why"], "The password has fewer than four characters.");
+    assert_eq!(skipped[2]["why"], "More than one sign-in has this website and username.");
     assert_eq!(status["owed"], json!([]));
     let saved = fs::read_to_string(home.root().join("updates/rehome/state.json")).unwrap();
     assert!(
         !saved.contains(secret.as_str()),
         "the handover receipt omits the password"
     );
+}
+
+#[test]
+fn saved_sign_ins_distinguish_prompt_refusal_from_other_failure() {
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let account = root.path().canonicalize().unwrap();
+    let home = Home::new(account.join(".kuvo-code")).unwrap();
+    let origin = account.join("Library/Application Support/run.kuvo.code");
+    let bundle = account.join("Fixture.app");
+    put(&bundle.join("Contents/Info.plist"), br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>run.kuvo.code</string></dict></plist>"#);
+    put(&home.root().join("updates/rehome/state.json"), &serde_json::to_vec(&json!({
+        "state":"done","way":"move","from":origin,"to":home.root(),
+        "app":{"bundle":bundle,"id":"run.kuvo.code"},"owed":["passwords"]
+    })).unwrap());
+    let tool = bundle.join("Contents/MacOS/kuvo-keys");
+    for reason in ["denied", "locked"] {
+        put(&tool, format!(r#"#!/bin/sh
+case "$1" in
+password-count) echo '{{"count":3}}' ;;
+passwords) echo '{{"reason":"{reason}"}}'; exit 1 ;;
+*) exit 90 ;;
+esac
+"#).as_bytes());
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        let outcome = kuvo_move::mac::sign_ins(&home, &account).unwrap();
+        assert_ne!(outcome.exit_code(), 0);
+        let status = kuvo_move::rehome_status(&home);
+        assert_eq!(status["signIns"]["state"], "failed");
+        assert_eq!(status["signIns"]["total"], 3);
+        assert_eq!(status["signIns"]["processed"], 0);
+        assert_eq!(status["owed"], json!(["passwords"]));
+        if reason == "denied" {
+            assert_eq!(status["signIns"]["failure"], "denied");
+        } else {
+            assert!(status["signIns"].get("failure").is_none());
+        }
+    }
 }

@@ -126,16 +126,30 @@ public enum KeysTool {
                     try move.deleteOriginals()
                 }
                 say([:], 0)
+            case ["password-count"]:
+                guard !keychain.isLocked else { throw KeychainMove.Failure.locked("your saved sign-ins") }
+                switch keychain.internetPasswordsListed(creator: creator) {
+                case .success(let listed): say(["count": listed.count], 0)
+                case .failure(let refusal): throw KeychainMove.Failure.refusal("your saved sign-ins", refusal.status, in: keychain)
+                }
             case ["passwords"]:
                 guard saysDownAPipe else { usage("kuvo-keys says your saved sign-ins only down a pipe to the move that runs it.") }
                 say(try savedSignIns(keychain: keychain, askingIfNeeded: asks), 0)
             default:
-                usage("Usage: kuvo-keys copy --home <box> --helper <\(BoxHelperBundle.bundleName)> | delete-originals --home <box> | passwords --home <box>")
+                usage("Usage: kuvo-keys copy --home <box> --helper <\(BoxHelperBundle.bundleName)> | delete-originals --home <box> | passwords --home <box> | password-count --home <box>")
             }
         } catch let failure as KeychainMove.Failure {
             // (`error` and `status` are for the move's log; what you're shown it words from `reason`.)
             var answer: [String: Any] = ["error": failure.localizedDescription, "reason": failure.reason]
-            if case .refused(_, let status) = failure { answer["status"] = Int(status) }
+            if case .refused(_, let status) = failure {
+                answer["status"] = Int(status)
+                // In the interactive read only, cancellation or authorization
+                // failure means macOS refused the user's authorization prompt.
+                // A non-interactive refusal remains distinct (not-allowed).
+                if words == ["passwords"], asks, [errSecUserCanceled, errSecAuthFailed].contains(status) {
+                    answer["reason"] = "denied"
+                }
+            }
             say(answer, 1)
         } catch {
             say(["error": error.localizedDescription, "reason": "failed"], 1)
