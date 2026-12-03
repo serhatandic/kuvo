@@ -22,7 +22,7 @@ impl Kind {
 
 /// Picture outputs include images recorded as downloads, and image formats that were
 /// recorded under a different kind. Match the conversation's existing picture selection.
-pub(crate) const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico"];
+pub(crate) const PICTURE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif"];
 
 pub(crate) fn matches_output_kind(filter: Kind, kind: Kind, name: &str) -> bool {
     filter == kind || (filter == Kind::Image &&
@@ -58,9 +58,12 @@ pub(crate) fn type_of(path: &str, binary: bool) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
-        "tiff" => "image/tiff",
+        "tif" | "tiff" => "image/tiff",
         "pdf" => "application/pdf",
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
@@ -123,7 +126,7 @@ pub fn kind_of(path: &str, bots: Option<&Path>, download: bool) -> Kind {
         }
     }
     match extension(path).as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" | "bmp" | "tiff" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" | "ico" | "svg" | "bmp" | "tif" | "tiff" => Kind::Image,
         "html" | "htm" => Kind::Page,
         "md" | "markdown" | "txt" | "pdf" | "docx" | "doc" | "rtf" | "pages" | "csv" | "tsv"
             | "xlsx" | "xls" | "numbers" | "pptx" | "key" | "odt" | "ods" => Kind::Document,

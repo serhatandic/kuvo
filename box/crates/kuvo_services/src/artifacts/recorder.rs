@@ -163,6 +163,15 @@ impl Recorder {
             .clone();
         let mut live = live_mutex.lock().await;
         self.handle(source, id, &key, &mut live, &event).await;
+        // Inline attachments and retained transcript pictures have no file-writing
+        // tool call. Reconcile after a send or a completed turn so open Outputs
+        // views on other computers hear about them as well.
+        if matches!(event.event_type.as_str(), "session.inbox.enqueued" |
+            "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted") {
+            if let Err(error) = self.store.reconcile_output_pictures(Some(&[id.to_owned()])).await {
+                eprintln!("Could not record conversation pictures: {error}");
+            }
+        }
         let idle = live.turn.is_none() && live.calls.is_empty();
         drop(live);
         if idle {
@@ -213,7 +222,6 @@ impl Recorder {
                     self.state.lock().unwrap().wakes.insert(inbox_id.to_owned(), ());
                 }
                 if item.and_then(|i| i.get("type")).and_then(Value::as_str) == Some("user")
-                    && self.handed.is_some()
                     && let Some(payload) = payload
                 {
                     let attached = attached_paths(payload);
@@ -221,7 +229,19 @@ impl Recorder {
                         && let Some(ctx) = self.context(source, id, live.turn.as_ref(), event.directory.as_deref()).await
                     {
                         let made = (ctx.made)("attach");
-                        for path in attached { self.emit_handed(&made, &path, How::Attached, inbox_id, None); }
+                        for path in attached {
+                            self.emit_handed(&made, &path, How::Attached, inbox_id, None);
+                            if kind_of(&path, None, false) == super::kinds::Kind::Image {
+                                let mut picture = made.clone();
+                                // Only files Kuvo retained in the conversation's folder
+                                // can rely on that retention instead of a saved output copy.
+                                picture.via = if self.store.is_retained_picture(&path, id) {
+                                    "attachment"
+                                } else { "attach" }.into();
+                                picture.by.kind = WhoKind::You;
+                                self.store.change(&path, picture).await;
+                            }
+                        }
                     }
                 }
             }

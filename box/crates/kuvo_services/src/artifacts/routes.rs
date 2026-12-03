@@ -126,6 +126,11 @@ pub struct OutputsAsk {
 pub struct OutputsPage {
     pub artifacts: Vec<PeerOutputRow>,
     pub more: bool,
+    /// Counts before pagination. Absent on older computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_total: Option<usize>,
 }
 
 /// How another computer answered for its outputs.
@@ -241,7 +246,7 @@ pub(crate) fn merged_ndjson<R, T, F, Fut>(
     cancel: CancellationToken,
     read: F,
     deadline: impl Fn() -> Option<Duration> + Send + 'static,
-    source_paths: impl Fn(&Value) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) + Send + 'static,
+    source_paths: impl Fn(&mut kuvo_os::watch::FileSet, &Value) + Send + 'static,
 ) -> RouteReply<R>
 where
     R: JsonStatus<200>,
@@ -265,11 +270,16 @@ where
                         _ = recv_broadcast_opt(&mut local_rx) => {}
                         _ = watch_opt(&mut peer_rx) => {}
                     }
+                    // These are invalidations, not individual rows. A backfill may
+                    // have emitted hundreds while the previous snapshot was read;
+                    // reread once for the whole pending batch.
+                    if let Some(rx) = &mut local_rx {
+                        while matches!(rx.try_recv(), Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_))) {}
+                    }
                 }
                 first = false;
                 if let Some(state) = read().await {
-                    let (paths, roots) = source_paths(&state);
-                    sources.set_files_at_roots(paths, roots);
+                    source_paths(&mut sources, &state);
                     let line = serde_json::to_string(&state).unwrap_or_default();
                     if last.as_deref() != Some(line.as_str()) {
                         last = Some(line);
@@ -461,7 +471,8 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             let store = h.store()?;
             let artifact = find_artifact(store, &id)?;
             let (n, version) = find_version(&artifact, &n_raw)?;
-            let bytes = if query.get("preview").map(String::as_str) == Some("1") {
+            let bytes = if query.get("preview").map(String::as_str) == Some("1")
+                || version.via.iter().any(|via| via == "attachment") {
                 store.image_preview(&artifact.id, n).await.flatten()
             } else {
                 store.bytes(&artifact.id, n).flatten()
@@ -541,6 +552,8 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
             let local_rx = match &h { ArtifactHandle::Ready(store) => Some(store.subscribe()), _ => None };
             let peer_rx = p.as_ref().map(|peers| peers.changes());
             let deadlines = p.clone();
+            let watch_handle = h.clone();
+            let watch_session = shown.session.is_some();
             Ok(merged_ndjson::<get_kuvo_setup_outputs_events::Spec, _, _, _>(
                 local_rx,
                 peer_rx,
@@ -550,7 +563,11 @@ pub fn register(registry: &mut Registry, handle: ArtifactHandle, peers: Option<A
                     async move { build_setup_outputs(&h, p.as_deref(), &shown).await }
                 },
                 move || deadlines.as_deref().and_then(OutputsPeers::next_change),
-                |_| (Vec::new(), Vec::new()),
+                move |sources, _| {
+                    if watch_session && let ArtifactHandle::Ready(store) = &watch_handle {
+                        sources.set_targets(Vec::new(), vec![(store.attachment_root(), true)]);
+                    }
+                },
             ))
         }
     });
@@ -624,7 +641,7 @@ fn row_of(s: Summary) -> PeerOutputRow {
 /// its row id (`<computer>:<artifact>`) and computer. With a kind filter, ignore pinning.
 pub type OutputOrder = (i64, f64, String, String);
 
-fn order_of(row: &PeerOutputRow, computer: &str, kind: Option<Kind>) -> OutputOrder {
+pub fn order_of(row: &PeerOutputRow, computer: &str, kind: Option<Kind>) -> OutputOrder {
     (i64::from(kind.is_none() && row.pinned), row.updated.unwrap_or(0.0), format!("{computer}:{}", row.id), computer.to_owned())
 }
 
@@ -640,26 +657,21 @@ fn words_of(words: Option<&str>) -> Vec<String> {
 
 /// This computer's page for `ask`: its outputs filtered and ordered here, the first
 /// `limit` after `ask.before`, and whether there are more.
-pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> OutputsPage {
+pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> std::io::Result<OutputsPage> {
     let words = words_of(ask.words.as_deref());
-    // (Read in the page's order from where the page before ended, only as far as it lists.)
-    let from = ask.before.as_ref().and_then(|before| {
-        let at = jiff::Timestamp::from_millisecond((before.1 * 1000.0).round() as i64).ok()?;
-        Some((before.0, super::store::stamp(at)))
-    });
-    let (mut rows, mut more) = (Vec::new(), false);
-    store.ordered_outputs(ask.sessions.as_deref(), &words, ask.kind, from.as_ref().map(|(pinned, at)| (*pinned, at.as_str())), |summary| {
+    // Start at the beginning so aliases are deduplicated across page boundaries,
+    // and counts describe the selection, not the remainder after the cursor.
+    let (mut rows, mut more, mut total, mut image_total) = (Vec::new(), false, 0, 0);
+    store.ordered_outputs(ask.sessions.as_deref(), &words, ask.kind, |summary| {
         let row = row_of(summary);
+        total += 1;
+        if matches_output_kind(Kind::Image, row.kind, &row.name) { image_total += 1; }
         let after = ask.before.as_ref().is_none_or(|before| compare_output_order(&order_of(&row, &ask.computer, ask.kind), before).is_gt());
-        if !after || !has_words(&row, &words) { return true; }
-        if rows.len() == limit {
-            more = true;
-            return false;
+        if after {
+            if rows.len() == limit { more = true; } else { rows.push(row); }
         }
-        rows.push(row);
-        true
-    });
-    OutputsPage { artifacts: rows, more }
+    })?;
+    Ok(OutputsPage { artifacts: rows, more, total: Some(total), image_total: Some(image_total) })
 }
 
 /// A page for `ask` of rows a computer sent whole (an older computer's copy of its outputs, until
@@ -670,12 +682,14 @@ pub fn page_of_rows(rows: Vec<PeerOutputRow>, ask: &OutputsAsk, limit: usize) ->
         .filter(|row| ask.sessions.as_ref().is_none_or(|sessions| row.sessions.iter().any(|s| sessions.contains(s))))
         .filter(|row| ask.kind.is_none_or(|kind| matches_output_kind(kind, row.kind, &row.name)) && has_words(row, &words))
         .map(|row| (order_of(&row, &ask.computer, ask.kind), row))
-        .filter(|(order, _)| ask.before.as_ref().is_none_or(|before| compare_output_order(order, before).is_gt()))
         .collect();
+    let total = rows.len();
+    let image_total = rows.iter().filter(|(_, row)| matches_output_kind(Kind::Image, row.kind, &row.name)).count();
+    rows.retain(|(order, _)| ask.before.as_ref().is_none_or(|before| compare_output_order(order, before).is_gt()));
     rows.sort_by(|(a, _), (b, _)| compare_output_order(a, b));
     let more = rows.len() > limit;
     rows.truncate(limit);
-    OutputsPage { artifacts: rows.into_iter().map(|(_, row)| row).collect(), more }
+    OutputsPage { artifacts: rows.into_iter().map(|(_, row)| row).collect(), more, total: Some(total), image_total: Some(image_total) }
 }
 
 fn parse_outputs_before(raw: Option<&str>) -> Option<OutputOrder> {
@@ -723,31 +737,34 @@ fn shown_outputs(query: &BTreeMap<String, String>) -> Result<ShownOutputs, Refus
     })
 }
 
+fn conversation_sessions(root: &str, peers: Option<&dyn OutputsPeers>) -> Vec<String> {
+    let children = peers.map(OutputsPeers::children).unwrap_or_default();
+    let (mut sessions, mut queue) = (vec![root.to_owned()], vec![root.to_owned()]);
+    let mut seen = HashSet::from([root.to_owned()]);
+    while let Some(s) = queue.pop() {
+        for child in children.get(&s).into_iter().flatten() {
+            if seen.insert(child.clone()) {
+                sessions.push(child.clone());
+                queue.push(child.clone());
+            }
+        }
+    }
+    sessions
+}
+
 /// The setup's outputs as asked: this computer's own, and each other computer's page, asked of
 /// it now (nothing is copied ahead). One that should have answered and didn't is named in
 /// `computers`, with words that say so; what's listed never stands for the whole when it isn't.
 async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn OutputsPeers>, shown: &ShownOutputs) -> Option<Value> {
-    let sessions = shown.session.as_ref().map(|root| {
-        let children = peers.map(OutputsPeers::children).unwrap_or_default();
-        let (mut sessions, mut queue) = (vec![root.clone()], vec![root.clone()]);
-        let mut seen = HashSet::from([root.clone()]);
-        while let Some(s) = queue.pop() {
-            for child in children.get(&s).into_iter().flatten() {
-                if seen.insert(child.clone()) {
-                    sessions.push(child.clone());
-                    queue.push(child.clone());
-                }
-            }
-        }
-        sessions
-    });
+    let sessions = shown.session.as_ref().map(|root| conversation_sessions(root, peers));
     let (local_id, local_name) = peers.map_or_else(|| ("here".to_owned(), "this computer".to_owned()), OutputsPeers::local);
     let ask = OutputsAsk { sessions, words: shown.words.clone(), kind: shown.kind, before: shown.before.clone(), computer: local_id.clone() };
     let here = match handle {
         ArtifactHandle::Ready(store) if store.ensure_history().is_ok() => {
             // (Off the runtime's threads: a search reads the whole record.)
             let (store, local) = (store.clone(), ask.clone());
-            tokio::task::spawn_blocking(move || outputs_page(&store, &local, OUTPUTS_PAGE)).await.ok()
+            if store.reconcile_output_pictures(local.sessions.as_deref()).await.is_err() { None }
+            else { tokio::task::spawn_blocking(move || outputs_page(&store, &local, OUTPUTS_PAGE)).await.ok().and_then(Result::ok) }
         }
         _ => None,
     };
@@ -757,8 +774,14 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
     let mut rows: Vec<(OutputOrder, Value)> = Vec::new();
     let mut more = false;
     let mut computers = Vec::new();
+    let (mut total, mut image_total) = (Some(0usize), Some(0usize));
     let mut add_page = |page: &OutputsPage, id: &str, name: &str, here: bool| {
         more |= page.more;
+        // An old peer's first, complete page is also enough to know its count.
+        let complete = shown.before.is_none() && !page.more;
+        total = total.zip(page.total.or_else(|| complete.then_some(page.artifacts.len()))).map(|(a, b)| a + b);
+        image_total = image_total.zip(page.image_total.or_else(|| complete.then(|| page.artifacts.iter()
+            .filter(|row| matches_output_kind(Kind::Image, row.kind, &row.name)).count()))).map(|(a, b)| a + b);
         for row in &page.artifacts {
             let mut computer = json!({ "id": id, "name": name });
             if here { computer["here"] = json!(true); }
@@ -798,7 +821,13 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
         rows.last().map(|(ord, _)| URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!([ord.0, ord.1, ord.2, ord.3])).unwrap()))
     }).flatten();
     let artifacts: Vec<Value> = rows.into_iter().map(|(_, v)| v).collect();
-    Some(json!({ "artifacts": artifacts, "next": next, "pendingComputers": [], "computers": computers }))
+    let complete = computers.iter().all(|computer| matches!(computer["state"].as_str(), Some("here" | "there")));
+    let mut result = json!({ "artifacts": artifacts, "next": next, "pendingComputers": [], "computers": computers });
+    if complete {
+        if let Some(total) = total { result["total"] = json!(total); }
+        if let Some(image_total) = image_total { result["imageTotal"] = json!(image_total); }
+    }
+    Some(result)
 }
 
 fn parse_limit(query: &BTreeMap<String, String>) -> usize {
