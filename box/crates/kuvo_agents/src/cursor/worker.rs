@@ -81,7 +81,18 @@ async function answer(method, params) {
   }
   if (method === "cancel") { await runs.get(params.run)?.cancel(); return {} }
   if (method === "close") { const a = agents.get(params.agent); agents.delete(params.agent); a?.close?.(); return {} }
-  if (method === "inspect") return inspect(params.apiKey)
+  if (method === "inspect") {
+    if (!params.catalogOnly) return inspect(params.apiKey)
+    const models = await sdk.Cursor.models.list({ apiKey: params.apiKey })
+    if (!params.includeIdentity) return { models }
+    // Account identity is useful but not necessary to list models.
+    let timer
+    const me = await Promise.race([
+      sdk.Cursor.me({ apiKey: params.apiKey }).catch(() => null),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000) }),
+    ]).finally(() => clearTimeout(timer))
+    return { models, userEmail: me?.userEmail ?? null }
+  }
   if (method === "login_start") {
     const pending = new sdk.InMemoryCredentialStore(), abort = new AbortController()
     activeLogin = abort
