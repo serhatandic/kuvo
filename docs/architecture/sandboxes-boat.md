@@ -55,20 +55,18 @@ minute-cadence watches and frequent routines keep it warm, not a start every min
 RAM ([exclusions](https://docs.boat.dev/snapshots/whats-saved)); public retention is at
 least 14 days, cleanup report-only today. Refresh paid rentals still stopped on
 day seven with one start/stop (confirm with boat); alert on failure, save a named snapshot by day 12
-if still stopped. Use Kuvo's encrypted recovery backups of declared data/projects
-to independent storage with customer-held keys: daily while changed, before sleep
-and before ordinary deletion, kept 30 days while paid. Disk loss loses unbacked
-files/settings and changes since the last verified copy; restore explicitly, fence
-old identities, never silently replace with a blank machine.
+if still stopped. No separate backups: Kuvo's own state already copies to the
+user's main computer and projects live in git. Disk loss loses uncommitted
+changes; never silently replace it with a blank machine under the old identity.
 
 **Cost and failures.** One in-flight start per rental; coalesce wakes, reserve capacity
 for paid users and retry at boat's retry time with bounded backoff and jitter.
 `BoatWatch` monitors wallet, refused creates, start windows and spend; pause new sales
 early. If boat is down or full, queue work and show retry status. If renewal fails or
 the plan ends, refuse new turns and checkpoint/stop at expiry, interrupt unfinished
-turns without silently replaying. Keep verified export storage for 14 days from
+turns without silently replaying. Keep the machine for a 14-day export window from
 expiry regardless of last stop date (renew/export only, no normal wakes; emails days
-0, 7, 13), then revoke membership and delete machine and managed copies. Refund or
+0, 7, 13), then revoke membership and delete the machine. Refund or
 dispute: revoke and delete immediately.
 
 **Security.** No boat key or account bearer in guests or keys in images/logs. The
@@ -84,8 +82,8 @@ and fleet rules at a safe point; jitter catch-up downloads, skip intermediate re
 
 **Build in order (engineering days).** Codex: (1) account reconciliation, claims,
 enrollment and isolation (4–6); (2) box activity, stop/lease and wake delivery incl.
-relay custody (5–7); (3) deadlines, recovery, updates and cost alarms (4–6);
-(4) real-component scenarios and boat test-account lifecycle/restore/limit tests (3–5).
+relay custody (5–7); (3) deadlines, updates and cost alarms (4–6);
+(4) real-component scenarios and boat test-account lifecycle/limit tests (3–5).
 Claude: existing Computers/session screens draw these states (1–2), after picked
 light/dark drafts. User supplies account/env setup later. Before sales confirm with
 boat **stopped disk retention/refresh and snapshot restore**, **extra-start charges
