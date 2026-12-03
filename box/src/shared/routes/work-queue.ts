@@ -20,13 +20,13 @@ const MESSAGE = object({ message: string });
 const WHO = oneOf(object({ user: bool }), object({ session: string, name: string }), map(any));
 const STAMP = object({ at: number, by: WHO });
 /** A note or a comment; a reply names the comment it answers by when that was written. */
-const NOTE = object({ at: number, by: WHO, text: string, "id?": string, "replyTo?": number });
+const NOTE = object({ at: number, by: WHO, text: string, "id?": string, "number?": number, "replyTo?": number });
 const MENTION = object({ start: number, end: number, number, item: string });
 const MENTION_RANGE = object({ start: number, end: number, number });
 const ITEM_RELATION = object({ id: string, kind: string, title: string, "number?": number });
 /** Activity history. An edit can name its fields (and what its properties became, `values`), a stop
  * the affected session, and a link added or taken off the other item and how they're linked. */
-const EVENT = object({ at: number, by: WHO, kind: string, "from?": string, "to?": string, "top?": bool, "fields?": list(string), "values?": map(any), "item?": string, "relation?": string, "session?": string, "fromLabel?": string, "toLabel?": string });
+const EVENT = object({ at: number, by: WHO, kind: string, "from?": string, "to?": string, "top?": bool, "fields?": list(string), "values?": map(any), "item?": string, "relation?": string, "session?": string, "fromLabel?": string, "toLabel?": string, "noteId?": string });
 const PROGRESS = object({ "value?": number, "note?": string });
 
 /** An outside source's item (an issue or a pull request), named by its ref, never numbered; `name`
@@ -123,6 +123,7 @@ export const QUEUE_ITEM_WHOLE = object({
   /** Its links to other items; a mention of one that's linked too, or mentioned already, is left out. */
   "itemRelations?": list(ITEM_RELATION),
   "canLinkItems?": bool,
+  "canEditNotes?": bool,
   events: list(EVENT),
   files: list(object({ name: string, size: number, type: string, "at?": number, "id?": string, "anchor?": string, "sha256?": string })),
   links: list(object({ url: string, "title?": string, "kind?": string, "ref?": string })),
@@ -213,7 +214,9 @@ export const WORK_QUEUE_ROUTES: RouteShape[] = [
   // An item's file; one on another computer comes from there, 4 MB at most, else 413.
   { route: "GET kuvo/work-queue/items/:item/files/:name", feature: "work-queue.attachments", answers: { 200: BYTES, 409: ON_ANOTHER, 413: object({ message: string, "computer?": COMPUTER }), 502: ON_ANOTHER, 503: ON_ANOTHER } },
   // Changes only what's sent; one kept on another computer is changed there by its box.
-  { route: "PATCH kuvo/work-queue/items/:item", feature: "work-queue.edit", answers: { ...OFFLINE_EDIT_ANSWERS, 200: oneOf(object({ item: QUEUE_ITEM, "itemRelationApplied?": bool, "inlineImagesApplied?": bool }), OFFLINE_EDIT_ANSWERS[200]), 409: oneOf(ON_ANOTHER, OFFLINE_EDIT_ANSWERS[409]), 503: ON_ANOTHER } },
+  // With work-queue.notes.edit, send one of {noteEdit:{id,text}} or {noteDelete:{id}}, by the note id from GET.
+  // Only clients may use the route; the user can edit or delete any note. Do not combine with other changes or a base revision.
+  { route: "PATCH kuvo/work-queue/items/:item", feature: "work-queue.edit", answers: { ...OFFLINE_EDIT_ANSWERS, 200: oneOf(object({ item: QUEUE_ITEM, "itemRelationApplied?": bool, "inlineImagesApplied?": bool }), OFFLINE_EDIT_ANSWERS[200]), 409: oneOf(ON_ANOTHER, OFFLINE_EDIT_ANSWERS[409], MESSAGE), 503: ON_ANOTHER } },
   // Brings a deleted item back (kept 30 days).
   { route: "POST kuvo/work-queue/items/:item/restore", feature: "work-queue.edit", answers: { 200: object({ item: QUEUE_ITEM }), 409: ON_ANOTHER, 503: ON_ANOTHER } },
   // Deletes an item (kept 30 days); one on its way to another computer has its hand-off called off.
