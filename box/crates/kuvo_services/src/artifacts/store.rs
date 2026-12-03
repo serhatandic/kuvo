@@ -157,6 +157,11 @@ fn valid_copy_hash(hash: &str) -> bool {
 fn kinds_kept_whole(kind: Kind) -> bool { matches!(kind, Kind::Memory | Kind::Skill) }
 fn wall_ms() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) }
 
+fn valid_picture_session(session: &str) -> bool {
+    session.strip_prefix("ses_").is_some_and(|s| !s.is_empty() && s.len() <= 120
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+}
+
 impl ArtifactStore {
     pub fn open(root: impl AsRef<Path>, options: StoreOptions) -> Result<Self, StoreError> {
         let store = Self::deferred(root, options, None);
@@ -356,6 +361,94 @@ impl ArtifactStore {
             inner.waiting.entry(path.clone()).or_default().push_back(waits.clone());
         }
         Some(WaitingGuard { inner: shared.clone(), paths: paths.to_vec() })
+    }
+
+    /// The files retained alongside a conversation include inline pictures which
+    /// never appeared as a file-writing tool call. Discover them in their own
+    /// session folder (including transcript-pictures), without following links.
+    /// Kuvo's paste paths have a fresh random directory per file, and transcript
+    /// pictures have their hash in the filename. These retained originals are
+    /// immutable; the preview verifies the hash even if something edits one.
+    /// Existing records are left untouched; old pictures keep their file time.
+    pub async fn reconcile_output_pictures(&self, sessions: Option<&[String]>) -> io::Result<()> {
+        let Some(sessions) = sessions else { return Ok(()) };
+        let root = self.attachment_root();
+        let sessions = sessions.to_vec();
+        let found = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let mut found = Vec::new();
+            for session in sessions {
+                if !valid_picture_session(&session) { continue; }
+                let mut dirs = vec![root.join(&session)];
+                while let Some(dir) = dirs.pop() {
+                    match fs::symlink_metadata(&dir) {
+                        Ok(m) if m.is_dir() => {},
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(e),
+                    }
+                    for entry in fs::read_dir(dir)? {
+                        let entry = entry?;
+                        let kind = entry.file_type()?;
+                        if kind.is_dir() {
+                            dirs.push(entry.path());
+                        } else if kind.is_file() {
+                            let path = entry.path();
+                            let name = path.to_string_lossy();
+                            if kind_of(&name, None, false) != Kind::Image { continue; }
+                            let at = entry.metadata()?.modified().ok()
+                                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                .and_then(|t| Timestamp::from_millisecond(t.as_millis() as i64).ok());
+                            found.push((session.clone(), path, at));
+                        }
+                    }
+                }
+            }
+            Ok(found)
+        }).await.map_err(io::Error::other)??;
+        if found.is_empty() { return Ok(()) }
+        let lock = self.write_lock.clone().lock_owned().await;
+        let store = self.clone();
+        let missing = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let inner = store.inner().map_err(io::Error::other)?.lock().unwrap();
+            let mut missing = Vec::new();
+            for (session, path, at) in found {
+                if inner.artifacts.get_checked(&Self::id_of(&path.to_string_lossy()))?.is_none_or(|a|
+                    !a.where_.sessions.contains(&session) || !a.versions.iter().any(|v| v.before != Some(true))) {
+                    missing.push((session, path, at));
+                }
+            }
+            Ok(missing)
+        }).await.map_err(io::Error::other)??;
+        if missing.is_empty() { return Ok(()) }
+        self.policy.learn(&missing.iter().map(|(_, path, _)| path.clone()).collect::<Vec<_>>()).await;
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let _lock = lock;
+            for (session, path, at) in missing {
+                let made = Made {
+                    via: "attachment".into(),
+                    where_: MadeWhere { session: Some(session.clone()), ..Default::default() },
+                    at,
+                    ..Default::default()
+                };
+                let mut inner = store.inner().map_err(io::Error::other)?.lock().unwrap();
+                let name = path.to_string_lossy();
+                inner.change_now(&name, &made, None);
+                if !inner.artifacts.get_checked(&Self::id_of(&name))?.is_some_and(|a|
+                    a.where_.sessions.contains(&session) && a.versions.iter().any(|v| v.before != Some(true))) {
+                    return Err(io::Error::other("A conversation picture could not be recorded"));
+                }
+            }
+            Ok(())
+        }).await.map_err(io::Error::other)?
+    }
+
+    pub(crate) fn attachment_root(&self) -> PathBuf {
+        self.deferred.root.with_file_name("attachments")
+    }
+
+    pub(crate) fn is_retained_picture(&self, path: &str, session: &str) -> bool {
+        valid_picture_session(session) && Path::new(path).starts_with(self.attachment_root().join(session))
     }
 
     pub fn change(&self, path: &str, made: Made) -> impl std::future::Future<Output = Option<Artifact>> + Send + 'static {
@@ -772,7 +865,10 @@ impl StoreInner {
         let reason = read.private.or_else(|| {
             if made.keep { read.bytes.is_none().then_some(NoCopy::TooBig) } else { self.no_copy(&artifact, read.bytes.is_some()) }
         });
-        if reason.is_none() && let Some(bytes) = &read.bytes && self.keep_copy(&read.hash, bytes).is_err() {
+        // Conversation attachments already have their own retention policy.
+        // Index their hash and path without creating a second durable copy.
+        let keep = reason.is_none() && made.via != "attachment";
+        if keep && let Some(bytes) = &read.bytes && self.keep_copy(&read.hash, bytes).is_err() {
             return None;
         }
         let patch = (reason == Some(NoCopy::Git))
@@ -784,10 +880,10 @@ impl StoreInner {
         };
         let added = self.add_version(
             artifact,
-            PendingVersion { status, hash: Some(read.hash), size: read.size, kept: reason.is_none(), reason, patch, restored: None },
+            PendingVersion { status, hash: Some(read.hash), size: read.size, kept: keep, reason, patch, restored: None },
             made,
             now,
-            reason.is_none().then_some(read.bytes.as_deref()).flatten(),
+            keep.then_some(read.bytes.as_deref()).flatten(),
         );
         if added.is_some() && let Some(st) = seen_stamp {
             self.recorded.insert(path.to_owned(), RecordedStamp { stamp: st, at_ms });
@@ -845,7 +941,8 @@ impl StoreInner {
         if pinned.is_some()
             && let Some(latest) = artifact.versions.last()
             && !latest.kept
-            && latest.reason == Some(NoCopy::Git)
+            && (latest.reason == Some(NoCopy::Git)
+                || latest.reason.is_none() && latest.via.iter().any(|via| via == "attachment"))
             && let Some(expected_hash) = latest.hash.clone()
             && let ReadOutcome::File(read) = self.read_file(Path::new(&artifact.path), None)
             && let Some(bytes) = read.bytes
@@ -1153,7 +1250,7 @@ impl StoreInner {
             self.clear_version(&artifact.id, prev.n, NoCopy::LowDisk).ok()?;
             artifact = self.artifacts.get(&artifact.id)?;
         }
-        if !restoring && self.copy_bytes > self.budget() {
+        if !restoring && made.via != "attachment" && self.copy_bytes > self.budget() {
             self.settle().ok()?;
             let fresh = self.artifacts.get(&artifact.id).unwrap_or(artifact);
             return Some(self.told(fresh));

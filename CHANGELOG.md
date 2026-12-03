@@ -10,6 +10,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.
+- Outputs counts every listed file, including pasted pictures and pictures from agents, even in conversations with hundreds of files.
 
 - Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
 - Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.
