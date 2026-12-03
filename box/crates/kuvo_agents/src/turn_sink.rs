@@ -167,15 +167,7 @@ impl TurnSink for ResidentSink {
             let Some(source) = &self.subagents else {
                 return Ok(Default::default());
             };
-            let directory = self
-                .store
-                .read(&self.session)
-                .await?
-                .and_then(|header| header.directory().map(std::path::PathBuf::from));
-            match directory {
-                Some(directory) => Ok(source.for_directory(&directory).await),
-                None => Ok(Default::default()),
-            }
+            source.read().await
         })
     }
 

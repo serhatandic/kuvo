@@ -20,6 +20,14 @@ pub const CHANGED_SINCE: &str = "It changed since you read it.";
 pub const UNOWNED_SETTINGS: &str = "This machine's settings still come from your Mac. Connect it from Kuvo Code on your Mac once.";
 const BAD_CHANGES: &str = r#"Send {"changes": [{"path": [keys…], "value": …}]}."#;
 
+fn shared_agents(home: &Path, settings: &mut Map<String, Value>) -> io::Result<()> {
+    let agents = kuvo_store::subagents::initialize(home, kuvo_store::settings::is_mac(home), None)?;
+    settings.shift_remove("agents");
+    if !agents.is_empty() { settings.insert("agents".into(), Value::Object(agents)); }
+    settings.shift_remove("default_agent");
+    Ok(())
+}
+
 pub fn is_key_name(name: &str) -> bool {
     name.strip_prefix("KUVO_KEY_").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
@@ -294,7 +302,10 @@ pub fn register(routes: &mut Registry, paths: ConfigPaths, setup: kuvo_setup::Se
         async move {
             if !p.owns_settings() { return Err(Refusal::new(StatusCode::CONFLICT, UNOWNED_SETTINGS)); }
             match p.read_settings() {
-                SettingsRead::Ok(s) => Ok(RouteReply::json::<200>(s.into_iter().collect::<BTreeMap<_, _>>())),
+                SettingsRead::Ok(mut s) => {
+                    shared_agents(&p.home, &mut s).map_err(|e| problem_refusal(&e.to_string()))?;
+                    Ok(RouteReply::json::<200>(s.into_iter().collect::<BTreeMap<_, _>>()))
+                },
                 SettingsRead::Problem(e) => Err(problem_refusal(&e)),
             }
         }
@@ -304,13 +315,53 @@ pub fn register(routes: &mut Registry, paths: ConfigPaths, setup: kuvo_setup::Se
         let setup=setup.clone();
         let receipt = form_urlencoded::parse(call.request.path.split_once('?').map(|(_,q)|q).unwrap_or_default().as_bytes()).any(|(k,v)|k=="receipt"&&v=="1");
         async move {
-            if !p.owns_settings() { return Err(Refusal::new(StatusCode::CONFLICT, UNOWNED_SETTINGS)); }
             let changes = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v.get("changes").cloned()).unwrap_or(Value::Null);
+            if let Some(parsed) = parse_changes(&changes)
+                && parsed.iter().any(|change| change.path[0] == "agents")
+            {
+                if parsed.iter().any(|change| change.path[0] != "agents") {
+                    return Err(Refusal::new(StatusCode::BAD_REQUEST, "Change subagents separately from computer settings."));
+                }
+                let SettingsRead::Ok(mut settings) = p.read_settings() else {
+                    return Err(Refusal::new(StatusCode::CONFLICT, "Your settings couldn't be read."));
+                };
+                shared_agents(&p.home, &mut settings).map_err(|e| problem_refusal(&e.to_string()))?;
+                let before = settings.get("agents").cloned().unwrap_or_else(|| json!({}));
+                let mut next = settings.clone();
+                for ch in parsed {
+                    for depth in 1..ch.path.len() {
+                        let prefix: Vec<_> = ch.path[..depth].iter().map(String::as_str).collect();
+                        if map_value_at(&settings, &prefix).is_some_and(|v| !v.is_object()) {
+                            return Err(Refusal::new(StatusCode::BAD_REQUEST, "A path goes through objects only; send a list whole, at its own path."));
+                        }
+                    }
+                    let refs: Vec<_> = ch.path.iter().map(String::as_str).collect();
+                    let actual = map_value_at(&settings, &refs).cloned().unwrap_or(Value::Null);
+                    if ch.was.as_ref().is_some_and(|expected| sorted_json(expected) != sorted_json(&actual)) {
+                        return Err(Refusal::new(StatusCode::CONFLICT, CHANGED_SINCE));
+                    }
+                    next = setting_at(&next, &ch.path, rewrite_key_refs(&ch.value, &p.keys_named, false));
+                }
+                let after = next.get("agents").cloned().unwrap_or_else(|| json!({}));
+                let Some(agents) = after.as_object() else {
+                    return Err(Refusal::new(StatusCode::BAD_REQUEST, "Send a list of your subagents by name."));
+                };
+                kuvo_store::subagents::validate(agents).map_err(|e| Refusal::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+                setup.save_subagents(before, after.clone()).await?;
+                shared_agents(&p.home, &mut next).map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                return Ok(RouteReply::json_as_kept::<200>(if receipt {json!({"settings":next,"configChanges":[]})} else {Value::Object(next)}));
+            }
+            if !p.owns_settings() { return Err(Refusal::new(StatusCode::CONFLICT, UNOWNED_SETTINGS)); }
             let (res,receipts) = tokio::task::spawn_blocking(move || {
                 let mut receipts=Vec::new();
-                let result=change_settings_recorded(&changes,&p.config_file,&p.lock_file,&p.keys_named,|before,after,changes|{
+                let mut result=change_settings_recorded(&changes,&p.config_file,&p.lock_file,&p.keys_named,|before,after,changes|{
                     if receipt && let Some(scope)=setup.config_receipt_scope() && let Ok(Some(id))=crate::config_receipts::record(&p.home,scope,before,after,changes,None) {receipts.push(id);}
                 });
+                if let SettingsChanged::Ok(settings) = &mut result {
+                    if let Err(e) = shared_agents(&p.home, settings) {
+                        result = SettingsChanged::Err {status:500,message:e.to_string(),problem:None};
+                    }
+                }
                 (result,receipts)
             }).await
                 .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

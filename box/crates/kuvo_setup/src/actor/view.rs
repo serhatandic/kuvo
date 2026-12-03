@@ -9,7 +9,7 @@ impl Owner {
         {
             eprintln!("following the time zone from the Mac kit: {error}");
         }
-        if let Ok(view) = make_view(
+        if let Ok(mut view) = make_view(
             &self.files,
             &self.link,
             self.identity.as_ref(),
@@ -18,6 +18,7 @@ impl Owner {
             &self.name,
             self.welcomed,
         ) {
+            if self.subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
             self.views.send_if_modified(|old| {
                 if old.setup == view.setup
                     && old.personalities == view.personalities
@@ -33,6 +34,7 @@ impl Owner {
                     && old.secret == view.secret
                     && old.analytics == view.analytics
                     && old.queue_use_revision == view.queue_use_revision
+                    && old.subagents_revision == view.subagents_revision
                     && old.whats_new_seen == view.whats_new_seen
                     && old.ownership.id == view.ownership.id
                     && old.ownership.replacements == view.ownership.replacements
@@ -162,6 +164,7 @@ pub(super) fn make_view(
         insight_origins: link.historical_insight_origins().unwrap_or_default(),
         analytics: super::analytics::Shared::of(link.value(SharedKind::SetupAnalytics)),
         queue_use_revision: super::queue_use::revision(link),
+        subagents_revision: super::subagents::revision(link),
         whats_new_seen: super::whats_new::kept(link),
         model_stars: link
             .value(SharedKind::SetupStarredModels)
