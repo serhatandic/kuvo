@@ -51,11 +51,16 @@ pub enum CheckState {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Checks {
     pub state: CheckState,
     pub passed: u64,
     pub failed: u64,
     pub pending: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -66,10 +71,16 @@ pub struct PullFacts {
     pub title: String,
     pub state: PullState,
     pub branch: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     pub additions: u64,
     pub deletions: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_decision: Option<ReviewDecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<Checks>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,7 +241,15 @@ impl PullReader {
     }
 }
 
-const FIELDS: &str = "number url title state isDraft additions deletions headRefName headRefOid createdAt updatedAt headRepositoryOwner { login } headRepository { nameWithOwner } reviewDecision mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 1) { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
+const FIELDS: &str = concat!(
+    "number url title state isDraft additions deletions headRefName baseRefName headRefOid ",
+    "createdAt updatedAt headRepositoryOwner { login } headRepository { nameWithOwner } ",
+    "reviewDecision latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } ",
+    "nodes { author { login } authorCanPushToRepository state submittedAt } } ",
+    "mergeable commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 50) { ",
+    "nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } ",
+    "checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }"
+);
 
 fn query(asks: &[(&Branch, &String)]) -> String {
     let mut result = command::indexed_query(asks, |(ask, _)| {
@@ -277,6 +296,7 @@ fn pull_of(found: &Value, ask: &Branch, pushed: &str) -> Option<PullFacts> {
         Some("APPROVED") => Some(ReviewDecision::Approved),
         _ => None,
     };
+    let (reviewer, approval_count) = reviews_of(&node["latestOpinionatedReviews"], review_decision);
     let mergeable = match node["mergeable"].as_str() {
         Some("MERGEABLE") => Some(true),
         Some("CONFLICTING") => Some(false),
@@ -295,9 +315,12 @@ fn pull_of(found: &Value, ask: &Branch, pushed: &str) -> Option<PullFacts> {
         title: node["title"].as_str()?.into(),
         state,
         branch: ask.branch.clone(),
+        base_branch: nonempty(&node["baseRefName"]).map(str::to_owned),
         additions: node["additions"].as_u64().unwrap_or_default(),
         deletions: node["deletions"].as_u64().unwrap_or_default(),
         review_decision,
+        reviewer,
+        approval_count,
         checks,
         mergeable,
         head_sha: node["headRefOid"].as_str()?.into(),
@@ -313,11 +336,10 @@ fn checks_of(contexts: &Value) -> Option<Checks> {
             else {
                 continue;
             };
-            let side = match state {
-                "SUCCESS" | "NEUTRAL" | "SKIPPED" | "COMPLETED" => &mut passed,
-                "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED"
-                | "STARTUP_FAILURE" | "STALE" => &mut failed,
-                _ => &mut pending,
+            let side = match check_state(state) {
+                CheckState::Passing => &mut passed,
+                CheckState::Failing => &mut failed,
+                CheckState::Pending => &mut pending,
             };
             *side = side.saturating_add(count);
         }
@@ -331,10 +353,92 @@ fn checks_of(contexts: &Value) -> Option<Checks> {
     } else {
         return None;
     };
+    let mut failed_names = Vec::new();
+    let mut pending_names = Vec::new();
+    for node in contexts["nodes"].as_array().into_iter().flatten() {
+        let (name, state) = match node["__typename"].as_str() {
+            Some("CheckRun") => (
+                nonempty(&node["name"]),
+                if node["status"] == "COMPLETED" {
+                    node["conclusion"].as_str()
+                } else {
+                    node["status"].as_str()
+                },
+            ),
+            Some("StatusContext") => (nonempty(&node["context"]), node["state"].as_str()),
+            _ => continue,
+        };
+        let (Some(name), Some(state)) = (name, state) else {
+            continue;
+        };
+        let names = match check_state(state) {
+            CheckState::Failing => &mut failed_names,
+            CheckState::Pending => &mut pending_names,
+            CheckState::Passing => continue,
+        };
+        if names.len() < 3 && !names.iter().any(|old| old == name) {
+            names.push(name.to_owned());
+        }
+    }
     Some(Checks {
         state,
         passed,
         failed,
         pending,
+        failed_names,
+        pending_names,
     })
+}
+
+fn check_state(state: &str) -> CheckState {
+    match state {
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" | "COMPLETED" => CheckState::Passing,
+        "FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        | "STALE" => CheckState::Failing,
+        _ => CheckState::Pending,
+    }
+}
+
+fn nonempty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|s| !s.is_empty())
+}
+
+// GitHub supplies the latest opinionated review per reviewer, rather than a
+// history that would count superseded approvals. Its decision is authoritative;
+// a matching writer's latest review is a useful attribution, not a branch-rule proof.
+fn reviews_of(reviews: &Value, decision: Option<ReviewDecision>) -> (Option<String>, Option<u64>) {
+    let Some(nodes) = reviews["nodes"].as_array() else {
+        return (None, None);
+    };
+    // An incomplete page cannot establish the count or the latest reviewer.
+    if reviews["pageInfo"]["hasNextPage"] != false
+        || nodes
+            .iter()
+            .any(|review| review["state"].as_str().is_none())
+    {
+        return (None, None);
+    }
+    let count = nodes
+        .iter()
+        .filter(|review| review["state"] == "APPROVED")
+        .count() as u64;
+    let wanted = match decision {
+        Some(ReviewDecision::Approved) => "APPROVED",
+        Some(ReviewDecision::ChangesRequested) => "CHANGES_REQUESTED",
+        _ => return (None, Some(count)),
+    };
+    let reviewer = nodes
+        .iter()
+        .filter(|review| review["state"] == wanted && review["authorCanPushToRepository"] == true)
+        .filter_map(|review| {
+            let time = review["submittedAt"]
+                .as_str()?
+                .parse::<jiff::Timestamp>()
+                .ok()?;
+            Some((time, review))
+        })
+        .max_by_key(|(time, _)| *time)
+        .and_then(|(_, review)| nonempty(&review["author"]["login"]))
+        .map(str::to_owned);
+    (reviewer, Some(count))
 }

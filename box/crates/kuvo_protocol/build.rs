@@ -13,6 +13,7 @@ mod file_previews;
 mod generate;
 mod project_removal;
 mod queue_preferences;
+mod session_prs;
 mod marketplace_fleet;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
@@ -258,6 +259,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
     extend_session_unread(&mut answers)?;
+    session_prs::extend(&mut answers)?;
     bell_notices::extend(&mut answers)?;
     bot_import::extend(&mut answers)?;
     file_previews::extend(&mut answers)?;

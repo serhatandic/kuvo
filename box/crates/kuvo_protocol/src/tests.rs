@@ -234,3 +234,39 @@ fn busy_queue_commands_declare_the_timeout_answer() {
         assert!(route("POST", &path).unwrap().answer(504).is_some(), "{path}");
     }
 }
+
+#[test]
+fn session_pr_facts_are_optional_and_typed_on_the_list_routes() {
+    let pull = json!({
+        "number":17,"url":"https://github.com/example/app/pull/17",
+        "baseBranch":"main","reviewer":"alice","approvalCount":1,
+        "checks":{"state":"failing","passed":1,"failed":1,"pending":1,
+                  "failedNames":["build"],"pendingNames":["lint"]}
+    });
+    for path in [
+        "kuvo/sessions/list",
+        "kuvo/sessions/list/events",
+        "kuvo/setup/sessions/list/events",
+        "kuvo/setup/sessions/events",
+    ] {
+        let answer = |pull: Value| {
+            let row = json!({"kind":"project","directory":"project","created":1,"updated":2,"pull":pull});
+            if path == "kuvo/setup/sessions/events" {
+                json!({"sessions":[{"id":"ses_feature","facts":row,"actions":["open"],"computer":{"id":"lab","name":"Lab"},"away":false}],"projects":[]})
+            } else {
+                json!({"at":"now","sessions":{"ses_feature":row},"projects":{},"archivedGroups":[],"needsYou":[]})
+            }
+        };
+        let check = |pull| {
+            check_answer("GET", path, 200, "application/json", answer(pull).to_string().as_bytes())
+        };
+        assert!(check(pull.clone()).is_ok(), "{path}");
+        assert!(check(json!({"number":17,"url":"https://github.com/example/app/pull/17"})).is_ok(), "{path}");
+        let mut unknown = pull.clone();
+        unknown["baseBranch"] = Value::Null;
+        assert!(check(unknown).is_err(), "{path}");
+        let mut unknown = pull.clone();
+        unknown["checks"]["failedNames"] = Value::Null;
+        assert!(check(unknown).is_err(), "{path}");
+    }
+}
