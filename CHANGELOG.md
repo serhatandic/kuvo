@@ -12,7 +12,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Settings › Keyboard groups the shortcuts into cards by where they work, with each key drawn as its own keycap, similar shortcuts shown together (such as “Choose model 1–9”), and search that hides groups with no match.
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
-- Session pull request information includes the target branch, names of failing and running checks, and review details.
+- Session pull request information includes the target branch, names of failing and running checks, review details, and one prioritized status with other active problems.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
 - Claude usage uses the account’s own plan and current limits, including model-specific weekly limits.

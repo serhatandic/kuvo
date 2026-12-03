@@ -63,9 +63,108 @@ pub struct Checks {
     pub pending_names: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayState {
+    Draft,
+    Running,
+    WaitingReview,
+    ChangesRequested,
+    Approved,
+    Failing,
+    Conflicts,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PullDisplay {
+    pub state: DisplayState,
+    pub words: String,
+    pub also: Vec<String>,
+}
+
+impl PullDisplay {
+    fn from_facts(
+        state: PullState,
+        base: Option<&str>,
+        review: Option<ReviewDecision>,
+        reviewer: Option<&str>,
+        checks: Option<&Checks>,
+        mergeable: Option<bool>,
+    ) -> Self {
+        use DisplayState as D;
+
+        let terminal = match state {
+            PullState::Merged => Some((D::Merged, "Merged")),
+            PullState::Closed => Some((D::Closed, "Closed")),
+            _ => None,
+        };
+        if let Some((state, words)) = terminal {
+            return Self {
+                state,
+                words: words.into(),
+                also: vec![],
+            };
+        }
+
+        // Collect in precedence order. Only ongoing problems become secondary lines;
+        // approval and waiting for review are fallback states, not extra problems.
+        let mut active = Vec::new();
+        if state == PullState::Draft {
+            active.push((D::Draft, "Draft".into()));
+        }
+        if mergeable == Some(false) {
+            active.push((
+                D::Conflicts,
+                base.map_or_else(
+                    || "Merge conflicts".into(),
+                    |base| format!("Conflicts with {base}"),
+                ),
+            ));
+        }
+        if let Some(checks) = checks.filter(|checks| checks.failed > 0) {
+            let total = checks
+                .passed
+                .saturating_add(checks.failed)
+                .saturating_add(checks.pending);
+            active.push((
+                D::Failing,
+                format!("{} of {total} checks failing", checks.failed),
+            ));
+        }
+        if review == Some(ReviewDecision::ChangesRequested) {
+            active.push((
+                D::ChangesRequested,
+                reviewer.map_or_else(
+                    || "Changes requested".into(),
+                    |reviewer| format!("Changes requested by {reviewer}"),
+                ),
+            ));
+        }
+        if checks.is_some_and(|checks| checks.pending > 0) {
+            active.push((D::Running, "Checks running".into()));
+        }
+        let mut active = active.into_iter();
+        let (state, words) = active.next().unwrap_or_else(|| {
+            if review == Some(ReviewDecision::Approved) {
+                (D::Approved, "Ready to merge".into())
+            } else {
+                (D::WaitingReview, "Waiting for review".into())
+            }
+        });
+        Self {
+            state,
+            words,
+            also: active.map(|(_, words)| words).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PullFacts {
+    pub display: PullDisplay,
     pub number: u64,
     pub url: String,
     pub title: String,
@@ -306,7 +405,17 @@ fn pull_of(found: &Value, ask: &Branch, pushed: &str) -> Option<PullFacts> {
         .as_array()
         .and_then(|nodes| nodes.last())
         .and_then(|last| checks_of(&last["commit"]["statusCheckRollup"]["contexts"]));
+    let base_branch = nonempty(&node["baseRefName"]);
+    let display = PullDisplay::from_facts(
+        state,
+        base_branch,
+        review_decision,
+        reviewer.as_deref(),
+        checks.as_ref(),
+        mergeable,
+    );
     Some(PullFacts {
+        display,
         number: node["number"].as_u64()?,
         url: node["url"]
             .as_str()
@@ -315,7 +424,7 @@ fn pull_of(found: &Value, ask: &Branch, pushed: &str) -> Option<PullFacts> {
         title: node["title"].as_str()?.into(),
         state,
         branch: ask.branch.clone(),
-        base_branch: nonempty(&node["baseRefName"]).map(str::to_owned),
+        base_branch: base_branch.map(str::to_owned),
         additions: node["additions"].as_u64().unwrap_or_default(),
         deletions: node["deletions"].as_u64().unwrap_or_default(),
         review_decision,
