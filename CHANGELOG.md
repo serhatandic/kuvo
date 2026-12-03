@@ -17,6 +17,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Your vault list is shared across your computers. Sign-ins and keys have encrypted copies that work offline, unless you keep an item only on one computer.
 
 - Add vault items without keeping an unlock key in the app. Kuvo keeps the key in the computer’s safe store and opens the vault after restarting.
+- Kuvo’s agent tools now tell an agent when it passes an unknown field instead of silently ignoring it.
+
+- Work Queue items move to In review only when someone explicitly marks them ready to check. A linked conversation asking you a question moves its work to Needs you until you answer.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
