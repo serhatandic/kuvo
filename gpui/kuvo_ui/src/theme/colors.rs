@@ -2,7 +2,7 @@
 //!
 //! Derived, never stated by a theme: every hover and pressed step, a diff's washes, shadows, the
 //! backdrop's dots, a terminal's 16 colours, and the tints of what's drawn in code (bots, charts,
-//! the library's pictures, the sky). They're mixed here, by the theme's appearance, so no block
+//! the library's pictures). They're mixed here, by the theme's appearance, so no block
 //! outside the theme ever picks a colour for light or dark itself.
 
 use gpui::{Hsla, Rgba, hsla};
@@ -68,7 +68,7 @@ pub struct Colors {
     pub avatars: [Hsla; 6],
     /// A terminal's 16 colours: black, red, green, yellow, blue, magenta, cyan, white, then bright.
     pub ansi: [Hsla; 16],
-    /// What's drawn in code rather than laid out: charts, bots, the library's pictures, the sky.
+    /// What's drawn in code rather than laid out: charts, bots, the library's pictures.
     pub art: Art,
     /// A picture opened over the window: dark chrome, whatever the theme.
     pub viewer: Viewer,
@@ -103,8 +103,6 @@ pub struct Art {
     pub bot: BotTone,
     /// The library's pictures of an item with no thumbnail.
     pub thumb: Thumb,
-    /// The sky behind the new-session view.
-    pub sky: &'static Sky,
     /// The plate a service's logo sits on: white, as its maker drew it for, in every theme.
     pub logo_plate: Hsla,
 }
@@ -148,19 +146,6 @@ pub struct Thumb {
     pub line: Hsla,
     /// The lines on a file's body.
     pub file_lines: [Hsla; 2],
-}
-
-/// The sky's colours for each time of day: dawn, day, dusk and night.
-#[derive(Debug, PartialEq)]
-pub struct Sky {
-    /// The dots' tones: zenith, mid sky, horizon and the clouds' highlight (`#RRGGBB`).
-    pub tones: [[u32; 4]; 4],
-    /// The soft wash under the dots, top and bottom: a colour (`#RRGGBB`) and its strength.
-    pub wash: [[(u32, f32); 2]; 4],
-    /// The strongest a dot gets.
-    pub max_alpha: [f32; 4],
-    /// Whether day is drawn as the bright baseline (in light themes).
-    pub bright_day: bool,
 }
 
 /// A picture opened over the window: its chrome stays dark in every theme, so the picture is
@@ -398,7 +383,6 @@ fn art(dark: bool, p: &Palette) -> Art {
                 file_lines: [white().opacity(0.55), white().opacity(0.4)],
             }
         },
-        sky: if dark { &SKY_DARK } else { &SKY_LIGHT },
         logo_plate: white(),
     }
 }
@@ -416,37 +400,3 @@ fn viewer(dark: bool) -> Viewer {
         ink: white(),
     }
 }
-
-static SKY_LIGHT: Sky = Sky {
-    tones: [
-        [0x6B7FA8, 0xA48C9C, 0xC9A490, 0xDFCBBF],
-        [0x2560C4, 0x4984DD, 0x7EAEEB, 0xB6D3F7],
-        [0x5E5E92, 0x92768D, 0xBE9184, 0xD6B8B0],
-        [0x4E6184, 0x6D7FA0, 0x98A7BF, 0xBCC6D8],
-    ],
-    wash: [
-        [(0x7B8EB8, 0.08), (0xDFB49A, 0.06)],
-        [(0x3F80DF, 0.12), (0x9BC2F2, 0.05)],
-        [(0x6C6A9A, 0.09), (0xCE9C8E, 0.06)],
-        [(0x4F6386, 0.08), (0x8899B4, 0.03)],
-    ],
-    max_alpha: [0.45, 0.54, 0.44, 0.42],
-    bright_day: true,
-};
-
-static SKY_DARK: Sky = Sky {
-    tones: [
-        [0x576682, 0x726470, 0x887066, 0x937D73],
-        [0x4F6D96, 0x5B7698, 0x6B829E, 0x7E92AA],
-        [0x5A5580, 0x745E6E, 0x866862, 0x927670],
-        [0x465878, 0x526480, 0x61718A, 0x708098],
-    ],
-    wash: [
-        [(0x2B3752, 0.11), (0x4E3B33, 0.07)],
-        [(0x28436A, 0.12), (0x1E2A3B, 0.04)],
-        [(0x332E52, 0.12), (0x4D373A, 0.07)],
-        [(0x202D46, 0.13), (0x191F2C, 0.04)],
-    ],
-    max_alpha: [0.34, 0.36, 0.35, 0.32],
-    bright_day: false,
-};

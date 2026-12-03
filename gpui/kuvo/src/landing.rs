@@ -1,13 +1,12 @@
-//! The landing view, for a new conversation: the composer in the middle, on a sky that follows the time of day,
+//! The landing view, for a new conversation: the composer in the middle,
 //! with where it starts above it: the project (or no project, a chat). The computer it runs on is
 //! the composer's Runs on, beside its model: one choice of computer, there.
 
-use gpui::{AnyElement, AppContext as _, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{AnyElement, AppContext as _, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use kuvo_box::models::StartIn;
 use kuvo_ui::{
     Button, ButtonSize, IconName,
     menu::{Menu, MenuEntry, PopoverMenu},
-    sky::sky,
     theme::space,
 };
 
@@ -53,8 +52,6 @@ pub fn render(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Work
     div()
         .relative()
         .size_full()
-        // (The dotted sky, unless it's turned off in Appearance.)
-        .when(!crate::yours::now(cx).appearance.plain_background, |d| d.child(sky(workspace.sky_hour(), cx)))
         .child(
             div()
                 .absolute()
