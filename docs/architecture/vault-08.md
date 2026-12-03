@@ -32,10 +32,11 @@ key authenticates the archive. Uninstall that retains the computer's home
 must keep its vault readable. Full removal of the external system-store entry
 needs to follow the explicit home-removal path.
 
-Without a sandbox, the OS account is the trust boundary. The vault must not
-send plaintext to an agent, its model, its environment or its working files.
-This does not isolate deliberately misbehaving programs sharing the same OS
-account from that account's system store or other processes.
+Kuvo treats the computer's user account as the trust boundary. Kuvo never
+hands vault plaintext to agents, their models, their environments or their
+working files. Processes running under the same user account are not isolated
+from one another, so Kuvo cannot protect against a deliberately misbehaving
+same-user process accessing that account's data or other processes.
 
 ## Bring 0.7's saved website sign-ins over (existing box contract)
 
@@ -160,7 +161,7 @@ the plain reason for scoped keys.
 keep their existing permissions; backup restores still require approval.
 `state.agents: true` means supported browser/SSH use is available, not
 that general API key, file or command injection is available. Agents have
-`vault_items` and `vault_ask` without a sandbox; the older command tool is
+`vault_items` and `vault_ask`; the older command tool is
 not offered in 0.8.
 
 The `POST kuvo/vault/grants` body accepts `{item, who, how}` with `who`
