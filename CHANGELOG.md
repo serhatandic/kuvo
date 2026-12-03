@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
+- The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Activity shows the model provider on sessions from older computers as soon as their rows appear.
 
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.

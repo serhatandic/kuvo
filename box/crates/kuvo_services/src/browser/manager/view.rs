@@ -1,7 +1,7 @@
 //! The app's authenticated live browser view. Only the named view commands
 //! are accepted here; the DevTools pipe isn't a client interface.
 use super::{
-    Browser, Living, Page,
+    Browser, Living, Page, PanelTab,
     prompts::{self, Prompts},
 };
 use crate::vault::Resident;
@@ -54,7 +54,7 @@ fn frame_message(meta: Value, jpeg: &[u8]) -> Message {
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
-fn id() -> String {
+pub(super) fn id() -> String {
     let mut bytes = [0; 16];
     let _ = getrandom::fill(&mut bytes);
     hex::encode(bytes)
@@ -308,8 +308,41 @@ impl Browser {
             async move {
                 let relay = matches!(request.caller.transport(), Transport::Relay);
                 let (client, server) = Socket::pair();
+                let panel = request.path.split_once('?').and_then(|(_, query)| {
+                    url::form_urlencoded::parse(query.as_bytes())
+                        .find(|(name, _)| name == "panelTabs")
+                        .map(|(_, panel)| panel.into_owned())
+                });
                 tokio::spawn(async move {
-                    if let Err(error) = serve(browser, server, relay, request, cancel).await {
+                    let result = if let Some(panel) = panel {
+                        // Discovery never launches Chrome just to show a conversation's panel.
+                        let pages = match browser.existing_panel(&panel).await {
+                            Ok(Some(lease)) => lease.live.page_facts().await,
+                            Ok(None) => json!({"pages":[]}),
+                            Err(error) => {
+                                let _ = send(
+                                    &server,
+                                    event(
+                                        "Kuvo.error",
+                                        json!({"kind":"failed","message":error.to_string()}),
+                                    ),
+                                )
+                                .await;
+                                return;
+                            }
+                        };
+                        let tabs = pages["pages"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|page| page["panel"].as_str() == Some(&panel))
+                            .map(|page| page["panelTab"].clone())
+                            .collect::<Vec<_>>();
+                        send(&server, event("Kuvo.panelTabs", json!({"tabs":tabs}))).await
+                    } else {
+                        serve(browser, server, relay, request, cancel).await
+                    };
+                    if let Err(error) = result {
                         eprintln!("Browser view closed: {error}");
                     }
                 });
@@ -657,6 +690,73 @@ async fn command(
         .or_else(|| view.as_ref().map(|v| v.key.target.as_str()));
     match name {
         "Kuvo.pages" => return Ok(live.page_facts().await),
+        "Kuvo.newPanelTab" => {
+            let group = params["panel"]
+                .as_str()
+                .ok_or_else(|| bad("Give the panel's conversation."))?
+                .to_owned();
+            let id = params["tab"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| bad("Give the panel's tab ID."))?
+                .to_owned();
+            let live = live.clone();
+            // Finish recording ownership even if the requesting socket goes away.
+            return tokio::spawn(async move {
+                let _gate = live.panel_gate.lock().await;
+                let existing = {
+                    let tabs = live.tabs.lock().await;
+                    if tabs.closed_panel_tabs.contains(&id) {
+                        return Err(bad("That panel tab is closed."));
+                    }
+                    match tabs.panel_tabs.iter().find(|(_, tab)| tab.id == id) {
+                        Some((target, tab)) if tab.group == group => Some(target.clone()),
+                        Some(_) => return Err(bad("That tab belongs to another panel.")),
+                        None => None,
+                    }
+                };
+                let target = if let Some(target) = existing {
+                    target
+                } else {
+                    // Record ownership immediately, before attaching or refreshing,
+                    // so a failed attachment cannot turn the retry into another tab.
+                    let target = live.create_target().await?;
+                    live.tabs.lock().await.panel_tabs.insert(
+                        target.clone(), PanelTab { group, id },
+                    );
+                    target
+                };
+                live.refresh_targets().await?;
+                live.use_page(&target, None).await?;
+                Ok(json!({"targetId":target}))
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
+        "Kuvo.closePanelTab" => {
+            let id = params["tab"]
+                .as_str()
+                .ok_or_else(|| bad("Give the panel's tab ID."))?
+                .to_owned();
+            let live = live.clone();
+            return tokio::spawn(async move {
+                let _gate = live.panel_gate.lock().await;
+                let target = {
+                    let mut tabs = live.tabs.lock().await;
+                    tabs.closed_panel_tabs.insert(id.clone());
+                    tabs.panel_tabs
+                        .iter()
+                        .find(|(_, tab)| tab.id == id)
+                        .map(|(target, _)| target.clone())
+                };
+                if let Some(target) = target {
+                    live.close_page(&target).await?;
+                }
+                Ok(json!({}))
+            })
+            .await
+            .map_err(io::Error::other)?;
+        }
         "Kuvo.frameAck" | "Kuvo.frameDropped" => {
             if let Some(view) = view.as_mut()
                 && let Some(id) = params["frameId"].as_u64()
@@ -784,11 +884,12 @@ async fn command(
             let Some(session) = params["session"].as_str() else {
                 return Ok(json!({"ok":false}));
             };
+            let _gate = live.panel_gate.lock().await;
             let mut tabs = live.tabs.lock().await;
-            let ok = tabs
-                .claims
-                .get(&target)
-                .is_none_or(|c| c.session == session || c.used.elapsed() > Duration::from_secs(90));
+            let ok = !tabs.panel_tabs.contains_key(&target)
+                && tabs.claims.get(&target).is_none_or(|c| {
+                    c.session == session || c.used.elapsed() > Duration::from_secs(90)
+                });
             if ok {
                 tabs.claims.insert(
                     target.clone(),

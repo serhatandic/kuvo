@@ -67,6 +67,8 @@ pub enum BrowserState {
 pub enum BrowserEvent {
     /// Its page's name, whether it's loading, or its state changed: its tab draws again.
     Changed,
+    SelectPanelTab(String),
+    SelectAgentTab(String),
 }
 
 /// A page's picture, ready to draw.
@@ -93,6 +95,17 @@ enum Told {
     Stopped,
 }
 
+struct PanelBinding {
+    group: String,
+    id: String,
+    // A fresh tab is opened idempotently until acknowledged. Restored tabs just bind to facts.
+    needs_creation: bool,
+    creating: Option<u64>,
+    closing: Option<async_channel::Sender<()>>,
+    close_request: Option<u64>,
+    close_retried: bool,
+}
+
 pub struct BrowserView {
     client: BoxClient,
     live: bool,
@@ -108,6 +121,8 @@ pub struct BrowserView {
     viewports: HashMap<String, Viewport>,
     /// The page picked from the pages' menu, until the box says it's the one in use.
     picked: Option<String>,
+    panel: Option<PanelBinding>,
+    agent_page: Option<(String, String)>,
     picture: Option<Picture>,
     /// Pictures replaced since the last frame, for it to take out of the window's atlas.
     pub(crate) retired: Vec<Arc<RenderImage>>,
@@ -129,6 +144,8 @@ pub struct BrowserView {
     /// Where you last sent the page (its id), and its refusal, said under the bar.
     going: Option<u64>,
     refused: Option<String>,
+    /// A New tab search waits for this tab’s own target, not the browser’s active page.
+    initial_address: Option<String>,
     address: Entity<TextField>,
     /// What the address field was last set to: other text in it is yours, kept as pages change.
     address_set: String,
@@ -149,6 +166,21 @@ impl BrowserView {
     /// as the app runs; otherwise each request is answered at once (tests and shots, against the
     /// stand-in), and nothing waits on a clock.
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> BrowserView {
+        Self::with_panel(client, live, None, None, cx)
+    }
+
+    pub fn new_panel(client: BoxClient, live: bool, group: String, target: Option<String>, cx: &mut Context<Self>) -> BrowserView {
+        let needs_creation = target.is_none();
+        let id = target.unwrap_or_else(kuvo_box::ids::browser_tab);
+        let binding = PanelBinding { group, id, needs_creation, creating: None, closing: None, close_request: None, close_retried: false };
+        Self::with_panel(client, live, Some(binding), None, cx)
+    }
+
+    pub fn new_agent_page(client: BoxClient, live: bool, group: String, target: String, cx: &mut Context<Self>) -> BrowserView {
+        Self::with_panel(client, live, None, Some((group, target)), cx)
+    }
+
+    fn with_panel(client: BoxClient, live: bool, panel: Option<PanelBinding>, agent_page: Option<(String, String)>, cx: &mut Context<Self>) -> BrowserView {
         let address = cx.new(|cx| TextField::new(cx).bare().placeholder("Search or enter address"));
         let watch = cx.subscribe(&address, |this: &mut BrowserView, _, event: &TextFieldEvent, cx| this.address_said(event, cx));
         cx.on_release(|this: &mut BrowserView, cx| {
@@ -172,6 +204,8 @@ impl BrowserView {
             pages: Pages::default(),
             viewports: HashMap::new(),
             picked: None,
+            panel,
+            agent_page,
             picture: None,
             retired: Vec::new(),
             drawn: None,
@@ -186,6 +220,7 @@ impl BrowserView {
             next_wheel: None,
             going: None,
             refused: None,
+            initial_address: None,
             address,
             address_set: String::new(),
             address_disabled: false,
@@ -231,7 +266,72 @@ impl BrowserView {
     /// The page shown: the one picked here, else the one the box says is in use, else the first.
     pub fn page(&self) -> Option<&Page> {
         let pages = &self.pages;
+        if let Some(panel) = &self.panel {
+            return pages.pages.iter().find(|page| page.panel_tab.as_deref() == Some(panel.id.as_str()));
+        }
+        if let Some((_, target)) = &self.agent_page { return pages.page(target); }
         self.picked.as_deref().and_then(|id| pages.page(id)).or_else(|| pages.active.as_deref().and_then(|id| pages.page(id))).or_else(|| pages.pages.first())
+    }
+
+    pub fn panel_id(&self) -> Option<&str> {
+        self.panel.as_ref().map(|panel| panel.id.as_str())
+    }
+
+    pub fn agent_target(&self) -> Option<&str> {
+        self.agent_page.as_ref().map(|(_, target)| target.as_str())
+    }
+
+    /// Closing a panel tab is different from dropping its view (app exit).
+    /// Keep the view alive until creation and close have been answered.
+    pub fn close_tab(&mut self, cx: &mut Context<Self>) {
+        self.initial_address = None;
+        if self.panel.is_none() { return; }
+        let (done, wait) = async_channel::bounded(1);
+        self.panel.as_mut().unwrap().closing = Some(done);
+        let view = cx.entity();
+        cx.spawn(async move |_, _| {
+            let _ = wait.recv().await;
+            drop(view);
+        }).detach();
+        self.set_shown(false, cx);
+        if self.connection.is_none() && self.state != BrowserState::Connecting {
+            self.open_socket(None, cx);
+        } else {
+            self.close_target(cx);
+        }
+    }
+
+    fn finish_close(&mut self) {
+        if let Some(done) = self.panel.as_mut().and_then(|panel| panel.closing.take()) {
+            let _ = done.try_send(());
+        }
+    }
+
+    fn close_target(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = &mut self.panel else { return true };
+        if panel.closing.is_none() || panel.close_request.is_some() { return true; }
+        if let Some(connection) = &self.connection {
+            match connection.ask(&Command::ClosePanelTab(panel.id.clone())) {
+                Ok(id) => panel.close_request = Some(id),
+                Err(_) => {
+                    self.retry_close(cx);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn retry_close(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.panel else { return };
+        if !panel.close_retried {
+            panel.close_retried = true;
+            panel.close_request = None;
+            self.open_socket(None, cx);
+        } else {
+            self.finish_close();
+            self.close();
+        }
     }
 
     /// The picture drawn last (its frame's id).
@@ -299,6 +399,19 @@ impl BrowserView {
         match opened {
             Ok(connection) => {
                 self.connection = Some(connection.clone());
+                if let Some(panel) = &mut self.panel {
+                    if panel.needs_creation && panel.closing.is_none() {
+                        match connection.ask(&Command::NewPanelTab { panel: panel.group.clone(), tab: panel.id.clone() }) {
+                            Ok(id) => panel.creating = Some(id),
+                            Err(_) => {
+                                self.state = BrowserState::Failed(self.cant_be_shown());
+                                self.finish_close();
+                                return;
+                            }
+                        }
+                    }
+                }
+                if !self.close_target(cx) { return; }
                 self.read(connection, cx);
             }
             Err(error) => self.state = fallback.unwrap_or_else(|| match error {
@@ -308,6 +421,7 @@ impl BrowserView {
                 BrowserViewError::Failed(why) => BrowserState::Failed(why),
             }),
         }
+        if self.connection.is_none() { self.finish_close(); }
         cx.emit(BrowserEvent::Changed);
         cx.notify();
     }
@@ -334,16 +448,13 @@ impl BrowserView {
                 }
                 let mut frames = Vec::new();
                 let mut said = Vec::new();
+                let mut ended = None;
                 for message in batch {
                     match message {
                         ViewMessage::Frame(frame) => frames.push(frame),
                         ViewMessage::Ended(why) => {
-                            let _ = this.update(cx, |this, cx| {
-                                if this.opening == opening {
-                                    this.ended(why, cx);
-                                }
-                            });
-                            return;
+                            ended = Some(why);
+                            break;
                         }
                         other => said.push(other),
                     }
@@ -359,8 +470,11 @@ impl BrowserView {
                 if this.update(cx, |this, cx| {
                     if this.opening == opening {
                         this.take(said, decoded, cx);
+                        if this.opening == opening && let Some(why) = ended.clone() {
+                            this.ended(why, cx);
+                        }
                     }
-                }).is_err() {
+                }).is_err() || ended.is_some() {
                     return;
                 }
             }
@@ -381,13 +495,36 @@ impl BrowserView {
                 ViewMessage::Viewport(viewport) => {
                     self.viewports.insert(viewport.target_id.clone(), viewport);
                 }
-                ViewMessage::Answer { id, refused } => self.answered(id, refused),
+                ViewMessage::Answer { id, refused } => {
+                    if self.panel.as_ref().is_some_and(|panel| panel.close_request == Some(id)) {
+                        if refused.is_some() {
+                            self.retry_close(cx);
+                        } else {
+                            self.finish_close();
+                            self.close();
+                        }
+                        return;
+                    }
+                    if let Some(panel) = &mut self.panel && panel.creating == Some(id) {
+                        panel.creating = None;
+                        panel.needs_creation = refused.is_some();
+                        if refused.is_some() {
+                            self.state = BrowserState::Failed(self.cant_be_shown());
+                            if self.panel.as_ref().is_some_and(|panel| panel.closing.is_none()) {
+                                self.finish_close();
+                            }
+                        }
+                    }
+                    self.answered(id, refused);
+                }
+                ViewMessage::PanelTabs(_) => {}
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } | ViewMessage::Other { .. } => {}
             }
         }
         if let Some(decoded) = decoded {
             self.took_picture(decoded);
         }
+        self.send_initial_address(cx);
         self.tell_view();
         self.send_move();
         self.send_wheel();
@@ -400,7 +537,7 @@ impl BrowserView {
 
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
         self.pages = pages;
-        if self.picked.as_deref().is_some_and(|picked| self.pages.active.as_deref() == Some(picked) || self.pages.page(picked).is_none()) {
+        if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
         if self.state == BrowserState::Connecting && self.connection.is_some() {
@@ -467,6 +604,13 @@ impl BrowserView {
 
     /// Its socket ended: the browser stopped, or the connection went.
     fn ended(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.panel {
+            if panel.closing.is_some() {
+                self.retry_close(cx);
+                return;
+            }
+            if panel.close_request.is_some() { return; }
+        }
         let lost = BrowserState::Disconnected(why.filter(|why| !why.trim().is_empty()));
         let now = cx.background_executor().now();
         if self.state == BrowserState::Open && self.reopened.is_none_or(|at| now.duration_since(at) >= REOPEN_SETTLES) {
@@ -568,18 +712,54 @@ impl BrowserView {
 
     // MARK: Where the page goes
 
-    fn go(&mut self, go: Go, cx: &mut Context<Self>) {
-        let (Some(connection), Some(target_id)) = (self.connection.clone(), self.page().map(|page| page.target_id.clone())) else { return };
-        self.refused = None;
-        if let Ok(id) = connection.ask(&Command::Go { target_id, go }) {
-            self.going = Some(id);
+    /// The New tab field submits before Chrome has necessarily created the tab.
+    /// Send its input once this view has its own target; the box resolves addresses and searches.
+    pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
+        self.initial_address = Some(input);
+        self.send_initial_address(cx);
+    }
+
+    fn send_initial_address(&mut self, cx: &mut Context<Self>) {
+        if self.state != BrowserState::Open || self.page().is_none() || self.connection.is_none()
+            || self.panel.as_ref().is_some_and(|panel| panel.closing.is_some()) {
+            return;
         }
+        if let Some(input) = self.initial_address.clone()
+            && self.try_go(Go::Address(input), cx)
+        {
+            self.initial_address = None;
+        }
+    }
+
+    fn go(&mut self, go: Go, cx: &mut Context<Self>) {
+        self.try_go(go, cx);
+    }
+
+    fn try_go(&mut self, go: Go, cx: &mut Context<Self>) -> bool {
+        let (Some(connection), Some(target_id)) = (self.connection.clone(), self.page().map(|page| page.target_id.clone())) else { return false };
+        self.refused = None;
+        let sent = if let Ok(id) = connection.ask(&Command::Go { target_id, go }) {
+            self.going = Some(id);
+            true
+        } else {
+            false
+        };
         cx.notify();
+        sent
     }
 
     /// Shows a page picked from the pages' menu: the box makes it the one in use.
     fn pick(&mut self, target_id: String, cx: &mut Context<Self>) {
         if self.page().map(|page| page.target_id.as_str()) == Some(target_id.as_str()) {
+            return;
+        }
+        if self.panel.is_some() || self.agent_page.is_some() {
+            if let Some(page) = self.pages.page(&target_id) {
+                match &page.panel_tab {
+                    Some(id) => cx.emit(BrowserEvent::SelectPanelTab(id.clone())),
+                    None => cx.emit(BrowserEvent::SelectAgentTab(target_id)),
+                }
+            }
             return;
         }
         self.picked = Some(target_id);
@@ -849,7 +1029,9 @@ impl BrowserView {
 
     /// The pages' menu, where there's more than one: which one shows.
     fn pages_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let count = self.pages.pages.len();
+        let group = self.panel.as_ref().map(|panel| panel.group.as_str()).or_else(|| self.agent_page.as_ref().map(|(group, _)| group.as_str()));
+        let pages = self.pages.pages.iter().filter(|page| group.is_none_or(|group| page.panel.as_deref().is_none_or(|panel| panel == group))).cloned().collect::<Vec<_>>();
+        let count = pages.len();
         if count < 2 {
             return None;
         }
@@ -869,7 +1051,6 @@ impl BrowserView {
             .tooltip(|_, cx| Tooltip::new("Pages").build(cx))
             .child(div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(count.to_string()))
             .child(Icon::new(IconName::ChevronDown).size(IconSize::Indicator).color(c.text_faint));
-        let pages = self.pages.pages.clone();
         let showing = self.page().map(|page| page.target_id.clone());
         let this = cx.entity().downgrade();
         Some(
