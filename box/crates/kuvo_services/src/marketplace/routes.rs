@@ -41,6 +41,13 @@ use super::{
 
 #[path = "custom.rs"]
 mod custom;
+#[path = "fleet.rs"]
+pub(super) mod fleet;
+#[path = "duplicates.rs"]
+mod duplicates;
+#[cfg(test)]
+#[path = "fleet_tests.rs"]
+mod fleet_tests;
 
 const ROOT: &str = "kuvo/marketplace";
 const YOUR_SKILLS: &str = "Your skills";
@@ -54,6 +61,7 @@ pub struct MarketplaceComputer {
     pub available: bool,
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
+    pub supports_fleet: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +83,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, supports_skill_removal: true, supports_integrations: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -100,6 +108,7 @@ pub struct MarketplaceService {
     pub config: ConfigPaths,
     pub peers: Arc<dyn MarketplacePeers>,
     previews: Mutex<HashMap<String, PreviewEntry>>,
+    fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
     pub(super) tool_relay: std::sync::OnceLock<kuvo_agents::tool_relay::ToolRelay>,
@@ -116,7 +125,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
         }
     }
 
@@ -386,13 +395,24 @@ impl MarketplaceService {
 
     pub async fn shared_mutation(&self, item: &str, body: &Value) -> (u16, Value) {
         let res = self.installations.save(|mut state| match item {
-            "save-app" => {
+            "save-app" | "replace-app" => {
                 let app: InstalledApp = serde_json::from_value(body.get("app").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_app(&app) { return Err(no(404, MISSING)); }
-                if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
-                    if body["rejectTaken"] == true { return Err(no(409, "An app already uses that name.")); }
-                    return Err(if b.url == app.url && b.auth == app.auth && b.origin == app.origin && b.headers == app.headers && b.codemode == app.codemode { (200, json!({ "installed": true })) } else { no(409, "An app already uses that name.") });
+                let mut existing: Vec<_> = state.apps.iter().filter(|a| a.id != app.id && duplicates::same_endpoint(&a.url, &app.url))
+                    .map(|a| json!({"id":a.id,"revision":duplicates::app_revision(a)})).collect();
+                existing.sort_by(|a,b| a["id"].as_str().cmp(&b["id"].as_str()));
+                if (item == "replace-app" && body["replaceApps"] != json!(existing)) || (item == "save-app" && !existing.is_empty()) {
+                    return Err((409,json!({"message":"The existing integration changed. Check the address again.","existing":existing})));
                 }
+                if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
+                    if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.headers != app.headers || b.codemode != app.codemode {
+                        return Err(no(409, "An app already uses that name."));
+                    }
+                    if existing.is_empty() { return Err((200,json!({"installed":true}))); }
+                    state.apps.retain(|a| !existing.iter().any(|e| e["id"] == a.id));
+                    return Ok(state);
+                }
+                state.apps.retain(|a| !existing.iter().any(|e| e["id"] == a.id));
                 if state.apps.len() >= 60 { return Err(no(413, "Remove an app before adding another.")); }
                 state.apps.push(app);
                 Ok(state)
@@ -522,13 +542,19 @@ impl MarketplaceService {
     }
 
     pub async fn marketplace_for_peer(&self, act: PeerAct) -> (u16, Value) {
+        if act.method == "POST" && act.item.starts_with("app-connection/") {
+            return self.connection_for_peer(&act).await;
+        }
+        if act.method == "POST" && matches!(act.item.as_str(), "endpoint-duplicates" | "replace-endpoint") {
+            return self.local_duplicates(&act.body, act.item == "replace-endpoint");
+        }
         if act.method == "GET" && act.item == "local-integrations" {
             return (200, json!({ "items": self.local_integration_cards().await }));
         }
         if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local") {
             return self.local_action(&act.item, &act.body);
         }
-        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
+        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
             return self.shared_mutation(&act.item, &act.body).await;
         }
@@ -620,9 +646,9 @@ impl MarketplaceService {
             if !picked.is_empty() {
                 return picked.into_iter().try_for_each(|routine| seed_routine(folder, routine, now));
             }
-            std::fs::write(folder.join("paused"), "paused")?;
+            kuvo_store::files::write_atomic(&folder.join("paused"), b"paused")?;
             routines.iter().try_for_each(|routine| seed_routine(folder, routine, now))?;
-            if turned_on { std::fs::remove_file(folder.join("paused"))?; }
+            if turned_on { kuvo_store::files::remove_file_synced(&folder.join("paused"))?; }
             Ok(())
         };
         let name = body.get("name").filter(|name| !name.is_null()).cloned().unwrap_or_else(|| json!(agent.title));
@@ -972,10 +998,10 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             }
         });
     }
-    reg!(routes, svc, post_kuvo_marketplace_apps_id_add::Spec, id(false), |s, id, _q, _b| match s.read_state() {
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_add::Spec, id(false), |s, id, _q, b| match s.read_state() {
         Err(e) => e,
         Ok(st) => match st.apps.into_iter().find(|a| a.id == id).or_else(|| s.catalog_app(&id)) {
-            Some(a) => s.save("save-app", json!({ "app": a }), &[]).await,
+            Some(a) => s.add_catalog_app(&a, &b).await,
             None => no(404, MISSING),
         },
     });
@@ -1024,6 +1050,9 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         Err(e) => conn_pair(e),
         Ok(()) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": s.connections.project_apps(None) })),
     });
+    reg!(routes, svc, get_kuvo_marketplace_apps_id_duplicates::Spec, app, |s, app, _q, _b| s.duplicate_view(&app).await);
+    reg!(routes, svc, get_kuvo_marketplace_apps_id_connections::Spec, app, |s, app, _q, _b| s.fleet_connections(&app).await);
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_sign_in_all::Spec, app, |s, app, _q, b| s.sign_in_all(&app, &b).await);
     reg!(routes, svc, get_kuvo_marketplace_apps_id_status::Spec, app, |s, app, q, _b| s.connections.sign_in_status(&app, q.get("attempt").map(String::as_str).unwrap_or("")).map_or_else(conn_pair, |v| (200, v)));
     reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.connections.cancel_sign_in(&app, str_at(&b, "attempt")).map_or_else(conn_pair, |()| (200, json!({ "state": "cancelled" }))));
     reg!(routes, svc, post_kuvo_marketplace_apps_id_finish::Spec, app, |s, app, _q, b| match s.connections.finish_sign_in(&app, str_at(&b, "attempt"), str_at(&b, "address")).await {

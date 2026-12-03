@@ -179,7 +179,7 @@ impl SessionStore {
                     };
                     // An interrupted edit owns a rollback tree even if it is
                     // older than the ordinary seven-day history.
-                    if entry.path().join(edit_resend::JOURNAL).exists() {
+                    if edit_resend::pending(&entry.path()) {
                         return Err(io::Error::new(
                             ErrorKind::WouldBlock,
                             "A message edit is awaiting recovery.",
@@ -510,6 +510,18 @@ impl SessionStore {
         .await?
     }
 
+    /// Read a saved agent slot without preparing or resuming its conversation.
+    pub async fn saved_state(&self, id: &str, provider: &str) -> io::Result<Option<VendorState>> {
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        let id = id.to_owned();
+        let provider = crate::accounts::Provider::slot(provider);
+        tokio::task::spawn_blocking(move || {
+            let Some(header) = read_header(&folder, &id)? else { return Ok(None) };
+            let agent = read_agent(&folder)?;
+            Ok(Some(slot_state(&folder, &header, &agent, &provider)?))
+        }).await?
+    }
+
     pub async fn context(&self, id: &str, provider: &str) -> io::Result<Option<SessionContext>> {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else {
@@ -609,7 +621,7 @@ impl SessionStore {
                 close_ended_thinking(message);
                 crate::codex::read_kept_reply(message);
             }
-            if folder.join(edit_resend::JOURNAL).exists() {
+            if edit_resend::pending(&folder) {
                 return Err(io::Error::new(
                     ErrorKind::WouldBlock,
                     "A message edit is being settled.",
@@ -871,7 +883,7 @@ impl SessionStore {
             if read_header(&folder, &id)?.is_none() {
                 return Ok(None);
             }
-            if !editing && folder.join(edit_resend::JOURNAL).exists() {
+            if !editing && edit_resend::pending(&folder) {
                 return Err(io::Error::new(
                     ErrorKind::WouldBlock,
                     "A message edit is being settled.",

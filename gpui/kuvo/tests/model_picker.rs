@@ -534,3 +534,50 @@ fn a_picker_opened_before_its_conversation_is_found_on_the_agents_side_lists_tha
     let listed = composer.read_with(cx, |composer, cx| composer.open_picker_models(cx));
     assert_eq!(listed, vec!["opus".to_owned()], "the coding agents' models only");
 }
+
+#[gpui::test]
+fn an_open_picker_refills_when_the_agents_confirm_their_models(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    stand_in.agents_known(false);
+    stand_in.set_model_state("ses_signup", json!({"model": {"providerID": "claude-code", "id": "opus"}, "name": "Opus", "runs": true}));
+    let mut found = kuvo::conversation::read_now(&client, "ses_signup").unwrap();
+    found.place = kuvo_box::Where::Agents;
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found.clone()), cx));
+    cx.run_until_parked();
+    click(cx, "model-chip");
+    assert!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)).is_empty());
+    stand_in.agents_known(true);
+    found.apply(&json!({"type": "model.updated", "data": {}}));
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-picker"));
+    assert_eq!(composer.read_with(cx, |composer, cx| composer.open_picker_models(cx)), ["opus"]);
+}
+
+#[gpui::test]
+fn the_composer_names_its_agents_implicit_thinking_level(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let state = |effort: Option<&str>| {
+        let mut state = json!({
+            "model": {"providerID": "anthropic", "id": "claude-opus-5-5"},
+            "name": "Claude Opus 5.5", "runs": true
+        });
+        if let Some(effort) = effort {
+            state["effectiveEffort"] = json!(effort);
+        }
+        state
+    };
+    stand_in.set_model_state("ses_signup", state(Some("medium")));
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    let words = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, _| composer.chip_words("Claude Opus 5.5".into()).effort);
+    assert_eq!(words(cx).as_deref(), Some("Medium"));
+    assert_eq!(composer.read_with(cx, |composer, _| composer.model().unwrap().variant), None, "the selection stays implicit");
+    stand_in.set_model_state("ses_signup", state(None));
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    assert_eq!(words(cx).as_deref(), Some("Default"));
+}

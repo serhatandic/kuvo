@@ -32,15 +32,8 @@ pub(crate) async fn durable(
     tokio::task::spawn_blocking(move || write(&path, &value)).await?
 }
 
-/// `durable` without the flush to the disk: kept across a restart of the box, not a power cut.
-pub(crate) async fn noted(
-    path: std::path::PathBuf,
-    value: impl serde::Serialize + Send + 'static,
-) -> io::Result<()> {
-    tokio::task::spawn_blocking(move || {
-        kuvo_store::files::write_atomic_unflushed(&path, &serde_json::to_vec(&value)?)
-    })
-    .await?
+pub(crate) async fn seal(path: std::path::PathBuf) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || kuvo_store::files::seal_state(&path)).await?
 }
 
 pub(crate) fn key(session: &str, message: &str) -> String {

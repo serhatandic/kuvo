@@ -275,6 +275,8 @@ pub struct ComputerFacts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub kuvo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub working: Option<u64>,
@@ -521,6 +523,7 @@ impl<'de> Deserialize<'de> for ComputerFacts {
         let version = short("version", 40);
         let engine = short("engine", 40);
         let system = short("system", 80);
+        let system_type = short("systemType", 20).filter(|s| matches!(s.as_str(), "mac" | "linux" | "windows" | "unknown"));
         let kuvo = short("kuvo", 40);
         let addresses = given.remove("addresses").and_then(|value| {
             Some(
@@ -565,6 +568,7 @@ impl<'de> Deserialize<'de> for ComputerFacts {
             version,
             engine,
             system,
+            system_type,
             kuvo,
             working,
             at_work,
@@ -592,11 +596,15 @@ fn active_session(value: &Value) -> Option<AtWork> {
         title,
         project: value.get("project").and_then(Value::as_str).and_then(work_title),
         bot: value.get("bot").and_then(Value::as_str).and_then(work_title),
+        bot_id: value.get("botId").and_then(Value::as_str).filter(|id| record_id(id, "bot_")).map(str::to_owned),
+        agent: value.get("agent").and_then(Value::as_str).and_then(work_title),
+        since: value.get("since").and_then(Value::as_number).cloned(),
+        waiting: None,
     })
 }
 
 fn asking_session(value: &Value) -> Option<Asking> {
-    let AtWork { id, title, project, bot } = active_session(value)?;
+    let AtWork { id, title, project, bot, .. } = active_session(value)?;
     let asks = value
         .get("asks")
         .and_then(Value::as_str)

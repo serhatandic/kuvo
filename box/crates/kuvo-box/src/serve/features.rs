@@ -8,6 +8,7 @@ pub(super) fn advertised(
     // Advertise only the capabilities actually implemented.
     let mut features = vec![
         "info",
+        super::account_plans::FEATURE,
         "line",
         "engine.restart",
         "box.backups.status",

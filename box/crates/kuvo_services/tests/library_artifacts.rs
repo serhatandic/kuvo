@@ -1668,3 +1668,55 @@ async fn the_update_removes_what_commands_made_in_bulk_once() {
     assert_eq!(again.iter().filter(|p| recorded(&store, p).is_some()).count(), 60);
     assert_eq!(store.list(&Default::default(), 1000, None).0.len(), kept.len() + 60);
 }
+
+/// A failed read must not make the inventory treat previously kept images as orphans.
+#[test]
+fn a_library_with_an_unreadable_or_invalid_index_preserves_saved_images() {
+    use kuvo_services::library::{LibraryStore, Handover, How};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("library");
+    let original = make_file(&home.path().join("precious.png"), b"saved image");
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    let kept = store.hand(Handover {
+        path: original.to_string_lossy().into_owned(), how: How::Shown,
+        bot: None, session: None, group: None, message: None, part: None, at: None,
+    }).unwrap();
+    drop(store);
+    fs::remove_file(original).unwrap();
+    let log = root.join("log.jsonl");
+    let valid = fs::read(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err(), "an I/O failure is not an empty Library");
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    fs::remove_dir(&log).unwrap();
+    fs::write(&log, b"{not an index row}\n").unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err(), "a corrupt complete row is not an empty Library");
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    for ambiguous in [b"".as_slice(), b"{\"id\":".as_slice()] {
+        fs::write(&log, ambiguous).unwrap();
+        assert!(LibraryStore::open(&root, None, None).is_err());
+        assert_eq!(fs::read(&log).unwrap(), ambiguous);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+    }
+    fs::remove_file(&log).unwrap();
+    assert!(LibraryStore::open(&root, None, None).is_err());
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+
+    // An interrupted last append is distinguishable from a corrupt complete row.
+    let mut interrupted = valid.clone();
+    interrupted.extend_from_slice(b"{\"id\":");
+    fs::write(&log, interrupted).unwrap();
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    assert_eq!(store.get(&kept.id).unwrap(), kept);
+    let other = make_file(&home.path().join("other.png"), b"other image");
+    let other = store.hand(Handover {
+        path: other.to_string_lossy().into_owned(), how: How::Shown,
+        bot: None, session: None, group: None, message: None, part: None, at: None,
+    }).unwrap();
+    drop(store);
+    let store = LibraryStore::open(&root, None, None).unwrap();
+    assert_eq!(store.get(&kept.id).unwrap(), kept);
+    assert_eq!(store.get(&other.id).unwrap(), other);
+    assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
+}
