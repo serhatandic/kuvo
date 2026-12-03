@@ -234,6 +234,43 @@ impl Resident {
         })
     }
 
+    /// The user's own explicit fill from the authenticated live browser view.
+    /// This is not agent authority; the site, item version and item pause still
+    /// apply. No route or tool returns the resulting Secret.
+    pub(crate) fn browser_user_login(
+        &self,
+        request: &kuvo_server::DispatchRequest,
+        origin: &str,
+        id: &str,
+        changed: u64,
+    ) -> Result<(Option<String>, Secret)> {
+        let site = ask_site(origin)
+            .ok_or_else(|| Error::refused(400, "Kuvo Code fills only on a secure page (https)."))?;
+        if !crate::browser::manager::is_manual_view_client(request) {
+            return Err(Error::refused(403, "Only the user can choose a saved sign-in."));
+        }
+        self.block(|local| {
+            let by = local.client(request)?;
+            let item = local.vault.item(id)?
+                .filter(|item| item.kind == Kind::Login && item.changed == changed)
+                .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
+            if !item.usable_on(&site) {
+                return Err(Error::refused(403, "That sign-in isn't saved for this site."));
+            }
+            if let Some(why) = local.vault.item_paused(id)? {
+                return Err(Error::refused(403, why));
+            }
+            let password = local.vault.values(id)?.remove("password")
+                .ok_or_else(|| Error::refused(404, "That sign-in has no saved password."))?;
+            let now = millis();
+            let entry = Entry::agent(Action::Used, Some(&item), &Identity::default(),
+                &Where { site: Some(site), ..Where::default() },
+                Some("user"), Some(&by), now)?;
+            local.vault.note_used(id, now, entry)?;
+            Ok((item.username, password))
+        })
+    }
+
     fn fill_item(
         &self,
         named: Option<&Value>,

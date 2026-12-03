@@ -349,7 +349,7 @@ async function webPage(t,requests=[]){
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
   const login=`<!doctype html><title>Ask fixture</title><h1>Sign-in fixture</h1><button style="position:fixed;left:20px;top:10px;width:120px;height:32px;z-index:9" onclick="navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Use passkey</button><p id=passkey></p><button onclick="navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Look for passkeys quietly</button><label>Username <input autocomplete=username name=username></label><label>Password <input type=password autocomplete=current-password name=password></label><button onclick="document.getElementById('done').textContent='Sign-in entered'">Submit sign-in</button><p id=done></p><label>One-time code <input autocomplete=one-time-code name=code oninput="document.getElementById('codeDone').textContent='Code entered'"></label><p id=codeDone></p>`;
-  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -628,7 +628,7 @@ test("a cold browser view opens Chrome and restores the page after the resident 
 });
 
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
-async function openView(record){
+async function openView(record,app=false){
   const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
   const socket=net.createConnection(record.port,"127.0.0.1");let bytes=Buffer.alloc(0),upgraded=false,problem;const messages=[];
   socket.on("data",chunk=>{
@@ -637,9 +637,9 @@ async function openView(record){
     for(;;){if(bytes.length<2)return;let length=bytes[1]&127,offset=2;if(length===126){if(bytes.length<4)return;length=bytes.readUInt16BE(2);offset=4;}else if(length===127){if(bytes.length<10)return;length=Number(bytes.readBigUInt64BE(2));offset=10;}if(bytes.length<offset+length)return;const payload=bytes.subarray(offset,offset+length),opcode=bytes[0]&15;bytes=bytes.subarray(offset+length);if(opcode===1){for(const line of payload.toString().split("\n").filter(Boolean))messages.push(JSON.parse(line));}else if(opcode===2)messages.push({binary:Buffer.from(payload)});}
   });
   socket.on("error",error=>problem=error.message);
-  await once(socket,"connect");socket.write(`GET /kuvo/browser/view HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n\r\n`);
+  await once(socket,"connect");socket.write(`GET /kuvo/browser/view HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n${app?"X-Kuvo-From: app\r\n":""}\r\n`);
   await until(()=>{if(problem)throw new Error(problem);return upgraded;},"View socket did not open",15000);
-  return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
+  return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),has:predicate=>messages.some(predicate),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
 }
 
 test("site data lists and removes only matching sites without starting Chrome", {timeout:60000}, async t=>{
@@ -834,16 +834,16 @@ if(${broken}){
   process.exit(99);
 }
 fs.writeFileSync("permission-fixture.jsonl","");
-let url="about:blank",title="",text="",pending="";
+let url="about:blank",title="",text="",pending="",loader=0,manualPassword="",submitBinding="";
 const info=()=>({targetId:"page",type:"page",url,title});
-const answer=async({id,method,params})=>{
+const answer=async({id,method,params,sessionId})=>{
   let result={};
   switch(method){
     case "Browser.getVersion":result={product:"Chrome/"+version};break;
     case "Target.getTargets":result={targetInfos:[info()]};break;
     case "Target.getTargetInfo":result={targetInfo:info()};break;
     case "Target.attachToTarget":result={sessionId:"fixture-session"};break;
-    case "Page.getFrameTree":case "Page.getResourceTree":result={frameTree:{frame:{id:"frame",url}}};break;
+    case "Page.getFrameTree":case "Page.getResourceTree":result={frameTree:{frame:{id:"frame",loaderId:String(loader),url}}};break;
     case "Page.createIsolatedWorld":result={executionContextId:1};break;
     case "Page.captureScreenshot":result={data:Buffer.from(url).toString("base64")};break;
     case "Browser.setPermission":
@@ -852,14 +852,45 @@ const answer=async({id,method,params})=>{
       fs.writeFileSync("download-fixture.json",JSON.stringify(params));break;
     case "Page.navigate":
       if(fs.readFileSync("permission-fixture.jsonl","utf8").trim().split("\\n").length!==4)throw Error("Sensitive permissions were not denied before navigation");
-      url=params.url;
+      url=params.url;loader++;manualPassword="";submitBinding="";
       const body=await (await fetch(url)).text();
       title=/<title>([^<]*)/.exec(body)?.[1]||"";
       text=/<h1>([^<]*)/.exec(body)?.[1]||"";
       break;
+    case "Runtime.addBinding":
+      if(params.name.startsWith("kuvoManualSubmit_"))submitBinding=params.name;
+      break;
+    case "Runtime.removeBinding":
+      if(params.name===submitBinding)submitBinding="";
+      break;
+    case "Input.insertText":
+      if(url.includes("/panel-"))manualPassword+=params.text;
+      break;
+    case "Input.dispatchKeyEvent":
+      if(url.includes("/panel-")&&params.key==="Enter"&&submitBinding){
+        fs.writeSync(4,JSON.stringify({method:"Runtime.bindingCalled",sessionId,params:{name:submitBinding,payload:submitBinding.slice("kuvoManualSubmit_".length),executionContextId:1}})+"\\0");
+      }
+      break;
     case "Runtime.evaluate": {
       const expression=params.expression;
       let value=expression==="document.readyState"?"complete":expression.includes("kuvoHandlers")?{url,title,text}:[];
+      if(expression.includes("__kuvoManualOffer")){
+        value=url.includes("/panel-")&&!manualPassword;
+        if(value&&expression.includes("set(password,")){
+          const correct=expression.includes('set(password,"fixture-panel-saved-password")');
+          fs.writeFileSync("panel-fill-fixture.json",JSON.stringify({passwordFilled:correct}));
+          manualPassword="fixture-panel-saved-password";
+        }
+      }
+      if(expression.includes("__kuvoManualTyping")){
+        if(expression.includes("form.addEventListener('submit'")){
+          value=url.includes("/panel-")&&manualPassword==="fixture-panel-new-password"
+            &&expression.includes('password.value !== "fixture-panel-new-password"')
+            ?{username:"manual-fixture-user"}:null;
+        }else{
+          value=url.includes("/panel-")&&!manualPassword;
+        }
+      }
       if(expression.includes("return kindOf(element);")) value=expression.includes('"index":2')?"password":"text";
       if(expression.includes("element.setAttribute('data-kuvo-secret', '')")){
         // The CDP stand-in sees only synthetic fixture inputs. Record a
@@ -1546,4 +1577,96 @@ test("a remote browser socket ends when its Chrome process exits", remoteBrowser
   } finally {
     socket.close();
   }
+});
+
+test("live-view user password offers are private, bound to the site, and save only on explicit consent",stableCases,async t=>{
+  const {ask,mcp,url,box,fs,resident,record}=await stableBrowser(t,{holdList:true,vaultMachine:true});
+  t.after(()=>mcp.client.stop());
+  const header={"x-kuvo-from":"app"};
+  const secret="fixture-panel-saved-password", manual="fixture-panel-new-password";
+  const made=await ask("POST","kuvo/vault/items",{
+    name:"Panel login",kind:"login",sites:["localhost"],username:"fixture-user",values:{password:secret}
+  },header);
+  assert.equal(made.status,200,made.text);
+  const item=made.json.item;
+  const other=await ask("POST","kuvo/vault/items",{
+    name:"Other login",kind:"login",sites:["another.test"],values:{password:"fixture-other"}
+  },header);
+  assert.equal(other.status,200,other.text);
+  const view=await openView(record,true);
+  t.after(()=>view.close());
+  await view.until(m=>m.method==="Kuvo.hello");
+  const pages=await view.until(m=>m.method==="Kuvo.pages");
+  const targetId=pages.params.pages[0].targetId;
+  assert.ok(targetId);
+  let next=0;
+  async function action(method,params={}){
+    const id=++next;
+    view.send({id,method,params:{targetId,...params}});
+    return await view.until(m=>m.id===id);
+  }
+  assert.ok((await action("Kuvo.view",{width:480,height:320})).result);
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-login"})).result);
+  const offer=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.equal(offer.site,"localhost");
+  assert.deepEqual(offer.items.map(i=>i.id),[item.id]);
+  assert.ok(!JSON.stringify(offer).includes(secret));
+  const caller=await openView(record);
+  try{
+    caller.send({id:1,method:"Kuvo.passwordUse",params:{targetId,promptId:offer.id,itemId:item.id,changed:item.changed}});
+    assert.ok((await caller.until(m=>m.id===1)).error);
+  }finally{await caller.close();}
+  const used=await action("Kuvo.passwordUse",{promptId:offer.id,itemId:item.id,changed:item.changed});
+  assert.ok(used.result,JSON.stringify(used));
+  assert.ok(!JSON.stringify(used).includes(secret));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(box.home,"browser","home","panel-fill-fixture.json"),"utf8")),{passwordFilled:true});
+  const activity=await ask("GET","kuvo/vault/activity",undefined,header);
+  assert.equal(activity.status,200,activity.text);
+  assert.ok(activity.json.entries.some(entry=>entry.what==="used"&&entry.item===item.id&&entry.site==="localhost"));
+  // Using a saved item does not make a manual-save prompt, even when
+  // the viewer submits the form.
+  assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
+  // A new document on the same target can't reuse the older offer; a site
+  // not covered by the item never gets an offer in the first place.
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-login?second"})).result);
+  const second=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.notEqual(second.id,offer.id);
+  const pause=await ask("POST","kuvo/vault/pause",{item:item.id,paused:true},header);
+  assert.equal(pause.status,200,pause.text);
+  const paused=await action("Kuvo.passwordUse",{promptId:second.id,itemId:item.id,changed:item.changed});
+  assert.match(paused.error.message,/paused/i);
+  assert.equal((await ask("POST","kuvo/vault/pause",{item:item.id,paused:false},header)).status,200);
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-login?third"})).result);
+  const current=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.ok((await action("Kuvo.go",{input:url.replace("localhost","127.0.0.1")+"/panel-login"})).result);
+  assert.ok((await action("Kuvo.passwordUse",{promptId:current.id,itemId:item.id,changed:item.changed})).error);
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordOffer"&&m.params.site==="127.0.0.1"));
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-signin"})).result);
+  const third=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:third.id})).result);
+  assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+  assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+  const save=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
+  assert.equal(save.site,"localhost");
+  assert.equal(save.username,"manual-fixture-user");
+  assert.ok(!JSON.stringify(save).includes(manual));
+  const before=await ask("GET","kuvo/vault",undefined,header);
+  assert.equal(before.status,200,before.text);
+  assert.ok(!JSON.stringify(before.json).includes("Panel saved by hand"));
+  const saved=await action("Kuvo.passwordSave",{promptId:save.id,name:"Panel saved by hand",onlyHere:true});
+  assert.ok(saved.result,JSON.stringify(saved));
+  assert.ok(!JSON.stringify(saved).includes(manual));
+  const newItem=saved.result.item;
+  assert.equal(newItem.name,"Panel saved by hand");
+  assert.deepEqual((await ask("POST","kuvo/vault/items/"+newItem.id+"/same",{values:{password:manual}},header)).json,{same:true});
+  assert.ok((await action("Kuvo.passwordSave",{promptId:save.id,name:"Duplicate replay"})).error);
+  assert.equal((await ask("PATCH","kuvo/browser/settings",{offersToSave:false})).status,200);
+  assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
+  const disabled=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
+  assert.ok((await action("Kuvo.passwordDismiss",{promptId:disabled.id})).result);
+  assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
+  assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
+  assert.doesNotMatch(resident.log(),new RegExp(secret+"|"+manual));
 });

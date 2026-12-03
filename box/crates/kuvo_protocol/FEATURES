@@ -18,6 +18,7 @@ sign-in.forward
 vault.activity-merged
 vault.browser-asks
 vault.browser-fill
+vault.browser-password-prompts
 vault.copies
 vault.grants-default
 vault.pause-setup

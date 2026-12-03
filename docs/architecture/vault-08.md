@@ -194,3 +194,23 @@ If a computer does not reply, show its quiet note alongside the entries. The
 existing exclusive timestamp `before` cursor is unchanged (equal timestamps
 at a page boundary can require a wider page).
 The app neither picks a computer for history nor merges anything itself.
+
+## Browser panel: your own password prompts
+
+`vault.browser-password-prompts` enables these events and actions on the existing `kuvo/browser/view` WebSocket. The authenticated app's open view receives them on its own socket only. Never show them as agent ask cards or send them to an agent. `targetId` is the viewed page, `id` is an opaque one-time prompt identifier (not a vault item identifier).
+
+| Event | `params` | Client state |
+|---|---|---|
+| `Kuvo.passwordOffer` | `{targetId,id,site,items:[{id,name,username?,changed}]}` | "Use a saved password?" Show these choices only. |
+| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. |
+| `Kuvo.passwordPromptClosed` | `{targetId,id}` | Remove that prompt (answered, dismissed, expired, changed or closed). |
+
+Send normal view commands with an `id` for a reply:
+
+- `Kuvo.passwordUse` with `{targetId,promptId,itemId,changed}`. Send the offered item's exact identifier and change stamp. Fills the still-current form; does not submit it. Success is `{}`; an error is a plain reason. No bot/project grant is needed for your own choice, but an item-specific Pause still applies.
+- `Kuvo.passwordSave` with `{targetId,promptId,name?,onlyHere?}`. Sending this is consent to save. Defaults to the website's name and copies on all trusted computers; `onlyHere:true` keeps it on this computer. Success is `{item: <public vault item>}`; no password is supplied by the client or returned. Uses the same durable setup-wide vault add as Settings.
+- `Kuvo.passwordDismiss` with `{targetId,promptId}` closes the prompt without filling or saving. "Never for this site" also sets the existing browser never-save setting. Do not send a password in any password prompt action.
+
+All prompts expire after two minutes, and belong to the current authenticated view connection. Closing the view, switching tabs, explicit navigation, or restarting clears them. A save offer can survive the page navigation caused by the submitted sign-in on that same viewed tab. A use offer is bound to the precise document, the original site/origin and the form fields; if any have changed, the action is refused. A stale or replayed answer is refused. Choose a unique item name before saving; a refused save also consumes the one-time offer. If a connection closes during an explicitly approved durable save, the item may already be saved; check the vault before retrying.
+
+The first implementation supports a single visible current-password field in a top-level native same-origin POST sign-in form on HTTPS (or the local test site). It offers to save only text typed/pasted into an initially empty password by this viewer, after a trusted native submit; it does not inspect a password previously filled by a bot, browser, site or another viewer. Custom/iframe/ambiguous forms, cross-origin submits and edits whose exact manual input cannot be verified are not offered for save/use. The password candidate stays only in short-lived memory, never in a prompt or log.
