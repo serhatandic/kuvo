@@ -26,11 +26,13 @@ pub struct Browser {
     pub opened: usize,
     /// Its socket was closed from the app's side.
     pub closed: bool,
+    /// What it answers a password prompt's answer instead of done (its refusal's words).
+    pub refuses_prompts: Option<String>,
 }
 
 impl Default for Browser {
     fn default() -> Browser {
-        Browser { running: true, refused: None, pages: json!({ "active": null, "pages": [] }), viewports: Vec::new(), socket: None, sent: Vec::new(), opened: 0, closed: false }
+        Browser { running: true, refused: None, pages: json!({ "active": null, "pages": [] }), viewports: Vec::new(), socket: None, sent: Vec::new(), opened: 0, closed: false, refuses_prompts: None }
     }
 }
 
@@ -70,7 +72,18 @@ impl Browser {
             let Ok(command) = serde_json::from_str::<Value>(line) else { continue };
             if let (Some(id), Some(socket)) = (command.get("id").cloned(), &self.socket) {
                 let result = if command["method"] == "Kuvo.pages" { self.pages.clone() } else { json!({}) };
-                let _ = socket.send_blocking(SocketMessage::Text(format!("{}\n", json!({ "id": id, "result": result })).into_bytes()));
+                let prompt = command["method"].as_str().is_some_and(|method| method.starts_with("Kuvo.password"));
+                // (A prompt answered is closed before the answer's reply, as the box does it.)
+                if prompt {
+                    let params = &command["params"];
+                    let _ = socket.send_blocking(fact("Kuvo.passwordPromptClosed", &json!({ "targetId": params["targetId"], "id": params["promptId"] })));
+                }
+                let refused = self.refuses_prompts.clone().filter(|_| prompt);
+                let answer = match refused {
+                    Some(why) => json!({ "id": id, "error": { "message": why } }),
+                    None => json!({ "id": id, "result": result }),
+                };
+                let _ = socket.send_blocking(SocketMessage::Text(format!("{}\n", answer).into_bytes()));
             }
             self.sent.push(command);
         }

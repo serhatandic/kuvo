@@ -2232,7 +2232,7 @@ impl Render for ComputersView {
         // The box's confirm, as Settings draws one: its question, what it comes to, its button.
         let confirm = self.confirm.clone().map(|(confirm, act)| {
             let card = confirm_card(
-                ConfirmIds { card: "computers-confirm", cancel: "computers-confirm-cancel", go: "computers-confirm-go" },
+                ConfirmIds { card: "computers-confirm", cancel: "computers-confirm-cancel", go: "computers-confirm-go", calm: false },
                 &self.confirm_focus,
                 (confirm.title, confirm.message, confirm.label),
                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
