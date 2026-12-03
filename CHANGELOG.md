@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Activity shows the model provider on sessions from older computers as soon as their rows appear.
+
+- Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.
 - Work Queue sidebar counts stay visible when one of your computers runs an older version.
 - Removing an integration confirms the change on the main computer. It no longer reappears as connected, and adding it again does not reuse a sign-in left on an away computer.
 - Insights opens on the last known numbers even while Kuvo restarts or another computer is away, and updates them quietly.

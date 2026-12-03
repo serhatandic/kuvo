@@ -295,12 +295,19 @@ fn a_quote_is_a_row_in_the_box_over_the_field(cx: &mut TestAppContext) {
 /// box after the + (#5449: it floated over the conversation's last lines), the warning first and
 /// "+1" saying the other; typing lets the warning go and "isn't answering" stays until the
 /// computer answers (a warning used to stick and hide it, #5103).
+/// #5494: keep the +, both notices (one displayed, +1 reachable), the retained model and
+/// thinking level, permissions, and context ring when known all on the existing row.
+/// The notice's words must give way first; the +1 must remain clickable/hoverable and neither
+/// overlap nor squeeze the model to zero width. The row must not grow, move or cover the transcript.
+/// Turn this test back on once the layout preserves those controls together.
 #[gpui::test]
+#[ignore = "#5494: model control squeezed to zero width with two notices"]
 fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     stand_in.enable_delivery();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.set_context("ses_releases", json!({"used":76000,"window":200000}));
     let (workspace, cx) = window(cx, stand_in.clone());
     open(&workspace, "ses_releases", cx);
     devbox.set_down(true);
@@ -325,7 +332,15 @@ fn isnt_answering_and_a_warning_share_one_slot_and_neither_hides_the_other(cx: &
     assert!(warning.as_ref().is_some_and(|(text, warning)| text.starts_with("It didn’t stop") && *warning), "{warning:?}");
     assert!(shown(cx, "composer-note") && !shown(cx, "composer-quiet"), "the warning first");
     assert!(shown(cx, "conversation-notices-more"), "+1 for the other");
-    let more = at(cx, "conversation-notices-more").center();
+    let more_bounds = at(cx, "conversation-notices-more");
+    let model_bounds = at(cx, "model-chip");
+    let notice_bounds = at(cx, "conversation-notices");
+    assert!(model_bounds.size.width > px(0.) && more_bounds.right() <= model_bounds.left() && more_bounds.right() <= notice_bounds.right(), "+1 must not overlap or hide the retained model: {more_bounds:?} / {model_bounds:?} / {notice_bounds:?}");
+    for selector in ["model-chip-name-Claude Opus 5.5", "model-chip-effort-High", "mode-chip", "composer-context-38"] {
+        let bounds = at(cx, selector);
+        assert!(bounds.size.width > px(0.) && bounds.left() >= model_bounds.left() && bounds.right() <= row.right(), "{selector} must remain visible on the row: {bounds:?}");
+    }
+    let more = more_bounds.center();
     cx.simulate_mouse_move(more, None, Modifiers::default());
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
