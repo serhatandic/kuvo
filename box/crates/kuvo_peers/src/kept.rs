@@ -12,6 +12,6 @@ pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     kuvo_store::files::write_atomic(path, &serde_json::to_vec(value)?)
 }
 
-pub fn write_durable(path: &Path, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write_durable(path: &Path, value: &impl Serialize) -> io::Result<()> {
     write(path, value)
 }

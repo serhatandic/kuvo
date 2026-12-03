@@ -7,9 +7,9 @@ use std::{io, path::Path};
 pub const FILE: &str = "box/work-queue-preferences.json";
 const FORMAT: ObjectFormat = ObjectFormat::additive("Work Queue preferences");
 
-pub const HIDDEN_INSTRUCTIONS: &str =
+pub(crate) const HIDDEN_INSTRUCTIONS: &str =
     "The user has hidden the Work Queue on this computer. Use it only when the user asks you to.";
-pub const DISABLED_INSTRUCTIONS: &str =
+pub(crate) const DISABLED_INSTRUCTIONS: &str =
     "The user has turned off the Work Queue. Use it only when the user asks you to.";
 const VISIBLE_INSTRUCTIONS: &str = "The Work Queue is shown on this computer. Unless the user instructs otherwise, work from its items, file what you find, keep statuses true, and note how you fixed an item before closing it. If the user asks you not to use the Work Queue, call queue_use with enabled: false; call it with true if asked to resume.";
 

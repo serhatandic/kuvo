@@ -81,7 +81,7 @@ impl ArtifactIndex {
         Ok(Self { log, db })
     }
 
-    pub fn get_checked(&self, id: &str) -> io::Result<Option<Artifact>> {
+    pub(crate) fn get_checked(&self, id: &str) -> io::Result<Option<Artifact>> {
         let mut query = self.db.prepare_cached("SELECT body FROM artifact WHERE id = ?").map_err(io::Error::other)?;
         let body: Option<String> = query.query_row([id], |r| r.get(0)).optional().map_err(io::Error::other)?;
         body.map(|body| serde_json::from_str(&body).map_err(io::Error::other)).transpose()
@@ -94,7 +94,7 @@ impl ArtifactIndex {
     /// Fold exactly one authoritative journal entry. An operation may write
     /// several entries; a newly prepared version must not be included in a
     /// checkpoint before its own journal entry has been appended.
-    pub fn put_entry(&self, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
+    pub(crate) fn put_entry(&self, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
         let mut artifact = match self.get_checked(&header.id)? {
             Some(mut existing) => { existing.header = header; existing }
             None => Artifact::from_header(header, Vec::new()),
@@ -124,14 +124,14 @@ impl ArtifactIndex {
         Ok(())
     }
 
-    pub fn drop_id(&self, id: &str) -> io::Result<()> {
+    pub(crate) fn drop_id(&self, id: &str) -> io::Result<()> {
         self.db.execute("DELETE FROM artifact WHERE id = ?", [id]).map_err(io::Error::other)?;
         self.db.execute("DELETE FROM scope WHERE id = ?", [id]).map_err(io::Error::other)?;
         Ok(())
     }
 
     /// Drop an artifact and its scope rows by their keys, without scanning the scope table.
-    pub fn drop_artifact(&self, artifact: &Artifact) -> io::Result<()> {
+    pub(crate) fn drop_artifact(&self, artifact: &Artifact) -> io::Result<()> {
         self.db.execute("DELETE FROM artifact WHERE id = ?", [&artifact.id]).map_err(io::Error::other)?;
         let mut remove = self.db.prepare_cached("DELETE FROM scope WHERE kind = ? AND name = ? AND id = ?").map_err(io::Error::other)?;
         for s in &artifact.where_.sessions { remove.execute(params!["session", s, artifact.id]).map_err(io::Error::other)?; }
@@ -141,7 +141,7 @@ impl ArtifactIndex {
 
     /// Keep the SQLite cursor alive while the caller reads one artifact at a time.
     /// In particular, a storage count or the first page never needs every body.
-    pub fn read_values<T>(&self, scope: &Scope, ordered: bool, read: impl FnOnce(&mut dyn Iterator<Item = Artifact>) -> T) -> T {
+    pub(crate) fn read_values<T>(&self, scope: &Scope, ordered: bool, read: impl FnOnce(&mut dyn Iterator<Item = Artifact>) -> T) -> T {
         let order = if ordered { " ORDER BY pinned DESC, updated DESC, artifact.id DESC" } else { "" };
         let (filter, args): (&str, Vec<&str>) = match (scope.session.as_deref(), scope.bot.as_deref()) {
             (Some(s), _) => (" WHERE artifact.id IN (SELECT id FROM scope WHERE kind = ? AND name = ?)", vec!["session", s]),
@@ -159,7 +159,7 @@ impl ArtifactIndex {
         rows.filter_map(Result::ok).collect()
     }
 
-    pub fn page_checked(&self, after: &str) -> io::Result<Vec<(String, String)>> {
+    pub(crate) fn page_checked(&self, after: &str) -> io::Result<Vec<(String, String)>> {
         let mut query = self.db.prepare_cached("SELECT id, body FROM artifact WHERE id > ? ORDER BY id LIMIT 64").map_err(io::Error::other)?;
         let rows = query.query_map([after], |r| Ok((r.get(0)?, r.get(1)?))).map_err(io::Error::other)?;
         rows.collect::<rusqlite::Result<_>>().map_err(io::Error::other)
@@ -173,7 +173,7 @@ impl ArtifactIndex {
         self.pair_query("SELECT id, json_extract(body, '$.path') AS path FROM artifact WHERE id > ? ORDER BY id LIMIT 64", after)
     }
 
-    pub fn months_checked(&self) -> io::Result<Vec<String>> {
+    pub(crate) fn months_checked(&self) -> io::Result<Vec<String>> {
         let mut names = Vec::new();
         for entry in fs::read_dir(&self.log)? {
             let entry = entry?;
@@ -239,7 +239,7 @@ impl ArtifactIndex {
 
     /// Count the smallest compatible journal, not just the number of files:
     /// all retained versions must survive a replay.
-    pub fn live_lines(&self) -> io::Result<usize> {
+    pub(crate) fn live_lines(&self) -> io::Result<usize> {
         self.db.query_row("SELECT COALESCE(SUM(MAX(1, COALESCE(json_array_length(body, '$.versions'), 0))), 0) FROM artifact", [], |row| row.get(0)).map_err(io::Error::other)
     }
 

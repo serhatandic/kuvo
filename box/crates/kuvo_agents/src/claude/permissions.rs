@@ -47,7 +47,7 @@ pub(super) struct Hook {
 
 impl Request {
     /// Its PreToolUse hook (which only weighs your rules), rather than a question for you.
-    pub fn is_hook(&self) -> bool {
+    pub(crate) fn is_hook(&self) -> bool {
         matches!(self, Self::HookCallback { .. })
     }
     pub fn agent_type(&self) -> Option<&str> {
@@ -57,7 +57,7 @@ impl Request {
             Self::Other => None,
         }
     }
-    pub fn tool_id(&self) -> Option<&str> {
+    pub(crate) fn tool_id(&self) -> Option<&str> {
         match self {
             Self::CanUseTool { tool_use_id, .. } => tool_use_id.as_deref(),
             Self::HookCallback {
@@ -73,7 +73,7 @@ impl Request {
             Self::Other => None,
         }
     }
-    pub fn stable_id<'a>(&'a self, request: &'a str) -> &'a str {
+    pub(crate) fn stable_id<'a>(&'a self, request: &'a str) -> &'a str {
         match self {
             Self::CanUseTool {
                 tool_use_id: Some(id),

@@ -855,14 +855,14 @@ fn client_header(header: &ArtifactHeader, store: &ArtifactStore) -> Map<String, 
     std::mem::take(obj)
 }
 
-pub fn client_summary(summary: &Summary, store: &ArtifactStore) -> Value {
+pub(crate) fn client_summary(summary: &Summary, store: &ArtifactStore) -> Value {
     let mut obj = client_header(&summary.header, store);
     obj.insert("versions".into(), json!(summary.versions));
     obj.insert("latest".into(), client_version(&summary.latest));
     Value::Object(obj)
 }
 
-pub fn client_artifact(artifact: &Artifact, store: &ArtifactStore) -> Value {
+pub(crate) fn client_artifact(artifact: &Artifact, store: &ArtifactStore) -> Value {
     let mut obj = client_header(&artifact.header, store);
     obj.insert("versions".into(), Value::Array(artifact.versions.iter().map(client_version).collect()));
     Value::Object(obj)

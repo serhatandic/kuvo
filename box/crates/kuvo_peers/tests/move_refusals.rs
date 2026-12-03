@@ -9,7 +9,6 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 #[path = "support/relay.rs"]
-#[allow(dead_code)]
 mod support;
 use support::{PEER_ADDRESS, PEER_KEY, RUST_KEY, TestRelay, public};
 

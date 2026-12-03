@@ -28,7 +28,7 @@ impl Entry {
     pub fn key(&self) -> String {
         format!("{}/{}", self.provider, self.model)
     }
-    pub fn model_ref(&self) -> crate::session::ModelRef {
+    pub(crate) fn model_ref(&self) -> crate::session::ModelRef {
         crate::session::ModelRef {
             provider: self.provider.clone(),
             id: self.model.clone(),

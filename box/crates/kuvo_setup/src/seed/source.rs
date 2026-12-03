@@ -68,7 +68,7 @@ impl Selection {
         digest(&self.0)
     }
 
-    pub fn ssh_hash(&self) -> [u8; 32] {
+    pub(crate) fn ssh_hash(&self) -> [u8; 32] {
         let mut ids = self.0.clone();
         ids.sort_unstable();
         kuvo_wire::json::digest(&json!(ids))

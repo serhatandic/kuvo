@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-pub const CATALOG_URL: &str = "https://raw.githubusercontent.com/serhatandic/kuvo-catalog/main/index.json";
+pub(crate) const CATALOG_URL: &str = "https://raw.githubusercontent.com/serhatandic/kuvo-catalog/main/index.json";
 const MAX_CATALOG: usize = 2 * 1024 * 1024;
 const BUNDLED_CATALOG: &str = include_str!("../../../../../catalog/index.json");
 
@@ -82,7 +82,7 @@ pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
     Ok(cat)
 }
 
-pub fn bundled_catalog() -> &'static Catalog {
+pub(crate) fn bundled_catalog() -> &'static Catalog {
     static SNAPSHOT: OnceLock<Catalog> = OnceLock::new();
     SNAPSHOT.get_or_init(|| parse_catalog(&serde_json::from_str(BUNDLED_CATALOG).expect("bundled catalog/index.json")).expect("valid bundled catalog/index.json"))
 }
@@ -109,7 +109,7 @@ impl CatalogStore {
         bundled_catalog().clone()
     }
     pub fn offered_apps(&self) -> Vec<CatalogApp> { self.catalog().apps.into_iter().filter(|a| a.auth != "broker").collect() }
-    pub fn offered_agents(&self) -> Vec<CatalogAgent> {
+    pub(crate) fn offered_agents(&self) -> Vec<CatalogAgent> {
         let offered: HashSet<String> = self.offered_apps().into_iter().map(|a| a.id).collect();
         self.catalog().agents.into_iter().filter(|a| a.apps.iter().all(|id| offered.contains(id))).collect()
     }

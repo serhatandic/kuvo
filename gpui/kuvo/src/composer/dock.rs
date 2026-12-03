@@ -46,7 +46,7 @@ pub fn dock(id: &'static str, list: &ChatListState, over: Vec<AnyElement>, compo
 }
 
 /// The composer `composer` with `row` under it, as a docked composer is drawn.
-pub fn with_row(composer: impl IntoElement, row: AnyElement) -> AnyElement {
+pub(crate) fn with_row(composer: impl IntoElement, row: AnyElement) -> AnyElement {
     div().w_full().flex().flex_col().child(composer).child(row).into_any_element()
 }
 

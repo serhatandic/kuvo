@@ -35,11 +35,11 @@ impl Readers {
         }
         state
     }
-    pub fn cursor_history_available(&self) -> bool {
+    pub(crate) fn cursor_history_available(&self) -> bool {
         !self.isolated
             || self.fixture.is_some() && std::env::var_os("KUVO_TEST_CURSOR_HISTORY").is_some()
     }
-    pub async fn refresh_cursor_history(&self, index: &insights::Service) {
+    pub(crate) async fn refresh_cursor_history(&self, index: &insights::Service) {
         if !self.cursor_history_available() {
             return;
         }

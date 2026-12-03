@@ -107,7 +107,7 @@ impl Operation {
 
     /// A worktree's start settles even when the caller disconnects. A repeat with the same
     /// operation must not resume it while its original task is still making the checkout.
-    pub async fn hold_checkout(&self) -> std::io::Result<kuvo_store::locks::OwnedLock> {
+    pub(crate) async fn hold_checkout(&self) -> std::io::Result<kuvo_store::locks::OwnedLock> {
         let path = self.folder.join(format!("{}.lock", self.key));
         tokio::task::spawn_blocking(move || {
             kuvo_store::locks::OwnedLock::acquire(&path, std::time::Duration::from_secs(3))

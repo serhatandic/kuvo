@@ -14,8 +14,8 @@ pub fn stamp(ts: Timestamp) -> String {
     )
 }
 
-pub fn parse_millis(iso: &str) -> Option<i64> { iso.parse::<Timestamp>().ok().map(Timestamp::as_millisecond) }
-pub fn parse_seconds(iso: &str) -> Option<f64> { parse_millis(iso).map(|ms| ms as f64 / 1000.0) }
+pub(crate) fn parse_millis(iso: &str) -> Option<i64> { iso.parse::<Timestamp>().ok().map(Timestamp::as_millisecond) }
+pub(crate) fn parse_seconds(iso: &str) -> Option<f64> { parse_millis(iso).map(|ms| ms as f64 / 1000.0) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

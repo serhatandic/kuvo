@@ -27,7 +27,7 @@ use super::names::{
 };
 
 pub const MARKETPLACE_SKILL: &str = ".kuvo-marketplace.json";
-pub const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
+pub(crate) const SKILL_SOURCE_FILE: &str = ".kuvo-source.json";
 pub const SKILL_TRASH_DAYS: i64 = 30;
 pub use kuvo_setup::marketplace_data::{SkillFile, SkillSource, SKILL_FILE_LIMIT, SKILL_MAX_FILES};
 
@@ -50,7 +50,7 @@ impl SkillFailure {
 }
 
 pub use kuvo_setup::marketplace_data::{sha256_hex, pack_file, is_commit_id, is_repo_id, valid_skill_source};
-pub fn valid_skill_files(files: &[SkillFile]) -> bool {
+pub(crate) fn valid_skill_files(files: &[SkillFile]) -> bool {
     if files.is_empty() || files.len() > SKILL_MAX_FILES { return false; }
     let (mut seen, mut total, mut has_md) = (HashSet::new(), 0usize, false);
     for f in files {
@@ -74,7 +74,7 @@ pub fn named_package(fallback: &str, files: Vec<SkillFile>) -> Result<SkillPacka
     Ok(SkillPackage { name, files, source: None })
 }
 
-pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
+pub(crate) fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
     if !folder.is_absolute() || !fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
         return Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."));
     }
@@ -146,14 +146,14 @@ impl SkillStore {
         Ok(guard)
     }
 
-    pub fn skill_folders(&self) -> Vec<String> {
+    pub(crate) fn skill_folders(&self) -> Vec<String> {
         let mut list: Vec<String> = kuvo_store::files::list_of(&self.skills_dir).into_iter().filter_map(|o| o.into_string().ok())
             .filter(|n| !n.starts_with('.') && fs::metadata(self.skills_dir.join(n)).is_ok_and(|m| m.is_dir())).collect();
         list.sort();
         list
     }
 
-    pub fn skill_sources(&self) -> BTreeMap<String, Value> {
+    pub(crate) fn skill_sources(&self) -> BTreeMap<String, Value> {
         let mut out = BTreeMap::new();
         for name in kuvo_store::files::list_of(&self.skills_dir).into_iter().filter_map(|o| o.into_string().ok()) {
             let Some(Value::Object(obj)) = fs::read_to_string(self.skills_dir.join(&name).join(SKILL_SOURCE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()) else { continue };
@@ -165,7 +165,7 @@ impl SkillStore {
         out
     }
 
-    pub fn clear_skill_trash(&self, now: i64) {
+    pub(crate) fn clear_skill_trash(&self, now: i64) {
         self.sweep_skill_trash(now);
     }
 
@@ -189,7 +189,7 @@ impl SkillStore {
         next
     }
 
-    pub fn skill_trash_entries(&self) -> Vec<Value> {
+    pub(crate) fn skill_trash_entries(&self) -> Vec<Value> {
         let mut entries: Vec<(i64, String, Value)> = Vec::new();
         for id in kuvo_store::files::list_of(&self.trash_dir).into_iter().filter_map(|o| o.into_string().ok()) {
             let Some(e) = skill_trash_entry(&id) else { continue };
@@ -332,7 +332,7 @@ impl SkillStore {
         res.map_err(|e| SkillFailure::new(502, e.to_string()))
     }
 
-    pub async fn engine_skills(&self) -> Vec<EngineSkill> {
+    pub(crate) async fn engine_skills(&self) -> Vec<EngineSkill> {
         let Some(t) = self.engine.target().await else { return Vec::new() };
         let _ = self.engine.call(&t, reqwest::Method::GET, "/api/provider", None).await;
         let Some(Value::Array(items)) = self.engine.call(&t, reqwest::Method::GET, "/api/skill", None).await else { return Vec::new() };
@@ -346,7 +346,7 @@ impl SkillStore {
     /// one by that name now, nor beside one found elsewhere by it, which it would hide: one the
     /// engine lists (the one put away, which it can list a moment longer, doesn't count), or one
     /// in a folder every agent reads skills from, which is how they're found while it's stopped.
-    pub async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
+    pub(crate) async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
         let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
         let away = self.trash_dir.join(id);
         if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err((StatusCode::NOT_FOUND, json!({}))); }
@@ -374,7 +374,7 @@ impl SkillStore {
     }
 
     /// Where a skill's file is, in words: "built in", "in ~/.claude/skills", or elsewhere.
-    pub fn skill_place(&self, file: Option<&str>) -> String {
+    pub(crate) fn skill_place(&self, file: Option<&str>) -> String {
         let Some(f) = file.filter(|s| !s.is_empty()) else { return "elsewhere".into() };
         if f.starts_with("/builtin/") { return "built in".into(); }
         let dir = Path::new(f).parent().and_then(Path::parent).unwrap_or_else(|| Path::new(f));
@@ -385,7 +385,7 @@ impl SkillStore {
         }
     }
 
-    pub fn start_trash_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+    pub(crate) fn start_trash_sweeper(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let s = self.clone();
         tokio::spawn(async move {
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());

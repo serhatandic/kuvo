@@ -57,7 +57,7 @@ impl InstallationsStore {
         }
     }
 
-    pub fn setup_state(&self) -> Option<kuvo_setup::MarketplaceSetup> { self.setup.as_ref().and_then(SetupHandle::marketplace_setup) }
+    pub(crate) fn setup_state(&self) -> Option<kuvo_setup::MarketplaceSetup> { self.setup.as_ref().and_then(SetupHandle::marketplace_setup) }
 
     pub fn has_setup_handle(&self) -> bool { self.setup.is_some() }
 

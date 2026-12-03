@@ -367,7 +367,7 @@ impl Devices {
     }
 
     /// Follows the released Macs' roster as it changes.
-    pub fn legacy_watch(&self) -> watch::Receiver<Arc<LegacyRoster>> {
+    pub(crate) fn legacy_watch(&self) -> watch::Receiver<Arc<LegacyRoster>> {
         self.legacy.clone()
     }
 

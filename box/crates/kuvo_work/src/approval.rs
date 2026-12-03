@@ -539,7 +539,7 @@ fn made_for(rules: &[Rule], applied: Approval) -> bool {
 
 mod former;
 mod service;
-pub use former::{has_former_asks, without_former_asks};
+pub(crate) use former::{has_former_asks, without_former_asks};
 pub use service::ApprovalService;
 
 #[cfg(test)]

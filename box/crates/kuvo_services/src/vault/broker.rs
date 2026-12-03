@@ -115,7 +115,7 @@ impl Broker {
         }
     }
 
-    pub fn first_fill(&self, call: String) -> bool {
+    pub(crate) fn first_fill(&self, call: String) -> bool {
         let Ok(mut filled) = self.filled.lock() else {
             return false;
         };
@@ -137,7 +137,7 @@ impl Broker {
         }
     }
 
-    pub fn has_once(&self, caller: &Identity, item: &str, take: bool) -> bool {
+    pub(crate) fn has_once(&self, caller: &Identity, item: &str, take: bool) -> bool {
         let Ok(mut once) = self.once.lock() else {
             return false;
         };

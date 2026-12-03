@@ -25,7 +25,7 @@ impl Line {
         self.inputs.iter().find(|input| input.id == id)
     }
 
-    pub fn find_mut(&mut self, id: &str) -> Option<&mut Input> {
+    pub(crate) fn find_mut(&mut self, id: &str) -> Option<&mut Input> {
         self.inputs.iter_mut().find(|input| input.id == id)
     }
 
@@ -36,7 +36,7 @@ impl Line {
 
     /// The agent took this one partway through its turn (`seenSteers`), so
     /// a handover later doesn't give it the message again.
-    pub fn note_seen_steer(&mut self, provider: &str, id: &str) {
+    pub(crate) fn note_seen_steer(&mut self, provider: &str, id: &str) {
         self.seen.push((crate::accounts::Provider::slot(provider), id.to_owned()));
     }
 }

@@ -98,7 +98,7 @@ struct Staging {
 }
 
 impl Process {
-    pub fn close_children(&self, parent: &str) {
+    pub(crate) fn close_children(&self, parent: &str) {
         for owner in lock(&self.children).values_mut() {
             if owner.as_deref() == Some(parent) {
                 *owner = None;
@@ -149,7 +149,7 @@ impl Process {
     }
 
     /// Keeps what `session` is in it (its conversation, what it offered, what it has going).
-    pub async fn note_session(&self, session: &str, note: Option<Value>) {
+    pub(crate) async fn note_session(&self, session: &str, note: Option<Value>) {
         if lock(&self.sessions).get(session) == note.as_ref() {
             return;
         }
@@ -166,7 +166,7 @@ impl Process {
         lock(&self.sessions).get(session).cloned()
     }
 
-    pub fn turn_note(&self, session: &str) -> Option<Value> {
+    pub(crate) fn turn_note(&self, session: &str) -> Option<Value> {
         lock(&self.turns).get(session).cloned()
     }
 
@@ -958,7 +958,7 @@ impl Shared {
     }
 
     /// Stops outdated processes once their work ends, and released processes after a short grace.
-    pub async fn stop_quiet(&self) {
+    pub(crate) async fn stop_quiet(&self) {
         let mut slots = self.slots.lock().await;
         let mut stopping = Vec::new();
         for process in &slots.processes {
@@ -995,7 +995,7 @@ impl Shared {
     }
 
     /// Every process now: none takes new sessions, each stops once quiet.
-    pub async fn retire_all(&self) {
+    pub(crate) async fn retire_all(&self) {
         for process in self.running().await {
             process.retire();
         }

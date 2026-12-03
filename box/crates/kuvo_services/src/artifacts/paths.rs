@@ -27,7 +27,7 @@ pub fn real_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// `path` spelled under the first of `folders` that contains it (through links), or as given.
-pub fn spelled_in(path: &Path, folders: &[Option<&Path>]) -> PathBuf {
+pub(crate) fn spelled_in(path: &Path, folders: &[Option<&Path>]) -> PathBuf {
     let Some(real) = real_of(path) else {
         return path.to_path_buf();
     };
