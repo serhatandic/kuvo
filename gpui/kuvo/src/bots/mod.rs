@@ -60,6 +60,8 @@ pub enum BotsEvent {
     Changed,
     /// Marketplace › Agents, where ready-made bots are.
     Marketplace,
+    /// Back to where the window was before (New Bot's Cancel).
+    Back,
 }
 
 /// What a control asks for.
@@ -88,7 +90,6 @@ pub enum Act {
     AllSuggestions(bool),
     FormPersonality(Option<String>),
     FormModel(Option<ModelRef>),
-    FormProject(Option<String>),
     /// Runs on: another computer by its key (none: this one).
     FormRunsOn(Option<String>),
     Create,
@@ -176,7 +177,6 @@ struct Form {
     /// `Some(None)`: the default tone, picked (over a suggestion's).
     personality: Option<Option<String>>,
     model: Option<ModelRef>,
-    project: Option<String>,
     /// Runs on: the computer it's made on, by its key (none: this one).
     on: Option<String>,
     /// This New Bot's own id: a retry sends it again, so the bot is made once.
@@ -455,7 +455,6 @@ impl BotsView {
         }
         self.form.on = on;
         self.form.model = None;
-        self.form.project = None;
         self.templates = Reading::NotYet;
         self.offered = Reading::NotYet;
         self.read_offers(cx);
@@ -1050,7 +1049,8 @@ impl BotsView {
             look: self.form_look(),
             personality: self.form.personality.clone(),
             model: self.form.model.clone(),
-            project: self.form.project.clone(),
+            // (A bot gets a folder of its own: where it works is changed later, not here.)
+            project: None,
             template: self.form.template.clone(),
             job: (self.form.template.is_some() || !details.is_empty()).then_some((line, details)),
             request: self.form.request.clone(),
@@ -1173,10 +1173,10 @@ impl BotsView {
             Act::AllSuggestions(all) => self.form.all_suggestions = all,
             Act::FormPersonality(personality) => self.form.personality = Some(personality),
             Act::FormModel(model) => self.form.model = model,
-            Act::FormProject(project) => self.form.project = project,
             Act::FormRunsOn(on) => self.pick_runs_on(on, cx),
             Act::Create => self.create(cx),
-            Act::CancelNew => cx.emit(BotsEvent::Select(None)),
+            // (As Back: to where New Bot was opened from, never an empty page.)
+            Act::CancelNew => cx.emit(BotsEvent::Back),
             Act::Marketplace => cx.emit(BotsEvent::Marketplace),
         }
         self.rebuild(cx);

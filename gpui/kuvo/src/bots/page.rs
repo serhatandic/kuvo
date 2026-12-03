@@ -443,7 +443,9 @@ impl BotsView {
             let mut catalog = Catalog::new(&offered, |_| true);
             let is_new = new.is_some();
             if let Some((title, line)) = new.clone() {
-                catalog = catalog.with_unset(title, line, current.is_none());
+                // (Its row has the mark of the model the box starts a bot on.)
+                let starting = this.upgrade().and_then(|view| view.read(cx).templates().and_then(|templates| templates.starting().cloned()));
+                catalog = catalog.with_unset(title, line, current.is_none()).unset_model(starting);
             }
             let (this, kept, client, current, starred) = (this.clone(), kept.clone(), client.clone(), current.clone(), offered.starred.clone());
             cx.new(|cx| {

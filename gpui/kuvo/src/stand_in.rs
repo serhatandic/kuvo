@@ -106,6 +106,9 @@ struct State {
     /// Rows of computers it keeps a last copy of but reaches no box of, as the setup's list says
     /// them (`kuvo/setup/sessions/events` sessions).
     setup_kept: Vec<Value>,
+    /// Its merged list names other computers' projects only by their sessions, no record of
+    /// their own (as while a list syncs).
+    setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
     /// What its `kuvo/info` leaves out of what this app draws (a box behind on those features).
@@ -381,6 +384,16 @@ impl StandIn {
         self.state().setup_standing.insert(key.to_owned(), (since, updating));
     }
 
+    /// Its merged list gives other computers' projects no records, only their sessions.
+    pub fn setup_projects_unrecorded(&self) {
+        self.state().setup_projects_unrecorded = true;
+    }
+
+    /// Another computer in the setup's lists answers again.
+    pub fn setup_present(&self, key: &str) {
+        self.state().setup_standing.remove(key);
+    }
+
     /// A computer switching to a new release should be back at `at`, as its box reckons it.
     pub fn setup_back_at(&self, key: &str, at: f64) {
         self.state().setup_back_at.insert(key.to_owned(), at);
@@ -458,11 +471,12 @@ impl StandIn {
     fn merged_sessions(&self) -> Value {
         let mut listing = self.state().line(true);
         let rows = self.setup_sessions();
+        let unrecorded = self.state().setup_projects_unrecorded;
         let on = |row: &Value, actions: Value| json!({
             "id": row["computer"]["id"], "name": row["computer"]["name"], "away": row["away"].as_bool().unwrap_or_default(),
             "lastSeen": row["lastSeen"], "updating": row["updating"].as_bool().unwrap_or_default(), "actions": actions,
         });
-        for row in rows["projects"].as_array().into_iter().flatten().filter(|r| r["here"] != true) {
+        for row in rows["projects"].as_array().into_iter().flatten().filter(|r| r["here"] != true && !unrecorded) {
             let (computer, directory) = (row["computer"]["id"].as_str().unwrap(), row["directory"].as_str().unwrap());
             let mut facts = row["facts"].clone();
             if let Some(fields) = facts.as_object_mut() {
@@ -478,7 +492,7 @@ impl StandIn {
             if facts["kind"] == "project" {
                 let directory = facts["project"].as_str().or_else(|| facts["directory"].as_str()).unwrap();
                 let project = format!("{}:{directory}", row["computer"]["id"].as_str().unwrap());
-                if listing["projects"][&project].is_null() {
+                if listing["projects"][&project].is_null() && !unrecorded {
                     listing["projects"][&project] = json!({ "name": directory.rsplit('/').next(), "on": on(row, json!([])) });
                 }
                 facts["project"] = json!(project);
@@ -2980,13 +2994,38 @@ impl StandIn {
             state.list_changed();
             return answer(200, json!({ "read": read }));
         }
+        // Remove Project for another of your computers' projects (`computer=` its key): taken
+        // there at once, as the box does it, or refused in words (away or switching releases, or
+        // older); never kept to do later. (A box before it ignores the computer named, and
+        // removes the folder of that name here.)
+        if matches!((method, route), ("GET", "kuvo/projects/remove") | ("DELETE", "kuvo/projects"))
+            && !state.lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE)
+            && let Some(key) = query(path, "computer").map(decoded).filter(|key| key != "here" && key != "key_stand_in")
+        {
+            let Some(peer) = state.peers.get(&key).cloned() else {
+                return answer(404, json!({ "message": "That computer isn't one of yours any more." }));
+            };
+            let away = state.setup_standing.contains_key(&key);
+            drop(state);
+            let name = peer.state().name();
+            if away {
+                return answer(503, json!({ "message": format!("{name} isn't answering; try again when it's back.") }));
+            }
+            if peer.state().lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE) {
+                return answer(501, json!({ "message": format!("{name} needs a newer Kuvo to remove projects from here.") }));
+            }
+            let there = format!("{}&computer=here", path.split_once("&computer=").map_or(path, |(before, _)| before));
+            return Transport::send(&peer, &Request { path: there, ..request.clone() });
+        }
         // What Remove Project asks first, in the box's words (`projects.remove`): its confirm, and
-        // the choice to move the folder to the Trash too.
+        // the choice to move the folder to the Trash too (with `computer=`, none where it can't
+        // be deleted: the confirm says why).
         if (method, route) == ("GET", "kuvo/projects/remove") {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| directory.starts_with('/')) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
             let computer = state.name();
+            let selected = query(path, "computer").is_some() && !state.lacks.iter().any(|lacks| lacks == kuvo_box::session_actions::REMOVE_REMOTE);
             let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
                 .unwrap_or_else(|| directory.rsplit('/').find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
             let mut choice = json!({
@@ -2996,18 +3035,27 @@ impl StandIn {
                 "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
                 "can": true,
             });
+            let mut body = format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk.");
             if let Some(why) = &state.folders_kept {
                 choice["can"] = json!(false);
                 choice["message"] = json!(why);
+                // (A box that names the computer says why in the confirm; one before it, with
+                // the folder kept, under its choice.)
+                if selected {
+                    body = format!("Its sessions are archived. {why}");
+                }
             }
-            return answer(200, json!({
-                "confirm": {
-                    "title": format!("Remove {name}?"),
-                    "body": format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
-                    "button": "Remove",
-                },
+            let mut said = json!({
+                "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
                 "deleteFolder": choice,
-            }));
+            });
+            if selected {
+                said["computer"] = json!(computer);
+                if said["deleteFolder"]["can"] == false {
+                    said.as_object_mut().map(|said| said.remove("deleteFolder"));
+                }
+            }
+            return answer(200, said);
         }
         // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
         // project off the list; nothing on disk is touched (its folder, picked, is only said to go
@@ -3132,7 +3180,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, kuvo_box::session_actions::REMOVE_REMOTE, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS,

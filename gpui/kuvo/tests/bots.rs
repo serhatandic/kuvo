@@ -573,15 +573,13 @@ fn new_bot_is_made_as_the_box_offers_it_and_opens_its_conversation(cx: &mut Test
 
     click(cx, "new-name-field");
     cx.simulate_input("Postie");
-    click(cx, "new-project-menu");
-    click(cx, "menu-item-API");
     click(cx, "new-create");
     let sent = bodies(&stand_in, "POST", "kuvo/bots");
     assert_eq!(sent.len(), 2);
     // Only what was picked is sent: the rest is the box's to give.
     let mut made = sent[1].clone();
     let request = made.as_object_mut().and_then(|made| made.remove("request")).and_then(|request| request.as_str().map(str::to_owned)).expect("a request id");
-    assert_eq!(made, json!({ "name": "Postie", "look": look_json(&look), "project": "/Users/sam/Projects/api" }));
+    assert_eq!(made, json!({ "name": "Postie", "look": look_json(&look) }));
     assert_eq!(sent[0]["request"], json!(request), "a retry carries the same request, so the bot is made once");
 
     // On to its conversation, in Bots.
@@ -649,11 +647,13 @@ fn each_picker_shows_its_default_and_only_whats_changed_is_sent(cx: &mut TestApp
     // Face first, then the fields, one row of pickers, Create Bot, then the suggestions.
     let order = ["new-face", "new-name-field", "new-job-field", "new-pickers", "new-create", "new-suggestions"].map(|selector| bounds(cx, selector).unwrap_or_else(|| panic!("{selector}")));
     assert!(order.windows(2).all(|pair| pair[0].bottom() <= pair[1].top()), "{order:?}");
-    // The model the box starts a bot on, the default tone, this computer and a folder of its own.
-    for default in ["new-model-value-Claude Opus 5.5", "new-personality-value-Default tone", "new-runs-on-value-This Mac", "new-project-value-Own folder"] {
+    // The model the box starts a bot on, the default tone and this computer. A bot always gets a
+    // folder of its own: there's no folder to pick.
+    for default in ["new-model-value-Claude Opus 5.5", "new-personality-value-Default tone", "new-runs-on-value-This Mac"] {
         assert!(shown(cx, default), "{default}");
     }
-    let row: Vec<_> = ["new-model-menu", "new-personality-menu", "new-runs-on-menu", "new-project-menu"].iter().map(|selector| bounds(cx, selector).unwrap()).collect();
+    assert!(!shown(cx, "new-project-menu"), "no folder picker");
+    let row: Vec<_> = ["new-model-menu", "new-personality-menu", "new-runs-on-menu"].iter().map(|selector| bounds(cx, selector).unwrap()).collect();
     // (One row where there's room, as the shots show; each in its order, none over another.)
     let pickers = bounds(cx, "new-pickers").unwrap();
     assert!(row.windows(2).all(|pair| pair[0].right() <= pair[1].left() || pair[0].bottom() <= pair[1].top()), "{row:?}");
@@ -739,23 +739,64 @@ fn a_suggestion_fills_the_fields_each_yours_to_change(cx: &mut TestAppContext) {
     assert!(!shown(cx, "new-from") && shown(cx, "new-personality-value-Default tone"));
 }
 
+/// A suggestion made to work in a project asks for no folder either: the bot gets its own, and no
+/// project is sent (#5454).
 #[gpui::test]
-fn a_suggestion_made_for_a_project_asks_for_one(cx: &mut TestAppContext) {
+fn a_suggestion_made_for_a_project_asks_for_no_folder(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     click(cx, "new-bot");
     click(cx, "new-suggestion-ci");
-    assert!(shown(cx, "new-project-value-Choose a project"));
-    click(cx, "new-project-menu");
-    click(cx, "menu-item-API");
-    assert!(shown(cx, "new-project-value-API"));
-    // Changed since: Clear keeps the project and a colour picked after it, and lets the rest go.
+    assert!(!shown(cx, "new-project-menu") && shown(cx, "new-runs-on-menu"));
+    // Changed since: Clear keeps a colour picked after it, and lets the rest go.
     click(cx, "new-color-pink");
     click(cx, "new-template-clear");
-    assert!(shown(cx, "new-project-value-API") && shown(cx, "new-personality-value-Default tone"));
+    assert!(shown(cx, "new-personality-value-Default tone"));
     let look = page(&workspace, cx).read_with(cx, |page, _| page.form_look()).expect("a look");
     assert_eq!(look.color, "pink");
+    click(cx, "new-suggestion-ci");
+    click(cx, "new-create");
+    assert!(bodies(&stand_in, "POST", "kuvo/bots").iter().all(|made| made.get("project").is_none()), "no project sent");
+}
+
+/// Cancel is Back: to where New Bot was opened from, a bot's conversation here, never an empty
+/// page (#5454).
+#[gpui::test]
+fn cancel_goes_back_to_where_new_bot_was_opened_from(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    assert!(shown(cx, "bot-chat-title"));
+    let before = title(&workspace, cx);
+    click(cx, "new-bot");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("New Bot"));
+    click(cx, "new-cancel");
+    assert!(shown(cx, "bot-chat-title") && !shown(cx, "new-bot-page") && !shown(cx, "bots-empty"));
+    assert_eq!(title(&workspace, cx), before);
+    assert!(stand_in.seen_at("POST", "kuvo/bots").is_empty());
+    // And Forward comes back to New Bot, as after Back.
+    assert!(workspace.read_with(cx, |workspace, _| workspace.can_go_forward()));
+}
+
+/// New Bot's model picker: its first row is the model the box starts a bot on, read plainly with
+/// its provider's mark, no explanation crowding its name out (#5454).
+#[gpui::test]
+fn the_default_model_row_reads_plainly(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "new-bot");
+    click(cx, "new-model-menu");
+    assert!(shown(cx, "model-row-unset"));
+    assert!(shown(cx, "model-unset-says-Default · Claude Opus 5.5"), "the default, by its model's name");
+    assert!(shown(cx, "model-unset-mark"), "its provider's mark, as the other rows");
+    assert!(!shown(cx, "model-unset-line"), "no explanation in the row");
+    // Its name is whole: as wide as the row's room needs, not cut short.
+    let row = bounds(cx, "model-row-unset").unwrap();
+    let name = bounds(cx, "model-unset-says-Default · Claude Opus 5.5").unwrap();
+    assert!(name.right() < row.right() && name.size.width > px(120.), "{name:?} in {row:?}");
 }
 
 #[gpui::test]
@@ -981,7 +1022,7 @@ fn a_first_run_offers_a_new_bot_and_a_narrow_window_keeps_the_page(cx: &mut Test
     // Narrow, New Bot's column and its pickers stay inside the window.
     cx.simulate_resize(size(px(550.), px(900.)));
     cx.run_until_parked();
-    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-project-menu", "new-suggestions"] {
+    for selector in ["new-name-field", "new-pickers", "new-model-menu", "new-runs-on-menu", "new-suggestions"] {
         let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector}"));
         assert!(at.left() >= px(0.) && at.right() <= px(550.), "{selector}: {at:?}");
     }

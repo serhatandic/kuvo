@@ -24,6 +24,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
 - Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
+- New Bot no longer asks where a bot’s folder goes (every bot gets its own), Cancel goes back to where you were, and the model picker’s first row reads plainly, like “Default · Claude Opus 5.5”.
+- The Remove Project dialog puts the project’s folder on a line of its own, shortened in the middle with the whole path on hover, and a choice that can’t be picked looks unavailable, with its reason right under it.
+- Remove Project works for a project on any of your computers, from its ••• or a right-click: the computer that holds it confirms in its own words, archives its sessions and can move its folder to the Trash. While that computer is off, the dialog says so and nothing is removed.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
 - Work Queue attachments are kept when an edit cannot be saved; a group chat can recover a bot's report after restarting while that bot's computer is offline. An unreadable Library index no longer causes saved image copies to be removed. Vault changes keep their item details and values together through an interrupted save. A completed Edit and Resend is not undone by an interrupted cleanup.
 - Integrations show which computers are signed in, let you sign them in one at a time in one setup flow, and spot an existing integration with the same address before adding another.
@@ -117,7 +120,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace lists catalog integrations, added web integrations and local commands together, with an Added filter and the computer each command runs on. A link or command can be pasted to add an integration.
 
 - When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
-- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality, computer and folder sit in one row, each with a default, and suggestions below fill everything in with one click.
+- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality and computer sit in one row, each with a default, and suggestions below fill everything in with one click.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.

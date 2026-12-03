@@ -1,6 +1,7 @@
 //! New Bot, drawn: one centred column, face first (the bot as it will be, its colours and shapes
 //! under it), its name and what it should help with, one row of pickers each with its default
-//! (model, personality, computer, folder), Create Bot, and the box's suggestions as cards below.
+//! (model, personality, computer), Create Bot, and the box's suggestions as cards below. A bot
+//! always gets a folder of its own: where it works is changed later, not chosen here.
 //! Everything offered is the box's (`kuvo/bots/templates`, the models offered, Runs on).
 
 use gpui::{
@@ -29,8 +30,6 @@ const FIRST_SUGGESTIONS: usize = 6;
 const CARD_MIN_WIDTH: f32 = 200.;
 
 use super::{OWN_WAY as DEFAULT_TONE, OWN_WAY_DESCRIPTION as DEFAULT_TONE_LINE};
-const OWN_FOLDER: &str = "Own folder";
-const CHOOSE_PROJECT: &str = "Choose a project";
 
 impl BotsView {
     /// New Bot, as the box offers it.
@@ -216,7 +215,7 @@ impl BotsView {
             .into_any_element()
     }
 
-    /// Model, personality, computer and folder: one row, each showing its default until changed.
+    /// Model, personality and computer: one row, each showing its default until changed.
     fn new_pickers(&mut self, templates: &Templates, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let icon = |name: IconName, picked: bool| Icon::new(name).size(IconSize::XSmall).color(if picked { c.icon_on } else { c.icon }).into_any_element();
@@ -227,9 +226,11 @@ impl BotsView {
         let model_name = |model: &kuvo_box::typed::ModelRef| self.model_name(model).unwrap_or_else(|| model.id.clone());
         let shown = model.as_ref().map(model_name).unwrap_or_else(|| "Picked for you".into());
         let mark = model.as_ref().and_then(|model| super::page::model_mark(&model.provider_id, IconSize::XSmall)).unwrap_or_else(|| icon(IconName::Bot, false));
-        let unset = (starting.as_ref().map(model_name).unwrap_or_else(|| "Picked for you".into()), format!("What a new bot starts on, on {}", self.runs_on_name(self.form.on.as_deref())));
+        // (Its first row, the box's own: "Default · Opus", its provider's mark, nothing crowding it.)
+        let unset = (starting.as_ref().map(|starting| format!("Default · {}", model_name(starting))).unwrap_or_else(|| "Picked for you".into()), String::new());
         let open = self.model_opener(self.form.model.clone(), Some(unset), cx);
         let model = PopoverMenu::view("new-model-popover", pill("new-model", mark, shown, true, cx), open);
+        let model = crate::shot_points::capture("new-model-menu".into(), div().child(model));
 
         // Personality: the default tone, or one of the box's, each with its whole description.
         let personality = self.form_personality();
@@ -258,21 +259,6 @@ impl BotsView {
         let trigger = pill("new-runs-on", icon(IconName::Computer, elsewhere), self.runs_on_name(self.form.on.as_deref()), elsewhere, cx);
         let computer = self.menu_popover("new-runs-on-popover".into(), trigger, computers, false, cx);
 
-        // Folder: its own, or one of your projects there.
-        let mut folders = vec![(OWN_FOLDER.to_owned(), String::new(), Act::FormProject(None), self.form.project.is_none())];
-        folders.extend(templates.projects.iter().map(|project| (self.project_name(&project.directory), String::new(), Act::FormProject(Some(project.directory.clone())), self.form.project.as_ref() == Some(&project.directory))));
-        let in_project = self.form.project.is_some();
-        // (A suggestion made to work in a project says so until one's picked.)
-        let wants_project = !in_project && self.form_template().is_some_and(|template| template.wants_project) && !templates.projects.is_empty();
-        let shown = match self.form.project.as_deref() {
-            Some(project) => self.project_name(project),
-            None if wants_project => CHOOSE_PROJECT.to_owned(),
-            None => OWN_FOLDER.to_owned(),
-        };
-        let trigger = pill("new-project", icon(IconName::Folder, in_project || wants_project), shown, in_project || wants_project, cx)
-            .when(wants_project, |d| d.border_color(c.accent));
-        let folder = self.menu_popover("new-project-popover".into(), trigger, folders, false, cx);
-
         div()
             .debug_selector(|| "new-pickers".into())
             .w_full()
@@ -284,7 +270,6 @@ impl BotsView {
             .child(model)
             .child(personality)
             .child(computer)
-            .child(folder)
             .into_any_element()
     }
 
