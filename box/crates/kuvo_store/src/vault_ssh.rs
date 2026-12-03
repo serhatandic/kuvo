@@ -99,6 +99,10 @@ pub fn socket_folder(home: &Path) -> PathBuf {
         .join(&digest(home.as_os_str().as_bytes())[..12])
 }
 
+pub fn path_supported(home: &Path) -> bool {
+    socket_folder(home).as_os_str().as_bytes().len() + 22 <= kuvo_os::platform::SOCKET_PATH_LIMIT
+}
+
 pub fn socket_name(note: &str) -> String {
     format!("{}.sock", &digest(note.as_bytes())[..16])
 }
@@ -110,6 +114,7 @@ pub fn socket(home: &Path, note: &str) -> PathBuf {
 /// Registers before the agent starts. The resident watches these private
 /// files and creates the listener. The path survives resident handover.
 pub fn register(home: &Path, registration: &Registration) -> io::Result<PathBuf> {
+    if !path_supported(home) { return Err(io::Error::other("Kuvo's run folder is too long for an SSH socket.")); }
     let name = registration.name()?;
     let file = notes(home).join(&name);
     let bytes = serde_json::to_vec(registration)?;

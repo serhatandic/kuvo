@@ -239,6 +239,7 @@ fn who_id(who: &Who) -> String {
     match who {
         Who::Bot { bot } => format!("bot-{bot}"),
         Who::Project { project } => format!("project-{project}"),
+        Who::Bots { .. } => "bots".into(),
         Who::Everyone { .. } => "everyone".into(),
     }
 }

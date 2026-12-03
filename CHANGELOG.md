@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.
+
 - Paste or create an SSH key in your vault. Bots on Mac, Linux and WSL can use it for SSH and Git without being given the private key.
 
 - Bots can sign in on a saved website without seeing its password. Sign-in cards also offer saved sign-ins and let you save one you type, only for its site.

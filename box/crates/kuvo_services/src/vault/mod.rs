@@ -26,6 +26,7 @@ mod ssh_keys;
 mod store;
 mod system_key;
 mod tools;
+pub(crate) use tools::VaultToolOrigin;
 
 pub use holder::Holder;
 #[cfg(target_os = "macos")]

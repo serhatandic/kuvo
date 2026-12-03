@@ -39,6 +39,8 @@ pub(super) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     holder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    ambiguous: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     client: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     by: Option<String>,
@@ -70,13 +72,39 @@ pub(super) enum Action {
     Shown,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Filter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
+}
+
+impl Filter {
+    pub(super) fn from_path(path: &str) -> Self {
+        let query = path.split_once('?').map_or("", |(_, query)| query);
+        let mut filter = Self::default();
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            match key.as_ref() {
+                "item" if filter.item.is_none() => filter.item = Some(value.into_owned()),
+                "bot" if filter.bot.is_none() => filter.bot = Some(value.into_owned()),
+                "session" if filter.session.is_none() => filter.session = Some(value.into_owned()),
+                "before" if filter.before.is_none() => filter.before = value.parse().ok().filter(|n: &f64| n.is_finite()),
+                "limit" if filter.limit.is_none() => filter.limit = value.parse().ok().filter(|n: &f64| n.is_finite()),
+                _ => (),
+            }
+        }
+        filter
+    }
+    pub(super) fn page_size(&self) -> usize {
+        self.limit.filter(|limit| *limit != 0.0 && limit.is_finite()).unwrap_or(100.0).clamp(1.0, 500.0) as usize
+    }
 }
 
 impl Activity {
@@ -177,11 +205,7 @@ impl Activity {
                     .is_none_or(|before| (entry.at as f64) < before)
         });
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.at));
-        let limit = filter
-            .limit
-            .filter(|limit| *limit != 0.0)
-            .unwrap_or(100.0)
-            .clamp(1.0, 500.0) as usize;
+        let limit = filter.page_size();
         Ok(entries
             .into_iter()
             .take(limit)
@@ -222,6 +246,7 @@ impl Entry {
             session: (!caller.root.is_empty()).then(|| caller.root.clone()),
             session_name: caller.name.clone(),
             holder: caller.holder.clone(),
+            ambiguous: caller.ambiguous.then_some(true),
             client: by.map(|_| "Mac".into()),
             by: by.map(str::to_owned),
             site: place.site.clone(),
@@ -251,6 +276,7 @@ impl Entry {
             session: None,
             session_name: None,
             holder: None,
+            ambiguous: None,
             client: Some("Mac".into()),
             by: Some(by),
             site: None,

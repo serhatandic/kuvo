@@ -46,6 +46,7 @@ pub(super) struct Agents {
 impl Agents {
     pub(super) async fn start(resident: Arc<Resident>) -> io::Result<Option<Self>> {
         let home = &resident.broker.home;
+        if !vault_ssh::path_supported(home) { return Ok(None); }
         let notes = vault_ssh::notes(home);
         kuvo_store::files::create_private_dirs(&notes)?;
         let sockets = Folder::new(home)?;
@@ -144,7 +145,7 @@ impl Caller {
         {
             return None;
         }
-        let (holder, sessions) = match registration {
+        let (holder, sessions, shared) = match registration {
             Registration::Holder {
                 holder,
                 process,
@@ -152,7 +153,7 @@ impl Caller {
             } => {
                 let home = kuvo_store::home::Home::new(resident.broker.home.clone()).ok()?;
                 let record = kuvo_agents::hold::Directory::for_home(&home).record(holder);
-                let sessions = if let Some(record) = record {
+                let (sessions, shared) = if let Some(record) = record {
                     if record.pid != process.pid {
                         return None;
                     }
@@ -161,7 +162,8 @@ impl Caller {
                         .get("session")
                         .and_then(serde_json::Value::as_str)
                     {
-                        vec![known.to_owned()]
+                        if session.as_deref() != Some(known) { return None; }
+                        (vec![known.to_owned()], false)
                     } else {
                         // Shared servers know their active turns. Background
                         // Codex commands can also be using the process.
@@ -178,14 +180,16 @@ impl Caller {
                         {
                             sessions.extend(background.keys().cloned());
                         }
-                        sessions.into_iter().collect()
+                        // An idle conversation may have left a command running.
+                        // Active turns are a hint for activity, not proof of caller.
+                        (sessions.into_iter().collect(), true)
                     }
                 } else {
                     // Just before the holder publishes its initial record.
                     // Its own live process registered the dedicated session.
-                    session.iter().cloned().collect()
+                    (session.iter().cloned().collect(), session.is_none())
                 };
-                (holder.clone(), sessions)
+                (holder.clone(), sessions, shared)
             }
             Registration::Thread {
                 holder,
@@ -197,7 +201,7 @@ impl Caller {
                 if record.pid != process.pid {
                     return None;
                 }
-                (holder.clone(), vec![session.clone()])
+                (holder.clone(), vec![session.clone()], false)
             }
             Registration::OpenCode { id, .. } => {
                 let record: kuvo_agents::opencode::server::Record = serde_json::from_slice(
@@ -212,6 +216,7 @@ impl Caller {
                 (
                     format!("opencode-{id}"),
                     reader.running_native_roots().await,
+                    true,
                 )
             }
         };
@@ -240,6 +245,15 @@ impl Caller {
         Some(match attributed {
             Some(mut identity) => {
                 identity.holder = Some(holder);
+                identity.ambiguous = shared;
+                if shared {
+                    // The conversation is an activity hint only. It cannot
+                    // authorize a bot/project grant or imply the caller is a seat.
+                    identity.bot = None;
+                    identity.folder = None;
+                    identity.group = None;
+                    identity.seat = false;
+                }
                 identity
             }
             None => Identity {
@@ -584,6 +598,7 @@ impl Source {
                         continue;
                     }
                     if list {
+                        if local.vault.item_paused(&item.id)?.is_some() { continue; }
                         let grant = caller.grant(&item, &grants, false);
                         if caller.ambiguous && grant != Some(How::Own) {
                             continue;
@@ -637,35 +652,28 @@ impl Source {
         cancel: &CancellationToken,
     ) -> Option<Vec<u8>> {
         let caller = self.caller.identity(&self.resident).await?;
-        let (item, key) = self
-            .keys(&caller, false)
-            .into_iter()
-            .find(|(_, key)| key.blob == blob)?;
+        // Distinct kept items can have identical public keys. Prefer an
+        // eligible copy rather than hiding it behind a denied duplicate.
+        let candidates: Vec<_> = self.keys(&caller, false).into_iter().filter(|(_, key)| key.blob == blob).collect();
+        let index = self.resident.block(|local| {
+            let grants = local.vault.grants()?;
+            let mut best = None;
+            for (index, (item, _)) in candidates.iter().enumerate() {
+                let grant = caller.grant(item, &grants, false);
+                let rank = if local.vault.item_paused(&item.id)?.is_some() { 0 }
+                    else if grant == Some(How::Own) { 3 }
+                    else if !caller.ambiguous && self.resident.broker.has_once(&caller, &item.id, false) { 2 }
+                    else if !caller.ambiguous && grant == Some(How::Ask) { 1 }
+                    else { 0 };
+                if best.is_none_or(|(_, kept)| rank > kept) { best = Some((index, rank)); }
+            }
+            Ok(best.map(|(index, _)| index))
+        }).ok()??;
+        let (item, key) = candidates.into_iter().nth(index)?;
         let place = Where {
             program: Some("ssh".into()),
             ..Where::default()
         };
-        if caller.ambiguous {
-            let allowed = self.resident.block(|local| {
-                let grants = local.vault.grants()?;
-                if caller.grant(&item, &grants, false) == Some(How::Own) { return Ok(true); }
-                let scope = grants.iter().filter(|grant| grant.item == item.id).find_map(|grant| match &grant.who {
-                    super::Who::Bot { bot } => Some(format!("bot {bot}")),
-                    super::Who::Project { project } => Some(format!("project {project}")),
-                    _ => None,
-                });
-                let mut refusal = place.clone();
-                refusal.why = Some(match scope {
-                    Some(scope) => format!("This key is limited to {scope}, and this agent can't prove which conversation is asking."),
-                    None => "This agent can't prove which conversation is asking for this key.".into(),
-                });
-                local.note_agent(Action::Refused, Some(&item), &caller, &refusal, Some("ambiguous holder"), None)?;
-                Ok(false)
-            }).ok()?;
-            if !allowed {
-                return None;
-            }
-        }
         let allowed = self
             .resident
             .authorize(&item, &caller, &place, false, cancel)
@@ -676,17 +684,15 @@ impl Source {
         // copy. Check the live attribution again and keep the final grant,
         // signature and activity on the vault's serialized boundary.
         let current_caller = self.caller.identity(&self.resident).await?;
-        if caller.root != current_caller.root
-            || caller.holder != current_caller.holder
-            || caller.ambiguous != current_caller.ambiguous
-            || caller.bot.as_ref().map(|bot| &bot.id)
-                != current_caller.bot.as_ref().map(|bot| &bot.id)
-            || caller.folder != current_caller.folder
-            || caller.group != current_caller.group
-            || caller.seat != current_caller.seat
-        {
+        if caller.holder != current_caller.holder || caller.ambiguous != current_caller.ambiguous
+            || (!caller.ambiguous && (caller.root != current_caller.root
+                || caller.bot.as_ref().map(|bot| &bot.id) != current_caller.bot.as_ref().map(|bot| &bot.id)
+                || caller.folder != current_caller.folder || caller.group != current_caller.group || caller.seat != current_caller.seat)) {
             return None;
         }
+        // The active-conversation hint may change on a shared socket. Its
+        // unscoped permission never depended on that hint.
+        let caller = current_caller;
         self.resident
             .block(|local| {
                 let Some(current) = local.vault.item(&item.id)? else {
@@ -695,6 +701,7 @@ impl Source {
                 if current.changed != item.changed
                     || current.revision != item.revision
                     || local.vault.locked()
+                    || local.vault.item_paused(&item.id)?.is_some()
                     || local
                         .vault
                         .paused_for(
@@ -705,6 +712,7 @@ impl Source {
                 {
                     return Ok(None);
                 }
+                if caller.ambiguous && !matches!(allowed, Allowed::Own) { return Ok(None); }
                 if !matches!(allowed, Allowed::Once)
                     && caller.grant(&current, &local.vault.grants()?, false) != Some(How::Own)
                 {

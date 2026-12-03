@@ -138,13 +138,59 @@ but returns `sshAgent: false` and `sshAgentReason` (SSH-agent use is not
 available there yet). Mac, Linux and WSL holders get a stable private
 socket in `SSH_AUTH_SOCK`, removed when the holder ends. A long macOS
 socket path uses Kuvo's private short run directory in the system temporary
-folder. No private key file or plaintext is supplied to an agent.
+folder. If a Linux/WSL run path cannot hold a Unix socket, `sshAgent` is false
+with the reason; Kuvo does not write outside its own folders. No private key file or plaintext is supplied to an agent.
 
 Dedicated conversation holders (Claude and Cursor) have exact attribution.
 Codex threads get separate socket paths in native thread start/resume shell
 configuration. OpenCode's shared server has no supported per-session shell
-environment setting; shared holders (including Grok and Antigravity) are
-attributed when exactly one conversation root is known. An ambiguous holder
+environment setting; shared holders (including Grok and Antigravity) cannot prove conversation
+identity even with one active turn, since an idle conversation may have left
+a command running. A single active root can be recorded as a hint, never as
+a scoped authorization. An ambiguous holder
 may sign only where a grant does not need conversation identity. The
 activity records the holder and any known conversation. An SSH client
-receives SSH's standard refusal; the vault activity gives the plain reason.
+receives SSH's standard refusal; the vault activity and `vault_items` give
+the plain reason for scoped keys.
+
+## Permissions, Pause and activity
+
+`vault.grants-default` means a newly added website sign-in or SSH key has
+`{who:{bots:true}, how:"own"}` (My bots may use it). Older imported items
+keep their existing permissions; backup restores still require approval.
+`state.agents: true` means supported browser/SSH use is available, not
+that general API key, file or command injection is available. Agents have
+`vault_items` and `vault_ask` without a sandbox; the older command tool is
+not offered in 0.8.
+
+The `POST kuvo/vault/grants` body accepts `{item, who, how}` with `who`
+one of `{bots:true}`, `{bot:<id>}`, `{project:<absolute folder>}` or the
+older `{everyone:true}`; `how` is `"own"`, `"ask"`, or null to remove.
+For the first rule when switching to Only these bots/projects send
+`replaceScope:true` with a specific bot or project grant: the broad grants
+are retired atomically. Further specific grants need no `replaceScope`.
+A matching bot/project Ask takes precedence over a broader Own and over
+another matching scoped Own. One user's explicit once approval is still
+valid for its intended use. A key with the default grant can work from an
+ambiguous shared holder; a scoped-only key or one requiring an attributed
+Ask fails closed if its conversation cannot be identified.
+
+`vault.pause-setup` adds `POST kuvo/vault/pause` with `{paused:bool,
+item?:id, bot?:id}`; omit both selectors for all agents, or provide exactly
+one. Pause follows the same setup-wide catalogue as permissions. A local-only
+item is paused where it lives. `state.pausedItems` maps paused item IDs to
+plain reasons; `state.paused` and `state.pausedBots` retain their previous
+meaning. An offline computer can still use the item until it reconnects and
+receives the Pause. A local automatic safety pause is cleared only by an
+explicit resume for that same target.
+
+`vault.activity-merged`: `GET kuvo/vault/activity` with the existing item,
+bot, session, before and limit filters returns `{entries, notes?}`. Each
+entry has `computerKey` (ID) and `computer` (name), optional `ambiguous:true` for a
+shared SSH holder, and otherwise the existing activity
+fields (`holder` for SSH). The box reads each computer's own journal, merges
+newest first and applies the page limit. It does not replicate the journals.
+If a computer does not reply, show its quiet note alongside the entries. The
+existing exclusive timestamp `before` cursor is unchanged (equal timestamps
+at a page boundary can require a wider page).
+The app neither picks a computer for history nor merges anything itself.
