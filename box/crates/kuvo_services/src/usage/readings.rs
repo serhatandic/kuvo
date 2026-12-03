@@ -107,7 +107,8 @@ impl Window {
             && self.source == observed.source
             && (self.resets_at == observed.resets_at
                 || match (self.resets_at, observed.resets_at) {
-                    (Some(before), Some(after)) => after >= before && after - before <= JITTER,
+                    (Some(before), Some(after)) => after >= before && after - before <= JITTER
+                        || self.source == Source::Usage && before.abs_diff(after) <= 2_000,
                     (Some(_), None) => !observed.go_session_idle(),
                     _ => false,
                 })
@@ -512,7 +513,17 @@ impl Trail {
     /// Turn events are useful when we have no current maker reading, but use
     /// coarser reset timestamps and may report a cached limit. A later direct
     /// read can correct those timestamps in either direction.
-    pub(super) fn claude_preference(&self, next: &Window, now: u64) -> Option<bool> {
+    fn normalize_claude_reset(&self, next: &mut Window) {
+        // The maker can vary the fractional seconds of a reset between
+        // direct responses. It remains the same window (and notice history).
+        if self.current.source == Source::Usage && next.source == Source::Usage
+            && self.current.resets_at.zip(next.resets_at)
+                .is_some_and(|(old, new)| old.abs_diff(new) <= 2_000)
+        {
+            next.resets_at = self.current.resets_at;
+        }
+    }
+    fn claude_preference(&self, next: &Window, now: u64) -> Option<bool> {
         let old = &self.current;
         if next.limit_key() != old.limit_key() || !next.usable_at(now) {
             return None;
@@ -521,26 +532,29 @@ impl Trail {
             (Source::Usage, Source::Turn) if old.fresh(now) => Some(false),
             (Source::Turn, Source::Usage) if next.fresh(now) || next.read > old.read => Some(true),
             (Source::Usage, Source::Usage) if next.read > old.read
-                && (next.resets_at != old.resets_at || next.used < old.used - DROP) => Some(true),
+                && next.resets_at != old.resets_at => Some(true),
             _ => None,
         }
     }
     pub(super) fn merge_claude_accepted(&mut self, candidate: &Self, now: u64) {
+        let mut candidate = candidate.clone();
+        self.normalize_claude_reset(&mut candidate.current);
         match self.claude_preference(&candidate.current, now) {
             Some(true) => {
                 let mut replacement = candidate.clone();
                 replacement.merge_fired(self);
                 *self = replacement;
             }
-            Some(false) => self.merge_fired(candidate),
-            None => self.merge_accepted(candidate, now),
+            Some(false) => self.merge_fired(&candidate),
+            None => self.merge_accepted(&candidate, now),
         }
     }
     pub(super) fn observe_claude(
         &mut self,
-        next: Window,
+        mut next: Window,
         toggles: Option<&BTreeSet<Milestone>>,
     ) -> Option<Vec<Milestone>> {
+        self.normalize_claude_reset(&mut next);
         match self.claude_preference(&next, next.read.max(self.current.read)) {
             Some(false) => None,
             Some(true) => {
@@ -552,7 +566,21 @@ impl Trail {
                 *self = replacement;
                 Some(vec![])
             }
-            None => self.observe_visible(next, toggles),
+            None => {
+                let direct_correction = self.current.source == Source::Usage && next.source == Source::Usage
+                    && next.read > self.current.read && next.resets_at == self.current.resets_at
+                    && next.used < self.current.used - DROP;
+                let result = self.observe_visible(next.clone(), toggles);
+                if result.is_none() && direct_correction {
+                    let candidate = Self::new(next)?;
+                    self.merge_accepted(&candidate, candidate.current.read);
+                    if toggles.is_none() {
+                        self.hide_notice();
+                    }
+                    return Some(vec![]);
+                }
+                result
+            }
         }
     }
     /// Hiding a metric makes its notice baseline dormant, without destroying

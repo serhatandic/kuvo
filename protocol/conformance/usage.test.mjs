@@ -4061,6 +4061,12 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   assert.ok(!JSON.stringify(shortLine.words).includes('lasts until reset'));
   assert.equal(reads().length,2);
   for(const secret of ['fixture-default','fixture-work','fixture-org','fixture-token-default','fixture-token-work','fixture-injected-token'])assert.ok(!JSON.stringify(data).includes(secret));
+  // A malformed non-null meter is a failed snapshot, not evidence the
+  // account no longer has a weekly allowance.
+  write(path.join(other,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:70,resets_at:reset},seven_day:{utilization:'malformed',resets_at:reset}}}));
+  const malformed=byProvider(await ask())['claude-code@a1'];
+  assert.equal(malformed.problem?.kind,'failed');
+  assert.deepEqual(malformed.windows,accounts['claude-code@a1'].windows);
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);

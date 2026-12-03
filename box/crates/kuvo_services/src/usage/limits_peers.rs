@@ -257,6 +257,7 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
         go_entitlement,
         no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
+        plan_read: time(&value["planRead"]).map(|t| clock(t, offset, now)),
         balance,
         extras,
         problem,

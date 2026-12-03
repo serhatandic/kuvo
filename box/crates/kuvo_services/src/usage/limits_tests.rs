@@ -539,6 +539,24 @@ mod notice_and_peer_tests {
         assert_read(0.8);
     }
 
+    #[test]
+    fn claude_reset_timestamp_jitter_does_not_lose_a_limit_warning() {
+        let first = Window { source: Source::Usage, ..weekly(START + MIN, 0.89) };
+        let reset = first.resets_at.unwrap();
+        let mut trail = Trail::new(first.clone()).unwrap();
+        let toggles = BTreeSet::from([Milestone::UnderTenPercent]);
+        let next = Window { used: 0.91, read: START + 2 * MIN,
+            resets_at: Some(reset - 1), ..first.clone() };
+        assert_eq!(trail.observe_claude(next, Some(&toggles)), Some(vec![Milestone::UnderTenPercent]));
+        assert_eq!(trail.current.used, 0.91);
+        assert_eq!(trail.current.resets_at, Some(reset));
+        let next = Window { used: 0.92, read: START + 3 * MIN,
+            resets_at: Some(reset + 1), ..first };
+        assert_eq!(trail.observe_claude(next, Some(&toggles)), Some(vec![]));
+        assert_eq!(trail.current.used, 0.92);
+        assert_eq!(trail.current.resets_at, Some(reset));
+    }
+
     // Two real limits services exchange their peer readings. A direct Claude
     // snapshot is the full maker view, whereas a turn only reports one meter.
     #[tokio::test]
@@ -573,7 +591,11 @@ mod notice_and_peer_tests {
         b.observe_facts(shared.clone(), vec![turn.clone(), old_model], Some(Facts {
             checked: Some(at - MIN), plan: Some("Pro".into()), ..Default::default()
         }), at - MIN).unwrap();
-        b.observe(shared.clone(), vec![Window { read: at + MIN, ..turn }], at + MIN).unwrap();
+        // A successful response that omits the plan must not make the old
+        // label newer than the other computer's independently named plan.
+        b.observe_facts(shared.clone(), vec![Window { read: at + MIN, ..turn }], Some(Facts {
+            checked: Some(at + MIN), ..Default::default()
+        }), at + MIN).unwrap();
         b.observe_facts(shared.clone(), vec![], Some(Facts {
             checked: Some(at + MIN),
             problem: Some(crate::usage::plan_facts::Problem::changed("Claude")),
