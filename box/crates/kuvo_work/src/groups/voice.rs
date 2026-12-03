@@ -149,6 +149,18 @@ impl Voices {
             .ok_or_else(|| error("it doesn’t live on this computer any more."))
     }
 
+    pub(super) fn session_of(&self, bot: &str) -> io::Result<String> {
+        Ok(self.bot(bot)?.session)
+    }
+
+    fn bot_in(&self, bot: &str, expected: Option<&str>) -> io::Result<BotHere> {
+        let bot = self.bot(bot)?;
+        if expected.is_some_and(|session| session != bot.session) {
+            return Err(error("Its conversation changed before this group turn could be recovered."));
+        }
+        Ok(bot)
+    }
+
     fn agents(&self) -> io::Result<WakeEngine> {
         self.engine
             .agents_wake_engine()
@@ -164,7 +176,11 @@ impl Voices {
     /// The group's words, as message `prompt` of the bot's own conversation: read after what it's
     /// doing now, or kept on the box while you stopped it.
     pub async fn tell(&self, bot: &str, prompt: &str, told: Told) -> io::Result<()> {
-        let bot = self.bot(bot)?;
+        self.tell_in(bot, None, prompt, told).await
+    }
+
+    pub(super) async fn tell_in(&self, bot: &str, session: Option<&str>, prompt: &str, told: Told) -> io::Result<()> {
+        let bot = self.bot_in(bot, session)?;
         if bot.moving() {
             return Err(error("it’s moving to another computer."));
         }
@@ -198,7 +214,11 @@ impl Voices {
 
     /// Whether the bot's conversation has message `prompt`, read or still waiting.
     pub async fn has_prompt(&self, bot: &str, prompt: &str) -> io::Result<bool> {
-        let bot = self.bot(bot)?;
+        self.has_prompt_in(bot, None, prompt).await
+    }
+
+    pub(super) async fn has_prompt_in(&self, bot: &str, session: Option<&str>, prompt: &str) -> io::Result<bool> {
+        let bot = self.bot_in(bot, session)?;
         Ok(self.source.has_message(&bot.session, prompt).await?
             || self.agents()?.waits(&bot.session, prompt).await)
     }
@@ -213,7 +233,18 @@ impl Voices {
         cancel: &CancellationToken,
         watch: Option<Watch>,
     ) -> io::Result<Said> {
-        let bot = self.bot(bot_id)?;
+        self.follow_in(bot_id, None, prompt, cancel, watch).await
+    }
+
+    pub(super) async fn follow_in(
+        &self,
+        bot_id: &str,
+        session: Option<&str>,
+        prompt: &str,
+        cancel: &CancellationToken,
+        watch: Option<Watch>,
+    ) -> io::Result<Said> {
+        let bot = self.bot_in(bot_id, session)?;
         let (session, name) = (bot.session.as_str(), bot.name());
         let agents = self.agents()?;
         let mut running = self
@@ -366,9 +397,28 @@ impl Voices {
     }
 
     /// Message `prompt` taken back if it still waits, or the turn reading it stopped.
-    pub async fn stop(&self, bot: &str, prompt: &str) -> io::Result<()> {
-        let bot = self.bot(bot)?;
-        self.take_back(&bot.session, prompt).await;
+    pub(super) async fn stop_in(&self, bot: &str, expected: Option<&str>, prompt: &str) -> io::Result<()> {
+        let bot = self.bot_in(bot, expected)?;
+        let session = &bot.session;
+        let agents = self.agents()?;
+        let withdrawn = agents.withdraw(session, prompt).await
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if !self.source.has_message(session, prompt).await? {
+            return if withdrawn { Ok(()) } else { Err(error("Its message is still being taken in.")) };
+        }
+        let active = self.source.running_changes()
+            .ok_or_else(|| error("The coding agents aren’t running."))?
+            .borrow().contains(session);
+        if active && self.part(session, prompt, true).await?.is_none()
+            && !self.source.interrupt(session, false).await?
+        {
+            return Err(error("Its turn could not be stopped yet."));
+        }
+        if !withdrawn && !agents.withdraw(session, prompt).await
+            .map_err(|error| io::Error::other(error.to_string()))?
+        {
+            return Err(error("Its message is still being taken in."));
+        }
         Ok(())
     }
 
@@ -395,7 +445,11 @@ impl Voices {
     /// A prompt saved by an older box may have only the group's name. The resumed
     /// turn knows which exact message it is, even when the bot answers PASS.
     pub async fn grouped(&self, bot: &str, prompt: &str, group: &str) {
-        if let Ok(bot) = self.bot(bot) {
+        self.grouped_in(bot, None, prompt, group).await
+    }
+
+    pub(super) async fn grouped_in(&self, bot: &str, session: Option<&str>, prompt: &str, group: &str) {
+        if let Ok(bot) = self.bot_in(bot, session) {
             if let Err(error) = self.source.mark_row(&bot.session, prompt, "groupCard", json!(group)).await {
                 eprintln!("Kuvo could not mark a resumed group message: {error}");
             }
@@ -404,7 +458,11 @@ impl Voices {
 
     /// The rows its answer is from, marked in the bot's conversation as posted to a group.
     pub async fn posted(&self, bot: &str, rows: &[String], posted: Posted) -> io::Result<()> {
-        let bot = self.bot(bot)?;
+        self.posted_in(bot, None, rows, posted).await
+    }
+
+    pub(super) async fn posted_in(&self, bot: &str, session: Option<&str>, rows: &[String], posted: Posted) -> io::Result<()> {
+        let bot = self.bot_in(bot, session)?;
         let mark = serde_json::to_value(posted)?;
         for row in rows {
             self.source
