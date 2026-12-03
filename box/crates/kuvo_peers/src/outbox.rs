@@ -199,7 +199,8 @@ impl Outbox {
         let sending = run.join("outbox/sending");
         let replies = run.join("replies");
         for path in [&sending, &replies] {
-            fs::create_dir_all(path).map_err(|source| storage(path, source))?;
+            kuvo_store::files::create_private_dirs(path).map_err(|source| storage(path, source))?;
+            kuvo_store::files::sync_folder_through(path, run).map_err(|source| storage(path, source))?;
         }
         let writer = lock(&run.join("outbox/writer.lock"))?;
         Ok(Self {
@@ -213,15 +214,12 @@ impl Outbox {
 
     /// Leaves a letter only if its ID hasn't already been queued or settled.
     pub fn enqueue(&mut self, id: &Id, letter: &Letter) -> Result<bool, Error> {
-        for path in [
-            self.pending(id),
-            self.failed(id),
-            self.waiting(id),
-            self.done(id),
-        ] {
-            if path.try_exists().map_err(|source| storage(&path, source))? {
-                return Ok(false);
-            }
+        if existing::<u64>(&self.done(id))?
+            || existing::<FailedRecord>(&self.failed(id))?
+            || existing::<Letter>(&self.waiting(id))?
+            || existing::<Letter>(&self.pending(id))?
+        {
+            return Ok(false);
         }
         write(&self.pending(id), letter)?;
         Ok(true)
@@ -569,14 +567,12 @@ impl Outbox {
     }
 
     fn reconcile(&self, id: &Id) -> Result<bool, Error> {
-        for sibling in [self.done(id), self.failed(id), self.waiting(id)] {
-            if sibling
-                .try_exists()
-                .map_err(|source| storage(&sibling, source))?
-            {
-                remove(&self.pending(id))?;
-                return Ok(true);
-            }
+        if existing::<u64>(&self.done(id))?
+            || existing::<FailedRecord>(&self.failed(id))?
+            || existing::<Letter>(&self.waiting(id))?
+        {
+            remove(&self.pending(id))?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -612,7 +608,7 @@ fn letter_mail(id: &Id, letter: &Letter, now: u64) -> Result<mail::Envelope, Err
         }
         fields.insert(
             "at".into(),
-            json!(if letter.note.is_some() { now } else { at }),
+            json!(if letter.note.is_some() || letter.answers.is_some() { now } else { at }),
         );
         if let Some(answers) = &letter.answers {
             fields.insert("answers".into(), json!(answers));
@@ -684,7 +680,8 @@ pub enum Delivery {
 
 impl Receipts {
     pub fn open(run: &Path) -> Result<Self, Error> {
-        fs::create_dir_all(run).map_err(|source| storage(run, source))?;
+        kuvo_store::files::create_private_dirs(run).map_err(|source| storage(run, source))?;
+        kuvo_store::files::sync_folder_through(run, run.parent().unwrap_or(run)).map_err(|source| storage(run, source))?;
         let writer = lock(&run.join("letters-seen.lock"))?;
         Ok(Self {
             path: run.join("letters-seen.json"),
@@ -705,6 +702,7 @@ impl Receipts {
             format!("prompt:{id}:")
         };
         if let Some(prompt) = seen.keys().find_map(|key| key.strip_prefix(&prefix)) {
+            kuvo_store::files::seal_file(&self.path).map_err(|source| storage(&self.path, source))?;
             return Ok(Delivery::Submit {
                 prompt: prompt.to_owned(),
             });
@@ -734,7 +732,11 @@ impl Receipts {
 
     pub(crate) fn seen(&self, id: &Id, now: u64) -> Result<bool, Error> {
         let seen = self.read(now)?;
-        Ok(seen.contains_key(id.as_str()) || seen.contains_key(&format!("note:{}", id.as_str())))
+        let seen = seen.contains_key(id.as_str()) || seen.contains_key(&format!("note:{}", id.as_str()));
+        if seen {
+            kuvo_store::files::seal_file(&self.path).map_err(|source| storage(&self.path, source))?;
+        }
+        Ok(seen)
     }
 
     pub fn accepted(&mut self, id: &Id, note: bool, now: u64) -> Result<(), Error> {
@@ -780,6 +782,14 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Error> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(storage(path, source)),
     }
+}
+
+fn existing<T: serde::de::DeserializeOwned>(path: &Path) -> Result<bool, Error> {
+    if read::<T>(path)?.is_none() {
+        return Ok(false);
+    }
+    kuvo_store::files::seal_file(path).map_err(|source| storage(path, source))?;
+    Ok(true)
 }
 
 fn write(path: &Path, value: &impl Serialize) -> Result<(), Error> {

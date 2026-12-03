@@ -24,6 +24,8 @@ pub struct Unheard;
 
 impl PlanLimits for Unheard {}
 
+type AcceptedStart = Arc<dyn Fn() -> AdapterCall<'static, ()> + Send + Sync>;
+
 pub(crate) struct Projection {
     store: SessionStore,
     session: String,
@@ -62,6 +64,7 @@ pub(crate) struct Projection {
     /// and before anything else is written (told at once all the same).
     unsaved: BTreeMap<String, Value>,
     unsaved_since: Option<tokio::time::Instant>,
+    accepted_start: Option<AcceptedStart>,
 }
 
 /// How often a step that streams is saved, at most (each piece is told as it comes).
@@ -77,6 +80,20 @@ impl Projection {
     pub(crate) fn telling(mut self, tell: Tell) -> Self {
         self.tell = Some(tell);
         self
+    }
+
+    pub(crate) fn on_accepted_start(mut self, accept: AcceptedStart) -> Self {
+        self.accepted_start = Some(accept);
+        self
+    }
+
+    async fn settle_start(&mut self) {
+        if let Some(accepted) = self.accepted_start.take() {
+            if let Err(error) = accepted().await {
+                eprintln!("Kuvo could not settle the saved start in {}: {error}", self.session);
+                self.accepted_start = Some(accepted);
+            }
+        }
     }
 
     pub(crate) fn with_snapshots(mut self, snapshots: crate::session_store::TurnSnapshots) -> Self {
@@ -135,6 +152,7 @@ impl Projection {
             retried: false,
             unsaved: BTreeMap::new(),
             unsaved_since: None,
+            accepted_start: None,
         };
         let mut projection = projection;
         projection.summary = match &input.kind {
@@ -256,7 +274,11 @@ impl Projection {
                 self.worked(),
             )
             .await?;
-        self.write(rows).await
+        self.write(rows).await?;
+        if result.took_prompt {
+            self.settle_start().await;
+        }
+        Ok(())
     }
 
     /// When what streamed since the last save is due to be saved, if anything waits.
@@ -855,6 +877,12 @@ impl TurnWriter for Projection {
     fn apply<'a>(&'a mut self, event: &'a EventEnvelope) -> AdapterCall<'a, ()> {
         Box::pin(async move {
             let finished = matches!(event.event, TurnEvent::Finished(_));
+            let accepted = match &event.event {
+                TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
+                TurnEvent::Tool { .. } => true,
+                TurnEvent::Finished(result) => result.took_prompt,
+                _ => false,
+            };
             if finished {
                 self.drop_unreplayed().await?;
             }
@@ -864,7 +892,12 @@ impl TurnWriter for Projection {
                 TurnEvent::TextDelta { .. }
                     | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
             ) {
-                return self.stream(rows).await;
+                self.stream(rows).await?;
+                if accepted && self.accepted_start.is_some() {
+                    self.save().await?;
+                    self.settle_start().await;
+                }
+                return Ok(());
             }
             if let TurnEvent::Finished(result) = &event.event
                 && !self.summary
@@ -886,6 +919,9 @@ impl TurnWriter for Projection {
             }
             self.write_checkpointed(rows, finished).await?;
             self.update_header(&event.event).await?;
+            if accepted {
+                self.settle_start().await;
+            }
             // Shown ended now; what the turn changed is kept for Undo (Git, as slow as it is)
             // before the conversation takes its next message or an Undo, which wait for this.
             if finished

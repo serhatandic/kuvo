@@ -1,0 +1,81 @@
+// The resident's real bot records and agent conversation store across restart.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {test} from "node:test";
+import {boxBinary, readJSON, request, until, write} from "./adapter.mjs";
+import {bench} from "./bench.mjs";
+
+const headers = {"x-kuvo-from":"app"};
+const opts = {skip: boxBinary().typescript, timeout:45000};
+async function bot(t, name, fields={}) {
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer(name), id="bot_durable", session="ses_botDurable";
+  const folder=path.join(here.home,"bots",id);
+  write(path.join(here.home,"bin","bot-words.json"),fs.readFileSync(new URL("../../box/src/shared/bot-words.json",import.meta.url)));
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name:"Scout",look:{color:"sky",shape:"gem",face:"wink"},job:"Old",...fields}));
+  write(path.join(folder,"session"),session);
+  write(path.join(folder,"directory"),path.join(folder,"workspace"));
+  write(path.join(folder,"via"),"bridge");
+  write(path.join(folder,"MEMORY.md"),"# Scout's memory\n");
+  fs.mkdirSync(path.join(folder,"workspace"),{recursive:true});
+  here.agents.seed(session,{title:"Scout",directory:path.join(folder,"workspace"),metadata:{kuvo:{bot:id}}});
+  return {here,id,session,folder};
+}
+
+test("a committed bot job repairs its old job file and conversation instructions on restart",opts,async t=>{
+  const {here,folder,session}=await bot(t,"committed-job",{job:"New job",offlineJob:{line:"New job",details:"New details"},jobPending:true});
+  write(path.join(folder,"job.json"),JSON.stringify({line:"Old",details:"Old details"}));
+  await here.start().ready();
+  await until(()=>readJSON(path.join(folder,"job.json"))?.line==="New job","The old job projection was never reconciled.",20000);
+  const agent = path.join(here.home,"agents/sessions",session,"agent.json");
+  await until(()=>fs.existsSync(agent) && readJSON(agent)?.kuvoInstructions?.["kuvo.bot"]?.includes("New details"),"The conversation didn't receive the canonical job.",20000);
+  assert.equal(readJSON(path.join(folder,"job.json")).details,"New details");
+});
+
+test("a durable bot deletion intent interrupted before retirement finishes on restart",opts,async t=>{
+  const {here,id,session,folder}=await bot(t,"delete-intent");
+  const intent=path.join(here.home,"run","bots-deleting",id+".json");
+  write(intent,JSON.stringify({id,session,trash:"20261203-010000-123",retired:false,groups:true,conversation:true}));
+  const record=await here.start().ready();
+  await until(()=>!fs.existsSync(folder),"The interrupted deletion was forgotten.",20000);
+  assert.ok(fs.existsSync(path.join(here.home,"trash","20261203-010000-123",id,"MEMORY.md")));
+  await until(async()=>(await request(record,"GET",`kuvo/agents/api/session/${session}`,undefined,headers)).status===404,"Its conversation stayed.",20000);
+});
+
+test("an unreadable legacy job cannot be replaced by an edit to only its details",opts,async t=>{
+  const {here,id,folder}=await bot(t,"unreadable-job");
+  const file=path.join(folder,"job.json");
+  write(file,"{not-json");
+  const record=await here.start().ready();
+  const edited=await request(record,"PATCH",`kuvo/bots/${id}`,{jobDetails:"New details"},headers);
+  assert.equal(edited.status,503,edited.text);
+  assert.equal(fs.readFileSync(file,"utf8"),"{not-json");
+  assert.equal(readJSON(path.join(folder,"bot.json")).job,"Old");
+});
+
+test("a job edit commits both fields and held edit timestamps together",opts,async t=>{
+  const {here,id,folder}=await bot(t,"job-commit");
+  write(path.join(folder,"job.json"),JSON.stringify({line:"Old",details:"Old details"}));
+  const record=await here.start().ready();
+  const edited=await request(record,"PATCH",`kuvo/bots/${id}`,{jobLine:"New",jobDetails:"Complete"},headers);
+  assert.equal(edited.status,200,edited.text);
+  const saved=readJSON(path.join(folder,"bot.json"));
+  assert.deepEqual(saved.offlineJob,{line:"New",details:"Complete"});
+  assert.equal(saved.job,"New");
+  assert.ok(saved.edited.jobLine>0 && saved.edited.jobDetails>0);
+  assert.deepEqual(readJSON(path.join(folder,"edited.json")),saved.edited);
+  assert.notEqual(saved.jobPending,true);
+});
+
+test("a deletion interrupted after moving the folder still removes the bot conversation",opts,async t=>{
+  const {here,id,session,folder}=await bot(t,"delete-retired");
+  const trash="20261203-010001-123";
+  fs.mkdirSync(path.join(here.home,"trash",trash),{recursive:true});
+  fs.renameSync(folder,path.join(here.home,"trash",trash,id));
+  const intent=path.join(here.home,"run","bots-deleting",id+".json");
+  write(intent,JSON.stringify({id,session,trash,retired:true,groups:true,conversation:true}));
+  const record=await here.start().ready();
+  await until(async()=>(await request(record,"GET",`kuvo/agents/api/session/${session}`,undefined,headers)).status===404,"Its conversation stayed.",20000);
+  await until(()=>!fs.existsSync(intent),"The completed deletion was not retired.",20000);
+});

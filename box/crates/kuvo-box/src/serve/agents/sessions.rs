@@ -628,6 +628,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(self.remove(id, false))
     }
 
+    fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(self.store.confirm_absent(id))
+    }
+
     fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.remove(id, true))
     }
@@ -720,6 +724,12 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn confirm_line<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.runs()?.confirm_prompt(id.to_owned(), message.to_owned()).await
+        })
+    }
+
     fn put_in_line<'a>(&'a self, id: &'a str, prompt: AgentLinePrompt) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.taken(id).await?;
@@ -729,6 +739,7 @@ impl AgentSessionSource for Inventory {
                 text,
                 files,
                 queue,
+                send_now,
                 metadata,
             } = prompt;
             let delivery = if queue {
@@ -738,6 +749,7 @@ impl AgentSessionSource for Inventory {
             };
             let mut input = Input::new(message, text, files, delivery);
             input.metadata = metadata;
+            input.send_now = send_now;
             runs.prompt(id.to_owned(), input, None).await
         })
     }
@@ -793,10 +805,10 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool) -> AgentCall<'a, ()> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, ()> {
         Box::pin(async move {
             self.runs()?
-                .advance_line(id.to_owned(), item.to_owned(), now)
+                .advance_line_retry(id.to_owned(), item.to_owned(), now, retry)
                 .await
         })
     }

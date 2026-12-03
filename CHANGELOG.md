@@ -6,6 +6,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Restoring an output keeps the version being replaced and its restore record; a storage error no longer reports a pin or clear as saved.
+- A reply promised to another computer can be recovered after restarting Kuvo.
+- Bot job edits keep the full job and its instructions together, and an interrupted deletion finishes on restart.
+- Wake-ups and watches recover their schedules and pending alerts after a restart; a canceled wake-up stays canceled and a due wake-up is not queued twice.
+
+- Queued message edits and Send Now survive interrupted saves. A message whose delivery cannot be confirmed stays available for you to send again instead of being sent twice on its own.
+
 - Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
 - Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.

@@ -71,7 +71,16 @@ fn waiting(recovery: &Path) -> Result<Vec<Value>> {
                 .get("text")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
-            let payload = output(recovery, &format!("home/run/waiting/{id}.json"))?;
+            let payload = match item.get("payloadRevision") {
+                Some(revision) => {
+                    let revision = revision.as_u64().filter(|revision| *revision <= u32::MAX as u64).ok_or_else(invalid)?;
+                    if item.get("revision").and_then(Value::as_u64) != Some(revision) {
+                        return Err(invalid());
+                    }
+                    output(recovery, &format!("home/run/waiting/{id}.{revision}.json"))?
+                }
+                None => output(recovery, &format!("home/run/waiting/{id}.json"))?,
+            };
             let at = item
                 .get("at")
                 .filter(|at| at.is_number())

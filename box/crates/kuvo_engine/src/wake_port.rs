@@ -33,6 +33,10 @@ impl From<api::Error> for Unreachable {
     }
 }
 
+fn occurrence_id(session: &str, occurrence: &str) -> String {
+    format!("msg_{}", crate::disk::key(session, &format!("wake:{occurrence}")))
+}
+
 /// How a wake-up went: sent to the conversation, or kept waiting on the box with its stopped
 /// queue (it goes once you let the conversation go on).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,25 +99,24 @@ impl WakeEngine {
             .is_ok_and(|queue| queue.is_paused())
     }
 
-    /// Whether this wake-up's note waits in the line its coding agent keeps still.
-    pub async fn waits_in_inbox(&self, session: &str, note: &str) -> bool {
-        let text = format!("{WAKE_MARKER}{note}");
-        let Ok(Some(source)) = self.theirs(session).await else {
-            return false;
+    /// A previous occurrence of this same schedule still waits, durably.
+    pub async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+        let id = occurrence_id(session, occurrence);
+        let queues = &self.engine.queues;
+        if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&id) {
+            queues.seal_waiting(session, &id).await.map_err(|error| Unreachable(error.to_string()))?;
+            return Ok(true);
+        }
+        let Some(source) = self.theirs(session).await? else {
+            // A prior completed occurrence on a child that is gone no longer
+            // holds future occurrences of its parent's schedule.
+            return Ok(false);
         };
         let target = Target(source.as_ref());
-        queue::inbox(&self.engine, target, session)
-            .await
-            .is_ok_and(|inbox| inbox.iter().any(|item| item.text_is(&text)))
-    }
-
-    /// Whether this wake-up's note waits on the box already, with the conversation's stopped queue.
-    pub async fn waits_on_box(&self, session: &str, note: &str) -> bool {
-        self.engine
-            .queues
-            .get(session)
-            .await
-            .is_ok_and(|queue| queue.waits_from(WAKE_FROM, note))
+        if queue::inbox(&self.engine, target, session).await?.iter().any(|item| item.id == id) {
+            return queue::reached(&self.engine, target, session, &id).await.map_err(Into::into);
+        }
+        Ok(false)
     }
 
     /// Whether the box's message `id` still waits for its turn: in the line its coding agent keeps,
@@ -160,13 +163,17 @@ impl WakeEngine {
     pub async fn deliver(
         &self,
         session: &str,
+        occurrence: &str,
         note: &str,
         summary: Option<&str>,
     ) -> Result<Delivered, Unreachable> {
-        let metadata = summary
-            .filter(|summary| !summary.is_empty())
-            .map(|summary| json!({ "kuvo": { "wake": { "summary": summary } } }));
-        let (id, text) = (self.message_id()?, format!("{WAKE_MARKER}{note}"));
+        let mut metadata = json!({ "kuvo": { "wake": { "occurrence": occurrence } } });
+        if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
+            metadata["kuvo"]["wake"]["summary"] = json!(summary);
+        }
+        let metadata = Some(metadata);
+        let id = occurrence_id(session, occurrence);
+        let text = format!("{WAKE_MARKER}{note}");
         let message = BoxMessage {
             id,
             text,
@@ -213,8 +220,18 @@ impl WakeEngine {
             },
             files: Vec::new(),
             metadata,
+            send_now: false,
         };
         let queues = &self.engine.queues;
+        if queues.get(session).await.map_err(|error| Unreachable(error.to_string()))?.contains(&prompt.id) {
+            queues.seal_waiting(session, &prompt.id).await.map_err(|error| Unreachable(error.to_string()))?;
+            return Ok(Delivered::Held);
+        }
+        let theirs = self.theirs(session).await?.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
+        let target = Target(theirs.as_ref());
+        if queue::reached(&self.engine, target, session, &prompt.id).await? {
+            return Ok(Delivered::Sent);
+        }
         let held = queues
             .keep(
                 session,
@@ -226,9 +243,6 @@ impl WakeEngine {
             .await
             .map_err(|error| Unreachable(error.to_string()))?;
         if !held {
-            let theirs = self.theirs(session).await?;
-            let source = theirs.ok_or_else(|| Unreachable("That conversation isn't here.".into()))?;
-            let target = Target(source.as_ref());
             crate::send::post(&self.engine, target, session, &prompt)
                 .await
                 .map_err(|_| Unreachable("The message couldn’t be sent.".into()))?;

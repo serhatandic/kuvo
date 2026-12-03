@@ -2,7 +2,7 @@
 //! name) and all of it. One from before bots kept it there is taken once from its memory's Job
 //! section, or else from its description.
 
-use std::path::Path;
+use std::{io, path::Path};
 
 use serde_json::{Map, Value, json};
 use unicode_segmentation::UnicodeSegmentation;
@@ -36,66 +36,118 @@ impl Job {
     }
 }
 
-fn read_job(folder: &Path) -> Option<Job> {
-    let kept: Value =
-        serde_json::from_str(&kuvo_store::files::text_of(&folder.join(JOB_FILE))?).ok()?;
-    Job::of(&kept)
+fn checked(value: &Value, canonical: bool) -> io::Result<Job> {
+    let fields = value.as_object().ok_or(io::ErrorKind::InvalidData)?;
+    for key in ["line", "details"] {
+        if fields.get(key).is_some_and(|value| !value.is_string())
+            || canonical && !fields.contains_key(key)
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The bot's saved job can't be read"));
+        }
+    }
+    Job::of(value).ok_or(io::ErrorKind::InvalidData.into())
+}
+
+fn read_job(folder: &Path) -> io::Result<Option<Job>> {
+    kuvo_store::files::read(&folder.join(JOB_FILE))?.map(|bytes| {
+        checked(&serde_json::from_slice(&bytes)?, false)
+    }).transpose()
 }
 
 /// The time now as Swift writes dates: to the second.
 pub fn stamp() -> String {
-    jiff::Timestamp::now()
-        .strftime("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+    jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-pub fn project_job(folder: &Path, job: &Job) -> std::io::Result<()> {
+/// The job and its old-client summary belong to the same description commit.
+pub(super) fn set_job(description: &mut Map<String, Value>, job: &Job) {
+    description.insert("job".into(), json!(job.line));
+    description.insert("offlineJob".into(), json!({"line": job.line, "details": job.details}));
+}
+
+/// The old job file is only a projection of the canonical description.
+pub fn project_job(folder: &Path, job: &Job) -> io::Result<()> {
     let file = folder.join(JOB_FILE);
+    if read_job(folder).is_ok_and(|kept| kept.as_ref() == Some(job)) {
+        return kuvo_store::files::sync_file_through(&file, folder);
+    }
     let value = json!({ "line": job.line, "details": job.details, "updated": stamp() });
-    kuvo_store::files::write_atomic(&file, &serde_json::to_vec_pretty(&value)?)
+    kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&value)?, folder)
 }
 
-pub fn write_job(here: &BotHere, job: &Job) -> std::io::Result<()> {
-    let offline = here.described.contains_key("offlineEdits");
-    change_description(
-        &here.folder,
-        |now| {
-            let Some(mut now) = now else {
-                return Err(std::io::Error::other("That bot isn't here any more."));
-            };
-            project_job(&here.folder, job)?;
-            // COMPAT(0.7 bot-json-job): the line in the description is what an earlier Mac reads.
-            if now.contains_key("offlineJob") {
-                now.insert("job".into(), json!(job.line));
-                now.insert(
-                    "offlineJob".into(),
-                    json!({ "line": job.line, "details": job.details }),
-                );
-                return Ok(Some(now));
-            }
-            if now.get("job").and_then(Value::as_str) == Some(job.line.as_str()) {
-                return Ok(None);
-            }
-            now.insert("job".into(), json!(job.line));
-            Ok(Some(now))
-        },
-        offline,
-    )
-}
-
-/// A bot's job; one from before is kept in its folder as it's read (`save`), not while it moves.
-pub fn job_of(here: &BotHere, save: bool) -> Job {
-    if let Some(atomic) = here.described.get("offlineJob")
-        && atomic.get("line").is_some_and(Value::is_string)
-        && atomic.get("details").is_some_and(Value::is_string)
+/// Reconcile the projection from a fresh description under its writer lock.
+pub(super) fn project_saved_job(folder: &Path) -> io::Result<Job> {
+    let _lock = kuvo_store::locks::OwnedLock::acquire(&folder.join(".bot.lock"), std::time::Duration::from_secs(10))?;
+    let file = folder.join("bot.json");
+    let bytes = kuvo_store::files::read(&file)?.ok_or(io::ErrorKind::NotFound)?;
+    let mut description: Map<String, Value> = serde_json::from_slice(&bytes)?;
+    if description.get("kuvo").and_then(Value::as_u64) != Some(super::here::DESCRIPTION)
+        || description.get("id").and_then(Value::as_str) != folder.file_name().and_then(|name| name.to_str())
+        || !description.get("name").is_some_and(Value::is_string)
     {
-        return Job::of(atomic).unwrap_or_default();
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    if let Some(kept) = read_job(&here.folder) {
-        return kept;
+    let canonical = description.get("offlineJob").ok_or(io::ErrorKind::InvalidData)?.clone();
+    let mut job = checked(&canonical, true)?;
+    let pending = description.get("jobPending") == Some(&Value::Bool(true));
+    if !pending && description.get("jobProjected") == Some(&canonical) {
+        // Once both names were sealed, a differing valid job file can only
+        // be a later edit (e.g. an artifact restored by the user).
+        if let Some(external) = read_job(folder)? && external != job {
+            let fields: Vec<&str> = [
+                (job.line != external.line, "jobLine"),
+                (job.details != external.details, "jobDetails"),
+            ].into_iter().filter_map(|(changed, field)| changed.then_some(field)).collect();
+            let modified = std::fs::metadata(folder.join(JOB_FILE))?.modified()?
+                .duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_millis()
+                .min(i64::MAX as u128) as i64;
+            let at: Map<String, Value> = fields.iter().map(|field| ((*field).into(), json!(modified))).collect();
+            let mut times = super::edit::times_of(folder, &description)?;
+            super::edit::note_edited(&mut times, &fields, Some(&at));
+            description.insert("edited".into(), Value::Object(times));
+            job = external;
+            set_job(&mut description, &job);
+            description.insert("jobPending".into(), Value::Bool(true));
+            kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&description)?, folder)?;
+        }
     }
-    let memory = kuvo_store::files::text_of(&here.folder.join("MEMORY.md")).unwrap_or_default();
-    let job = match job_in_memory(&memory) {
+    project_job(folder, &job)?;
+    if description.get("jobPending") != Some(&Value::Bool(true))
+        && description.get("jobProjected") != description.get("offlineJob")
+    {
+        description.insert("jobProjected".into(), description["offlineJob"].clone());
+        kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&description)?, folder)?;
+    }
+    Ok(job)
+}
+
+/// The instructions use one committed description, not a second projection
+/// pass that could adopt another job after the caller read its pending state.
+pub(super) fn committed_job(here: &BotHere) -> io::Result<Job> {
+    if let Some(atomic) = here.described.get("offlineJob") {
+        checked(atomic, true)
+    } else {
+        job_checked(here)
+    }
+}
+
+pub(super) fn job_checked(here: &BotHere) -> io::Result<Job> {
+    if let Some(atomic) = here.described.get("offlineJob") {
+        let canonical = checked(atomic, true)?;
+        if here.described.get("jobPending") != Some(&Value::Bool(true))
+            && here.described.get("jobProjected") == Some(atomic)
+            && let Ok(Some(external)) = read_job(&here.folder)
+        {
+            return Ok(external);
+        }
+        return Ok(canonical);
+    }
+    if let Some(kept) = read_job(&here.folder)? {
+        return Ok(kept);
+    }
+    let memory = kuvo_store::files::read(&here.folder.join("MEMORY.md"))?
+        .map(String::from_utf8).transpose().map_err(io::Error::other)?.unwrap_or_default();
+    Ok(match job_in_memory(&memory) {
         Some(memory) => Job {
             details: details_beyond(&memory.line, &memory.section),
             line: memory.line,
@@ -104,11 +156,76 @@ pub fn job_of(here: &BotHere, save: bool) -> Job {
             line: plain_name(here.field("job").unwrap_or_default()),
             details: String::new(),
         },
-    };
-    if save && !moving(&here.folder) {
-        let _ = write_job(here, &job);
+    })
+}
+
+/// Upgrade a memory-only job once, never over a concurrent canonical edit.
+fn migrate_job(here: &BotHere, job: &Job) -> io::Result<()> {
+    let mut committed = job.clone();
+    change_description(&here.folder, |now| {
+        let Some(mut now) = now else { return Err(io::ErrorKind::NotFound.into()) };
+        if let Some(atomic) = now.get("offlineJob") {
+            committed = checked(atomic, true)?;
+            return Ok(None);
+        }
+        if let Some(kept) = read_job(&here.folder)? {
+            committed = kept;
+        }
+        set_job(&mut now, &committed);
+        Ok(Some(now))
+    }, true)?;
+    project_saved_job(&here.folder).map(drop)
+}
+
+pub(super) fn reconcile_job(here: &BotHere) -> io::Result<()> {
+    if here.described.contains_key("offlineJob") {
+        project_saved_job(&here.folder).map(drop)
+    } else {
+        let job = job_checked(here)?;
+        migrate_job(here, &job)
     }
-    job
+}
+
+pub(super) fn settle_job(here: &BotHere) -> io::Result<()> {
+    change_description(&here.folder, |now| {
+        let Some(mut now) = now else { return Err(io::ErrorKind::NotFound.into()) };
+        if now.get("offlineJob") != here.described.get("offlineJob") {
+            return Err(io::Error::other("The bot's job changed meanwhile"));
+        }
+        if now.remove("jobPending").is_none() { return Ok(None) }
+        now.insert("jobProjected".into(), now["offlineJob"].clone());
+        Ok(Some(now))
+    }, true)
+}
+
+/// A bot's job for display. An unreadable job is never used to replace its durable source.
+pub fn job_of(here: &BotHere, save: bool) -> Job {
+    match job_checked(here) {
+        Ok(job) => {
+            if save && !moving(&here.folder) && !here.described.contains_key("offlineJob")
+                && !here.folder.join(JOB_FILE).exists()
+            {
+                // Listing may discover a legacy job while the mover or
+                // deletion is claiming this bot. Do not write through that fence.
+                if let Some(home) = here.folder.parent().and_then(Path::parent) {
+                    let claims = home.join("run/bots-deleting");
+                    if let Ok(_claim) = kuvo_store::locks::OwnedLock::acquire(
+                        &claims.join(format!("{}.lock", here.id)), std::time::Duration::ZERO,
+                    ) && !moving(&here.folder)
+                        && matches!(claims.join(format!("{}.json", here.id)).try_exists(), Ok(false))
+                        && let Err(error) = migrate_job(here, &job)
+                    {
+                        eprintln!("Kuvo could not keep the bot's old job: {error}");
+                    }
+                }
+            }
+            job
+        }
+        Err(error) => {
+            eprintln!("Kuvo could not read the bot's job: {error}");
+            Job::default()
+        }
+    }
 }
 
 fn is_space(ch: char) -> bool {

@@ -3,6 +3,7 @@
 use super::{SessionStore, read_agent, read_header, slots};
 use crate::inbox::Input;
 use kuvo_store::files;
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::io::{self, ErrorKind};
 
@@ -40,7 +41,46 @@ impl Line {
     }
 }
 
+#[derive(Default, Deserialize)]
+struct QueueAdmission {
+    #[serde(default, rename = "formatVersion")]
+    version: Option<Value>,
+    #[serde(default)]
+    held: Vec<String>,
+    #[serde(default)]
+    waiting: Vec<Value>,
+}
+
 impl SessionStore {
+    /// The resident's committed queue index decides which messages may start.
+    /// The older per-agent fields remain only a projection for older readers.
+    pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
+        let index = self.root.ends_with("agents/sessions")
+            .then(|| self.root.parent().unwrap().parent().unwrap().join("run/queues.json"));
+        let id = session.to_owned();
+        self.edit_line(session, move |line| {
+            let result = (|| {
+                let canonical = match &index {
+                    Some(index) => files::read(index)?.map(|bytes| {
+                        serde_json::from_slice::<std::collections::BTreeMap<String, QueueAdmission>>(&bytes)
+                    }).transpose()?,
+                    None => None,
+                };
+                let (held, in_turn) = match canonical {
+                    Some(mut queues) => {
+                        let state = queues.remove(&id).unwrap_or_default();
+                        kuvo_store::format::check_version("Conversation queue", state.version.as_ref(), 0, 1)
+                            .map_err(io::Error::other)?;
+                        (state.held, !state.waiting.is_empty())
+                    }
+                    None => (line.held.clone(), line.in_turn),
+                };
+                Ok::<_, io::Error>((line.inputs.clone(), held, in_turn))
+            })();
+            (result, false)
+        }).await?.transpose()
+    }
+
     /// What waits in the conversation's line. None when it isn't here.
     pub async fn line(&self, id: &str) -> io::Result<Option<Vec<Input>>> {
         if self.edit_pending(id) {

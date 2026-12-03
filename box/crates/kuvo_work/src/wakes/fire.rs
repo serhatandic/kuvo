@@ -5,13 +5,15 @@
 //! `kuvo-wake` and Cancel use.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
 
 use kuvo_engine::{Unreachable, WakeDelivered, WakeEngine};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use kuvo_store::{files, locks::OwnedLock};
 
 use super::{
     check::{self, Fence, Reading},
@@ -24,11 +26,11 @@ use super::{
 pub(crate) trait Reach: Sync {
     async fn session(&self, id: &str) -> Result<Option<Value>, Unreachable>;
     async fn stopped(&self, session: &str) -> bool;
-    async fn waits_in_inbox(&self, session: &str, note: &str) -> bool;
-    async fn waits_on_box(&self, session: &str, note: &str) -> bool;
+    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable>;
     async fn deliver(
         &self,
         session: &str,
+        occurrence: &str,
         note: &str,
         summary: Option<&str>,
     ) -> Result<WakeDelivered, Unreachable>;
@@ -41,19 +43,17 @@ impl Reach for WakeEngine {
     async fn stopped(&self, session: &str) -> bool {
         WakeEngine::stopped(self, session).await
     }
-    async fn waits_in_inbox(&self, session: &str, note: &str) -> bool {
-        WakeEngine::waits_in_inbox(self, session, note).await
-    }
-    async fn waits_on_box(&self, session: &str, note: &str) -> bool {
-        WakeEngine::waits_on_box(self, session, note).await
+    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+        WakeEngine::waits_occurrence(self, session, occurrence).await
     }
     async fn deliver(
         &self,
         session: &str,
+        occurrence: &str,
         note: &str,
         summary: Option<&str>,
     ) -> Result<WakeDelivered, Unreachable> {
-        WakeEngine::deliver(self, session, note, summary).await
+        WakeEngine::deliver(self, session, occurrence, note, summary).await
     }
 }
 
@@ -88,6 +88,21 @@ impl Drop for FolderLock {
     }
 }
 
+/// Client changes and rounds use the same owner-marked lock, recoverable as soon as
+/// the previous resident exits, not after a stale clock timeout.
+pub(super) async fn lock(folder: &Path, name: &str, deadline: Duration) -> io::Result<OwnedLock> {
+    let root = folder.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = root.join(name);
+    let until = tokio::time::Instant::now() + deadline;
+    loop {
+        match OwnedLock::acquire(&path, Duration::ZERO) {
+            Ok(lock) => return Ok(lock),
+            Err(error) if tokio::time::Instant::now() >= until => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+        }
+    }
+}
+
 /// When the next wake-up waits to go: the earliest of every folder not held, past a retry's wait.
 pub fn next_wake(roots: &Roots) -> Option<f64> {
     let mut soonest: Option<f64> = None;
@@ -96,6 +111,10 @@ pub fn next_wake(roots: &Roots) -> Option<f64> {
             continue;
         }
         let retry = retry_at(&folder).unwrap_or(0) as f64;
+        if inbox::pending(&folder) {
+            let at = (now() as f64).max(retry);
+            soonest = Some(soonest.map_or(at, |current| current.min(at)));
+        }
         for name in names(&folder.join("wakes")) {
             let Some(wake) = WakeName::parse(&name) else {
                 continue;
@@ -126,7 +145,7 @@ pub fn wanted_by(roots: &Roots, now: i64) -> bool {
         if retry_at(&folder).is_some_and(|at| at > now) {
             continue;
         }
-        let due = !names(&folder.join("watches")).is_empty()
+        let due = inbox::pending(&folder) || !names(&folder.join("watches")).is_empty()
             || names(&folder.join("wakes"))
                 .iter()
                 .filter_map(|name| WakeName::parse(name))
@@ -136,6 +155,117 @@ pub fn wanted_by(roots: &Roots, now: i64) -> bool {
         }
     }
     false
+}
+
+#[derive(Deserialize, Serialize)]
+struct Completion {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+    /// If a previous occurrence was still waiting, this occurrence was coalesced with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_session: Option<String>,
+}
+
+fn recorded_completion(folder: &Path, wake: &WakeName) -> io::Result<Option<Completion>> {
+    if !folder::letters(&wake.letters) {
+        return Ok(None);
+    }
+    let path = folder.join(".occurrences").join(&wake.letters);
+    let Some(bytes) = files::read(&path)? else { return Ok(None) };
+    let saved: Completion = serde_json::from_slice(&bytes)?;
+    let previous = WakeName::parse(&saved.name)
+        .filter(|previous| previous.letters == wake.letters)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid completed wake-up"))?;
+    if let Some(next) = &saved.next {
+        if !WakeName::parse(next).is_some_and(|next| next.letters == wake.letters && next.due > previous.due)
+            || !next.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'@' | b'-'))
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid next wake-up"));
+        }
+    }
+    files::sync_file_through(&path, folder.parent().unwrap_or(folder))?;
+    Ok(Some(saved))
+}
+
+fn completion(folder: &Path, wake: &WakeName) -> io::Result<Option<Completion>> {
+    Ok(recorded_completion(folder, wake)?.filter(|saved| {
+        WakeName::parse(&saved.name).is_some_and(|previous| previous.due >= wake.due)
+    }))
+}
+
+pub(super) fn completed(folder: &Path, wake: &WakeName) -> io::Result<bool> {
+    Ok(completion(folder, wake)?.is_some())
+}
+
+/// Pin the original recipient before first handoff. If the schedule subsequently
+/// moves to its parent, an interrupted delivery still settles against that recipient.
+pub(super) fn delivery_session(folder: &Path, wake: &WakeName, session: &str) -> io::Result<String> {
+    let file = folder.join(".delivering").join(&wake.name);
+    if let Some(bytes) = files::read(&file)? {
+        let saved = String::from_utf8(bytes).map_err(io::Error::other)?;
+        if !folder::folder_name(&saved) { return Err(io::ErrorKind::InvalidData.into()) }
+        files::sync_file_through(&file, folder.parent().unwrap_or(folder))?;
+        return Ok(saved);
+    }
+    if !folder::folder_name(session) { return Err(io::ErrorKind::InvalidData.into()) }
+    files::write_atomic_through(&file, session.as_bytes(), folder)?;
+    Ok(session.to_owned())
+}
+
+/// A stage may be the only surviving copy of an occurrence whose completion was
+/// recorded just before its next name was published. Restore that next name, not
+/// the already accepted occurrence.
+pub(super) fn recover_promoted(folder: &Path, wake: &WakeName, note: &[u8]) -> io::Result<bool> {
+    let Some(saved) = completion(folder, wake)? else { return Ok(false) };
+    if saved.name == wake.name && let Some(next) = saved.next {
+        let destination = folder.join("wakes").join(next);
+        if destination.try_exists()? {
+            files::sync_file_through(&destination, folder.parent().unwrap_or(folder))?;
+        } else {
+            files::write_atomic_through(&destination, note, folder)?;
+        }
+    }
+    Ok(true)
+}
+
+fn retire_occurrence(folder: &Path, wake: &WakeName, saved: &Completion) -> io::Result<()> {
+    let path = folder.join("wakes").join(&wake.name);
+    if saved.name != wake.name {
+        // A later occurrence is already committed. This is a resurrected old name.
+        return files::remove_file_synced(&path);
+    }
+    match &saved.next {
+        Some(next) => {
+            let destination = folder.join("wakes").join(next);
+            if destination.try_exists()? {
+                files::sync_file_through(&destination, folder.parent().unwrap_or(folder))?;
+                files::remove_file_synced(&path)
+            } else {
+                files::replace_synced(&path, &destination)
+            }
+        }
+        None => {
+            files::remove_file_synced(&path)?;
+            if folder::letters(&wake.letters) {
+                files::remove_file_synced(&folder.join("summaries").join(&wake.letters))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The stable occurrence name is also the engine's delivery key. Keep its completion and
+/// exact next time before moving/removing the schedule, so retry cannot advance it twice.
+pub(super) fn complete(folder: &Path, wake: &WakeName, next: Option<String>, delivery: Option<String>, delivery_session: Option<String>) -> io::Result<()> {
+    let saved = Completion { name: wake.name.clone(), next, delivery, delivery_session };
+    if folder::letters(&wake.letters) {
+        files::write_atomic_through(&folder.join(".occurrences").join(&wake.letters), &serde_json::to_vec(&saved)?, folder)?;
+    }
+    retire_occurrence(folder, wake, &saved)?;
+    files::remove_file_synced(&folder.join(".delivering").join(&wake.name))
 }
 
 fn archived(session: &Value) -> bool {
@@ -178,7 +308,7 @@ impl<R: Reach> Round<'_, R> {
             if !root.is_dir() {
                 continue;
             }
-            let Some(_lock) = FolderLock::take(root.join(".firing"), Duration::from_secs(600))
+            let Ok(_lock) = OwnedLock::acquire(&root.join(".firing"), Duration::ZERO)
             else {
                 continue;
             };
@@ -205,7 +335,14 @@ impl<R: Reach> Round<'_, R> {
         if retry_at(folder).is_some_and(|at| at > self.now) {
             return;
         }
-        inbox::take(folder, self.now as u64);
+        if inbox::pending(folder) {
+            let Some(root) = folder.parent() else { return };
+            let Ok(_watching) = OwnedLock::acquire(&root.join(".watching"), Duration::ZERO) else { return };
+            if let Err(error) = inbox::take(folder, self.now as u64) {
+                eprintln!("Kuvo could not take in wake-ups: {error}");
+                return;
+            }
+        }
         if names(&folder.join("wakes")).is_empty() && names(&folder.join("watches")).is_empty() {
             return;
         }
@@ -218,7 +355,6 @@ impl<R: Reach> Round<'_, R> {
         ) {
             return;
         }
-        let stopped = self.reach.stopped(&session).await;
         let mut failed = false;
         for name in names(&folder.join("wakes")) {
             let path = folder.join("wakes").join(&name);
@@ -231,18 +367,68 @@ impl<R: Reach> Round<'_, R> {
             if due > self.now || !path.is_file() {
                 continue;
             }
-            let note = text(&path).trim_end_matches('\n').to_owned();
+            if folder::letters(&wake.letters) {
+                match inbox::cancel_requested(folder, &wake.letters) {
+                    Ok(true) => {
+                        // The ongoing round owns firing but not a concurrent
+                        // check. Leave retirement to inbox promotion if busy.
+                        if let Some(root) = folder.parent()
+                            && let Ok(_watching) = OwnedLock::acquire(&root.join(".watching"), Duration::ZERO)
+                        {
+                            if inbox::cancel(folder, &wake.letters).is_err() { failed = true; }
+                        }
+                        continue;
+                    }
+                    Ok(false) => {}
+                    Err(_) => { failed = true; continue; }
+                }
+            }
+            match completion(folder, &wake) {
+                Ok(Some(saved)) => {
+                    if retire_occurrence(folder, &wake, &saved).is_err() { failed = true; }
+                    continue;
+                }
+                Ok(None) => {}
+                Err(_) => { failed = true; continue; }
+            }
+            let note = match files::read(&path).and_then(|bytes| bytes.map(|bytes| String::from_utf8(bytes).map_err(io::Error::other)).transpose()) {
+                Ok(Some(note)) => note.trim_end_matches('\n').to_owned(),
+                _ => { failed = true; continue; }
+            };
             let summary = text(&folder.join("summaries").join(&wake.letters));
             let summary = summary.trim_end_matches('\n');
             let summary = (!summary.is_empty()).then_some(summary);
             let repeating = wake.repeat.is_some();
-            let waits = repeating
-                && (self.reach.waits_in_inbox(&session, &note).await
-                    || (stopped && self.reach.waits_on_box(&session, &note).await));
+            let previous = if repeating {
+                match recorded_completion(folder, &wake) {
+                    Ok(saved) => saved.map(|saved| (saved.delivery.unwrap_or(saved.name), saved.delivery_session.unwrap_or_else(|| session.clone()))),
+                    Err(_) => { failed = true; continue; }
+                }
+            } else { None };
+            let delivery = match previous {
+                Some((previous, recipient)) => match self.reach.waits_occurrence(&recipient, &previous).await {
+                    Ok(true) => Some((previous, recipient)),
+                    Ok(false) => None,
+                    Err(_) => { failed = true; continue; }
+                },
+                None => None,
+            };
+            let waits = delivery.is_some();
             if !waits {
                 kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
             }
-            let went = waits || self.reach.deliver(&session, &note, summary).await.is_ok();
+            if folder::letters(&wake.letters) && !matches!(inbox::cancel_requested(folder, &wake.letters), Ok(false)) {
+                failed = true;
+                continue;
+            }
+            let recipient = match &delivery {
+                Some((_, recipient)) => recipient.clone(),
+                None => match delivery_session(folder, &wake, &session) {
+                    Ok(recipient) => recipient,
+                    Err(_) => { failed = true; continue; }
+                },
+            };
+            let went = waits || self.reach.deliver(&recipient, &wake.name, &note, summary).await.is_ok();
             let kind = if repeating {
                 kuvo_telemetry::catalog::RoutineKind::Repeating
             } else {
@@ -267,14 +453,9 @@ impl<R: Reach> Round<'_, R> {
                     let at = clock::next(&zone, due, &repeat, self.now);
                     format!("{at}-{}-{repeat}", wake.letters)
                 });
-            match next {
-                Some(next) => {
-                    let _ = fs::rename(&path, folder.join("wakes").join(next));
-                }
-                None => {
-                    let _ = fs::remove_file(&path);
-                    let _ = fs::remove_file(folder.join("summaries").join(&wake.letters));
-                }
+            if let Err(error) = complete(folder, &wake, next, delivery.map(|(name, _)| name), Some(recipient)) {
+                eprintln!("Kuvo could not settle wake-up {}: {error}", wake.name);
+                failed = true;
             }
         }
         if failed {
@@ -347,39 +528,104 @@ impl<R: Reach> Round<'_, R> {
             .map(|id| self.roots.bots.join(id))
             .find(|bot| text(&bot.join("session")) == parent)
             .unwrap_or_else(|| self.roots.sessions.join(parent));
-        if !to.is_dir() {
-            if kuvo_store::files::create_private_dirs(&to).is_err()
-                || fs::write(to.join("session"), parent).is_err()
-            {
-                return;
+        let hand = (|| -> io::Result<()> {
+            let from_root = folder.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let to_root = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            // The current round already owns its root's firing lock.
+            let _other_firing = (from_root != to_root)
+                .then(|| OwnedLock::acquire(&to_root.join(".firing"), Duration::ZERO)).transpose()?;
+            let _from_watches = OwnedLock::acquire(&from_root.join(".watching"), Duration::ZERO)?;
+            let _to_watches = (from_root != to_root)
+                .then(|| OwnedLock::acquire(&to_root.join(".watching"), Duration::ZERO)).transpose()?;
+            match files::read(&to.join("session"))? {
+                Some(saved) if String::from_utf8_lossy(&saved).trim() == parent => {},
+                Some(_) => return Err(io::Error::other("The parent's wake-up folder names another conversation")),
+                None => {
+                    if files::read(&to.join("directory"))?.is_none() {
+                        files::write_atomic_through(&to.join("directory"), &files::read(&folder.join("directory"))?.unwrap_or_default(), to_root)?;
+                    }
+                    if let Some(via) = files::read(&folder.join("via"))? {
+                        files::write_atomic_through(&to.join("via"), &via, to_root)?;
+                    }
+                    files::write_atomic_through(&to.join("session"), parent.as_bytes(), to_root)?;
+                }
             }
-            let _ = fs::copy(folder.join("directory"), to.join("directory"));
-            if folder.join("via").is_file() {
-                let _ = fs::copy(folder.join("via"), to.join("via"));
+            // Copy receipts before names. A newer receipt on the parent is proof
+            // that a prior partial handover already carried that occurrence.
+            for part in [".cancelled", ".occurrences", ".delivering"] {
+                for name in folder::names_checked(&folder.join(part))? {
+                    let from = folder.join(part).join(&name);
+                    let into = to.join(part).join(&name);
+                    let bytes = files::read(&from)?.ok_or(io::ErrorKind::NotFound)?;
+                    match files::read(&into)? {
+                        Some(prior) if prior == bytes => files::sync_file_through(&into, to.parent().unwrap_or(&to))?,
+                        Some(prior) if part == ".occurrences" => {
+                            let source: Completion = serde_json::from_slice(&bytes)?;
+                            let target: Completion = serde_json::from_slice(&prior)?;
+                            let source = WakeName::parse(&source.name).ok_or(io::ErrorKind::InvalidData)?;
+                            let target = WakeName::parse(&target.name).ok_or(io::ErrorKind::InvalidData)?;
+                            if source.letters != target.letters || target.due < source.due {
+                                return Err(io::Error::other("Conflicting wake-up receipts"));
+                            }
+                            files::sync_file_through(&into, to.parent().unwrap_or(&to))?;
+                        }
+                        Some(_) => return Err(io::Error::other("A wake-up ID is already kept by the parent")),
+                        None => files::write_atomic_through(&into, &bytes, &to)?,
+                    }
+                }
             }
+            for part in ["summaries", "wakes"] {
+                for name in folder::names_checked(&folder.join(part))? {
+                    let from = folder.join(part).join(&name);
+                    let into = to.join(part).join(&name);
+                    let bytes = files::read(&from)?.ok_or(io::ErrorKind::NotFound)?;
+                    if part == "wakes" && let Some(wake) = WakeName::parse(&name) {
+                        if folder::letters(&wake.letters) && inbox::cancelled(&to, &wake.letters)?
+                            || recover_promoted(&to, &wake, &bytes)?
+                        {
+                            files::remove_file_synced(&from)?;
+                            continue;
+                        }
+                    }
+                    match files::read(&into)? {
+                        Some(prior) if prior == bytes => files::sync_file_through(&into, to.parent().unwrap_or(&to))?,
+                        Some(_) => return Err(io::Error::other("A wake-up ID is already kept by the parent")),
+                        None => files::write_atomic_through(&into, &bytes, &to)?,
+                    }
+                    files::remove_file_synced(&from)?;
+                }
+            }
+            for name in folder::names_checked(&folder.join("watches"))? {
+                let from = folder.join("watches").join(&name);
+                let into = to.join("watches").join(&name);
+                if inbox::cancelled(&to, &name)? {
+                    files::remove_tree_synced(&from)?;
+                    continue;
+                }
+                if into.try_exists()? {
+                    for field in ["every", "check", "note", "summary"] {
+                        if files::read(&from.join(field))? != files::read(&into.join(field))? {
+                            return Err(io::Error::other("A watch ID is already kept by the parent"));
+                        }
+                    }
+                    files::sync_tree(&into, &to)?;
+                    files::remove_tree_synced(&from)?;
+                } else {
+                    files::create_private_dirs(&to.join("watches"))?;
+                    files::sync_folder_through(&to.join("watches"), &to)?;
+                    files::sync_tree(&from, folder)?;
+                    files::replace_synced(&from, &into)?;
+                }
+            }
+            if inbox::pending(folder) {
+                // New commands remain at their source for the next round.
+                return Ok(());
+            }
+            files::remove_tree_synced(folder)
+        })();
+        if let Err(error) = hand {
+            eprintln!("Kuvo could not hand wake-ups to {parent}: {error}");
         }
-        let _ = fs::create_dir_all(to.join("wakes"));
-        let _ = fs::create_dir_all(to.join("watches"));
-        for name in names(&folder.join("wakes")) {
-            let _ = fs::rename(
-                folder.join("wakes").join(&name),
-                to.join("wakes").join(&name),
-            );
-        }
-        for name in names(&folder.join("summaries")) {
-            let _ = fs::create_dir_all(to.join("summaries"));
-            let _ = fs::rename(
-                folder.join("summaries").join(&name),
-                to.join("summaries").join(&name),
-            );
-        }
-        for name in names(&folder.join("watches")) {
-            let _ = fs::rename(
-                folder.join("watches").join(&name),
-                to.join("watches").join(&name),
-            );
-        }
-        let _ = fs::remove_dir_all(folder);
     }
 
     /// Each root's watches that are due, one round of them at a time: what changed wakes its
@@ -392,7 +638,7 @@ impl<R: Reach> Round<'_, R> {
             if !root.is_dir() {
                 continue;
             }
-            let Some(_lock) = FolderLock::take(root.join(".watching"), Duration::from_secs(3_600))
+            let Ok(_lock) = OwnedLock::acquire(&root.join(".watching"), Duration::ZERO)
             else {
                 continue;
             };
@@ -423,25 +669,38 @@ impl<R: Reach> Round<'_, R> {
                 };
                 for letters in changed {
                     let watch = folder.join("watches").join(&letters);
-                    let message = text(&watch.join("message"));
-                    if !watch.join("message").is_file() {
+                    let Ok(Some(mut pending)) = pending_watch(&watch) else { continue };
+                    if !matches!(inbox::cancel_requested(&folder, &letters), Ok(false))
+                        || project_pending(&watch, &pending).is_err()
+                    {
                         continue;
                     }
+                    if pending.delivery_session.is_none() {
+                        pending.delivery_session = Some(session.clone());
+                        let saved = serde_json::to_vec(&pending).map_err(io::Error::other)
+                            .and_then(|bytes| files::write_atomic_through(&watch.join("pending-v1.json"), &bytes, &watch));
+                        if saved.is_err() { continue; }
+                    }
+                    let recipient = pending.delivery_session.as_deref().unwrap_or(&session);
                     let summary = text(&watch.join("summary"));
                     let summary = summary.trim_end_matches('\n');
                     kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::WakeUp);
                     let went = self
                         .reach
                         .deliver(
-                            &session,
-                            message.trim_end_matches('\n'),
+                            recipient,
+                            &format!("watch:{letters}:{}", pending.id),
+                            pending.message.trim_end_matches('\n'),
                             (!summary.is_empty()).then_some(summary),
                         )
                         .await
                         .is_ok();
                     let kind = kuvo_telemetry::catalog::RoutineKind::Watch;
                     if went {
-                        delivered(&watch);
+                        if let Err(error) = delivered(&watch, &pending) {
+                            eprintln!("Kuvo could not settle watch {letters}: {error}");
+                            continue;
+                        }
                         kuvo_telemetry::routines::started(&session, kind, None);
                     } else {
                         kuvo_telemetry::routines::undelivered(kind);
@@ -452,12 +711,65 @@ impl<R: Reach> Round<'_, R> {
     }
 }
 
-/// A watch's wake-up went: its reading is what its conversation heard.
-fn delivered(watch: &Path) {
-    if watch.join("pending").is_file() {
-        let _ = fs::rename(watch.join("pending"), watch.join("last"));
+/// A confirmed change has one occurrence ID, reading, words and next check.
+#[derive(Deserialize, Serialize)]
+struct WatchPending {
+    id: String,
+    sum: String,
+    message: String,
+    next: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_session: Option<String>,
+}
+
+fn pending_watch(watch: &Path) -> io::Result<Option<WatchPending>> {
+    let journal = watch.join("pending-v1.json");
+    if let Some(bytes) = files::read(&journal)? {
+        let pending = serde_json::from_slice::<WatchPending>(&bytes)?;
+        files::sync_file_through(&journal, watch.parent().unwrap_or(watch))?;
+        return Ok(Some(pending));
     }
-    let _ = fs::remove_file(watch.join("message"));
+    let sum = files::read(&watch.join("pending"))?;
+    let message = files::read(&watch.join("message"))?;
+    match (sum, message) {
+        (None, None) => Ok(None),
+        (Some(sum), Some(message)) => {
+            let next = number(&watch.join("next")).unwrap_or(0);
+            let pending = WatchPending {
+                id: format!("legacy-{next}"),
+                sum: String::from_utf8(sum).map_err(io::Error::other)?,
+                message: String::from_utf8(message).map_err(io::Error::other)?,
+                next,
+                delivery_session: None,
+            };
+            files::write_atomic_through(&journal, &serde_json::to_vec(&pending)?, watch)?;
+            Ok(Some(pending))
+        }
+        _ => {
+            // Older writers could stop after writing message alone or after
+            // moving pending to last. Re-read the watch using its intact baseline.
+            files::remove_file_synced(&watch.join("pending"))?;
+            files::remove_file_synced(&watch.join("message"))?;
+            files::remove_file_synced(&watch.join("seen"))?;
+            files::write_atomic_through(&watch.join("next"), b"0", watch)?;
+            Ok(None)
+        }
+    }
+}
+
+fn project_pending(watch: &Path, pending: &WatchPending) -> io::Result<()> {
+    // The older files are derived from the canonical alert before the watch advances.
+    files::write_atomic_through(&watch.join("pending"), pending.sum.as_bytes(), watch)?;
+    files::write_atomic_through(&watch.join("message"), pending.message.as_bytes(), watch)?;
+    files::write_atomic_through(&watch.join("next"), pending.next.to_string().as_bytes(), watch)
+}
+
+fn delivered(watch: &Path, pending: &WatchPending) -> io::Result<()> {
+    files::write_atomic_through(&watch.join("last"), pending.sum.as_bytes(), watch)?;
+    for field in ["seen", "pending", "message", "pending-v1.json"] {
+        files::remove_file_synced(&watch.join(field))?;
+    }
+    Ok(())
 }
 
 fn period(every: &str) -> Option<i64> {
@@ -499,8 +811,13 @@ pub(crate) fn checks(
     let mut changed = Vec::new();
     for letters in names(&folder.join("watches")) {
         let watch = folder.join("watches").join(&letters);
-        if !watch.join("check").is_file() {
+        if !watch.join("check").is_file() || !matches!(inbox::cancel_requested(folder, &letters), Ok(false)) {
             continue;
+        }
+        match pending_watch(&watch) {
+            Ok(Some(_)) => { changed.push(letters); continue; }
+            Ok(None) => {}
+            Err(error) => { eprintln!("Kuvo could not read watch {letters}: {error}"); continue; }
         }
         if number(&watch.join("next")).unwrap_or(0) > now {
             continue;
@@ -513,32 +830,35 @@ pub(crate) fn checks(
         if next <= now {
             next = now + period;
         }
-        let _ = fs::write(watch.join("next"), next.to_string());
+        let advance = || files::write_atomic_through(&watch.join("next"), next.to_string().as_bytes(), &watch);
         let Reading::Printed(output) = check::run(&watch, folder, fence, env) else {
+            let _ = advance();
             continue;
         };
         let sum = check::sum(&output);
         let last = text(&watch.join("last"));
         let forget = || {
             for name in ["pending", "message", "seen"] {
-                let _ = fs::remove_file(watch.join(name));
+                let _ = files::remove_file_synced(&watch.join(name));
             }
         };
         if !last.starts_with("2/") {
-            let _ = fs::write(watch.join("last"), &sum);
+            if files::write_atomic_through(&watch.join("last"), sum.as_bytes(), &watch).is_err() { continue; }
             forget();
+            let _ = advance();
             continue;
         }
         if last == sum {
             forget();
+            let _ = advance();
             continue;
         }
         if seen.is_none() && !watch.join("pending").is_file() {
-            let _ = fs::write(watch.join("seen"), now.to_string());
-            let _ = fs::write(watch.join("next"), (now + 120).to_string());
+            if files::write_atomic_through(&watch.join("seen"), now.to_string().as_bytes(), &watch).is_ok() {
+                let _ = files::write_atomic_through(&watch.join("next"), (now + 120).to_string().as_bytes(), &watch);
+            }
             continue;
         }
-        let _ = fs::remove_file(watch.join("seen"));
         let prints = if output.is_empty() {
             "now prints nothing.".to_owned()
         } else {
@@ -551,9 +871,16 @@ pub(crate) fn checks(
             text(&watch.join("note")).trim_end_matches('\n'),
             text(&watch.join("every")).trim_end_matches('\n'),
         );
-        let _ = fs::write(watch.join("message"), message);
-        let _ = fs::write(watch.join("pending"), &sum);
-        changed.push(letters);
+        let mut token = [0u8; 16];
+        if getrandom::fill(&mut token).is_err() { continue; }
+        let pending = WatchPending { id: hex::encode(token), sum, message, next, delivery_session: None };
+        let saved = serde_json::to_vec(&pending).map_err(io::Error::other)
+            .and_then(|bytes| files::write_atomic_through(&watch.join("pending-v1.json"), &bytes, &watch));
+        if saved.is_ok() {
+            // Even if the projection failed, the next round reads the journal.
+            let _ = project_pending(&watch, &pending);
+            changed.push(letters);
+        }
     }
     changed
 }

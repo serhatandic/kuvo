@@ -16,9 +16,8 @@ pub mod verbs;
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::HashSet,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -45,8 +44,6 @@ struct Inner {
     roots: Roots,
     engine: Engine,
     changes: watch::Sender<u64>,
-    /// Wake-ups being sent with Wake Up Now, so a second tap doesn't send one twice.
-    waking_now: Mutex<HashSet<String>>,
 }
 
 impl Wakes {
@@ -56,7 +53,6 @@ impl Wakes {
                 roots: Roots::of(home),
                 engine,
                 changes: watch::channel(0).0,
-                waking_now: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -113,6 +109,8 @@ impl Wakes {
                         ["session", "paused", "via", ".retry"].map(|name| folder.join(name)),
                     );
                     folders.push((folder.join("wakes"), false));
+                    folders.push((folder.join("inbox"), true));
+                    paths.extend([".taking", ".took"].map(|name| folder.join(name)));
                     folders.push((folder.join("watches"), true));
                 }
                 has_watches |= folder.join("session").exists()

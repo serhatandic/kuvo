@@ -3,7 +3,7 @@
 
 use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply, Service, State};
 use crate::{
-    inbox::{Delivery, InboxEvent, Input, SavedReceipt, next_in_line},
+    inbox::{Delivery, InboxEvent, Input, SavedReceipt, StartState, next_in_line},
     session::{Steer, TurnKind},
     turn_runtime::RunningTurn,
     turn_setup::turn_setup,
@@ -36,6 +36,7 @@ pub(super) enum Request {
         delivery: Delivery,
         into: bool,
         now: bool,
+        retry: bool,
         reply: Reply<()>,
     },
     Cancel {
@@ -195,10 +196,11 @@ impl Service {
                 delivery,
                 into,
                 now,
+                retry,
                 reply,
             } => {
                 let answer = self
-                    .set_delivery(state, &session, &id, delivery, into, now)
+                    .set_delivery(state, &session, &id, delivery, into, now, retry)
                     .await;
                 let _ = reply.send(answer);
             }
@@ -235,8 +237,20 @@ impl Service {
                 resume,
                 reply,
             } => {
-                let answer = self.interrupt(state, &session, resume).await;
-                let _ = reply.send(Ok(answer));
+                let answer = async {
+                    if !resume {
+                        self.store.edit_line(&session, |line| {
+                            let mut changed = false;
+                            for input in &mut line.inputs {
+                                changed |= input.send_now;
+                                input.send_now = false;
+                            }
+                            ((), changed)
+                        }).await?;
+                    }
+                    Ok(self.interrupt(state, &session, resume).await)
+                }.await;
+                let _ = reply.send(answer);
             }
             Request::StopBackground { session, reply } => {
                 let _ = reply.send(self.stop_background(&session).await);
@@ -533,10 +547,14 @@ impl Service {
             Doing::Starting { id: starting, .. } => starting == &id,
             _ => false,
         };
-        if starting
-            || line.iter().any(|waiting| waiting.id == id)
-            || self.store.has_message(session, &id).await?
-        {
+        if line.iter().any(|waiting| waiting.id == id) {
+            // A previous rename could have been visible before its namespace
+            // barrier failed. Confirm again before accepting the duplicate.
+            if self.confirm(session, &id).await? {
+                return Ok(());
+            }
+        }
+        if starting || self.store.has_message(session, &id).await? {
             return Ok(());
         }
         // (Sent as the resident makes way: kept for the next, which sends it.)
@@ -613,7 +631,9 @@ impl Service {
             session: session.to_owned(),
             input: Box::new(input.clone()),
         });
-        if let Some(live) = into {
+        if input.send_now {
+            self.set_delivery(state, session, &id, Delivery::Steer, true, true, false).await?;
+        } else if let Some(live) = into {
             self.steer_now(state, session, live, input);
         } else if delivery == Delivery::Steer && !input.held {
             let conversation = state.conversation(session);
@@ -865,10 +885,15 @@ impl Service {
             let prompt = input.prompt();
             let mut receipt = None;
             let mut handed = !cancelled.load(Ordering::SeqCst);
-            if handed && let Some(native) = live.turn.steer_receipt(&prompt, control.number).await {
+            if handed {
+                let native = live.turn.steer_receipt(&prompt, control.number).await;
+                let unconfirmed = native.is_none();
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
-                    receipt: native.into(),
+                    receipt: native.unwrap_or_else(|| crate::session::SteerReceipt {
+                        thread: String::new(), turn: String::new(), message: input.id.clone(),
+                    }).into(),
+                    unconfirmed,
                     order: None,
                 };
                 let id = input.id.clone();
@@ -894,7 +919,10 @@ impl Service {
                 live.turn
                     .steer(prompt, control.number)
                     .await
-                    .unwrap_or(Steer::Declined)
+                    .unwrap_or_else(|_| {
+                        // A transport error after handing off is not a refusal.
+                        Steer::InDoubt(receipt.as_ref().expect("saved handoff").receipt.clone().into())
+                    })
             } else {
                 Steer::Declined
             };
@@ -950,10 +978,13 @@ impl Service {
             Steer::Accepted => true,
             Steer::Declined => false,
             Steer::InDoubt(native) => {
-                if receipt.is_none() {
+                if receipt.is_none() || receipt.as_ref().is_some_and(|saved| saved.unconfirmed)
+                    && !native.thread.is_empty() && !native.turn.is_empty()
+                {
                     let saved = SavedReceipt {
                         provider,
                         receipt: native.into(),
+                        unconfirmed: false,
                         order: None,
                     };
                     let id = id.clone();
@@ -990,7 +1021,7 @@ impl Service {
             }
         }
         let cancelled = cancelled.load(Ordering::SeqCst);
-        let immediate = state.conversation(&session).immediate.remove(&id);
+        let immediate = line.iter().find(|input| input.id == id).is_some_and(|input| input.send_now);
         let succeeded = self.last_succeeded(&session).await;
         let conversation = state.conversation(&session);
         // Its turn ended meanwhile, or is ending: it goes next as you asked
@@ -1013,13 +1044,13 @@ impl Service {
                 let _ = self.cancel(state, &session, &id, true).await;
             } else if immediate {
                 let _ = self
-                    .set_delivery(state, &session, &id, Delivery::Steer, false, true)
+                    .set_delivery(state, &session, &id, Delivery::Steer, false, true, false)
                     .await;
             } else if next || continue_after_exit {
                 self.advance(state, &session, None).await;
             } else {
                 let _ = self
-                    .set_delivery(state, &session, &id, Delivery::Queue, false, false)
+                    .set_delivery(state, &session, &id, Delivery::Queue, false, false, false)
                     .await;
                 self.relay_held(state, &session, &id, false).await;
             }
@@ -1145,6 +1176,17 @@ impl Service {
         });
     }
 
+    async fn start_seen(&self, session: &str, id: &str) -> io::Result<bool> {
+        // The user row was staged before the adapter was invoked. Only a
+        // response from that turn can settle a start after an interrupted handoff.
+        Ok(self.store.turn_messages(session, format!("msg_{id}_")).await?
+            .iter().any(|row| row["type"] == "assistant" && row["content"].as_array().is_some_and(|parts| {
+                parts.iter().any(|part| part["type"] == "tool"
+                    || matches!(part["type"].as_str(), Some("text" | "reasoning"))
+                        && part["text"].as_str().is_some_and(|text| !text.is_empty()))
+            })))
+    }
+
     /// Settle uncertain handoffs from the agent's own conversation, never by
     /// sending them again. Answers whether one is to go again, and whether
     /// any is still uncertain.
@@ -1160,8 +1202,14 @@ impl Service {
         let mut retry = false;
         for input in line
             .into_iter()
-            .filter(|input| input.steer_receipt.is_some())
+            .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
         {
+            if input.start_state == Some(StartState::Handing) {
+                if matches!(self.start_seen(session, &input.id).await, Ok(true)) {
+                    let _ = self.leave_line(session, &input.id, input.row(), None).await;
+                }
+                continue;
+            }
             let Some(saved) = input.steer_receipt.clone() else {
                 continue;
             };
@@ -1174,6 +1222,8 @@ impl Service {
             };
             let delivered = if recorded {
                 Some(true)
+            } else if saved.unconfirmed {
+                None
             } else {
                 match self.thread(session, &saved.provider).await {
                     Ok(thread) => thread
@@ -1223,7 +1273,7 @@ impl Service {
         }
         let remaining = match self.store.line(session).await {
             Ok(line) => line.is_some_and(|line| {
-                line.iter().any(|input| input.steer_receipt.is_some())
+                line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
             }),
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
@@ -1248,26 +1298,14 @@ impl Service {
         if remaining {
             self.check_steers_soon(state, session);
         }
-        if !state.conversation(session).immediate.is_empty()
-            && let Ok(Some(line)) = self.store.line(session).await
+        if retry && let Ok(Some(line)) = self.store.line(session).await
+            && let Some(input) = line.iter().find(|input| {
+                input.send_now && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing)
+                    && !state.conversation(session).handing.contains_key(&input.id)
+            })
         {
-            let conversation = state.conversation(session);
-            conversation
-                .immediate
-                .retain(|id| line.iter().any(|input| &input.id == id));
-            if retry
-                && let Some(input) = line.iter().find(|input| {
-                    input.steer_receipt.is_none()
-                        && conversation.immediate.contains(&input.id)
-                        && !conversation.handing.contains_key(&input.id)
-                })
-            {
-                conversation.immediate.remove(&input.id);
-                let _ = self
-                    .set_delivery(state, session, &input.id, Delivery::Steer, false, true)
-                    .await;
-                return;
-            }
+            let _ = self.set_delivery(state, session, &input.id, Delivery::Steer, false, true, false).await;
+            return;
         }
         self.arm_idle(state, session);
         let succeeded = self.last_succeeded(session).await;
@@ -1297,6 +1335,7 @@ impl Service {
         delivery: Delivery,
         into: bool,
         now: bool,
+        retry: bool,
     ) -> io::Result<()> {
         if matches!(&state.conversation(session).doing, Doing::Starting { id: starting, .. } if starting == id)
         {
@@ -1310,9 +1349,33 @@ impl Service {
             && state.conversation(session).handing.contains_key(id)
         {
             if now {
-                state.conversation(session).immediate.insert(id.to_owned());
+                let wanted = id.to_owned();
+                self.store.edit_line(session, move |line| {
+                    match line.find_mut(&wanted) {
+                        Some(input) => {input.send_now = true; (Ok(()), true)}
+                        None => (Err(missing(&wanted)), false),
+                    }
+                }).await?.ok_or_else(|| missing(session))??;
             }
             return Ok(());
+        }
+        if retry {
+            let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
+            let recorded = match input.as_ref().and_then(|input| input.start_state) {
+                Some(StartState::Handing) => self.start_seen(session, id).await?,
+                Some(StartState::Preparing) => false,
+                None => self.store.has_message(session, id).await?,
+            };
+            if recorded
+            {
+                let _ = self.leave_line(session, id, Value::Null, None).await?;
+                return Ok(());
+            }
+            if input.as_ref().is_some_and(|input| input.start_state == Some(StartState::Handing))
+                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == id)
+            {
+                return Err(io::Error::new(ErrorKind::WouldBlock, "The previous turn is still starting."));
+            }
         }
         let wanted = id.to_owned();
         let changed = self
@@ -1321,11 +1384,28 @@ impl Service {
                 let Some(at) = line.inputs.iter().position(|input| input.id == wanted) else {
                     return (Err(ErrorKind::NotFound), false);
                 };
-                if line.inputs[at].steer_receipt.is_some() {
-                    return (Err(ErrorKind::InvalidInput), false);
+                let input = &mut line.inputs[at];
+                if input.start_state == Some(StartState::Handing) {
+                    if retry {
+                        input.start_state = Some(StartState::Preparing);
+                    } else {
+                        return (Err(ErrorKind::InvalidInput), false);
+                    }
                 }
-                let changed = line.inputs[at].delivery != delivery;
-                line.inputs[at].delivery = delivery;
+                if input.steer_receipt.is_some() {
+                    if retry && input.steer_receipt.as_ref().is_some_and(|receipt| receipt.unconfirmed) {
+                        input.steer_receipt = None;
+                    } else {
+                        return (Err(ErrorKind::InvalidInput), false);
+                    }
+                }
+                let changed = input.delivery != delivery || now || input.send_now && delivery == Delivery::Queue;
+                input.delivery = delivery;
+                if now {
+                    input.send_now = true;
+                } else if delivery == Delivery::Queue {
+                    input.send_now = false;
+                }
                 if now && at != 0 {
                     let input = line.inputs.remove(at);
                     line.inputs.insert(0, input.clone());
@@ -1354,6 +1434,12 @@ impl Service {
             return Ok(());
         }
         let conversation = state.conversation(session);
+        if input.start_state.is_some() && !matches!(conversation.doing, Doing::Idle) {
+            // A staged user row belongs to its own turn; never steer it into another
+            // live turn, whose transcript could then mistake the staging for acceptance.
+            conversation.go = true;
+            return Ok(());
+        }
         if into
             && let Doing::Running(live) = &conversation.doing
             && input.can_steer_now()
@@ -1361,9 +1447,6 @@ impl Service {
             && live.turn.accepts_steers()
         {
             let live = live.clone();
-            if now {
-                conversation.immediate.insert(id.to_owned());
-            }
             self.steer_now(state, session, live, input);
         } else if now
             && matches!(
@@ -1407,7 +1490,7 @@ impl Service {
             .store
             .edit_line(session, move |line| match line.find(&wanted) {
                 None => (Cancelled::Missing, false),
-                Some(input) if input.steer_receipt.is_some() => (Cancelled::Busy, false),
+                Some(input) if input.steer_receipt.is_some() || input.start_state.is_some() => (Cancelled::Busy, false),
                 Some(_) => {
                     line.take(&wanted);
                     (Cancelled::Removed, true)
@@ -1451,7 +1534,7 @@ impl Service {
                     (Edited::Missing, false)
                 }
                 None => (Edited::Missing, false),
-                Some(input) if input.steer_receipt.is_some() => (Edited::Busy, false),
+                Some(input) if input.steer_receipt.is_some() || input.start_state.is_some() => (Edited::Busy, false),
                 Some(input) if input.revision != edit.revision => {
                     (Edited::Stale(input.revision), false)
                 }
@@ -1529,12 +1612,13 @@ impl Service {
     }
     async fn steer_waiting(&self, state: &mut State, session: &str, live: Live) {
         state.conversation(session).step_waiting = false;
-        if let Ok(Some(line)) = self.store.line(session).await {
+        if let Ok(Some((line, held, _))) = self.store.admitted_line(session).await {
             for input in line.into_iter().filter(|input| {
-                input.can_steer_now()
+                !held.contains(&input.id) && input.can_steer_now()
                     && input.delivery == Delivery::Steer
                     && !input.held
                     && input.steer_receipt.is_none()
+                    && input.start_state.is_none()
             }) {
                 if !state.conversation(session).handing.contains_key(&input.id) {
                     self.steer_now(state, session, live.clone(), input);
@@ -1568,12 +1652,12 @@ impl Service {
             self.steer_waiting(state, session, live).await;
             return;
         }
-        let Ok(Some(line)) = self.store.line(session).await else {
+        let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else {
             return;
         };
-        if !line
-            .iter()
-            .any(|input| input.can_steer_now() && input.delivery == Delivery::Steer && !input.held)
+        if !line.iter().any(|input| input.can_steer_now()
+            && input.delivery == Delivery::Steer && !input.held
+            && input.steer_receipt.is_none() && input.start_state.is_none() && !held.contains(&input.id))
         {
             state.conversation(session).step_waiting = false;
             return;
@@ -1713,9 +1797,6 @@ impl Service {
             }
         }
         let conversation = state.conversation(session);
-        if !resume {
-            conversation.immediate.clear();
-        }
         match std::mem::take(&mut conversation.doing) {
             Doing::Running(live) | Doing::Stopping(live) => {
                 let turn = live.turn.clone();
@@ -1782,12 +1863,7 @@ impl Service {
         }
         let Ok(Some((line, held, in_turn))) = self
             .store
-            .edit_line(session, |line| {
-                (
-                    (line.inputs.clone(), line.held.clone(), line.in_turn),
-                    false,
-                )
-            })
+            .admitted_line(session)
             .await
         else {
             return;
@@ -1800,7 +1876,8 @@ impl Service {
             // An uncertain handoff is settled before the next in line goes.
             if line
                 .first()
-                .is_some_and(|first| first.steer_receipt.is_some() || handing(&first.id))
+                .is_some_and(|first| first.steer_receipt.is_some()
+                    || first.start_state == Some(StartState::Handing) || handing(&first.id))
             {
                 return;
             }
@@ -1817,15 +1894,34 @@ impl Service {
         }
         let Some(index) = index else { return };
         let id = line[index].id.clone();
-        let sent = self.store.has_message(session, &id).await.unwrap_or(false);
+        let Ok(sent) = self.store.has_message(session, &id).await else { return };
         if sent {
-            // Already in the conversation (it left the line as a crash cut
-            // in): it isn't sent again, and the next goes.
-            let row = line[index].row();
-            if matches!(self.leave_line(session, &id, row, None).await, Ok(true)) {
-                Box::pin(self.advance(state, session, ended)).await;
+            let staged = line[index].start_state == Some(StartState::Preparing);
+            let recorded = if staged {
+                match self.start_seen(session, &id).await {
+                    Ok(seen) => seen,
+                    Err(_) => return,
+                }
+            } else {
+                true
+            };
+            if recorded {
+                // Already taken: retire its saved input without another send.
+                let row = line[index].row();
+                if matches!(self.leave_line(session, &id, row, None).await, Ok(true)) {
+                    Box::pin(self.advance(state, session, ended)).await;
+                }
+                return;
             }
-            return;
+            // Its staged user row (not an adapter receipt) may precede the idle
+            // mark from a restarted preparation. Put the retry at the end of
+            // the transcript, rather than upserting it on the wrong side of that mark.
+            let Ok(rows) = self.store.turn_messages(session, format!("msg_{id}_")).await else { return };
+            let mut ids = vec![id.clone()];
+            ids.extend(rows.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)));
+            if !matches!(self.store.remove_messages(session, ids).await, Ok(true)) {
+                return;
+            }
         }
         // The preparation owns this input, but the saved line is its durable
         // handoff receipt until the writer records its message. An accepted
@@ -1833,7 +1929,15 @@ impl Service {
         // that row is written. Unselected (or explicitly held) inputs stay
         // waiting; compaction is not resumed across a resident exit.
         let mut input = line[index].clone();
-        if !input.is_compaction() && input.keep_for_next() {
+        let keep = !input.is_compaction() && input.keep_for_next();
+        let durable_wake = input.metadata.as_ref().is_some_and(|metadata|
+            metadata.get("kuvo").and_then(|kuvo| kuvo.pointer("/wake/occurrence")).is_some_and(Value::is_string)
+        );
+        let prepare = (input.send_now || durable_wake) && input.start_state.is_none();
+        if prepare {
+            input.start_state = Some(StartState::Preparing);
+        }
+        if keep || prepare {
             let id = input.id.clone();
             match self
                 .store
@@ -1841,7 +1945,11 @@ impl Service {
                     let Some(selected) = line.find_mut(&id) else {
                         return (false, false);
                     };
-                    (true, selected.keep_for_next())
+                    let changed = selected.keep_for_next();
+                    if prepare {
+                        selected.start_state = Some(StartState::Preparing);
+                    }
+                    (true, changed || prepare)
                 })
                 .await
             {
@@ -2021,6 +2129,12 @@ impl Service {
                 }
             };
             for input in &line {
+                if input.start_state == Some(StartState::Handing)
+                    && matches!(&state.conversation(&session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == input.id)
+                    && matches!(self.start_seen(&session, &input.id).await, Ok(true))
+                {
+                    let _ = self.leave_line(&session, &input.id, input.row(), None).await;
+                }
                 let Some(child) = input
                     .synthetic
                     .as_ref()
@@ -2049,8 +2163,18 @@ impl Service {
             {
                 state.conversation(&session).step_waiting = true;
             }
-            if line.iter().any(|input| input.steer_receipt.is_some()) {
+            if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing)) {
                 self.check_steers_soon(state, &session);
+            }
+            if let Ok(Some((_, held, _))) = self.store.admitted_line(&session).await {
+                for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !held.contains(&input.id)) {
+                    // In a recovered active turn, use its normal step boundary rather
+                    // than interrupting work merely because the resident restarted.
+                    let now = matches!(state.conversation(&session).doing, Doing::Idle);
+                    if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
+                        eprintln!("Kuvo could not resume Send Now in {session}: {error}");
+                    }
+                }
             }
             if !line.iter().any(|input| input.held) {
                 continue;
@@ -2067,7 +2191,7 @@ impl Service {
                 .edit_line(&session, move |line| {
                     let mut changed = false;
                     for input in &mut line.inputs {
-                        if input.held && starting.as_deref() != Some(input.id.as_str()) {
+                        if input.held && input.start_state != Some(StartState::Preparing) && starting.as_deref() != Some(input.id.as_str()) {
                             input.held = false;
                             changed = true;
                         }

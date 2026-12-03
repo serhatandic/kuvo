@@ -253,8 +253,8 @@ impl Bots {
     pub fn settle_at_start(&self) -> tokio::task::JoinHandle<()> {
         let bots = self.clone();
         tokio::spawn(async move {
-            bots.clear_unmade().await;
             bots.finish_deletes().await;
+            bots.clear_unmade().await;
             bots.freshen_all().await;
         })
     }
