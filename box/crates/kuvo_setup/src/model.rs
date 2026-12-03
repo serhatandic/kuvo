@@ -25,6 +25,8 @@ pub enum SharedKind {
     OwnershipAssignments,
     OwnershipRecovery,
     MarketplaceInstallations,
+    /// Vault item metadata and policy only; never values.
+    VaultCatalog,
     SetupPersonalities,
     SetupTimeZone,
     SetupStarredModels,

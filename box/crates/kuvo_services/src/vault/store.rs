@@ -14,10 +14,15 @@ use super::{
     activity::{Action, Activity, Entry}, crypto::{self, Key}, items, signed::Writer,
 };
 
+#[path = "store_copies.rs"]
+mod copies;
+use copies::Fence;
+
 pub struct Vault {
     home: PathBuf,
     signed: Signed,
     backend: Backend,
+    fence: Option<Fence>,
 }
 
 enum Backend {
@@ -30,7 +35,12 @@ enum Backend {
 pub enum Who {
     Bot { bot: String },
     Project { project: String },
+    Bots { bots: bool },
     Everyone { everyone: bool },
+}
+
+impl Who {
+    pub(super) fn broad(&self) -> bool { matches!(self, Self::Bots {..} | Self::Everyone {..}) }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,14 +56,28 @@ pub struct Grant {
     pub who: Who,
     pub how: How,
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+impl Grant {
+    pub(super) fn default_for(item: &Item, now: u64) -> Option<Self> {
+        (item.kind == super::Kind::Login || item.ssh_public_key.is_some()).then(|| Self {
+            item: item.id.clone(), who: Who::Bots { bots: true }, how: How::Own, at: now, computer: None,
+        })
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 struct Pause {
     #[serde(skip_serializing_if = "Option::is_none")]
     all: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    items: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observed: Option<BTreeMap<String, String>>,
 }
 
 /// One encrypted redo record covers the external value store and signed metadata.
@@ -119,9 +143,14 @@ pub struct State {
     pub locked: bool,
     pub paused: bool,
     pub paused_bots: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub paused_items: BTreeMap<String, String>,
     pub store: &'static str,
     pub kept_days: u32,
     pub agents: bool,
+    pub ssh_agent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_agent_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tampered: bool,
     pub generations: BTreeMap<String, Generation>,
@@ -138,7 +167,13 @@ impl Vault {
             home: home.to_owned(),
             signed: Signed::new(home),
             backend,
+            fence: None,
         }
+    }
+
+    /// Explicit stand-in for integration tests with disposable homes.
+    pub fn open_fixture(home: &Path) -> Self {
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None }
     }
 
     pub fn on_host(&self) -> bool {
@@ -168,9 +203,14 @@ impl Vault {
     }
 
     pub fn unlock(&mut self, key: &str) -> bool {
+        self.unlock_legacy(key).unwrap_or(false)
+    }
+
+    pub(super) fn unlock_legacy(&mut self, key: &str) -> Result<bool> {
+        let _writer = Writer::acquire(&self.home)?;
         match &mut self.backend {
-            Backend::Encrypted(store) => store.unlock(key),
-            Backend::Keychain(_) => false,
+            Backend::Encrypted(store) => store.unlock_legacy(key),
+            Backend::Keychain(_) => Ok(false),
         }
     }
 
@@ -193,6 +233,9 @@ impl Vault {
     }
 
     pub fn prime(&mut self) -> Result<()> {
+        if let Backend::Encrypted(store) = &mut self.backend {
+            store.prime();
+        }
         if self.on_host() {
             let pending_first = self.read_transaction()?
                 .map(|transaction| transaction.first_generations()).unwrap_or_default();
@@ -221,7 +264,7 @@ impl Vault {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
-        let item = items.iter().find(|item| item.id == id).ok_or_else(missing)?;
+        let item = items.iter().find(|item| item.id == id).filter(|item| self.fleet_visible(item)).ok_or_else(missing)?;
         let values = self.backend_values(id)?;
         if item.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
             != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
@@ -392,6 +435,10 @@ impl Vault {
     }
 
     pub fn items(&mut self) -> Result<Vec<Item>> {
+        Ok(self.fleet_items()?.into_iter().filter(|item| self.fleet_visible(item)).collect())
+    }
+
+    pub(super) fn fleet_items(&mut self) -> Result<Vec<Item>> {
         self.recover_if_pending()?;
         Ok(self.read(File::Items)?.unwrap_or_default())
     }
@@ -440,10 +487,16 @@ impl Vault {
         } else { None };
         let mut item = Item::new(&given, &current, now)?;
         let mut values = Values::new();
+        if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
-        item.fields = values.keys().cloned().collect();
+        item.finish_values(&mut values, &given)?;
+        let grants = if let Some(grant) = by.as_ref().and_then(|_| Grant::default_for(&item, now)) {
+            let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
+            grants.push(grant);
+            Some(self.plan(File::Grants, grants)?)
+        } else { None };
         current.push(item.clone());
-        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
+        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause, grants,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),
             activity: client_activity(Action::Added, &item, by, now)?, ..Default::default() };
         self.start_transaction(&transaction)?;
@@ -463,7 +516,8 @@ impl Vault {
         let mut item = previous.clone().apply(&given, &current, now)?;
         let changes = items::changes(given.remove("values"), true)?;
         let mut edit = None;
-        if !changes.is_empty() {
+        if !changes.is_empty() || given.contains_key("generate") {
+            if given.contains_key("generate") && changes.iter().any(|(field, _)| field == "private_key") { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
             let mut values = self.backend_values(id)?;
             if previous.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
                 != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
@@ -471,7 +525,7 @@ impl Vault {
                 return Err(Error::refused(409, "This item's stored values don't match its metadata."));
             }
             items::merge(&mut values, changes);
-            item.fields = values.keys().cloned().collect();
+            item.finish_values(&mut values, &given)?;
             edit = Some(ValueChange::Put { id: id.into(), values });
         }
         *current.iter_mut().find(|kept| kept.id == id).expect("known item") = item.clone();
@@ -494,7 +548,16 @@ impl Vault {
         items.retain(|item| item.id != id);
         let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
         grants.retain(|grant| grant.item != id);
-        let transaction = Transaction { items: Some(self.plan(File::Items, items)?),
+        let pause = match self.read_for_change::<Pause>(File::Paused) {
+            Ok(Some(mut local)) => {
+                let removed = local.items.as_mut().and_then(|items| items.remove(id)).is_some();
+                let stamp = local.observed.as_mut().and_then(|observed| observed.remove(&format!("item:{id}"))).is_some();
+                if removed || stamp { Some(self.plan(File::Paused, local)?) } else { None }
+            }
+            // Keep an unreadable policy untouched; deleting a value reduces access.
+            _ => None,
+        };
+        let transaction = Transaction { pause, items: Some(self.plan(File::Items, items)?),
             grants: Some(self.plan(File::Grants, grants)?),
             values: Some(ValueChange::Remove {id: id.into()}),
             activity: client_activity(Action::Removed, &item, by, now)?, ..Default::default() };
@@ -515,7 +578,8 @@ impl Vault {
 
     pub fn grants(&mut self) -> Result<Vec<Grant>> {
         self.recover_if_pending()?;
-        Ok(self.read(File::Grants)?.unwrap_or_default())
+        let grants = self.read(File::Grants)?.unwrap_or_default();
+        self.fleet_grants(grants)
     }
 
     pub(super) fn set_grant(
@@ -526,19 +590,24 @@ impl Vault {
         now: u64,
         activity: Vec<Entry>,
     ) -> Result<Vec<Grant>> {
+        self.set_grant_with_scope(id, who, how, now, activity, false)
+    }
+
+    pub(super) fn set_grant_with_scope(&mut self, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
         check_id(id)?;
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         items.iter().find(|item| item.id == id).ok_or_else(missing)?;
         let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
-        grants.retain(|grant| grant.item != id || grant.who != who);
+        grants.retain(|grant| grant.item != id || (grant.who != who && !(replace_scope && grant.who.broad())));
         if let Some(how) = how {
             grants.push(Grant {
                 item: id.into(),
                 who,
                 how,
                 at: now,
+                computer: None,
             });
         }
         let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), activity, ..Default::default() };
@@ -549,7 +618,7 @@ impl Vault {
     fn pause(&mut self) -> Result<Pause> {
         let all = || Pause {
             all: Some(true),
-            bots: None,
+            ..Default::default()
         };
         if !self.signed.exists(File::Paused) {
             return if self.signed.newest(File::Paused).is_some() || self.signed.exists(File::Items)
@@ -564,21 +633,8 @@ impl Vault {
     }
 
     pub(super) fn set_paused(&mut self, paused: bool, who: Option<&str>, why: &str, entry: Entry) -> Result<()> {
-        let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
-        let mut now: Pause = self.read_for_change(File::Paused)?.unwrap_or_default();
-        if let Some(who) = who.filter(|who| !who.is_empty()) {
-            let bots = now.bots.get_or_insert_with(BTreeMap::new);
-            if paused {
-                bots.insert(who.into(), items::one_line(why, 300));
-            } else {
-                bots.remove(who);
-            }
-        } else {
-            now.all = Some(paused);
-        }
-        let transaction = Transaction { pause: Some(self.plan(File::Paused, now)?), activity: vec![entry], ..Default::default() };
-        self.start_transaction(&transaction)
+        let target = who.filter(|who| !who.is_empty()).map_or(super::copies::PauseTarget::All, |who| super::copies::PauseTarget::Bot(who.into()));
+        self.set_local_pause(target, paused, why, entry)
     }
 
     pub fn paused_for(&mut self, bot: Option<&str>, root: Option<&str>) -> Result<Option<String>> {
@@ -588,7 +644,7 @@ impl Vault {
         {
             return Ok(Some(why.to_owned()));
         }
-        let now = self.pause()?;
+        let now = self.effective_pause()?;
         if now.all == Some(true) {
             return Ok(Some(if self.signed.was_tampered(File::Paused) {
                 TAMPERED.into()
@@ -612,12 +668,18 @@ impl Vault {
 
     pub fn state(&mut self, agents: bool) -> Result<State> {
         self.recover_if_pending()?;
-        let pause = self.pause()?;
+        let pause = self.effective_pause()?;
+        #[cfg(unix)]
+        let ssh_agent = kuvo_store::vault_ssh::path_supported(&self.home);
+        #[cfg(not(unix))]
+        let ssh_agent = false;
+        let ssh_agent_reason = (!ssh_agent).then_some(if cfg!(unix) { "Kuvo's run folder is too long for an SSH socket." } else { "SSH-agent use is not available on native Windows yet." });
         Ok(State {
             made: self.made(),
             locked: self.locked(),
             paused: pause.all.unwrap_or_default(),
             paused_bots: pause.bots.unwrap_or_default(),
+            paused_items: pause.items.unwrap_or_default(),
             store: if self.on_host() {
                 "keychain"
             } else {
@@ -625,6 +687,8 @@ impl Vault {
             },
             kept_days: 365,
             agents,
+            ssh_agent,
+            ssh_agent_reason,
             tampered: self.signed.tampered(),
             generations: self.signed.generations(),
         })
