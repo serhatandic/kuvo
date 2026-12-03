@@ -1754,30 +1754,27 @@ mail to another computer remains asynchronous and cannot promise its eventual
 disposition before the receiving computer confirms it.
 
 - Claude Code and Codex hand the input to the running native turn, with the existing
-  native receipt gate. A confirmed native refusal of Send Now uses its interrupt/resume
-  fallback; an uncertain receipt is not sent twice.
+  native receipt gate. An uncertain receipt is not sent twice. A confirmed native
+  refusal waits for the turn's own completion instead of interrupting it.
 - OpenCode on its own server steers natively (`delivery: "steer"`), heard at its next step.
-- Grok and Antigravity share ACP: a second active prompt is not supported
-  ("Session already has an active ACP prompt"). Send Now cancels the active prompt
-  and starts the selected input; a next-step request remains marked until a
-  tool finishes or a step ends, then uses that same path. The adapter emits an
-  internal `StepBoundary` for that real boundary (including a hidden tool);
-  synthetic closing rows of a failed or stopped turn do not fire it. No pending
-  input means no queue file read on step notifications.
-- The engine's native next-step inbox remains in use until 4.7d removes that place.
-- Cursor is added by 4.5: its adapter must add the case from
-  `agents-steering.test.mjs`—hold a running prompt at a tool step, write a default
-  letter and an explicit next-step message, assert their delivery before the
-  original turn ends (or the same cancel/resume at the boundary if no native steer),
-  once each. Then check that an explicit after-turn message waits. An adapter
-  without native steering emits `StepBoundary` only while its turn is actually
-  advancing, not as it writes the closing rows.
+- The pinned Grok and Antigravity ACP wire is version 1 (`session/prompt` completes with
+  a stop reason). Neither agent admits a second active prompt; there is no native
+  mid-turn receipt to recover. Sending uses the next turn, without a synthetic Stop.
+- Cursor's pinned SDK 1.5.3 exposes optional `Run.steer` for cloud runs only (its
+  README and `Run` declaration). Kuvo uses local runs, which have no such receipt.
+  Send Now selects the next input but never cancels a local run. Both ordinary
+  steer and explicit Send Now wait for the original turn to finish when the adapter
+  cannot take a message while working.
+- `agents-steering.test.mjs` holds these agents at a tool step and at a later
+  boundary: a message stays queued until their natural completion, with no cancel.
+  Native steers still reach the active turn, and a native Auto attempt taking over
+  from another maker can take a waiting steer.
 
 | TypeScript scenario or contract | Rust proof |
 |---|---|
 | `agent-tools.test.js`: 171 named letter, 180 stopped queue, 220 legacy wait, 226 no such name, 235 message limit | `tools`, `agent-tools.test.mjs` (receipt and new timing), `work-elsewhere.test.mjs` (remote letter timing) |
 | `agents/sessions.test.ts`: 261 message while working, 292 Stop holds, 324 idle queue, 368 program drain | `kuvo_agents/tests/inbox.rs`; new delivery flag remains a steer rather than being downgraded for a non-steering agent |
-| `agents/sessions.test.ts`: 1610 native steer, 1632 non-native steer waits for turn | `agents-steering.test.mjs` (Claude Code, Codex, Grok, Antigravity); the non-native case deliberately now fires at a reported boundary |
+| `agents/sessions.test.ts`: 1610 native steer, 1632 non-native steer waits for turn | `agents-steering.test.mjs` (Claude Code, Codex, Grok, Antigravity); the non-native cases wait for natural turn completion |
 | Queue Send Now and steer, stopped/held line, retry and reorder (`queue-items.test.ts`, `queue-stop.test.ts`) | Existing `engine-sessions`, new `agent-tools` case; `kuvo_agents/tests/inbox.rs` selected message goes first |
 | OpenCode native steer and engine next-step boundary | `agents-opencode.test.mjs`, `engine-steering.test.mjs` on the pinned engine and a labelled model |
 
@@ -1916,10 +1913,10 @@ the older Bun and the old directory retires when its last lease drops.
   resident exits, and stopping un-adopted recovered workers via `let_go`.
 - **No Plan mode / no Auto mode:** `mode` is always `"agent"`; the Ask First one-time notice omits
   the retired Plan-mode sentence.
-- **Steering and next-step delivery (`4.11`):** `takes_steers()` is `false`; Send Now cancels and
-  resumes immediately, explicit next-step (`delivery: "steer"`) fires on real `StepBoundary`
-  updates (`tool-call-completed` and `step-completed`, never closing rows), and explicit
-  after-turn (`delivery: "queue"`) waits for the turn to finish.
+- **Steering and next-step delivery (`4.11`):** `takes_steers()` is `false`.
+  The local SDK cannot steer a running turn, so Send Now selects the next input
+  without canceling its active run. It and explicit next-step or after-turn
+  delivery all wait for the turn's own completion.
 
 ### TypeScript scenario coverage (`cursor.test.ts` and `bridge-update-cursor.test.ts`)
 

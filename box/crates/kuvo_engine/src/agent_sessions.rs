@@ -416,16 +416,10 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// Deliver a waiting message at the next step, or now. The agent runtime
-    /// uses native steering when available and the same stop/resume otherwise.
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool) -> AgentCall<'a, ()> {
-        Box::pin(async move {
-            self.set_delivery(id, item, false).await?;
-            if now {
-                self.interrupt(id, true).await?;
-            }
-            Ok(())
-        })
+    /// Deliver a waiting message at the next step where the agent supports
+    /// steering, otherwise after its turn. Never interrupt a running tool.
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _now: bool, _retry: bool) -> AgentCall<'a, ()> {
+        self.set_delivery(id, item, false)
     }
 
     /// What the box holds in the conversation's line (a Stop held them): none of them starts
