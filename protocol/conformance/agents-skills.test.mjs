@@ -134,6 +134,14 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
       assert.equal(fs.readFileSync(path.join(own, "SKILL.md"), "utf8"), words("native-proof", "mine"));
       return { folder, started: start.pid };
     }, root, true);
+    // A conversation with its own restrictive rules (such as the skill
+    // editor's drafting turn) must not empty the shared account profile.
+    const restricted = "ses_kuvoSkillRestrictedAgy";
+    h.seed(restricted, providers.agy, {permissions:[{action:"*",resource:"*",effect:"deny"}]});
+    h.script("Restricted turn", [{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Done."}}}]);
+    await h.prompt(restricted,"Restricted turn");
+    await h.idles(restricted);
+    delivered(path.dirname(own),"disabled-proof","enabled-proof","edited");
   } finally { await h.close(); }
 });
 

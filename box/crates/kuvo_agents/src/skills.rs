@@ -450,11 +450,14 @@ impl SkillSet {
     }
 
     /// Antigravity reads the managed profile's config/skills. Only generated
-    /// copies with an ownership marker belong to us, even after an interrupted
+    /// copies with an ownership marker belong to us. The profile is shared by
+    /// concurrent conversations: project only the computer-wide switch, never
+    /// remove another conversation’s skills because a turn restricts its own tools.
+    /// Even after an interrupted
     /// publication or edits to those copies. Native entries are left alone.
     pub(crate) fn antigravity(&self, home: &Home, profile: &Path) -> io::Result<String> {
         let folder = profile.join("config/skills");
-        if self.enabled.is_empty() && !folder.exists() {
+        if self.global_enabled.is_empty() && !folder.exists() {
             return Ok(String::new());
         }
         if !kuvo_store::skills::plain_store_root(home.root(), &folder) {
@@ -470,7 +473,7 @@ impl SkillSet {
         let _guard = kuvo_store::locks::file_lock(&folder.join(".kuvo-skills.lock"))?;
         migrate_legacy_projection(&folder)?;
         let mut wanted = BTreeMap::new();
-        for skill in &self.enabled {
+        for skill in &self.global_enabled {
             // Never overwrite a same-named native skill. Pick a distinct
             // delivery folder if the native profile already uses the name.
             let mut name = skill.delivery_name.clone();

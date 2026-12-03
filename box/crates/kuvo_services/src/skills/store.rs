@@ -79,22 +79,29 @@ pub fn local_skill(folder: &Path) -> Result<SkillPackage, SkillFailure> {
         return Err(SkillFailure::new(400, "Choose a folder on this computer that contains SKILL.md."));
     }
     let (mut files, mut size) = (Vec::new(), 0usize);
-    read_local_dir(folder, "", &mut files, &mut size)?;
+    read_local_dir(folder, "", &mut files, &mut size, false)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     named_package(&fb, files)
 }
 
-fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize) -> Result<(), SkillFailure> {
+fn read_local_dir(root: &Path, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, strict: bool) -> Result<(), SkillFailure> {
     let dir = if prefix.is_empty() { root.to_path_buf() } else { root.join(prefix) };
-    for entry in fs::read_dir(&dir).map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') { continue; }
+    for entry in fs::read_dir(&dir).map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")))? {
+        let entry = entry.map_err(|e| SkillFailure::new(422, e.to_string()))?;
+        let name = entry.file_name().into_string().map_err(|_| SkillFailure::new(422, "A skill file has an unsupported name."))?;
+        if name.starts_with('.') {
+            if strict { return Err(SkillFailure::new(422, "This old skill has hidden files. Kuvo cannot share it without losing files.")); }
+            continue;
+        }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
         let ft = entry.file_type().map_err(|e| SkillFailure::new(422, e.to_string()))?;
         if !is_relative_file(&rel) || rel.split('/').count() > 12 || (!ft.is_dir() && !ft.is_file()) {
             return Err(SkillFailure::new(422, "Skill folders can contain regular files and folders only."));
         }
-        if ft.is_dir() { read_local_dir(root, &rel, files, size)?; continue; }
+        if ft.is_dir() {
+            if !fs::symlink_metadata(entry.path()).is_ok_and(|m| kuvo_store::skills::real_directory(&m)) { return Err(SkillFailure::new(422, "Skill folders cannot contain links.")); }
+            read_local_dir(root, &rel, files, size, strict)?; continue;
+        }
         let bytes = read_regular_nofollow(&root.join(&rel), files.len(), *size)?;
         *size += bytes.len();
         files.push(pack_file(&rel, &bytes));
@@ -114,6 +121,9 @@ fn read_regular_nofollow(path: &Path, count: usize, size: usize) -> Result<Vec<u
     }
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf).map_err(|_| SkillFailure::new(409, "A skill file changed while it was read."))?;
+    if file.read(&mut [0u8;1]).map_err(|_| SkillFailure::new(409,"A skill file changed while it was read."))? != 0 {
+        return Err(SkillFailure::new(409,"A skill file changed while it was read."));
+    }
     Ok(buf)
 }
 
@@ -280,6 +290,43 @@ impl SkillStore {
         files::remove_file_synced(marker)
     }
 
+    /// A pre-library, Kuvo-owned package. Never guess at external folders,
+    /// silently omit hidden files or flatten links when adopting old work.
+    pub(crate) fn legacy_package(&self, name: &str) -> Result<Option<SkillPackage>, SkillFailure> {
+        if !is_item_id(name) { return Err(SkillFailure::new(422, "This old skill has an unsupported folder name.")); }
+        let folder = self.skills_dir.join(name);
+        if !crate::marketplace::skill_sources::owned_skill_path(&self.home, &self.skills_dir, &folder) {
+            return Err(SkillFailure::new(409, "Kuvo’s skills folder points outside its own directory."));
+        }
+        match fs::symlink_metadata(&folder) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if kuvo_store::skills::real_directory(&meta) => {},
+            _ => return Err(SkillFailure::new(409, "This old skill is not a regular folder.")),
+        }
+        if fs::symlink_metadata(folder.join(MARKETPLACE_SKILL)).is_ok() { return Ok(None); }
+        let mut list = Vec::new();
+        let mut size = 0;
+        read_local_dir(&folder, "", &mut list, &mut size, true)?;
+        list.sort_by(|a,b| a.path.cmp(&b.path));
+        if !kuvo_setup::marketplace_data::valid_catalog_skill_files(&list) {
+            return Err(SkillFailure::new(422, "This old skill cannot be shared without losing files."));
+        }
+        let text = list.iter().find(|f| f.path == "SKILL.md").and_then(|f| STANDARD.decode(&f.data).ok())
+            .and_then(|b| String::from_utf8(b).ok()).filter(|t| !t.contains('\0'))
+            .ok_or_else(|| SkillFailure::new(422, "This old skill’s SKILL.md is not text."))?;
+        if skill_about(&text).name.as_deref() != Some(name) {
+            return Err(SkillFailure::new(422, "This old skill’s name and folder name disagree. Kuvo cannot share it safely."));
+        }
+        Ok(Some(SkillPackage {name:name.into(), files:list, source:None}))
+    }
+
+    pub(crate) fn matching_legacy(&self, skill: &SkillPackage) -> bool {
+        let Ok(Some(legacy)) = self.legacy_package(&skill.name) else { return false; };
+        let mut files = skill.files.clone();
+        files.sort_by(|a,b| a.path.cmp(&b.path));
+        legacy.files == files && legacy.source == skill.source
+    }
+
     pub fn write_skill_package(&self, skill: &SkillPackage, managed: Option<&str>) -> Result<(), SkillFailure> {
         let ok = if managed.is_some() { is_item_id(&skill.name) && valid_skill_files(&skill.files) }
             else { is_skill_folder(&skill.name) && skill.files.iter().any(|f| f.path == "SKILL.md") };
@@ -297,6 +344,12 @@ impl SkillStore {
             Err(e) => return Err(SkillFailure::new(502, e.to_string())),
         };
         if replacing && (managed.is_none() || files::read(&target.join(MARKETPLACE_SKILL)).map_err(|e| SkillFailure::new(502, e.to_string()))?.is_none()) {
+            // Once the signed library contains exactly these bytes, adopt the
+            // folder in place by marking it. No local file is rewritten.
+            if let Some(rev) = managed && self.matching_legacy(skill) {
+                files::write_atomic(&target.join(MARKETPLACE_SKILL), rev.as_bytes()).map_err(|e| SkillFailure::new(502, e.to_string()))?;
+                return Ok(());
+            }
             return Err(SkillFailure::new(409, format!("A skill named {} is already installed on this computer.", skill.name)));
         }
         let mut nonce = [0u8; 8];

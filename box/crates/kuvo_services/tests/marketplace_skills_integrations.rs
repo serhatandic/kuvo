@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 async fn dispatch_json(disp: &Dispatcher, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let bytes = body.map(|v| Bytes::from(serde_json::to_vec(&v).unwrap())).unwrap_or_default();
-    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
+    let check_shape = matches!(path.split('?').next(), Some("kuvo/marketplace" | "kuvo/marketplace/apps/custom")) || path.starts_with("kuvo/marketplace/skill-editor") || path.starts_with("kuvo/marketplace/skill-name") || path.ends_with("/connections") || path.ends_with("/sign-in-all") || path.ends_with("/duplicates");
     let route_method = method.clone();
     let req = DispatchRequest {
         method,
@@ -697,7 +697,7 @@ async fn interrupted_managed_skill_swap_keeps_the_previous_package_until_project
 async fn interrupted_archive_copy_retires_the_source_once_and_recovery_keeps_the_restore_record() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
-    let folder = tmp.path().join("home/.claude/skills/durable-archive");
+    let folder = skills.store.skills_dir.join("durable-archive");
     put_skill(&folder, "durable-archive");
     let (_, detail) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/skills/durable-archive", None).await;
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/skills/durable-archive", Some(json!({"was": detail["revision"]}))).await.0, 200);
@@ -800,7 +800,7 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     let tmp = tempfile::tempdir().unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
     let name = "stage-collision";
-    let source = tmp.path().join("home/.claude/skills").join(name);
+    let source = skills.store.skills_dir.join(name);
     put_skill(&source, name);
     let (_, detail) = dispatch_json(&disp, Method::GET, &format!("kuvo/marketplace/skills/{name}"), None).await;
     assert_eq!(dispatch_json(&disp, Method::DELETE, &format!("kuvo/marketplace/skills/{name}"), Some(json!({"was":detail["revision"]}))).await.0, 200);
@@ -825,6 +825,33 @@ async fn an_unowned_archive_stage_is_not_deleted_or_used() {
     assert_eq!(fs::read_to_string(archive.join("example.txt")).unwrap(), "Keep this file.");
     assert!(!source.exists());
     assert!(journal.exists());
+    skills.stop();
+    mp.stop().await;
+}
+
+
+// The generated route shapes are the client's contract, including omitted
+// unknown fields. Everything goes through the resident Marketplace dispatcher.
+#[tokio::test]
+async fn skill_editor_contract_keeps_a_new_draft_and_reads_the_saved_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (disp,mp,skills,_vault) = make_marketplace_box(tmp.path()).await;
+    let route = "kuvo/marketplace/skill-editor";
+    let (status, empty) = dispatch_json(&disp,Method::GET,route,None).await;
+    assert_eq!(status,200);
+    assert!(empty.get("revision").is_none() && empty.get("draftAgent").is_none());
+    let (_, check) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-name?name=contract-skill",None).await;
+    assert_eq!(check["available"],true);
+    let (status, draft) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"update","version":empty["version"],"name":"contract-skill","description":"Contract","instructions":"Instructions."}))).await;
+    assert_eq!(status,200);
+    assert_eq!(draft["held"],true);
+    let (status,saved) = dispatch_json(&disp,Method::POST,route,Some(json!({"action":"save","version":draft["version"]}))).await;
+    assert_eq!(status,200);
+    assert_eq!(saved["held"],false);
+    let (status,read) = dispatch_json(&disp,Method::GET,"kuvo/marketplace/skill-editor?skill=contract-skill",None).await;
+    assert_eq!(status,200);
+    assert_eq!(read["revision"],saved["revision"]);
+    assert_eq!(read["instructions"],"Instructions.\n");
     skills.stop();
     mp.stop().await;
 }
