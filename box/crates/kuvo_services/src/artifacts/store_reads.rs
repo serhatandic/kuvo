@@ -168,28 +168,42 @@ impl StoreInner {
 }
 
 impl StoreInner {
-    /// Outputs (what was made in a conversation) in the order a page lists them, as the index
-    /// reads them (`ArtifactIndex::ordered`): one record of each file, the first in that order
-    /// (pinned, else the latest changed; filtered kinds by latest change alone), given to `take` while it wants more.
-    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, mut take: impl FnMut(Summary) -> bool) {
+    /// One record of each file in the order a page lists them, including records
+    /// of a file reached through more than one path.
+    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> io::Result<()> {
         let mut files = HashSet::new();
-        let _ = self.artifacts.ordered(sessions, words, kind, from, |artifact| {
-            if artifact.where_.sessions.is_empty()
-                || !artifact.versions.iter().any(|v| v.before != Some(true))
-                || !files.insert(self.file_of(&artifact).to_owned())
-            {
-                return true;
+        self.artifacts.ordered(sessions, words, kind, |summary| {
+            let header = &summary.header;
+            // The conversation owns the actual attachment. When retention removes it,
+            // an unpinned reference with no saved copy is no longer a listed picture.
+            if !summary.latest.kept && summary.latest.via.iter().any(|via| via == "attachment") {
+                match fs::metadata(&header.path) {
+                    Ok(meta) if meta.is_file() => {},
+                    Ok(_) => return Ok(()),
+                    Err(error) if is_not_found(&error) => return Ok(()),
+                    Err(error) => return Err(error),
+                }
             }
-            take(make_summary(artifact))
-        });
+            if header.where_.sessions.is_empty()
+                || !words.iter().all(|word| header.path.to_lowercase().contains(word))
+                || !files.insert(self.files.get(&header.id).unwrap_or(&header.path).clone())
+            {
+                return Ok(());
+            }
+            take(summary);
+            Ok(())
+        })
     }
 }
 
 impl ArtifactStore {
-    /// Outputs in a page's order, read only as far as `take` wants (`StoreInner::ordered_outputs`).
-    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, take: impl FnMut(Summary) -> bool) {
-        if let Some(inner) = self.history() {
-            inner.lock().unwrap().ordered_outputs(sessions, words, kind, from, take);
+    /// Stream summaries in a page's order, from its beginning, so the count
+    /// and every page use the same file identities.
+    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, take: impl FnMut(Summary)) -> io::Result<()> {
+        self.ensure_history().map_err(io::Error::other)?;
+        if let Some(inner) = self.deferred.inner.get() {
+            inner.lock().unwrap().ordered_outputs(sessions, words, kind, take)?;
         }
+        Ok(())
     }
 }

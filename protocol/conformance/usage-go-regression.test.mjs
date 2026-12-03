@@ -98,6 +98,11 @@ http.createServer((req,res) => {
   assert.equal((await account()).state,'signedIn');
   ended = true;
   assert.equal(go(await refresh()).problem.kind,'ended');
+  ended = false;
+  await until(async () => (await account()).state === 'signedIn',
+    'A renewed subscription must recover when Accounts is read, without manual refresh');
+  ended = true;
+  assert.equal(go(await refresh()).problem.kind,'ended');
 
   // A replacement key cannot inherit the old key's ended status, even before it is read.
   key('fixture-go-replacement');

@@ -422,6 +422,11 @@ impl Living {
                 .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
                 .to_owned();
             self.pipe.call("Page.enable", json!({}), Some(&id)).await?;
+            // Before the page loads anything: its requests carry the client hints too. A page that
+            // can't be dressed still works.
+            if let Err(error) = self.pipe.present_as_chrome(&id).await {
+                eprintln!("Couldn't name a page as Chrome: {error}");
+            }
             self.pipe
                 .call(
                     "Page.setInterceptFileChooserDialog",
@@ -642,6 +647,8 @@ impl Living {
                             .await
                             .frame_sessions
                             .insert(session.into(), target);
+                        // A frame of another site is its own process: it isn't dressed with its page.
+                        let _ = self.pipe.present_as_chrome(session).await;
                         let _ = self
                             .pipe
                             .call("Page.enable", json!({}), Some(session))

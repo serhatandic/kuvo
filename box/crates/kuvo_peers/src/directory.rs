@@ -630,6 +630,9 @@ pub struct Announcement {
     pub at: Millis,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heard: Option<Millis>,
+    /// Local receipt time of the directory itself, not of other peer mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_at: Option<Millis>,
     pub list: Vec<AnnouncedAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub features: Option<Vec<String>>,
@@ -790,6 +793,7 @@ impl Announcement {
             .take(400)
             .collect();
         input.remove("heard");
+        input.remove("receivedAt");
         input.remove("kind");
         if !input
             .get("computer")
@@ -799,6 +803,7 @@ impl Announcement {
         }
         let mut announcement: Self = serde_json::from_value(given).ok()?;
         announcement.heard = Some(now);
+        announcement.received_at = Some(now);
         announcement.moved = moved;
         announcement.kind = Some(peer.kind);
         if let Some((names, cut)) = features {

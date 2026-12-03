@@ -209,12 +209,12 @@ impl Connections {
 
     pub fn connection_state(&self, app: &InstalledApp) -> &'static str {
         if app.auth == "open" { return "ready"; }
-        let name = credentials_name(app);
-        self.vault.with_vault(|v| {
-            if !v.made() || v.locked() { return Ok("locked"); }
-            let Some(item) = v.named(&name)? else { return Ok("sign-in") };
-            Ok(if app.installation.is_none() || matches_installation(app, &v.values(&item.id)?) { "ready" } else { "sign-in" })
-        }).unwrap_or("locked")
+        match self.connection_details(app).state {
+            ConnectionState::Connected => "ready",
+            ConnectionState::Locked => "locked",
+            ConnectionState::NotSignedIn | ConnectionState::Refused => "sign-in",
+            _ => "unavailable",
+        }
     }
 
     pub(super) fn connection_details(&self, app: &InstalledApp) -> Connection {
@@ -238,7 +238,21 @@ impl Connections {
             let state = if values.contains_key("refused") || !usable { ConnectionState::Refused } else { ConnectionState::Connected };
             let signed_in_at = values.get("signed_in_at").and_then(|s| s.expose().parse().ok()).or(Some(item.created));
             Ok(Connection { state, signed_in_at })
-        }).unwrap_or(Connection { state: ConnectionState::Locked, signed_in_at: None })
+        }).unwrap_or_else(|error| Connection {
+            state: if error.status == 423 { ConnectionState::Locked } else { ConnectionState::Unavailable },
+            signed_in_at: None,
+        })
+    }
+
+    // Set up this computer's existing safe-store backed vault, not a shared vault item.
+    // Do this before opening OAuth, so a computer that cannot save its grant fails
+    // before the user signs in to the provider.
+    fn prepare_sign_in(&self) -> Result<(), ConnectionError> {
+        self.vault.with_vault(|v| {
+            if v.locked() { return Err(crate::vault::Error::refused(423, crate::vault::LOCKED)); }
+            if !v.made() { v.make()?; }
+            Ok(())
+        }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
 
     // A refusal belongs to the credential actually used, not a later sign-in.
@@ -278,6 +292,8 @@ impl Connections {
             if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
                 return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
             }
+            if v.locked() { return Err(crate::vault::Error::refused(423, crate::vault::LOCKED)); }
+            if !v.made() && expected_oauth.is_none() { v.make()?; }
             let before = v.named(&name)?;
             if let Some(expected) = expected_oauth {
                 // A refresh must never restore a credential the user disconnected,
@@ -383,7 +399,7 @@ impl Connections {
     }
 
     pub async fn start_sign_in(&self, app: &InstalledApp) -> Result<Value, ConnectionError> {
-        if self.connection_state(app) == "locked" { return Err(ConnectionError::new(423, "Unlock this computer’s vault before signing in.")); }
+        self.prepare_sign_in()?;
         let port = self.relay_port().ok_or_else(|| ConnectionError::new(503, "The Marketplace connection service is starting. Try again in a moment."))?;
         let now = now_ms();
         if let Ok(mut map) = self.flows.lock() {
@@ -426,7 +442,14 @@ impl Connections {
     }
 
     pub fn sign_in_status(&self, app: &InstalledApp, attempt: &str) -> Result<Value, ConnectionError> {
-        Ok(json!({ "state": if self.active_flow(app, attempt)?.done { "connected" } else { "waiting" } }))
+        let flow = self.active_flow(app, attempt)?;
+        if flow.done {
+            if self.connection_state(app) != "ready" {
+                return Err(ConnectionError::new(409, "The sign-in is no longer connected on this computer. Start again."));
+            }
+            return Ok(json!({ "state": "connected" }));
+        }
+        Ok(json!({ "state": "waiting" }))
     }
 
     pub fn cancel_sign_in(&self, app: &InstalledApp, attempt: &str) -> Result<(), ConnectionError> {
@@ -438,7 +461,7 @@ impl Connections {
         Ok(())
     }
 
-    pub async fn finish_sign_in(&self, app: &InstalledApp, attempt: &str, address: &str) -> Result<(), ConnectionError> {
+    pub async fn finish_sign_in(&self, app: &InstalledApp, attempt: &str, address: &str) -> Result<Vec<String>, ConnectionError> {
         let mut flow = self.active_flow(app, attempt)?;
         let url = Url::parse(address).map_err(|_| ConnectionError::new(400, "Paste the full address from the sign-in page."))?;
         let cb = Url::parse(&flow.redirect).map_err(|_| ConnectionError::new(400, "That address doesn’t match this sign-in."))?;
@@ -447,16 +470,23 @@ impl Connections {
         if url.origin() != cb.origin() || url.path() != cb.path() || !url.username().is_empty() || url.password().is_some()
             || q.get("state").map(String::as_str) != Some(flow.state.as_str()) || code.is_empty() || code.len() > 8192
         { return Err(ConnectionError::new(400, "That address doesn’t match this sign-in.")); }
-        if flow.done { return Ok(()); }
+        if flow.done {
+            self.sign_in_status(app, attempt)?;
+            return Ok(self.project_apps(None));
+        }
         {
             let mut g = self.flows.lock().map_err(|_| ConnectionError::new(500, "lock poisoned"))?;
             let f = g.get_mut(attempt).ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))?;
-            if f.done { return Ok(()); }
+            if f.done {
+                drop(g);
+                self.sign_in_status(app, attempt)?;
+                return Ok(self.project_apps(None));
+            }
             if f.finishing { return Err(ConnectionError::new(409, "This sign-in is finishing.")); }
             f.finishing = true;
         }
         let mut finishing = Finishing { flows:&self.flows, attempt, complete:false };
-        let result = async {
+        let result: Result<(), ConnectionError> = async {
         let (meta, ci) = (flow.discovery.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?, flow.client.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?);
         let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.into()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
@@ -476,8 +506,10 @@ impl Connections {
         self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default()), ("signed_in_at".into(), now_ms().to_string())]))?;
         Ok(())
         }.await;
-        finishing.complete = result.is_ok();
-        result
+        result?;
+        let problems = self.project_apps(None);
+        finishing.complete = true;
+        Ok(problems)
     }
 
 
@@ -571,11 +603,21 @@ impl Connections {
         }
 
         // Retire old settings projections once, deleting only entries we previously wrote
-        // (including an interrupted write). Never take over a server the user edited.
+        // (including an interrupted write). A separate old settings OAuth entry with the
+        // same endpoint also becomes redundant once the shared OAuth sign-in is usable here.
+        // Leave separate credentials, custom headers, configured OAuth clients, disabled
+        // servers and managed entries alone.
         let (before, pending) = fs::read_to_string(&self.app_index).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .map(|v| (v.get("before").and_then(Value::as_object).cloned().unwrap_or_default(), v.get("pending").and_then(Value::as_object).cloned().unwrap_or_default()))
             .unwrap_or_default();
-        if before.is_empty() && pending.is_empty() {
+        // Do not retire a legacy entry based on an earlier accepted setup snapshot.
+        let current = self.installations.read().ok();
+        let connected_oauth: Vec<_> = apps.iter().filter(|app|
+            app.auth == "oauth" && app.headers.is_empty() && wanted.contains_key(&server_name(&app.id))
+                && current.as_ref().is_some_and(|s| s.apps.iter().any(|a| a == *app))
+                && self.connection_details(app).state == ConnectionState::Connected
+        ).collect();
+        if before.is_empty() && pending.is_empty() && connected_oauth.is_empty() {
             return Vec::new();
         }
         let settings = match self.config.read_settings() { SettingsRead::Ok(m) => m, SettingsRead::Problem(p) => return vec![p] };
@@ -590,11 +632,50 @@ impl Connections {
                 changes.push(json!({ "path": [SERVERS[0], SERVERS[1], name], "value": Value::Null, "was": was }));
             }
         }
+        let mut retired = Map::new();
+        if !connected_oauth.is_empty() {
+            use crate::integrations::upgrade::{integration_catalog, integrations_file_for};
+            let managed = integration_catalog(&integrations_file_for(&self.config.home, self.config.is_mac), self.config.is_mac);
+            let legacy_sign_ins = kuvo_agents::mcp_oauth::McpSignIns::for_home(&self.config.home);
+            for (name, entry) in map_value_at(&settings, SERVERS).and_then(Value::as_object).into_iter().flatten() {
+                if super::routes::custom::local_id(&format!("local:here:{name}")).is_none()
+                    || managed.iter().any(|i| i.id == *name)
+                    || entry["type"] != "remote"
+                    || entry["disabled"] == true || entry["enabled"] == false
+                    || !entry["headers"].is_null() && !entry["headers"].as_object().is_some_and(Map::is_empty)
+                    || !(entry["oauth"].is_null() || entry["oauth"] == true)
+                    || !entry["url"].as_str().is_some_and(|url| connected_oauth.iter().any(|app| super::routes::duplicates::same_endpoint(url, &app.url)))
+                { continue; }
+                let url = entry["url"].as_str().expect("matched endpoint");
+                let id = kuvo_agents::tool_relay::sign_ins::integration_id(name, url);
+                if legacy_sign_ins.may_have_sign_in(&id) { continue; }
+                retired.insert(name.clone(), entry.clone());
+            }
+        }
+        // Recheck before the canonical CAS, including the local credential.
+        if !retired.is_empty() && self.installations.read().is_ok_and(|s|
+            connected_oauth.iter().all(|app| s.apps.iter().any(|a| a == *app)
+                && self.connection_details(app).state == ConnectionState::Connected))
+        {
+            match kuvo_store::settings::retire_opencode_servers(&self.config.home, &retired) {
+                Ok(names) => {
+                    let legacy_sign_ins = kuvo_agents::mcp_oauth::McpSignIns::for_home(&self.config.home);
+                    for name in names {
+                        let entry = &retired[name.as_str()];
+                        let id = kuvo_agents::tool_relay::sign_ins::integration_id(&name, entry["url"].as_str().expect("matched endpoint"));
+                        if legacy_sign_ins.may_have_sign_in(&id) { continue; }
+                        changes.push(json!({ "path": [SERVERS[0], SERVERS[1], name], "value": Value::Null, "was": entry }));
+                    }
+                },
+                Err(error) => return vec![format!("Couldn’t retire the old integration in OpenCode: {error}")],
+            }
+        }
         if !changes.is_empty()
             && let SettingsChanged::Err { message, .. } = self.config.change_settings(&Value::Array(changes))
         {
             return vec![message];
         }
+        if before.is_empty() && pending.is_empty() { return Vec::new(); }
         if let Err(error) = kuvo_store::settings::retire_opencode_marketplace(&self.config.home, &before, &pending) {
             return vec![format!("Couldn’t retire old Marketplace settings in OpenCode: {error}")];
         }
@@ -652,9 +733,8 @@ impl Connections {
             let flow = self.flows.lock().ok().and_then(|m| m.get(&state).cloned());
             if host_ok && let Some(flow) = flow {
                 let full = format!("http://{host}{path}{}", query.as_ref().map(|q| format!("?{q}")).unwrap_or_default());
-                if self.finish_sign_in(&flow.app, &flow.state, &full).await.is_ok() {
-                    let _ = self.project_apps(None);
-                    let mut r = plain(StatusCode::OK, "Connected. Return to Kuvo Code.");
+                if let Ok(problems) = self.finish_sign_in(&flow.app, &flow.state, &full).await {
+                    let mut r = plain(StatusCode::OK, if problems.is_empty() { "Connected. Return to Kuvo Code." } else { "Connected, but the tools couldn’t be prepared. Return to Kuvo Code." });
                     r.headers_mut().insert("cache-control", HeaderValue::from_static("no-store"));
                     r.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));
                     return r;

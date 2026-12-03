@@ -47,6 +47,72 @@ function storedZip(entryName, data) {
 const typescript = boxBinary().typescript;
 const skip = typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
+test("Cursor discovers Auto and runs a saved default session on it", { skip: typescript, timeout: 60000 }, async (t) => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  const id = "ses_cursor_old_default";
+  cur.seed(id, { model: "default" });
+  write(path.join(cur.control, "models.json"), JSON.stringify([
+    { id: "composer-2.5", displayName: "Composer 2.5" },
+    { id: "auto", displayName: "Auto" },
+  ]));
+  await cur.start();
+  const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+  assert.equal(offered.status, 200, offered.text);
+  const models = offered.json.models.filter(m => m.providerID === CURSOR_PROVIDER);
+  await cur.prompt(id, "hello old default");
+  const ended = idles(await cur.idles(id)).at(-1);
+  assert.equal(ended.outcome, "succeeded", JSON.stringify(ended));
+  assert.equal(cur.sent().at(-1).model.id, "auto");
+  assert.deepEqual(models.map(m => m.id), ["auto", "composer-2.5"]);
+});
+
+test("Cursor refuses a withdrawn model before calling the SDK and refreshes its list", { skip: typescript, timeout: 60000 }, async (t) => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  const id = "ses_cursor_withdrawn";
+  cur.seed(id, { model: "default" });
+  await cur.start();
+  await cur.prompt(id, "old model works");
+  assert.equal(idles(await cur.idles(id)).at(-1).outcome, "succeeded");
+  write(path.join(cur.control, "models.json"), JSON.stringify([
+    { id: "grok-4.7", displayName: "Grok 4.7" },
+    { id: "composer-2.5", displayName: "Composer 2.5" },
+  ]));
+  await cur.prompt(id, "withdrawn model");
+  const last = idles(await cur.idles(id, 2)).at(-1);
+  assert.equal(last.outcome, "failed");
+  assert.match(last.error.message, /no longer offers default|no longer among/);
+  assert.equal(cur.sent().length, 1);
+  assert.equal(cur.heard().some(e => e.op === "invalid-model"), false);
+  const offered = await request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+  assert.equal(offered.status, 200, offered.text);
+  assert.deepEqual(offered.json.models.filter(m => m.providerID === CURSOR_PROVIDER).map(m => m.id), ["grok-4.7", "composer-2.5"]);
+});
+
+test("Cursor retries a failed catalog read without offering a guessed default", { skip: typescript, timeout: 60000 }, async (t) => {
+  const cur = await scriptedCursor();
+  t.after(() => cur.close());
+  cur.go("models-unavailable");
+  await cur.start();
+  const read = () => request(cur.listener, "GET", "kuvo/models/offered?refresh=1", undefined, headers, 30000);
+  const failed = await read();
+  assert.equal(failed.status, 200, failed.text);
+  assert.equal(failed.json.models.some(m => m.providerID === CURSOR_PROVIDER), false);
+  assert.ok(failed.json.unavailable?.some(row => row.id === CURSOR_PROVIDER), failed.text);
+  fs.unlinkSync(path.join(cur.control, "models-unavailable"));
+  const recovered = await read();
+  assert.equal(recovered.status, 200, recovered.text);
+  assert.ok(recovered.json.models.some(m => m.providerID === CURSOR_PROVIDER && m.id === "composer-2"));
+  cur.go("models-unavailable");
+  const lost = await read();
+  assert.equal(lost.json.models.some(m => m.providerID === CURSOR_PROVIDER), false);
+  const passive = () => request(cur.listener, "GET", "kuvo/models/offered", undefined, headers, 30000);
+  assert.equal((await passive()).json.models.some(m => m.providerID === CURSOR_PROVIDER), false);
+  fs.unlinkSync(path.join(cur.control, "models-unavailable"));
+  assert.ok((await passive()).json.models.some(m => m.providerID === CURSOR_PROVIDER && m.id === "composer-2"));
+});
+
 describe("Cursor (not set up)", { skip }, () => {
   test("opening the app with Cursor not set up starts nothing and downloads nothing", { timeout: 60000 }, async (t) => {
     const cur = await scriptedCursor({ signedIn: false, installSdk: false });

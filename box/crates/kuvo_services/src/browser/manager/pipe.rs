@@ -15,6 +15,8 @@ use std::{
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use super::super::identity::{Host, Identity};
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Event {
@@ -48,8 +50,13 @@ pub(super) struct Pipe {
     stop: CancellationToken,
     pid: u32,
     finished: watch::Receiver<bool>,
+    identity: Option<Arc<Identity>>,
 }
 impl Pipe {
+    /// How this browser names itself, from the version it reported at launch.
+    pub fn identity(&self) -> Option<&Identity> {
+        self.identity.as_deref()
+    }
     pub fn pid(&self) -> u32 {
         self.pid
     }
@@ -73,6 +80,19 @@ impl Pipe {
                 break;
             }
         }
+    }
+    /// Makes one page say it is regular Chrome in its requests and `navigator.userAgentData` (the
+    /// browser's own launch argument has no client hints, and a page's is its own).
+    pub async fn present_as_chrome(&self, session: &str) -> io::Result<()> {
+        if let Some(identity) = self.identity() {
+            self.call(
+                "Emulation.setUserAgentOverride",
+                identity.page_override(),
+                Some(session),
+            )
+            .await?;
+        }
+        Ok(())
     }
     pub async fn call(
         &self,
@@ -136,7 +156,33 @@ mod platform {
     use std::{fs, path::PathBuf};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     const MAX_FRAME: usize = 80 << 20;
+    /// Starts Chrome naming itself as regular Chrome, so workers and every first request say so.
+    /// The pinned version is on disk; Chrome's own answer decides, and a different one restarts it.
     pub async fn launch(home: &Path, build: &Path, sandbox: bool) -> io::Result<Pipe> {
+        let host = Host::current();
+        let pinned = files::text_of(&build.join("chromium-version"))
+            .and_then(|version| Identity::of(version.trim(), &host));
+        let (pipe, product) = start(home, build, sandbox, pinned.as_ref()).await?;
+        let real = Identity::version_in(&product).and_then(|version| Identity::of(version, &host));
+        if real == pinned {
+            return Ok(Pipe {
+                identity: real.map(Arc::new),
+                ..pipe
+            });
+        }
+        pipe.stop_and_wait().await;
+        let (pipe, _) = start(home, build, sandbox, real.as_ref()).await?;
+        Ok(Pipe {
+            identity: real.map(Arc::new),
+            ..pipe
+        })
+    }
+    async fn start(
+        home: &Path,
+        build: &Path,
+        sandbox: bool,
+        identity: Option<&Identity>,
+    ) -> io::Result<(Pipe, String)> {
         let browser = home.join("browser");
         let profile = browser.join("profile");
         let own_home = browser.join("home");
@@ -177,6 +223,9 @@ mod platform {
         }
         if !sandbox {
             args.push("--no-sandbox".into());
+        }
+        if let Some(identity) = identity {
+            args.push(identity.launch_argument().into());
         }
         args.push("about:blank".into());
         spawn.args = args;
@@ -266,21 +315,24 @@ mod platform {
             stop: stop.clone(),
             pid,
             finished: done,
+            identity: None,
         };
         tokio::spawn(run(child, input, output, commands, events, stop, finished));
-        if let Err(error) = pipe
+        let version = pipe
             .call_for(
                 "Browser.getVersion",
                 json!({}),
                 None,
                 Duration::from_secs(30),
             )
-            .await
-        {
-            pipe.stop_and_wait().await;
-            return Err(error);
+            .await;
+        match version {
+            Ok(version) => Ok((pipe, version["product"].as_str().unwrap_or_default().into())),
+            Err(error) => {
+                pipe.stop_and_wait().await;
+                Err(error)
+            }
         }
-        Ok(pipe)
     }
     async fn run(
         mut child: ChildGroup,
@@ -336,5 +388,255 @@ mod platform {
         let _ =
             tokio::task::spawn_blocking(move || child.stop(Duration::from_secs(2), |_| {})).await;
         finished.send_replace(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    type Requests = Arc<Mutex<Vec<(String, String)>>>;
+
+    /// What a page, worker or frame of the test says about itself.
+    const REPORT: &str = "navigator.userAgent + '|' + JSON.stringify(navigator.userAgentData.brands)";
+
+    /// A server of the test's own, on `127.0.0.1` and (as another site) `localhost`: pages and
+    /// workers that report what they see, and every request's headers.
+    fn serve() -> (u16, Requests) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Requests::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || answer(stream, &log));
+            }
+        });
+        (port, seen)
+    }
+    fn answer(mut stream: std::net::TcpStream, log: &Requests) {
+        let mut buffer = [0u8; 8192];
+        let count = stream.read(&mut buffer).unwrap_or(0);
+        // Chrome opens spare connections ahead of its requests: they say nothing.
+        if count == 0 {
+            return;
+        }
+        let request = String::from_utf8_lossy(&buffer[..count]).to_string();
+        let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+        log.lock().unwrap().push((path.clone(), request));
+        let (kind, body) = match path.as_str() {
+            "/worker.js" => ("text/javascript", format!("postMessage({REPORT});")),
+            "/shared.js" => ("text/javascript", format!("onconnect = e => e.ports[0].postMessage({REPORT});")),
+            "/sw.js" => ("text/javascript", format!("addEventListener('message', e => e.source.postMessage({REPORT}));")),
+            "/frame" => ("text/html", format!("<script>parent.postMessage({REPORT}, '*')</script>")),
+            _ => ("text/html", "<!doctype html><title>t</title>".to_owned()),
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\naccess-control-allow-origin: *\r\n\r\n{body}",
+            body.len()
+        );
+    }
+    fn header(request: &str, name: &str) -> Option<String> {
+        request.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
+        })
+    }
+    async fn evaluate(pipe: &Pipe, session: &str, expression: &str) -> Value {
+        let answer = pipe
+            .call(
+                "Runtime.evaluate",
+                json!({"expression":expression,"awaitPromise":true,"returnByValue":true,"userGesture":true}),
+                Some(session),
+            )
+            .await
+            .unwrap();
+        assert!(answer.get("exceptionDetails").is_none(), "{answer}");
+        answer["result"]["value"].clone()
+    }
+
+    /// Stops Chrome and clears the temporary home, even when the test fails.
+    struct Cleanup(Pipe, std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            self.0.stop();
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = fs::remove_dir_all(&self.1);
+        }
+    }
+
+    /// A copy of the build whose `chromium-version` is whatever the test says, made of links to it.
+    fn build_saying(build: &Path, version: &str, folder: &Path) -> std::path::PathBuf {
+        let copy = folder.join("build");
+        fs::create_dir_all(&copy).unwrap();
+        for entry in fs::read_dir(build).unwrap().flatten() {
+            if entry.file_name() != "chromium-version" {
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(entry.path(), copy.join(entry.file_name())).unwrap();
+            }
+        }
+        fs::write(copy.join("chromium-version"), format!("{version}\n")).unwrap();
+        copy
+    }
+
+    /// Real headless Chrome, a profile of its own in a temporary home: a page, its workers, its
+    /// frames, its popups and its requests never say "Headless", and name the browser's real
+    /// version. `pinned` is what the build's `chromium-version` says (`None`: the build's own).
+    async fn check(pinned: Option<&str>) {
+        let build = std::path::PathBuf::from(
+            std::env::var_os("KUVO_TEST_CHROME_BUILD").expect("KUVO_TEST_CHROME_BUILD"),
+        );
+        let home = std::env::temp_dir().join(format!(
+            "kuvo-identity-{}-{}",
+            std::process::id(),
+            pinned.is_some()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("run")).unwrap();
+        let build = match pinned {
+            Some(version) => build_saying(&build, version, &home),
+            None => build,
+        };
+        let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
+        let pipe = Pipe::launch(&home, &build, sandbox).await.unwrap();
+        let _cleanup = Cleanup(pipe.clone(), home.clone());
+        let identity = pipe.identity().expect("the browser's identity").clone();
+        let real = pipe.call("Browser.getVersion", json!({}), None).await.unwrap();
+        let version = Identity::version_in(real["product"].as_str().unwrap()).unwrap().to_owned();
+        let major = version.split('.').next().unwrap().to_owned();
+        assert_eq!(identity.user_agent, Identity::of(&version, &Host::current()).unwrap().user_agent);
+        // The browser's own answer, before any page is asked.
+        assert_eq!(real["userAgent"], identity.user_agent.as_str());
+
+        let (port, seen) = serve();
+        let created = pipe
+            .call("Target.createTarget", json!({"url":"about:blank"}), None)
+            .await
+            .unwrap();
+        let attached = pipe
+            .call(
+                "Target.attachToTarget",
+                json!({"targetId":created["targetId"],"flatten":true}),
+                None,
+            )
+            .await
+            .unwrap();
+        let session = attached["sessionId"].as_str().unwrap().to_owned();
+        pipe.call("Page.enable", json!({}), Some(&session)).await.unwrap();
+        pipe.present_as_chrome(&session).await.unwrap();
+        // As the manager does: a frame of another site is its own process, dressed before it loads.
+        pipe.call(
+            "Target.setAutoAttach",
+            json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        let mut events = pipe.events();
+        let dresser = pipe.clone();
+        let page_session = session.clone();
+        let dressing = tokio::spawn(async move {
+            while let Ok(event) = events.recv().await {
+                if event.method == "Target.attachedToTarget"
+                    && event.session_id.as_deref() == Some(page_session.as_str())
+                    && let Some(frame) = event.params["sessionId"].as_str()
+                {
+                    if event.params["targetInfo"]["type"] == "iframe" {
+                        dresser.present_as_chrome(frame).await.unwrap();
+                    }
+                    let _ = dresser.call("Runtime.runIfWaitingForDebugger", json!({}), Some(frame)).await;
+                }
+            }
+        });
+        let address = format!("http://127.0.0.1:{port}/");
+        pipe.call("Page.navigate", json!({"url":address}), Some(&session))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if evaluate(&pipe, &session, "document.readyState === 'complete' && location.port !== ''").await == true {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let mut reports = vec![("page", evaluate(&pipe, &session, REPORT).await)];
+        for (name, script) in [
+            ("dedicated worker", "new Promise(done => { const w = new Worker('/worker.js'); w.onmessage = e => done(e.data); })"),
+            ("shared worker", "new Promise(done => { const w = new SharedWorker('/shared.js'); w.port.onmessage = e => done(e.data); })"),
+            ("service worker", "navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(r => new Promise(done => { navigator.serviceWorker.onmessage = e => done(e.data); r.active.postMessage(1); }))"),
+            ("cross-site frame", &format!("new Promise(done => {{ onmessage = e => done(e.data); const f = document.createElement('iframe'); f.src = 'http://localhost:{port}/frame'; document.body.append(f); }})")),
+        ] {
+            reports.push((name, evaluate(&pipe, &session, script).await));
+        }
+        assert_eq!(evaluate(&pipe, &session, "fetch('/echo').then(r => r.status)").await, 200);
+        // A popup's first request is made before anything can be applied to it.
+        evaluate(&pipe, &session, "window.open('/popup') && true").await;
+        for _ in 0..100 {
+            if seen.lock().unwrap().iter().any(|(path, _)| path == "/popup") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let high = evaluate(
+            &pipe,
+            &session,
+            "navigator.userAgentData.getHighEntropyValues(['fullVersionList','platform','architecture','platformVersion']).then(v => JSON.stringify(v))",
+        )
+        .await;
+        let requests = seen.lock().unwrap().clone();
+        dressing.abort();
+
+        for (name, report) in &reports {
+            let (agent, brands) = report.as_str().unwrap().split_once('|').unwrap();
+            assert_eq!(agent, identity.user_agent, "{name}");
+            assert!(agent.contains(&format!("Chrome/{major}.0.0.0")), "{name}");
+            assert!(!report.as_str().unwrap().contains("Headless"), "{name}: {report}");
+            assert!(brands.contains(&format!("\"brand\":\"Chromium\",\"version\":\"{major}\"")), "{name}: {brands}");
+            // Only a page's own override adds "Google Chrome": Chrome for Testing's own list for
+            // the workers that no page owns (shared and service) names Chromium alone.
+            if !name.ends_with("worker") || *name == "dedicated worker" {
+                assert!(brands.contains(&format!("\"brand\":\"Google Chrome\",\"version\":\"{major}\"")), "{name}: {brands}");
+            }
+        }
+        let high = high.as_str().unwrap();
+        assert!(!high.contains("Headless"), "{high}");
+        assert!(high.contains(&format!("\"version\":\"{version}\"")), "{high}");
+        let mut checked = 0;
+        for (path, request) in requests.iter().filter(|(path, _)| ["/", "/echo", "/frame", "/worker.js", "/sw.js"].contains(&path.as_str())) {
+            let agent = header(request, "user-agent").unwrap_or_else(|| panic!("{path} sent no User-Agent: {requests:?}"));
+            assert_eq!(agent, identity.user_agent, "{path}");
+            if path != "/worker.js" && path != "/sw.js" {
+                let hints = header(request, "sec-ch-ua").unwrap_or_else(|| panic!("{path} sent no Sec-CH-UA: {request}"));
+                assert!(!hints.contains("Headless") && hints.contains("Google Chrome") && hints.contains(&format!("v=\"{major}\"")), "{path}: {hints}");
+            }
+            checked += 1;
+        }
+        assert!(checked >= 4, "{requests:?}");
+        // The popup's very first request: a Chrome user agent, and no sign of "Headless".
+        let popup = requests.iter().find(|(path, _)| path == "/popup").expect("the popup's request");
+        assert_eq!(header(&popup.1, "user-agent").as_deref(), Some(identity.user_agent.as_str()));
+        if let Some(hints) = header(&popup.1, "sec-ch-ua") {
+            assert!(!hints.contains("Headless"), "popup: {hints}");
+        }
+        eprintln!("popup first request Sec-CH-UA: {:?}", header(&popup.1, "sec-ch-ua"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build (read only)"]
+    async fn chrome_names_itself_as_regular_chrome_everywhere() {
+        check(None).await;
+    }
+
+    /// A build whose version file is wrong is started again with what Chrome itself reports.
+    #[tokio::test]
+    #[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build (read only)"]
+    async fn a_wrong_version_file_is_corrected_by_chromes_own_answer() {
+        check(Some("1.0.0.0")).await;
     }
 }

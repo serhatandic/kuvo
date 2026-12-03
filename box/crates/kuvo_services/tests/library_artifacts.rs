@@ -1221,6 +1221,16 @@ async fn outputs_list_a_file_reached_two_ways_once() {
     assert_eq!(status, StatusCode::OK, "{value}");
     let paths: Vec<&str> = value["artifacts"].as_array().unwrap().iter().map(|row| row["path"].as_str().unwrap()).collect();
     assert_eq!(paths, vec![project.join("a.png").to_string_lossy(), project.join("b.png").to_string_lossy()]);
+    assert_eq!(value["total"], 2);
+    assert_eq!(value["imageTotal"], 2);
+    let picture_route = "kuvo/setup/outputs?session=ses_code&kind=picture&limit=1";
+    let (_, first, _) = call_route(&dispatcher, Method::GET, picture_route, None).await;
+    assert_eq!(first["total"], 2);
+    let (_, second, _) = call_route(&dispatcher, Method::GET,
+        &format!("{picture_route}&before={}", first["next"].as_str().unwrap()), None).await;
+    assert_eq!(second["total"], 2);
+    assert_eq!(second["artifacts"][0]["path"], own);
+    assert!(second["next"].is_null(), "the older alias must not reappear on another page");
 
     // The copy for the other computers: one row for b.png, naming both conversations it was in.
     store.change(&by_link, made("ses_other", "2026-11-20T11:00:00Z")).await;
@@ -1253,6 +1263,16 @@ async fn a_coding_agents_finished_calls_are_its_outputs() {
         directory: None,
     };
     let file_uri = |path: &Path| Url::from_file_path(path).unwrap().to_string();
+    let attached = make_file(&project.join("user.png"), b"picture from user");
+    recorder.heard(sessions.as_ref(), Event {
+        event_type: "session.inbox.enqueued".into(),
+        data: json!({"sessionID":"ses_agent", "inboxID":"msg_1", "item":{"type":"user","payload":{"files":[{"uri":file_uri(&attached)}]}}}),
+        directory: None,
+    }).await;
+    let attached_id = ArtifactStore::id_of(&attached.to_string_lossy());
+    fs::remove_file(&attached).unwrap();
+    assert_eq!(store.bytes(&attached_id, 1).flatten().unwrap(), b"picture from user",
+        "an attachment outside Kuvo's retained folder has its own output copy");
     hear_all(&recorder, sessions.as_ref(), turn_events("ses_agent", "msg_1", vec![
         done("c1", "generate_image", json!({ "prompt": "a hero image" }), json!([{ "type": "file", "uri": file_uri(&made), "mime": "image/png" }])),
         done("c2", "Read", json!({ "file_path": looked.to_string_lossy() }), json!([{ "type": "file", "uri": "data:image/png;base64,AAAA", "mime": "image/png" }])),
@@ -1267,7 +1287,9 @@ async fn a_coding_agents_finished_calls_are_its_outputs() {
     assert_eq!(status, StatusCode::OK, "{value}");
     let mut names: Vec<&str> = value["artifacts"].as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["before.png", "hero.png", "notes.md", "report.pdf"]);
+    assert_eq!(names, ["before.png", "hero.png", "notes.md", "report.pdf", "user.png"]);
+    assert_eq!(value["total"], 5);
+    assert_eq!(value["imageTotal"], 3);
 }
 
 // A file an old Codex reply made (an older bridge kept its directive as words) is shown in the
@@ -1857,4 +1879,75 @@ async fn quiet_outputs_do_not_write_the_index_among_many_sessions() {
         assert_eq!(artifact.versions[0].patch.as_deref(), Some(patch.as_str()));
     }
     assert!(retained_wal <= 5 * 1024 * 1024, "an old replay holds disk space during active work");
+}
+
+/// A long conversation's stored user pictures and agent outputs are all available,
+/// with whole-list counts independent of the cursor and the picture filter.
+#[tokio::test]
+async fn long_conversation_outputs_count_and_page_all_pictures() {
+    let home = tempfile::tempdir().unwrap();
+    let store = ArtifactStore::open(home.path().join("artifacts"),
+        StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
+    for i in 0..305 {
+        make_file(&home.path().join(format!("attachments/ses_long/paste-{i}/picture.png")), format!("picture {i}").as_bytes());
+    }
+    let made = Made {
+        where_: kuvo_services::artifacts::store::MadeWhere { session: Some("ses_long".into()), ..Default::default() },
+        ..Made::outside("write")
+    };
+    for name in ["agent.png", "notes.md"] {
+        let path = home.path().join(name);
+        make_file(&path, name.as_bytes());
+        store.change(&path.to_string_lossy(), made.clone()).await;
+    }
+    let prior_copies = store.storage().unwrap().copies;
+    let mut reg = Registry::new();
+    kuvo_services::artifacts::register(&mut reg, ArtifactHandle::Ready(store.clone()), None);
+    let dispatcher = reg.build(LineTiming::default());
+    for (filter, total) in [("", 307), ("&kind=picture", 306)] {
+        let mut cursor = String::new();
+        let mut ids = std::collections::HashSet::new();
+        loop {
+            let route = format!("kuvo/setup/outputs?session=ses_long{filter}{cursor}");
+            let (status, value, _) = call_route(&dispatcher, Method::GET, &route, None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value["total"], total);
+            assert_eq!(value["imageTotal"], 306);
+            let rows = value["artifacts"].as_array().unwrap();
+            if cursor.is_empty() {
+                assert_eq!(rows.len(), 200, "a page is bounded independently of its total");
+                assert!(value["next"].is_string());
+            }
+            for row in rows {
+                assert!(ids.insert(row["id"].as_str().unwrap().to_owned()), "duplicate row");
+            }
+            let Some(next) = value["next"].as_str() else { break };
+            cursor = format!("&before={next}");
+        }
+        assert_eq!(ids.len(), total);
+    }
+    assert_eq!(store.storage().unwrap().copies, prior_copies, "attachment retention owns the image bytes");
+    let original = home.path().join("attachments/ses_long/paste-0/picture.png");
+    let id = ArtifactStore::id_of(&original.to_string_lossy());
+    let (status, _, bytes) = call_route(&dispatcher, Method::GET, &format!("kuvo/artifacts/{id}/versions/1"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"picture 0");
+    fs::remove_file(original).unwrap();
+    let (_, value, _) = call_route(&dispatcher, Method::GET, "kuvo/setup/outputs?session=ses_long", None).await;
+    assert_eq!(value["total"], 306);
+    assert_eq!(value["imageTotal"], 305);
+    let (status, _, _) = call_route(&dispatcher, Method::GET, &format!("kuvo/artifacts/{id}/versions/1"), None).await;
+    assert_eq!(status, StatusCode::GONE);
+
+    // An explicit pin may keep its own copy; ordinary pasted pictures do not.
+    let pinned = home.path().join("attachments/ses_long/paste-1/picture.png");
+    let id = ArtifactStore::id_of(&pinned.to_string_lossy());
+    let (status, _, _) = call_route(&dispatcher, Method::POST, &format!("kuvo/artifacts/{id}/pin"), Some(json!({"pinned": true}))).await;
+    assert_eq!(status, StatusCode::OK);
+    fs::remove_file(pinned).unwrap();
+    let (status, _, bytes) = call_route(&dispatcher, Method::GET, &format!("kuvo/artifacts/{id}/versions/1"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"picture 1");
+    let (_, value, _) = call_route(&dispatcher, Method::GET, "kuvo/setup/outputs?session=ses_long", None).await;
+    assert_eq!(value["imageTotal"], 305);
 }

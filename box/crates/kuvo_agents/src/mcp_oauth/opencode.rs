@@ -55,3 +55,27 @@ pub fn sign_in(home: &Path, integration: &str, server: &str) -> Option<Grant> {
         from_open_code: Some(updated),
     })
 }
+
+/// A migration must not mistake a failed read of the agent's credential database
+/// for an absent credential. No tokens are loaded for this presence check.
+pub(super) fn may_have_active_sign_in(home: &Path, integration: &str) -> bool {
+    let database = database(home);
+    match database.try_exists() {
+        Ok(false) => return false,
+        Err(_) => return true,
+        Ok(true) => {}
+    }
+    let Ok(connection) = kuvo_store::sqlite::open_index(&database, Duration::from_secs(2)) else { return true };
+    let has_table = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='credential')",
+        [], |row| row.get::<_, bool>(0)
+    );
+    match has_table {
+        Ok(false) => false,
+        Ok(true) => connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM credential WHERE integration_id=?1 AND active=1)",
+            [integration], |row| row.get::<_, bool>(0)
+        ).unwrap_or(true),
+        Err(_) => true,
+    }
+}

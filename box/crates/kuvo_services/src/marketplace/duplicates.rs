@@ -7,7 +7,7 @@ pub(super) fn app_revision(app: &InstalledApp) -> String {
     sha256_hex(crate::config::sorted_json(&json!(app)).as_bytes())
 }
 
-pub(super) fn same_endpoint(a: &str, b: &str) -> bool {
+pub(in crate::marketplace) fn same_endpoint(a: &str, b: &str) -> bool {
     matches!((url::Url::parse(a), url::Url::parse(b)), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -45,15 +45,15 @@ impl MarketplaceService {
         if !remove {
             return (200, json!({"items":rows}));
         }
+        if matches.is_empty() {
+            return (200, json!({}));
+        }
         let requested = &body["items"];
         if requested != &json!(rows) {
             return no(
                 409,
                 "The existing integrations changed. Check the address again.",
             );
-        }
-        if matches.is_empty() {
-            return (200, json!({}));
         }
         let changes: Vec<_> = matches
             .into_iter()
