@@ -8,6 +8,10 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
+- Settings › Vault keeps website sign-ins and SSH keys on their own lists, each saying who can use it, with a search that stays quick with a thousand sign-ins.
+- Add an SSH key by pasting it (checked before it's added, with a plain reason when it has a passphrase) or have one made; its public key shows with Copy.
+- On the Mac that had Kuvo 0.7, Settings › Vault offers to bring its saved passwords over, explains the Keychain question first, shows progress and says why any stayed behind.
+- The browser panel asks "Save this password?" after you sign in by hand and offers your saved passwords on a sign-in form.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
