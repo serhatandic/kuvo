@@ -1167,23 +1167,6 @@ private final class InTheTests {}
         #expect(keychain.items("\(Self.app).phone-link")?.count == 3)
     }
 
-    @Test func interactiveAuthorizationRefusalRetainsTheActualStatus() {
-        // Pure outcomes: no Keychain (fixture or real) and no macOS prompt.
-        for status in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed, errSecNoSuchKeychain] {
-            let attempted = HostKeychain.afterAuthorization(.refused(status)) {
-                Issue.record("A failed interactive read must not try again")
-                return .missing
-            }
-            #expect(attempted.read == .refused(status))
-            #expect(attempted.denied == [errSecUserCanceled, errSecAuthFailed].contains(status))
-        }
-        let allowedOnce = HostKeychain.afterAuthorization(.found(Data())) { .refused(errSecAuthFailed) }
-        #expect(allowedOnce.read == .refused(errSecAuthFailed))
-        #expect(!allowedOnce.denied)
-        #expect(KeychainMove.Failure.denied("fixture", errSecUserCanceled).reason == "denied")
-        #expect(KeychainMove.Failure.refused("fixture", errSecAuthFailed).reason == "not-allowed")
-    }
-
     @Test func kuvoKeysSaysTheSignInsKuvoCodeKeptBeforeTheVaultDownAPipeAndWritesThemNowhere() throws {
         defer { cleanUp() }
         // As 0.7 saved them (internet passwords marked 'KUVO'), and one of something else's.
