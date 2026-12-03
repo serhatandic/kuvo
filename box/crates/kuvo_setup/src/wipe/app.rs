@@ -703,12 +703,12 @@ mod tests {
         kept.write("folder-version.json", &json!({"version": layout::VERSION}))
             .unwrap();
         kept.write_bytes("run/work", b"held data").unwrap();
-        let mut state = Link {
+        let mut state = Link(kuvo_store::link::Link {
             key: Some(encode(&[41; 32])),
             sign: Some(encode(&[42; 32])),
             secret: Some(encode(&[43; 32])),
-            ..Link::default()
-        };
+            ..Default::default()
+        });
         let own = Identity::read(&state).unwrap();
         actor::bootstrap(&kept, &mut state, &own, ComputerKind::Mac).unwrap();
         let mut roster = state
@@ -726,8 +726,9 @@ mod tests {
                 Some(OPERATION.into()),
             )
             .unwrap();
+        let setup = state.setup().unwrap().position.id.clone();
         state.extra.insert("localWipe".into(), json!({
-            "setup": state.setup().unwrap().position.id, "operation": OPERATION, "prepared": true,
+            "setup": setup, "operation": OPERATION, "prepared": true,
         }));
         actor::write_link(&kept, &state, ComputerKind::Mac).unwrap();
         let kind = AppWipeKind::LastComputer;

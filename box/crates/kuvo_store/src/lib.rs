@@ -29,3 +29,5 @@ pub mod subagents;
 pub mod queue_session;
 
 pub mod projects;
+
+pub mod link;

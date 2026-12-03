@@ -288,6 +288,7 @@ pub(crate) async fn prepare_app_wipe(
         )
         .await
         .map_err(app_error)?;
+        let before = link.clone();
         let Some(wipe) = link
             .extra
             .get_mut("localWipe")
@@ -301,7 +302,7 @@ pub(crate) async fn prepare_app_wipe(
             wipe.insert("hostKeysCleared".into(), Value::Bool(true));
         }
         wipe.insert("prepared".into(), Value::Bool(true));
-        crate::actor::write_link(&kept, link, model::ComputerKind::Mac)?;
+        crate::actor::update_link(&kept, &before, link, model::ComputerKind::Mac)?;
         target
             .prepare(kind, decision, member.as_ref(), link, &settings)
             .map_err(app_error)?;
@@ -388,7 +389,7 @@ async fn prepare_configured_backup(
         if let Some(point) = point {
             let mut next = link.clone();
             next.extra["localWipe"]["backup"] = serde_json::to_value(point)?;
-            crate::actor::write_link(kept, &next, kind).map_err(io::Error::other)?;
+            crate::actor::update_link(kept, link, &mut next, kind).map_err(io::Error::other)?;
             *link = next;
         }
     }
@@ -433,7 +434,7 @@ pub(crate) async fn prepare_headless(
     }
     let mut next = link.clone();
     next.extra["localWipe"]["prepared"] = Value::Bool(true);
-    crate::actor::write_link(&kept, &next, model::ComputerKind::Machine)
+    crate::actor::update_link(&kept, link, &mut next, model::ComputerKind::Machine)
         .map_err(io::Error::other)?;
     *link = next;
     Ok(())

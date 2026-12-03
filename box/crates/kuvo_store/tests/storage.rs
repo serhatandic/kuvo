@@ -817,3 +817,31 @@ fn a_dangling_record_is_not_an_absent_record() {
     assert!(files::read_state::<serde_json::Value>(&path).is_err());
     assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
 }
+
+#[test]
+fn a_link_owner_merges_an_independent_change_and_refuses_a_stale_or_unreadable_record() {
+    use kuvo_store::link::{self, Link};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("link.json");
+    let before: Link = serde_json::from_value(json!({"formatVersion":1,"name":"Before","other":0})).unwrap();
+    let mut after = before.clone();
+    after.name = Some("Renamed".into());
+    {
+        let _lock = link::lock(&path).unwrap();
+        let mut other = before.clone();
+        other.extra.insert("other".into(), json!(1));
+        link::write(&path, &other).unwrap();
+    }
+    {
+        let _lock = link::lock(&path).unwrap();
+        let saved = link::merge(&path, &before, &after, false, |_| {}).unwrap();
+        assert_eq!(saved.name.as_deref(), Some("Renamed"));
+        assert_eq!(saved.extra["other"], json!(1));
+    }
+    for bytes in [br#"{"formatVersion":2,"name":"Before"}"#.as_slice(), b"{"] {
+        let _lock = link::lock(&path).unwrap();
+        fs::write(&path, bytes).unwrap();
+        assert!(link::merge(&path, &before, &after, false, |_| {}).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
