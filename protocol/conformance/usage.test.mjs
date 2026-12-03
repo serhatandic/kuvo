@@ -5180,10 +5180,12 @@ test('The same ChatGPT identity merges native Codex and engine OAuth history, in
   let last;const merged=await until(async()=>{last=await read();const rows=last.rows.filter(r=>r.service==='codex'&&r.days.length);return rows.length===1&&rows[0].days.reduce((n,d)=>n+d.tokens,0)===170&&rows[0];},()=> 'Native and engine history did not merge '+JSON.stringify(last),30000,100);
   assert.ok(merged.identity);assert.equal(merged.boxes.length,2);assert.ok(merged.boxes.some(b=>b.provider==='openai'));assert.ok(merged.boxes.some(b=>b.provider==='codex-cli'));
   const index=path.join(box.home,'agents','usage','insights.sqlite'),checkpoint=()=>{const d=new DatabaseSync(index,{readOnly:true});try{return d.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%' ORDER BY key").all();}finally{d.close();}};
-  const before=checkpoint().filter(row=>!row.key.endsWith('/decoded'));assert.ok(before.length>0);
+  const before=checkpoint();assert.ok(before.some(row=>!row.key.endsWith('/decoded')));
   await call('POST',base+'/refresh?zone=UTC',{});const after=checkpoint();
-  assert.deepEqual(after.filter(row=>!row.key.endsWith('/decoded')),before,'An unchanged engine database changed its content checkpoint');
-  assert.ok(after.filter(row=>row.key.endsWith('/decoded')).length>0);assert.ok(after.filter(row=>row.key.endsWith('/decoded')).every(row=>JSON.parse(row.body)===0),'An unchanged engine database decoded maker rows again');
+  // The durable decoded count describes the last committed change, not each
+  // read-only refresh. A no-op refresh must not rewrite even its checkpoint.
+  assert.deepEqual(after,before,'An unchanged engine database rewrote its checkpoint');
+  const refreshed=await read();assert.equal(refreshed.rows.find(r=>r.service==='codex'&&r.days.length).days.reduce((n,d)=>n+d.tokens,0),170);
 });
 
 test('One Claude sign-in adds its history on two computers, then an account removed here leaves the other’s usage',{timeout:120000},async t=>{

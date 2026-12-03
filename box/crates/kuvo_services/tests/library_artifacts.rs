@@ -1790,3 +1790,71 @@ fn a_library_with_an_unreadable_or_invalid_index_preserves_saved_images() {
     assert_eq!(store.get(&other.id).unwrap(), other);
     assert_eq!(fs::read(&kept.path).unwrap(), b"saved image");
 }
+
+/// Rebuilding a large Outputs history may need a large replay transaction, but
+/// it must not leave that temporary WAL allocated throughout ordinary work.
+#[tokio::test]
+async fn quiet_outputs_do_not_write_the_index_among_many_sessions() {
+    use std::io::Write;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("artifacts");
+    fs::create_dir_all(root.join("log")).unwrap();
+    let mut journal = fs::File::create(root.join("log/0000-00.jsonl")).unwrap();
+    let patch = "x".repeat(24_000);
+    let at = "2026-01-01T00:00:00.000Z";
+    let hash = format!("sha256:{}", hex::encode(Sha256::digest(b"first version")));
+    let mut paths = Vec::new();
+    for n in 0..320 {
+        let path = home.path().join(format!("output-{n}.txt"));
+        let id = ArtifactStore::id_of(&path.to_string_lossy());
+        fs::write(&path, "first version").unwrap();
+        let line = json!({
+            "formatVersion": 1,
+            "a": {"id": id, "path": path, "name":format!("output-{n}.txt"), "kind":"document",
+                  "type":"text/plain", "where":{"sessions":[format!("ses_{n}")], "bots":[], "groups":[]},
+                  "pinned":null, "gone":null, "updated":at},
+            "v": {"n":1, "at":at, "by":{"kind":"agent"}, "via":["write"], "status":"added",
+                  "edits":1, "size":13, "hash":hash, "kept":false, "patch":patch}
+        });
+        writeln!(journal, "{line}").unwrap();
+        paths.push(path);
+    }
+    drop(journal);
+    let store = ArtifactStore::open(&root, StoreOptions { disk: Some(plenty_disk()), ..Default::default() }).unwrap();
+    store.tidied().await;
+    let wal = root.join("index-v1.sqlite-wal");
+    let index = root.join("index-v1.sqlite");
+    let replay_wal = fs::metadata(&wal).unwrap().len();
+    assert!(replay_wal > 4 * 1024 * 1024, "the fixture must need an oversized WAL on replay");
+    let made = |n: usize| Made {
+        separate: true, via: "write".into(),
+        where_: MadeWhere { session: Some(format!("ses_{n}")), ..Default::default() },
+        ..Default::default()
+    };
+    let before = fs::read(&index).unwrap();
+    let before_wal = fs::read(&wal).unwrap();
+    let started = std::time::Instant::now();
+    for _ in 0..8 {
+        for (n, path) in paths.iter().take(8).enumerate() {
+            assert!(store.change(&path.to_string_lossy(), made(n)).await.is_none());
+        }
+    }
+    let quiet_elapsed = started.elapsed();
+    assert!(fs::read(&wal).unwrap() == before_wal, "unchanged output reports wrote the WAL");
+    assert!(fs::read(&index).unwrap() == before, "unchanged output reports wrote the index");
+    let started = std::time::Instant::now();
+    for round in 0..2 {
+        for (n, path) in paths.iter().take(8).enumerate() {
+            fs::write(path, format!("new version {round}")).unwrap();
+            assert!(store.change(&path.to_string_lossy(), made(n)).await.is_some());
+        }
+    }
+    let retained_wal = fs::metadata(&wal).unwrap().len();
+    eprintln!("320 sessions: 64 unchanged reports in {quiet_elapsed:?}, 16 genuine edits in {:?}; WAL allocated {replay_wal} bytes on replay, now {retained_wal}", started.elapsed());
+    for (n, path) in paths.iter().enumerate() {
+        let artifact = store.at(&path.to_string_lossy()).unwrap();
+        assert_eq!(artifact.versions.len(), if n < 8 { 3 } else { 1 });
+        assert_eq!(artifact.versions[0].patch.as_deref(), Some(patch.as_str()));
+    }
+    assert!(retained_wal <= 5 * 1024 * 1024, "an old replay holds disk space during active work");
+}

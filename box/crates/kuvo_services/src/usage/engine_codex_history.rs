@@ -90,10 +90,12 @@ pub fn source(
     sign: SignIn,
     scanned: i64,
     place: &str,
+    changed: bool,
 ) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT OR REPLACE INTO engine_codex_source VALUES(?,?,?,?,?)",
-        params![key, sign.active(), sign.since(), scanned, place],
+        "INSERT INTO engine_codex_source VALUES(?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET active=excluded.active,since=excluded.since,scanned=excluded.scanned,place=excluded.place
+         WHERE ?6 OR active IS NOT excluded.active OR since IS NOT excluded.since OR place IS NOT excluded.place",
+        params![key, sign.active(), sign.since(), scanned, place, changed],
     )?;
     Ok(())
 }
@@ -121,17 +123,18 @@ fn counts(raw: Option<&Value>) -> Counts {
 pub fn observe(db: &Connection, source: &str, record: &Record, pricing: &Pricing) -> Result<()> {
     let at = record.completed.unwrap_or(record.created);
     if record.provider.as_deref() != Some("openai") || !record.codex_history {
-        db.execute(
+        db.prepare_cached(
             "DELETE FROM engine_codex_call WHERE source=? AND table_version=? AND call=?",
-            params![source, record.version, &record.call],
-        )?;
+        )?
+        .execute(params![source, record.version, &record.call])?;
         return Ok(());
     }
     let counts = counts(record.usage.as_ref());
     let model = record.model.as_deref().unwrap_or("").trim();
     let price = super::codex_pricing::price(pricing, model, at, &counts, None);
-    db.execute(
-        "INSERT OR REPLACE INTO engine_codex_call VALUES(?,?,?,?,?,?,?,?,?)",
+    db.prepare_cached(
+        "INSERT INTO engine_codex_call VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source,table_version,call) DO UPDATE SET at=excluded.at,model=excluded.model,counts=excluded.counts,tokens=excluded.tokens,cost=excluded.cost,unknown=excluded.unknown
+         WHERE at IS NOT excluded.at OR model IS NOT excluded.model OR counts IS NOT excluded.counts OR tokens IS NOT excluded.tokens OR cost IS NOT excluded.cost OR unknown IS NOT excluded.unknown")?.execute(
         params![
             source,
             record.version,
