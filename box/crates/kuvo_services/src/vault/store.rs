@@ -141,6 +141,11 @@ impl Vault {
         }
     }
 
+    /// Explicit stand-in for integration tests with disposable homes.
+    pub fn open_fixture(home: &Path) -> Self {
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)) }
+    }
+
     pub fn on_host(&self) -> bool {
         matches!(self.backend, Backend::Keychain(_))
     }
@@ -168,9 +173,14 @@ impl Vault {
     }
 
     pub fn unlock(&mut self, key: &str) -> bool {
+        self.unlock_legacy(key).unwrap_or(false)
+    }
+
+    pub(super) fn unlock_legacy(&mut self, key: &str) -> Result<bool> {
+        let _writer = Writer::acquire(&self.home)?;
         match &mut self.backend {
-            Backend::Encrypted(store) => store.unlock(key),
-            Backend::Keychain(_) => false,
+            Backend::Encrypted(store) => store.unlock_legacy(key),
+            Backend::Keychain(_) => Ok(false),
         }
     }
 
@@ -193,6 +203,9 @@ impl Vault {
     }
 
     pub fn prime(&mut self) -> Result<()> {
+        if let Backend::Encrypted(store) = &mut self.backend {
+            store.prime();
+        }
         if self.on_host() {
             let pending_first = self.read_transaction()?
                 .map(|transaction| transaction.first_generations()).unwrap_or_default();

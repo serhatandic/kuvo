@@ -617,7 +617,7 @@ pub async fn read(ctx: &Context) -> Value {
             "vault",
             "Vault",
             format!(
-                "{}’s vault is locked since it started again, so its agents can’t use it. Unlocking it takes the key it was made with, which this app doesn’t keep.",
+                "{}’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.",
                 if computer.starts_with("this ") {
                     capitalized(&computer)
                 } else {
@@ -654,10 +654,7 @@ pub async fn read(ctx: &Context) -> Value {
         let grants=known.grants.iter().filter(|g|g.item==item.id).collect::<Vec<_>>();
         if grants.iter().any(|g|g.how==How::Own){row["badge"]=json!({"words":"On its own","tone":"good"});}else if !grants.is_empty(){row["badge"]=json!({"words":"Asks","tone":"quiet"});}row
     }).collect::<Vec<_>>();
-    let mut add = json!({"id":"add","title":"Add Item…","form":{"title":"Add Item","submit":"Add","fields":form_fields(None),"note":kept_words(state,&computer)}});
-    if !state.made {
-        add["can"] = json!({"why":format!("There’s no vault on {computer} yet. This app can’t make one: it doesn’t keep the key that unlocks a vault after its computer restarts.")});
-    }
+    let add = json!({"id":"add","title":"Add Item…","form":{"title":"Add Item","submit":"Add","fields":form_fields(None),"note":kept_words(state,&computer)}});
     let mut list = json!({"id":"items","title":"Items","kind":"list","items":items,"add":add,"empty":"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."});
     if items.len() > 6 {
         list["search"] = json!({"placeholder":"Search the vault","empty":"Nothing in the vault matches “{query}”."});
