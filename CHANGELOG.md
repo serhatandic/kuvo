@@ -6,7 +6,6 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
-- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
 - Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
 - Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
@@ -23,6 +22,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark All as Read says if it couldn’t finish.
 
 - Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
+- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files. These improvements take effect after an update as soon as ongoing Codex work finishes, without interrupting it.
 - Usage readings keep the newest valid reading when an account is signed in more than once, explain why a reading failed, and show Antigravity again wherever its usage is readable.
 - Kuvo writes less to disk while agents work, without losing the usage they report.
 
