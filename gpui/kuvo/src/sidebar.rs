@@ -597,9 +597,8 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
             let header = NavRow::new(SharedString::from(format!("project-{directory}")), label)
                 .icon(project_icon(collapsed))
                 .cursor(cursor);
-            // Its menu, from a ••• under the pointer and from a right-click: Remove Project (on
-            // another computer, only while it can be changed from here).
-            let manages = listing.project(directory).and_then(|project| project.on.as_ref()).is_none_or(|on| on.manages());
+            // Its menu, from a ••• under the pointer and from a right-click, on every computer's:
+            // its box says what can't be done now (another computer away, say).
             let build = project_menu(directory.clone(), cx);
             let more_selector = format!("project-{}-more", group.name);
             let hover = c.pressed;
@@ -628,17 +627,13 @@ fn line_row(workspace: &mut Workspace, line: &Line, cursor: bool, cx: &mut Conte
                     }))
             });
             let mut header = header
-                .hover_trailing(div().flex().items_center().gap(space::S0_5).when(manages, |d| d.child(more)).children(add))
+                .hover_trailing(div().flex().items_center().gap(space::S0_5).child(more).children(add))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_project(&toggle, cx)));
             if let Some(trailing) = trailing {
                 header = header.trailing(trailing);
             }
             let selector = format!("project-{}", group.name);
-            let header: AnyElement = if manages {
-                ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).into_any_element()
-            } else {
-                header.into_any_element()
-            };
+            let header: AnyElement = ContextMenuArea::new(SharedString::from(format!("ctx-project-{directory}")), header, build).into_any_element();
             crate::shot_points::capture(selector.clone(), div().debug_selector(move || selector).child(header)).into_any_element()
         }
         Line::Session { id, section, .. } => session_row(workspace, id, section, cursor, cx),
