@@ -11,7 +11,7 @@ fn pattern(cell: &'static OnceLock<Regex>, text: &str) -> &'static Regex {
 /// The first version number in some text: "2.1.156 (Claude Code)", "codex-cli 0.159.3".
 pub fn version_in(text: &str) -> Option<String> {
     static VERSION: OnceLock<Regex> = OnceLock::new();
-    let found = pattern(&VERSION, r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b").captures(text)?;
+    let found = pattern(&VERSION, r"\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b").captures(text)?;
     Some(found[1].to_owned())
 }
 

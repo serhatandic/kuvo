@@ -26,6 +26,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
 - The new-chat screen stays responsive when working through the sidebar, even in large windows and at the brightest time of day.
+- OpenCode 2.4.4 updates correctly, and coding agent update notices keep one current row per agent on each computer, with the result preserved after reconnecting.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 

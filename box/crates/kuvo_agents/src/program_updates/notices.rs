@@ -16,7 +16,7 @@ use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{Maintenance, compare_versions, lock, now_ms};
+use super::{Maintenance, UpdateResult, compare_versions, lock, now_ms};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,10 +34,21 @@ impl Kind {
     }
 }
 
+/// The outcome of an update asked of this notice's program. Kept with the row, not
+/// with the client that clicked it. Interrupted attempts are checked again on startup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Progress {
+    Updating,
+    Updated,
+    Failed { message: String },
+    Interrupted,
+}
+
 /// A notice as it's kept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Notice {
-    /// `<program>-<kind>-<version>`: the same notice whenever it's decided again.
+    /// The same ID for an offered version and the result of updating to it.
     id: String,
     program: String,
     name: String,
@@ -60,6 +71,8 @@ struct Notice {
     seen: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    progress: Option<Progress>,
 }
 
 /// A notice as a client gets it: the box's words, and what can be done about it.
@@ -81,6 +94,9 @@ pub struct Served {
     /// `update`: `POST kuvo/agents/api/kuvo/updates/<provider>`. None where Kuvo Code can't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    // Progress is published in the retained bell's data map, not the legacy notice route.
+    #[serde(skip)]
+    pub progress: Option<Progress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -112,37 +128,45 @@ struct Kept {
 }
 
 impl Kept {
-    fn active(&self) -> Vec<&Notice> {
-        // Older stores retained acknowledged IDs even after the cause went away.
-        // Recheck their last known version and any superseding available notice.
-        let mut newest = BTreeMap::<&str, &str>::new();
+    fn active(&self, automatic: bool) -> Vec<&Notice> {
+        let mut newest = BTreeMap::<&str, &Notice>::new();
         for notice in &self.notices {
-            if notice.kind == Kind::Available && !notice.retired {
-                let version = newest.entry(&notice.program).or_insert(&notice.version);
-                if compare_versions(version, &notice.version).is_lt() {
-                    *version = &notice.version;
-                }
+            if notice.retired || (automatic && notice.kind == Kind::Available) {
+                continue;
+            }
+            let installed = self.versions.get(&notice.program).and_then(Value::as_str);
+            let holds = match notice.kind {
+                Kind::Available => installed.is_none_or(|installed| {
+                    compare_versions(installed, &notice.version).is_lt()
+                        || matches!(notice.progress, Some(Progress::Updating | Progress::Interrupted))
+                }),
+                Kind::Updated => installed.is_none_or(|installed| installed == notice.version),
+            };
+            if holds && newest.get(notice.program.as_str()).is_none_or(|before| {
+                compare_versions(&notice.version, &before.version)
+                    .then((notice.kind == Kind::Updated).cmp(&(before.kind == Kind::Updated)))
+                    .then(notice.at.cmp(&before.at))
+                    .is_gt()
+            }) {
+                newest.insert(&notice.program, notice);
             }
         }
-        self.notices
-            .iter()
-            .filter(|notice| {
-                if notice.retired {
-                    return false;
-                }
-                let installed = self.versions.get(&notice.program).and_then(Value::as_str);
-                match notice.kind {
-                    Kind::Available => {
-                        installed.is_none_or(|installed| {
-                            compare_versions(installed, &notice.version).is_lt()
-                        }) && newest
-                            .get(notice.program.as_str())
-                            .is_some_and(|version| *version == notice.version)
-                    }
-                    Kind::Updated => installed.is_none_or(|installed| installed == notice.version),
-                }
-            })
-            .collect()
+        newest.into_values().collect()
+    }
+
+    fn start_progress(&mut self, program: &str) -> bool {
+        let Some((id, at)) = self.active(false).into_iter()
+            .find(|notice| notice.program == program && notice.kind == Kind::Available)
+            .map(|notice| (notice.id.clone(), notice.at)) else { return false; };
+        let Some(index) = self.notices.iter().position(|notice| notice.id == id && notice.at == at && !notice.retired) else { return false; };
+        for (i, notice) in self.notices.iter_mut().enumerate() {
+            if i == index {
+                notice.progress = Some(Progress::Updating);
+            } else if notice.program == program && matches!(notice.progress, Some(Progress::Updating)) {
+                notice.progress = None;
+            }
+        }
+        true
     }
 }
 
@@ -191,6 +215,10 @@ impl UpdateNotices {
 
     /// `now` as just read, with the agents updating themselves (`automatic`) or not.
     pub fn note(&self, now: ProgramNow, automatic: bool) -> Decided {
+        self.note_running(now, automatic, false)
+    }
+
+    pub(crate) fn note_running(&self, now: ProgramNow, automatic: bool, running: bool) -> Decided {
         let _change = lock(&self.change);
         let Some(installed) = now.maintenance.installed.clone() else {
             return Decided::default();
@@ -213,7 +241,19 @@ impl UpdateNotices {
         // are remembered so their old acknowledgement survives a rollback.
         for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
             notice.retired |= match notice.kind {
-                Kind::Available => !compare_versions(&installed, &notice.version).is_lt(),
+                Kind::Available => {
+                    if matches!(notice.progress, Some(Progress::Interrupted)) && installed == notice.version {
+                        notice.kind = Kind::Updated;
+                        notice.progress = Some(Progress::Updated);
+                        false
+                    } else {
+                        if matches!(notice.progress, Some(Progress::Interrupted)) {
+                            notice.progress = Some(Progress::Failed { message: "The update was interrupted. Try again.".into() });
+                        }
+                        !compare_versions(&installed, &notice.version).is_lt()
+                            && !matches!(notice.progress, Some(Progress::Updating))
+                    }
+                },
                 Kind::Updated => notice.version != installed,
             };
         }
@@ -230,6 +270,7 @@ impl UpdateNotices {
             shown: now.maintenance.shown.clone(),
             seen: false,
             retired: false,
+            progress: None,
         };
         let mut new = None;
         let latest = now.maintenance.latest.as_deref();
@@ -254,9 +295,7 @@ impl UpdateNotices {
         {
             // A newer one than an earlier notice's replaces it; the same one is never raised twice.
             for notice in kept.notices.iter_mut().filter(|notice| mine(notice)) {
-                if notice.kind == Kind::Available
-                    && compare_versions(&notice.version, latest).is_lt()
-                {
+                if compare_versions(&notice.version, latest).is_lt() {
                     notice.retired = true;
                 }
             }
@@ -266,8 +305,14 @@ impl UpdateNotices {
                 new = Some(made(Kind::Available, latest, &installed));
             }
         }
-        if let Some(notice) = &new {
+        if let Some(notice) = &mut new {
+            if notice.kind == Kind::Available && running {
+                notice.progress = Some(Progress::Updating);
+            }
             kept.notices.push(notice.clone());
+        }
+        if running {
+            kept.start_progress(&now.program);
         }
         for notice in kept
             .notices
@@ -278,13 +323,13 @@ impl UpdateNotices {
             notice.provider = Some(now.provider.clone());
             notice.updates = Some(now.updates);
             notice.shown = now.maintenance.shown.clone();
-            if notice.kind == Kind::Available {
+            if notice.kind == Kind::Available && !matches!(notice.progress, Some(Progress::Updating | Progress::Interrupted)) {
                 notice.from = Some(installed.clone());
             }
         }
         // Retain only the legacy seen IDs after resolution. Unseen resolved records
         // can be dropped; keeping them forever would suppress a legitimate later rollback.
-        kept.notices.retain(|notice| !notice.retired || notice.seen);
+        kept.notices.retain(|notice| !notice.retired || notice.seen || matches!(notice.progress, Some(Progress::Updating)));
         let changed = serde_json::to_value(&kept).ok() != before;
         // (Not kept, so not told: it's decided again the next time it's read.)
         if changed && self.write(&kept).is_err() {
@@ -308,8 +353,7 @@ impl UpdateNotices {
     pub fn bell_list(&self) -> Vec<Served> {
         let kept = self.read().unwrap_or_default();
         let automatic = self.automatic();
-        let mut notices = kept.active();
-        notices.retain(|notice| !automatic || notice.kind != Kind::Available);
+        let mut notices = kept.active(automatic);
         notices.sort_by_key(|notice| std::cmp::Reverse(notice.at));
         notices
             .into_iter()
@@ -332,27 +376,86 @@ impl UpdateNotices {
         }
         self.read()
             .unwrap_or_default()
-            .active()
+            .active(false)
             .into_iter()
-            .filter(|notice| notice.kind == Kind::Available && notice.updates.is_none())
+            .filter(|notice| notice.kind == Kind::Available && (notice.updates.is_none() || matches!(notice.progress, Some(Progress::Interrupted))))
             .map(|notice| notice.program.clone())
             .collect()
+    }
+
+    /// The updater's start/finish callback. The row retains its ID and seen/dismissal
+    /// state as the attempt changes. An independently installed version still retires it.
+    pub(crate) fn progress(&self, program: &str, result: Option<&UpdateResult>) -> bool {
+        let _change = lock(&self.change);
+        let Ok(mut kept) = self.read() else { return false; };
+        if let Some(result) = result {
+            let Some(notice) = kept.notices.iter_mut().find(|notice| {
+                notice.program == program && matches!(notice.progress, Some(Progress::Updating))
+            }) else { return false; };
+            if result.message.is_none() && let Some(version) = &result.version
+                && !compare_versions(version, &notice.version).is_lt()
+            {
+                kept.versions.insert(program.to_owned(), Value::String(version.clone()));
+                notice.kind = Kind::Updated;
+                if notice.version != *version {
+                    notice.id = format!("{program}-updated-{version}");
+                    notice.version = version.clone();
+                }
+                notice.progress = Some(Progress::Updated);
+            } else if result.updated && result.message.is_none() && let Some(version) = &result.version {
+                // A newer release was discovered while the previous one was installing.
+                // The newer offer stays actionable instead of reporting a false failure.
+                kept.versions.insert(program.to_owned(), Value::String(version.clone()));
+                notice.from = Some(version.clone());
+                notice.progress = None;
+            } else if result.target.as_deref().is_some_and(|target| compare_versions(target, &notice.version).is_lt()) {
+                // The failed attempt was for a superseded version, not this offer.
+                notice.progress = None;
+            } else {
+                notice.progress = Some(Progress::Failed {
+                    message: match result.message.as_deref() {
+                        Some(message @ ("The downloaded agent did not report the expected version."
+                            | "The agent release doesn't match its registry metadata."
+                            | "The agent release has no executable.")) => message.into(),
+                        _ => "The update could not be installed. See Accounts for details.".into(),
+                    },
+                });
+            }
+        } else {
+            if !kept.start_progress(program) {
+                return false;
+            }
+        }
+        self.write(&kept).is_ok()
+    }
+
+    /// No updater from a stopped resident can still report progress to this one.
+    pub(crate) fn recover_interrupted(&self) -> bool {
+        let _change = lock(&self.change);
+        let Ok(mut kept) = self.read() else { return false; };
+        let mut changed = false;
+        for notice in &mut kept.notices {
+            if matches!(notice.progress, Some(Progress::Updating)) {
+                notice.progress = Some(Progress::Interrupted);
+                changed = true;
+            }
+        }
+        changed && self.write(&kept).is_ok()
     }
 
     /// Acknowledge the news, without dismissing the corresponding bell notice.
     pub fn seen(&self, id: &str) -> std::io::Result<bool> {
         let _change = lock(&self.change);
         let mut kept = self.read()?;
-        let Some(notice) = kept
-            .notices
-            .iter_mut()
-            .find(|each| each.id == id && !each.seen)
-        else {
-            return Ok(false);
-        };
-        notice.seen = true;
-        self.write(&kept)?;
-        Ok(true)
+        let mut changed = false;
+        for notice in kept.notices.iter_mut().filter(|each| each.id == id && !each.seen) {
+            notice.seen = true;
+            changed = true;
+        }
+        if changed {
+            self.write(&kept)?;
+        }
+        Ok(changed)
     }
 
     fn served(&self, notice: &Notice) -> Served {
@@ -375,12 +478,17 @@ impl UpdateNotices {
             seen: notice.seen,
             from: notice.from.clone(),
             action: None,
+            progress: notice.progress.clone(),
         };
         if notice.kind == Kind::Updated {
             served.title = format!("{name} updated to {}", notice.version);
-            served.body = match &notice.from {
-                Some(from) => format!("It was {from}."),
-                None => String::new(),
+            served.body = if notice.progress == Some(Progress::Updated) {
+                format!("You have {}.", notice.version)
+            } else {
+                match &notice.from {
+                    Some(from) => format!("It was {from}."),
+                    None => String::new(),
+                }
             };
             return served;
         }
@@ -388,6 +496,10 @@ impl UpdateNotices {
         let have = installed
             .map(|installed| format!("You have {installed}."))
             .unwrap_or_default();
+        if matches!(notice.progress, Some(Progress::Updating)) {
+            served.body = have;
+            return served;
+        }
         if notice.updates == Some(true) {
             served.body = have;
             served.action = Some(Action {

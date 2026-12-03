@@ -95,6 +95,8 @@ impl Maintenance {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UpdateResult {
     pub updated: bool,
+    /// The newest version the updater knew about when it started.
+    pub target: Option<String>,
     pub version: Option<String>,
     /// What went wrong, in the program's words (its last lines).
     pub message: Option<String>,
@@ -131,13 +133,13 @@ fn known() -> &'static Plain<Known> {
 /// The actual installed file, including the target of a symlink. A replacement or modification
 /// invalidates what `--version` said, even for a request within the update-check interval.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     path: PathBuf,
     changed: SystemTime,
     size: u64,
 }
 
-fn file_stamp(path: &Path) -> Option<FileStamp> {
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
     let path = std::fs::canonicalize(path).ok()?;
     let metadata = std::fs::metadata(&path).ok()?;
     Some(FileStamp {
@@ -539,6 +541,7 @@ pub async fn update(
     let Some(command) = before.command.clone().filter(|command| !command.is_empty()) else {
         return UpdateResult {
             version: before.installed,
+            target: before.latest,
             ..UpdateResult::failed(format!(
                 "Update {} the way you installed it.",
                 definition.name
@@ -548,14 +551,14 @@ pub async fn update(
     if let Some(root) = &definition.release_root {
         if !before.is_outdated() {
             return if before.installed.is_some() && before.latest.is_some() {
-                UpdateResult { updated: false, version: before.installed, message: None }
+                UpdateResult { updated: false, version: before.installed, target: before.latest, message: None }
             } else { UpdateResult::failed("The newest release couldn't be checked.") };
         }
         let Some(package) = &definition.npm_package else { return UpdateResult::failed("No release source."); };
         let Some(version) = before.latest.as_deref() else { return UpdateResult::failed("No release version."); };
         return match releases::download(root, package, version).await {
-            Ok(_) => UpdateResult { updated: true, version: Some(version.to_owned()), message: None },
-            Err(error) => UpdateResult { updated: false, version: before.installed, message: Some(error.to_string()) },
+            Ok(_) => UpdateResult { updated: true, version: Some(version.to_owned()), target: before.latest, message: None },
+            Err(error) => UpdateResult { updated: false, version: before.installed, target: before.latest, message: Some(error.to_string()) },
         };
     }
     let args: Vec<OsString> = command[1..].iter().map(OsString::from).collect();
@@ -586,6 +589,7 @@ pub async fn update(
         return UpdateResult {
             updated: changed,
             version: after.installed,
+            target: before.latest,
             message: None,
         };
     }
@@ -599,6 +603,7 @@ pub async fn update(
     UpdateResult {
         updated: false,
         version: after.installed,
+        target: before.latest,
         message: Some(message),
     }
 }
@@ -800,6 +805,12 @@ impl ProgramUpdates {
         lock(&self.running).contains_key(program)
     }
 
+    /// Publish a maintenance observation in order with the updater's start/finish callbacks.
+    pub(crate) fn with_running<T>(&self, program: &str, observe: impl FnOnce(bool) -> T) -> T {
+        let running = lock(&self.running);
+        observe(running.contains_key(program))
+    }
+
     /// Whether any is: a newer resident waits for it.
     pub fn any_updating(&self) -> bool {
         !lock(&self.running).is_empty()
@@ -843,7 +854,8 @@ impl ProgramUpdates {
     /// turns. Never fails: what went wrong is its outcome.
     pub fn update(&self, agent: Arc<dyn Program>) -> Running {
         let program = agent.program().to_owned();
-        if let Some(running) = lock(&self.running).get(&program) {
+        let mut running = lock(&self.running);
+        if let Some(running) = running.get(&program) {
             return running.clone();
         }
         lock(&self.kept).insert(program.clone(), ProgramUpdate::Updating { at: now_ms() });
@@ -871,16 +883,18 @@ impl ProgramUpdates {
         }
         .boxed()
         .shared();
-        lock(&self.running).insert(program.clone(), done.clone());
+        running.insert(program.clone(), done.clone());
         (self.changed)(&program, None);
+        drop(running);
         tokio::spawn(done.clone());
         done
     }
 
     fn finish(&self, program: &str, result: &UpdateResult) {
+        let mut running = lock(&self.running);
         lock(&self.kept).insert(program.to_owned(), ProgramUpdate::of(result));
-        lock(&self.running).remove(program);
         (self.changed)(program, Some(result));
+        running.remove(program);
     }
 
     /// Update All: each program a newer version is out for that its installer can update, once,
