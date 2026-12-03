@@ -121,7 +121,7 @@ test("an integration reaches every computer, away computers are offered again, a
   assert.equal(notice.words, "Lab is back. Token example isn’t signed in there yet.");
   assert.deepEqual(notice.integrations, [{ id: "token-example", name: "Token example" }]);
   assert.equal((await primary("POST", "kuvo/marketplace/reminders/later", { computer: notice.computer }, app)).status, 200);
-  assert.deepEqual((await primary("GET", "kuvo/marketplace", undefined, app)).json.reminders, []);
+  assert.equal((await primary("GET", "kuvo/marketplace", undefined, app)).json.reminders, undefined);
   const returningDuplicate = await until(async () => {
     const r = await primary("GET", base + "/other/duplicates", undefined, app);
     return r.json?.duplicates?.find(d => d.title === "Old-Other") && r;

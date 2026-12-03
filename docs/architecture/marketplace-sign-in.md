@@ -139,7 +139,7 @@ keeps that result across a resident restart until retry or removal.
 `sign-in-all` retains its start/next/skip/cancel contract and offers one sign-in at a time,
 skipping computers that cannot currently sign in.
 
-The browse result's optional `reminders` contains returning computers with missing sign-ins:
+The browse result's optional `reminders` (omitted when empty) contains returning computers with missing sign-ins:
 `{computer,name,words,integrations:[{id,name}],actions:[{id,title}]}`. POST
 `kuvo/marketplace/reminders/later` with `{computer}` dismisses that return's reminder.
 A notice disappears when all the listed integrations have been signed in there.
@@ -153,5 +153,7 @@ Legacy DELETE `kuvo/marketplace/apps/:id` retains its previous all-computers
 meaning without a body; it also accepts an explicit scope. A local removal never
 deletes another computer's grant or the shared installation. Its row carries optional
 `removedHere: true` and is excluded from reminders and sign-in-all until explicitly re-added.
-Reminders are retained in the observing resident for that return; a later return after
+The resident observes both authenticated presence changes and the next
+clock-derived standing change, including while no client is connected. Reminders
+are retained in the observing resident for that return; a later return after
 another absence can raise a new notice.
