@@ -63,6 +63,12 @@ impl Definitions {
                 "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
             });
         }
+        // The shared instructions still serve the frozen TypeScript box.
+        // Keep the plain-choice advice, but not the unsupported ways to draw content.
+        definitions.instructions = definitions.instructions.replace(
+            "show_widget draws your HTML live in the conversation, for when seeing or trying something (a chart of real numbers, options side by side, a value to tune) beats reading it; ask a plain choice with your question tool, and draw a diagram as a ```mermaid block in your reply.",
+            "Ask a plain choice with your question tool.",
+        );
         Ok(definitions)
     }
 }
@@ -167,6 +173,8 @@ impl ToolServer {
             self.list("kuvo/work-queue/tools", cancel)
         );
         let mut tools = self.definitions.tools.clone();
+        // Offer show_widget again when the desktop app can draw widgets in chat.
+        tools.retain(|t| t["name"] != "show_widget");
         let mut note = self.definitions.instructions.clone();
         let legacy_command = vault.iter().any(|t| t["name"] == "vault_run");
         if !legacy_command {
