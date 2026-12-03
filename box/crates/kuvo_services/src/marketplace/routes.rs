@@ -448,8 +448,8 @@ impl MarketplaceService {
         ]));
         skills_area["here"] = here_json;
 
-        (200, json!({
-            "title": "Marketplace", "reminders": reminders, "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
+        let mut answer = json!({
+            "title": "Marketplace", "computers": self.computers_json(), "searchPlaceholder": "Search, or paste a GitHub link",
             "areas": [
                 build_area("apps", "Integrations", apps, query, json!([{
                     "id": "custom", "title": "Add Integration",
@@ -460,7 +460,9 @@ impl MarketplaceService {
                 build_area("agents", "Agents", agents, query, json!([])),
                 skills_area,
             ],
-        }))
+        });
+        if !reminders.is_empty() { answer["reminders"] = json!(reminders); }
+        (200, answer)
     }
 
     pub async fn shared_mutation(&self, item: &str, body: &Value) -> (u16, Value) {

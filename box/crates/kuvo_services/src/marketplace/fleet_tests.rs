@@ -864,6 +864,15 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     network.lab_away.store(false, Ordering::SeqCst);
     let (_, status) = ask(&a, http::Method::GET, "example/connections", None).await;
     assert_eq!(status["offered"], json!(["Lab"]));
+    // A connection read must see the same presence transition as the rows.
+    // In this fixture there is no resident presence watcher to rescue it.
+    let (status, browse) = a.catalog_view(&HashMap::new()).await;
+    assert_eq!(status, 200);
+    assert_eq!(browse["reminders"], json!([{
+        "computer":"Lab","name":"Lab","words":"Lab is back. Example isn’t signed in there yet.",
+        "integrations":[{"id":"example","name":"Example"}],
+        "actions":[{"id":"sign-in","title":"Sign In on Lab"},{"id":"later","title":"Later"}]
+    }]));
     let (_, flow) = ask(
         &a,
         http::Method::POST,
@@ -889,6 +898,9 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
             .all(|r| r["state"] == "connected" && r["signedInAt"].is_number())
     );
     assert_eq!(provider.issued.lock().unwrap().len(), 3);
+    let (status, browse) = a.catalog_view(&HashMap::new()).await;
+    assert_eq!(status, 200);
+    assert!(browse.get("reminders").is_none(), "{browse}");
     let oauth = |vault: &VaultResident| {
         vault
             .with_vault(|v| {

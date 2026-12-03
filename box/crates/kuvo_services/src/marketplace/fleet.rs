@@ -207,7 +207,7 @@ impl MarketplaceService {
     }
 
     pub(super) async fn all_connections(&self, app: &InstalledApp) -> Vec<ComputerConnection> {
-        let computers = self.peers.computers(&self.computer_name);
+        let computers = self.observed_computers();
         futures_util::future::join_all(computers.iter().map(|c| async move {
             ComputerConnection {
                 key: c.key.clone(),

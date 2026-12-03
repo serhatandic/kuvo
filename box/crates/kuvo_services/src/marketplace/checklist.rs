@@ -12,22 +12,30 @@ pub(super) struct ReminderBook {
 
 impl MarketplaceService {
     pub(in crate::marketplace) fn observe_presence(&self) {
-        if !self.peers.presence_known() { return; }
-        let computers = self.peers.computers(&self.computer_name);
+        let _ = self.observed_computers();
+    }
+
+    // Standing can become away from the clock, even without another peer
+    // watch event. Observe the same roster as each checklist/connection read,
+    // serializing observations so stale snapshots cannot reset a dismissal.
+    pub(super) fn observed_computers(&self) -> Vec<MarketplaceComputer> {
         let mut book = self.reminders.lock().unwrap_or_else(|e| e.into_inner());
+        let computers = self.peers.computers(&self.computer_name);
+        if !self.peers.presence_known() { return computers; }
         let ids: HashSet<_> = computers.iter().map(|c| c.key.clone()).collect();
         book.away.retain(|id| ids.contains(id));
         book.returned.retain(|id| ids.contains(id));
         book.later.retain(|id| ids.contains(id));
-        for c in computers.into_iter().filter(|c| !c.here) {
+        for c in computers.iter().filter(|c| !c.here) {
             if !c.present {
                 book.away.insert(c.key.clone());
                 book.returned.remove(&c.key);
                 book.later.remove(&c.key);
             } else if book.away.remove(&c.key) {
-                book.returned.insert(c.key);
+                book.returned.insert(c.key.clone());
             }
         }
+        computers
     }
 
     pub(super) async fn checklist_card(&self, app: &InstalledApp, card: &mut Value) {
@@ -82,8 +90,12 @@ impl MarketplaceService {
             if missing.is_empty() {
                 // Don't settle the return on a partial snapshot (replication, a
                 // locked vault or an in-progress attempt may still hide a gap).
-                let uncertain = apps.iter().any(|app| app["signIns"].as_array().is_some_and(|rows| rows.iter().any(|row|
-                    row["computer"] == c.key && matches!(row["state"].as_str(), Some("away" | "cant-keep" | "vault-locked" | "signing-in")))));
+                let unresolved = |row: &Value| matches!(row["state"].as_str(), Some("away" | "cant-keep" | "vault-locked" | "signing-in"));
+                let uncertain = apps.iter().any(|app| app["signIns"].as_array().is_some_and(|rows| {
+                    let Some(target) = rows.iter().find(|row| row["computer"] == c.key) else { return true; };
+                    if target["state"] == "signed-in" || target["removedHere"] == true { return false; }
+                    unresolved(target) || rows.iter().any(unresolved)
+                }));
                 if !uncertain { book.returned.remove(&c.key); }
                 continue;
             }

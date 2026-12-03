@@ -66,7 +66,16 @@ impl MarketplacePeers for PeerBridge {
         Box::pin(async move {
             loop {
                 observe();
-                if reader.changed().await.is_err() { break; }
+                let now = reader.now();
+                let deadline = reader.view().next_standing_change(now);
+                tokio::select! {
+                    result = reader.changed() => if result.is_err() { break; },
+                    () = async {
+                        if let Some(at) = deadline {
+                            tokio::time::sleep(std::time::Duration::from_millis(at.saturating_sub(now).max(1) as u64)).await;
+                        } else { std::future::pending().await }
+                    } => (),
+                }
             }
         })
     }
