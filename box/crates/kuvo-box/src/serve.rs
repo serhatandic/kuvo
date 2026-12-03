@@ -263,6 +263,9 @@ pub async fn run(
             .map(|key| kuvo_wire::keys::encode(key))
             .unwrap_or_default(),
     );
+    let engine_turns = opencode.as_ref().map(|server| {
+        usage::follow_engine_turns(limits.clone(), home.to_owned(), server)
+    });
     kuvo_keeper::note_startup(home, generation, "Checking coding-agent accounts");
     let standalone_plans = kuvo_services::usage::standalone::Readers::for_home(home, &account);
     if let Some(readers) = &standalone_plans {
@@ -1251,6 +1254,9 @@ pub async fn run(
         watch.abort();
     }
     engine_usage_watch.abort();
+    if let Some(task) = engine_turns {
+        task.abort();
+    }
     if let Some(task) = cursor_watch {
         task.abort();
     }
