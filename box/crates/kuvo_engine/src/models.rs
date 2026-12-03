@@ -709,38 +709,36 @@ impl Engine {
         tokio::join!(read_engine, read_agents);
     }
 
-    /// The engine models used by its own Agents settings: from the shared catalog while OpenCode
-    /// runs, else as it's kept from its last run (the picker's). Reading Settings never starts it;
-    /// none where it never ran here.
+    /// Models for the shared subagent editor. The OpenCode catalog is passive;
+    /// the coding agents supply their own account-bound models alongside it.
     pub async fn settings_models(&self) -> Option<Vec<SettingsModel>> {
-        let lease = self.opencode(Demand::Passive).await;
-        let catalog = catalog_for(self, lease.as_ref(), "", false).await;
-        if lease.is_none() && catalog.is_none() {
-            return None;
-        }
-        Some(
-            catalog
-                .as_ref()
-                .map(|catalog| {
-                    catalog
-                        .models
-                        .iter()
-                        .filter(|model| {
-                            model.enabled != Some(false)
-                                && catalog
-                                    .providers
-                                    .iter()
-                                    .any(|provider| provider.id == model.identity.provider)
-                        })
-                        .map(|model| SettingsModel {
-                            provider: model.identity.provider.clone(),
-                            id: model.identity.id.clone(),
-                            name: model.name().to_owned(),
-                        })
-                        .collect()
+        let engine = async {
+            let lease = self.opencode(Demand::Passive).await;
+            catalog_for(self, lease.as_ref(), "", false).await
+        };
+        let agents = async { self.agent_models.as_ref()?.catalog(false).await.ok() };
+        let (engine, agents) = tokio::join!(engine, agents);
+        if engine.is_none() && agents.is_none() { return None; }
+        let mut models: Vec<_> = engine.iter().flat_map(|catalog| &catalog.models)
+            .filter(|model| model.enabled != Some(false) && engine.as_ref().is_some_and(|catalog|
+                catalog.providers.iter().any(|provider| provider.id == model.identity.provider)))
+            .map(|model| SettingsModel {
+                provider: model.identity.provider.clone(),
+                id: model.identity.id.clone(),
+                name: model.name().to_owned(),
+            }).collect();
+        if let Some(agents) = agents {
+            models.extend(agents.models().filter_map(|model| {
+                let provider = model["providerID"].as_str()?;
+                if matches!(provider, "auto" | "opencode-agent") || model["hidden"] == true || model["retiring"] == true { return None; }
+                Some(SettingsModel {
+                    provider: provider.to_owned(),
+                    id: model["id"].as_str()?.to_owned(),
+                    name: model["name"].as_str()?.to_owned(),
                 })
-                .unwrap_or_default(),
-        )
+            }));
+        }
+        Some(models)
     }
 
     /// What a lead may start sessions on here (list_models): the engine's only while it runs.

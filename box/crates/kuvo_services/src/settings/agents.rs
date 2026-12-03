@@ -1,12 +1,9 @@
-//! Engine agents, their settings, and the shared permission-rule form.
+//! Your setup-wide subagents and the shared permission-rule form.
 use super::pages::{computer_title, said};
 use super::permissions::{ACTIONS, EFFECTS, choice, engine_default};
 use super::*;
 
-const BUILT_IN: [&str; 4] = ["build", "plan", "general", "explore"];
-const HIDDEN: [&str; 3] = ["compaction", "title", "summary"];
-const NOT_LIST: &str =
-    "The engine's agents in its settings file aren't in a form Kuvo can change: change them there.";
+const NOT_LIST: &str = "Your subagents couldn't be read.";
 const RULE_FIELDS: [(&str, &str, &str, &str); 3] = [
     (
         "allowed",
@@ -25,69 +22,33 @@ const OTHER: [&str; 6] = [
     "provider.use",
     "integration.use",
 ];
-const MODES: [(&str, &str, &str, &str); 3] = [
-    (
-        "primary",
-        "Mode",
-        "A mode new sessions can start in.",
-        "New sessions can start in it, from the mode menu.",
-    ),
-    (
-        "subagent",
-        "Subagent",
-        "It works when you name it in a message, or when another agent hands it part of the work.",
-        "It works when you name it in a message, or when another agent hands it part of the work; its description tells them when.",
-    ),
-    (
-        "all",
-        "Both",
-        "A mode, and a subagent other agents hand work to.",
-        "New sessions can start in it, and it works when you name it or another agent hands it part of the work.",
-    ),
-];
-fn built_in(id: &str) -> bool {
-    BUILT_IN.contains(&id) || HIDDEN.contains(&id)
-}
-fn builtin_mode(id: &str) -> &'static str {
-    match id {
-        "build" | "plan" => "primary",
-        "general" | "explore" => "subagent",
-        _ => "all",
-    }
-}
-fn builtin_words(id: &str) -> &'static str {
-    match id {
-        "build" => "The default agent: it can change files and run commands.",
-        "plan" => "Plans and answers without changing files.",
-        "general" => "Researches questions and runs multi-step tasks for another agent.",
-        "explore" => "Finds files and code quickly, without changing anything.",
-        _ => "",
-    }
-}
+fn built_in(id: &str) -> bool { kuvo_store::subagents::reserved(id) }
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
+fn model_id(value: &Value) -> String {
+    if let Some(model) = value.as_str() { return model.to_owned(); }
+    match (value["providerID"].as_str(), value["id"].as_str().or_else(|| value["modelID"].as_str())) {
+        (Some(provider), Some(id)) => format!("{provider}/{id}"),
+        _ => String::new(),
+    }
+}
 struct Facts {
     config: Value,
-    agents: Option<Vec<Value>>,
     models: Option<Vec<Value>>,
     where_: String,
 }
 async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
-    let config = ctx.ask(Method::GET, "kuvo/config", None).await?;
-    let (agents, models) = tokio::join!(
-        ctx.engine_get("api/agent"),
-        ctx.settings.engine.settings_models()
-    );
-    // (OpenCode starts on first use: where it isn't running, its agents as its folders keep them.)
-    let agents = match agents.and_then(|v| v.as_array().cloned()) {
-        Some(agents) => agents,
-        None => {
-            let home = ctx.settings.home.clone();
-            tokio::task::spawn_blocking(move || agents_on_disk(&home)).await.unwrap_or_default()
-        }
-    };
-    let agents = Some(agents);
+    let home = ctx.settings.home.clone();
+    let (config, agents) = tokio::task::spawn_blocking(move || {
+        let mac = kuvo_store::settings::is_mac(&home);
+        let config = kuvo_store::settings::value(&home, mac)?;
+        let agents = kuvo_store::subagents::initialize(&home, mac, None)?;
+        Ok::<_, std::io::Error>((config, agents))
+    }).await.map_err(|error| bad(error.to_string()))?.map_err(|error| bad(error.to_string()))?;
+    let mut config = config;
+    config["agents"] = Value::Object(agents);
+    let models = ctx.settings.engine.settings_models().await;
     let models = models.map(|models| {
         models.into_iter().map(|model|json!({
         "id":format!("{}/{}",model.provider,model.id),"title":model.name,"line":model.provider,
@@ -102,53 +63,10 @@ async fn facts(ctx: &Context) -> Result<Facts, Refusal> {
     };
     Ok(Facts {
         config,
-        agents,
         models,
         where_,
     })
 }
-/// The agents OpenCode reads from its own folders (`agent` and `agents` in its settings folder),
-/// one Markdown file each: its name, how it's used and what it does, from its front matter.
-fn agents_on_disk(home: &std::path::Path) -> Vec<Value> {
-    let settings = crate::config::box_env(home, "KUVO_ENGINE_CONFIG")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| home.join("config"))
-        .join("opencode");
-    let mut found = Vec::new();
-    for folder in ["agent", "agents"] {
-        for entry in std::fs::read_dir(settings.join(folder)).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|extension| extension != "md") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else {
-                continue;
-            };
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let front = text
-                .replace("\r\n", "\n")
-                .strip_prefix("---\n")
-                .and_then(|rest| rest.split_once("\n---").map(|(front, _)| front.to_owned()))
-                .unwrap_or_default();
-            let field = |key: &str| {
-                front.lines().find_map(|line| {
-                    let value = line.strip_prefix(key)?.strip_prefix(':')?.trim();
-                    Some(value.trim_matches(['"', '\'']).to_owned())
-                })
-            };
-            let mut agent = json!({"id": id, "name": id});
-            if let Some(mode) = field("mode") {
-                agent["mode"] = json!(mode);
-            }
-            if let Some(description) = field("description") {
-                agent["description"] = json!(description);
-            }
-            found.push(agent);
-        }
-    }
-    found
-}
-
 impl Facts {
     fn listed(&self) -> Vec<String> {
         let mut yours = self.config["agents"]
@@ -159,11 +77,7 @@ impl Facts {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         yours.sort_by_key(|id| id.to_lowercase());
-        BUILT_IN
-            .into_iter()
-            .map(str::to_owned)
-            .chain(yours)
-            .collect()
+        yours
     }
     fn editable(&self) -> bool {
         self.config.get("agents").is_none_or(Value::is_object)
@@ -174,37 +88,11 @@ impl Facts {
             .filter(|v| v.is_object())
             .unwrap_or(&Value::Null)
     }
-    fn engine(&self, id: &str) -> Option<&Value> {
-        self.agents.as_ref()?.iter().find(|a| a["id"] == id)
+    fn name(&self, id: &str) -> String { id.into() }
+    fn inherited(&self, _id: &str, action: &str) -> &str {
+        choice(&self.config["permissions"], action).unwrap_or_else(|| engine_default(action))
     }
-    fn name(&self, id: &str) -> String {
-        if !built_in(id) {
-            return id.into();
-        }
-        self.engine(id)
-            .and_then(|v| v["name"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{}{}", id[..1].to_uppercase(), &id[1..]))
-    }
-    fn mode<'a>(&'a self, id: &str, entry: &'a Value) -> &'a str {
-        entry["mode"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.engine(id).and_then(|v| v["mode"].as_str()))
-            .unwrap_or_else(|| builtin_mode(id))
-    }
-    fn inherited(&self, id: &str, action: &str) -> &str {
-        choice(&self.config["permissions"], action).unwrap_or_else(|| match (id, action) {
-            ("plan", "edit")
-            | ("general", "subagent")
-            | ("explore", "edit" | "subagent" | "skill") => "deny",
-            ("explore", "shell" | "read" | "external_directory" | "webfetch" | "websearch") => {
-                "allow"
-            }
-            _ => engine_default(action),
-        })
-    }
+
 }
 fn is_rule(v: &Value) -> bool {
     v["action"].is_string() && v["resource"].is_string() && v["effect"].is_string()
@@ -282,7 +170,6 @@ fn parse_rules(typed: &str, effect: &str, known: &[&str]) -> Result<Vec<Value>, 
 }
 fn form(known: &Facts, id: Option<&str>) -> Value {
     let before = id.map(|id| known.entry(id)).unwrap_or(&Value::Null);
-    let built = id.is_some_and(built_in);
     let (rules, editable, list) = own_rules(before);
     let lock = if !list {
         Some("Its permissions in the settings file aren't a list of rules: change them there.")
@@ -291,9 +178,9 @@ fn form(known: &Facts, id: Option<&str>) -> Value {
     } else {
         None
     };
-    let model = text(&before["model"]);
+    let model = model_id(&before["model"]);
     let mut models = vec![
-        json!({"id":"","title":"Default","line":"A mode uses the session's model; a subagent the one Settings › Models gives subagents."}),
+        json!({"id":"","title":"Default","line":"Uses the model Settings › Models gives subagents."}),
     ];
     models.extend(known.models.clone().unwrap_or_default());
     if !model.is_empty() && !models.iter().any(|v| v["id"] == model) {
@@ -306,14 +193,13 @@ fn form(known: &Facts, id: Option<&str>) -> Value {
         );
     }
     fields.extend([
-        json!({"id":"mode","title":"Use as","kind":"choice","value":id.map(|id|known.mode(id,before)).unwrap_or("subagent"),"choices":MODES.iter().map(|(id,title,line,_)|json!({"id":id,"title":title,"line":line})).collect::<Vec<_>>()}),
-        json!({"id":"description","title":"Description","kind":"lines","value":text(&before["description"]),"placeholder":if built{builtin_words(id.unwrap())}else{"What it's for, like: Finds bugs and explains them, without changing code"},"line":"Other agents read it to know when to hand it work."}),
+        json!({"id":"description","title":"Description","kind":"lines","value":text(&before["description"]),"placeholder":"What it's for, like: Finds bugs and explains them, without changing code","line":"Other agents read it to know when to hand it work."}),
         json!({"id":"model","title":"Model","kind":"choice","value":model,"choices":models}),
     ]);
     if id.is_some() {
         fields.push(json!({"id":"on","title":"Use this agent","kind":"switch","value":before["disabled"]!=true}));
     }
-    fields.push(json!({"id":"system","title":"Instructions","kind":"lines","value":text(&before["system"]),"placeholder":if built{"Its built-in instructions"}else{"How it works: what to look for, what to leave alone, how to report back."},"line":if built{"Leave empty to keep its built-in instructions. Anything here replaces them; the project's AGENTS.md, skills and MCP servers still apply."}else{"The project's AGENTS.md, skills and MCP servers apply too."}}));
+    fields.push(json!({"id":"system","title":"Instructions","kind":"lines","value":text(&before["system"]),"placeholder":"How it works: what to look for, what to leave alone, how to report back.","line":"The project's AGENTS.md, skills and MCP servers apply too."}));
     for (i, (action, title, _)) in ACTIONS.iter().enumerate() {
         let chosen = choice(&before["permissions"], action);
         let inherited = known.inherited(id.unwrap_or_default(), action);
@@ -362,7 +248,7 @@ fn form(known: &Facts, id: Option<&str>) -> Value {
     if let Some(id) = id {
         json!({"title":known.name(id),"submit":"Save","fields":fields})
     } else {
-        json!({"title":"New Agent","submit":"Create Agent","fields":fields,"note":format!("On {}, for every project.",known.where_)})
+        json!({"title":"New Agent","submit":"Create Agent","fields":fields,"note":"On every computer, for every project."})
     }
 }
 pub async fn read(ctx: &Context) -> Value {
@@ -378,15 +264,15 @@ pub async fn read(ctx: &Context) -> Value {
     };
     let editable = known.editable();
     let items=known.listed().iter().map(|id|{
-        let entry=known.entry(id);let built=built_in(id);let mode=known.mode(id,entry);let name=known.name(id);
-        let desc=entry["description"].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||if built{builtin_words(id)}else{""}).lines().next().unwrap_or_default();
-        let mode_line=match mode{"primary"=>"A mode","subagent"=>"A subagent","all"=>"A mode and a subagent",_=>mode};
-        let mut actions=vec![json!({"id":"edit","title":"Edit…","form":form(&known,Some(id))})];
-        if built&&entry.is_object(){actions.push(json!({"id":"reset","title":"Reset to Built-In…","style":"destructive","confirm":{"title":format!("Reset {name} to how it's built in?"),"body":"Your changes to it are removed.","button":"Reset"}}));}
-        if !built{actions.push(json!({"id":"delete","title":"Delete Agent…","style":"destructive","confirm":{"title":format!("Delete {name}?"),"body":format!("It's removed from {}'s settings.",known.where_),"button":"Delete"}}));}
-        let mut item=json!({"id":format!("agent-{id}"),"title":name,"line":([mode_line,desc].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ")),"kind":"switch","value":entry["disabled"]!=true,"can":if editable{json!(true)}else{json!({"why":NOT_LIST})},"actions":actions});
-        if built&&entry.is_object(){item["badge"]=json!({"words":"Changed","tone":"quiet"});}
-        if !MODES.iter().any(|(id,_,_,_)|*id==mode){item["notice"]=json!({"words":format!("The engine leaves it out: “{mode}” isn't a way to use an agent. Pick one in Edit…."),"tone":"warning"});}item
+        let entry=known.entry(id);let name=known.name(id);
+        let desc=entry["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
+        let actions=vec![json!({"id":"edit","title":"Edit…","form":form(&known,Some(id))}),
+            json!({"id":"delete","title":"Delete Agent…","style":"destructive","confirm":{"title":format!("Delete {name}?"),"body":"It's removed from every computer.","button":"Delete"}})];
+        let mut item = json!({"id":format!("agent-{id}"),"title":name,"line":(["A subagent",desc].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" · ")),"kind":"switch","value":entry["disabled"]!=true,"can":editable,"actions":actions});
+        if entry["migrationNeedsPermissionsReview"] == true && entry["disabled"] == true {
+            item["notice"] = json!({"words":"Imported with OpenCode's own permissions. Check its permissions before turning it on.","tone":"warning"});
+        }
+        item
     }).collect::<Vec<_>>();
     let mut list =
         json!({"id":"agents","title":"Agents","kind":"list","items":items,"empty":"None yet."});
@@ -396,7 +282,7 @@ pub async fn read(ctx: &Context) -> Value {
     let mut card = group("agents", vec![list]);
     card["title"] = json!("Agents");
     card["note"] = json!(
-        "Plan is what /plan turns on. Your own agents work when you name one in a message, or when an agent hands one part of a task; Claude Code, Codex, Cursor, Grok and Antigravity get your subagents too."
+        "Your subagents are shared across your computers and work when you name one in a message, or when an agent hands one part of a task."
     );
     let mut groups = vec![card];
     // Claude Code's own agents not brought over yet, each to import (one imported is among the
@@ -440,6 +326,9 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
             changes: vec![],
         };
     }
+    if id.is_some_and(|id| !known.listed().iter().any(|name| name == id)) {
+        return Checked { answer: json!({"ready":false,"fields":[]}), changes:vec![] };
+    }
     if id.is_none() {
         let typed = text(&values["name"]).trim();
         target = typed
@@ -456,13 +345,7 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
             .into_iter()
             .flatten()
             .any(|(id, _)| id.to_lowercase() == lower)
-            || built_in(&lower)
-            || known.agents.as_ref().is_some_and(|a| {
-                a.iter().any(|v| {
-                    text(&v["id"]).to_lowercase() == lower
-                        || text(&v["name"]).to_lowercase() == lower
-                })
-            });
+            || built_in(&lower);
         let warning = if target.is_empty() && !typed.is_empty() {
             Some("A name needs a letter or a number.".into())
         } else if target.encode_utf16().count() > 64 {
@@ -481,7 +364,7 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
             fields.push(json!({"id":"name","words":warning,"tone":"warning"}));
             ready = false;
         } else if target.is_empty() {
-            fields.push(json!({"id":"name","words":"How it shows in the composer, and how other agents ask for it.","tone":"quiet"}));
+            fields.push(json!({"id":"name","words":"How other agents ask for it.","tone":"quiet"}));
             ready = false;
         } else if target != typed {
             fields.push(
@@ -494,16 +377,9 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
     } else {
         &Value::Null
     };
-    let mode = text(&values["mode"]);
-    if let Some((_, _, _, detail)) = MODES.iter().find(|(id, _, _, _)| *id == mode) {
-        fields.push(json!({"id":"mode","words":detail,"tone":"quiet"}));
-    } else {
-        fields.push(json!({"id":"mode","words":"Pick how it's used.","tone":"warning"}));
-        ready = false;
-    }
     let model = text(&values["model"]);
     if !model.is_empty()
-        && model != text(&before["model"])
+        && model != model_id(&before["model"])
         && !known
             .models
             .as_ref()
@@ -559,14 +435,9 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
             entry.insert("permissions".into(), json!(permissions));
         }
     }
-    if built_in(&target) && mode == builtin_mode(&target) && before.get("mode").is_none() {
-        entry.shift_remove("mode");
-    } else {
-        entry.insert("mode".into(), json!(mode));
-    }
+    entry.insert("mode".into(), json!("subagent"));
     for (key, value) in [
         ("description", text(&values["description"]).trim()),
-        ("model", model),
         ("system", text(&values["system"]).trim()),
     ] {
         if !value.is_empty() {
@@ -575,6 +446,10 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
             entry.shift_remove(key);
         }
     }
+    if model != model_id(&before["model"]) {
+        if model.is_empty() { entry.shift_remove("model"); }
+        else { entry.insert("model".into(), json!(model)); }
+    }
     if id.is_some() && values["on"] == false {
         entry.insert("disabled".into(), json!(true));
     } else {
@@ -582,14 +457,8 @@ fn checked(known: &Facts, id: Option<&str>, values: &Value) -> Checked {
     }
     let mut changes = Vec::new();
     if ready {
-        let reset = entry.is_empty() && built_in(&target);
-        let remove_default = (entry.get("disabled") == Some(&Value::Bool(true))
-            || entry.get("mode").and_then(Value::as_str) == Some("subagent"))
-            && known.config["default_agent"] == target;
-        changes.push(json!({"path":["agents",target],"value":if reset{Value::Null}else{Value::Object(entry)},"was":before}));
-        if remove_default {
-            changes.push(json!({"path":["default_agent"],"value":null,"was":target}));
-        }
+        changes.push(json!({"path":["agents",target],"value":Value::Object(entry),"was":before}));
+
     }
     Checked {
         answer: json!({"ready":ready,"fields":fields}),
@@ -612,12 +481,7 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     .answer
 }
 async fn write(ctx: &Context, changes: Vec<Value>) -> Result<(), Refusal> {
-    ctx.ask(
-        Method::PATCH,
-        "kuvo/config",
-        Some(json!({"changes":changes})),
-    )
-    .await?;
+    ctx.ask(Method::PATCH, "kuvo/config", Some(json!({"changes":changes}))).await?;
     Ok(())
 }
 pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refusal> {
@@ -633,13 +497,10 @@ pub async fn change(ctx: &Context, at: &Value, value: &Value) -> Result<(), Refu
     if value == &at["value"] {
         return Ok(());
     }
-    let keeps = !built_in(id) && entry.as_object().is_some_and(|e| e.len() == 1);
-    let mut changes = vec![
+    let keeps = entry.as_object().is_some_and(|e| e.len() == 1);
+    let changes = vec![
         json!({"path":["agents",id,"disabled"],"value":if value==true{if keeps{json!(false)}else{Value::Null}}else{json!(true)},"was":entry["disabled"]}),
     ];
-    if value == false && known.config["default_agent"] == id {
-        changes.push(json!({"path":["default_agent"],"value":null,"was":id}));
-    }
     write(ctx, changes).await
 }
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
@@ -678,17 +539,14 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         }
         return write(ctx, checked.changes).await;
     }
-    if matches!(action, "reset" | "delete")
+    if action == "delete"
         && let Some(id) = name
     {
         let before = known.entry(id);
-        if !before.is_object() || (action == "reset") != built_in(id) {
+        if !before.is_object() || built_in(id) {
             return Err(stale(read(ctx).await));
         }
-        let mut changes = vec![json!({"path":["agents",id],"value":null,"was":before})];
-        if action == "delete" && known.config["default_agent"] == id {
-            changes.push(json!({"path":["default_agent"],"value":null,"was":id}));
-        }
+        let changes = vec![json!({"path":["agents",id],"value":null,"was":before})];
         return write(ctx, changes).await;
     }
     Err(no_action())

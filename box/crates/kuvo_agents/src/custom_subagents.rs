@@ -1,38 +1,27 @@
-//! The subagents from a project's effective settings, expressed in each
+//! The setup's subagents, expressed in each
 //! coding agent's native configuration. A settings model belongs to its own
 //! maker, never to a different maker's account.
 
 use crate::{
     accounts::{AgentKind, Provider},
     permissions::{ConfigLocation, Effect, Rule},
-    tool_relay::EngineApi,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
-
-const BUILT_IN: &[&str] = &[
-    "build",
-    "plan",
-    "general",
-    "explore",
-    "compaction",
-    "title",
-    "summary",
-];
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Model {
     #[serde(rename = "providerID")]
     provider: String,
+    #[serde(alias = "modelID")]
     id: String,
 }
 
@@ -72,89 +61,31 @@ pub struct Subagents {
 pub struct Source {
     home: PathBuf,
     location: ConfigLocation,
-    engine: Arc<dyn EngineApi>,
-    last: Arc<Mutex<HashMap<PathBuf, Vec<Value>>>>,
 }
 
 impl Source {
-    pub fn new(home: PathBuf, location: ConfigLocation, engine: Arc<dyn EngineApi>) -> Self {
-        Self {
-            home,
-            location,
-            engine,
-            last: Arc::default(),
-        }
+    pub fn new(home: PathBuf, location: ConfigLocation) -> Self {
+        Self { home, location }
     }
 
-    pub async fn for_directory(&self, directory: &Path) -> Subagents {
+    pub async fn read(&self) -> io::Result<Subagents> {
         let source = self.clone();
-        let folder = directory.to_owned();
-        let Some((setting, from_files)) =
-            tokio::task::spawn_blocking(move || source.settings(&folder))
-                .await
-                .ok()
-                .flatten()
-        else {
-            return Subagents::default();
-        };
+        let setting = tokio::task::spawn_blocking(move || source.settings()).await??;
         let model = Model::parse(&setting["subagent_model"]);
-        // OpenCode may know more about its own Markdown roles while running.
-        // Only those file names are candidates; a stale server cannot restore
-        // a deleted Kuvo definition, or replace a freshly edited one.
-        let mut rows = if from_files.is_empty() {
-            Vec::new()
-        } else {
-            let path = format!(
-                "/api/agent?location%5Bdirectory%5D={}",
-                percent_encoding::utf8_percent_encode(
-                    &directory.to_string_lossy(),
-                    percent_encoding::NON_ALPHANUMERIC
-                )
-            );
-            let listed = self
-                .engine
-                .call(http::Method::GET, &path, None, Duration::from_secs(10))
-                .await
-                .ok()
-                .and_then(|answer| {
-                    answer
-                        .as_array()
-                        .cloned()
-                        .or_else(|| answer["data"].as_array().cloned())
-                });
-            let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(listed) = listed {
-                last.insert(directory.to_owned(), listed);
-            }
-            last.get(directory)
-                .into_iter()
-                .flatten()
-                .filter(|row| {
-                    row["id"]
-                        .as_str()
-                        .is_some_and(|name| from_files.contains(name))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        if let Some(configured) = setting["agents"].as_object() {
-            for (name, entry) in configured {
-                if let Some(fields) = entry.as_object() {
-                    let mut fields = fields.clone();
-                    fields.insert("id".into(), name.clone().into());
-                    if let Some(listed) = rows.iter_mut().find(|row| row["id"] == name.as_str()) {
-                        *listed = Value::Object(fields);
-                    } else {
-                        rows.push(Value::Object(fields));
-                    }
-                }
-            }
-        }
+        let rows = setting["agents"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, entry)| {
+                let mut fields = entry.as_object()?.clone();
+                fields.insert("id".into(), name.clone().into());
+                Some(Value::Object(fields))
+            });
         let agents = rows
             .into_iter()
             .filter_map(|row| {
                 let name = row["id"].as_str()?;
-                if BUILT_IN.contains(&name)
+                if kuvo_store::subagents::reserved(name)
                     || row["hidden"] == true
                     || row["disabled"] == true
                     || !matches!(row["mode"].as_str(), Some("subagent" | "all"))
@@ -172,9 +103,7 @@ impl Source {
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_owned();
-                let configured = setting["agents"].get(name);
-                let given = configured.is_none_or(|value| value.get("model").is_some());
-                let own = given.then(|| Model::parse(&row["model"])).flatten();
+                let own = Model::parse(&row["model"]);
                 let rules = row["permissions"]
                     .as_array()
                     .into_iter()
@@ -191,62 +120,26 @@ impl Source {
             })
             .collect();
         let opencode = opencode_layer(&setting);
-        Subagents {
+        Ok(Subagents {
             agents,
             model,
             opencode,
-        }
+        })
     }
 
-    fn settings(&self, directory: &Path) -> Option<(Value, BTreeSet<String>)> {
+    pub(crate) fn settings(&self) -> io::Result<Value> {
         let mut settings = kuvo_store::settings::load(
             &self.home,
             matches!(self.location, ConfigLocation::Desktop),
-        )
-        .ok()?
+        )?
         .unwrap_or_default();
-        let layers = crate::permissions::turn::project_layers(directory);
-        let mut folders = BTreeSet::from([self.home.join("config/opencode")]);
-        for file in layers {
-            if let Some(folder) = file.parent() {
-                folders.insert(folder.to_owned());
-            }
-            let Some(bytes) = kuvo_store::files::read(&file).ok()? else {
-                continue;
-            };
-            let layer = crate::permissions::settings_object(&bytes).ok()?;
-            if let Some(agents) = layer["agents"].as_object() {
-                let entry = settings.entry("agents").or_insert_with(|| json!({}));
-                let configured = entry.as_object_mut()?;
-                for (name, agent) in agents {
-                    let entry = configured.entry(name.clone()).or_insert_with(|| json!({}));
-                    if let (Some(old), Some(new)) = (entry.as_object_mut(), agent.as_object()) {
-                        old.extend(new.clone());
-                    }
-                }
-            }
-            if let Some(model) = layer.get("subagent_model") {
-                settings.insert("subagent_model".into(), model.clone());
-            }
-        }
-        let mut markdown = BTreeSet::new();
-        for folder in folders {
-            for name in ["agent", "agents"] {
-                for entry in fs::read_dir(folder.join(name))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    let path = entry.path();
-                    if path.extension().is_some_and(|ext| ext == "md")
-                        && let Some(name) = path.file_stem().and_then(|name| name.to_str())
-                    {
-                        markdown.insert(name.to_owned());
-                    }
-                }
-            }
-        }
-        Some((Value::Object(settings), markdown))
+        let agents = kuvo_store::subagents::initialize(
+            &self.home,
+            matches!(self.location, ConfigLocation::Desktop),
+            None,
+        )?;
+        settings.insert("agents".into(), Value::Object(agents));
+        Ok(Value::Object(settings))
     }
 }
 
@@ -631,46 +524,50 @@ fn set_folder(
 /// OpenCode reads these settings for its built-in and custom subagents.
 /// Native providers are not API models that it can call.
 pub fn opencode_layer(settings: &Value) -> Value {
-    let Some(model) = settings["subagent_model"].as_str() else {
-        return json!({});
-    };
-    let Some(parsed) = Model::parse(&json!(model)) else {
-        return json!({});
-    };
-    if [
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Cursor,
-        AgentKind::Grok,
-        AgentKind::Antigravity,
-    ]
-    .iter()
-    .any(|kind| parsed.provider.split('@').next() == Some(kind.provider()))
-    {
-        return json!({});
+    fn model(value: &Value) -> Option<String> {
+        let parsed = Model::parse(value)?;
+        (Provider::of_model(&parsed.provider)?.kind == AgentKind::OpenCode
+            && parsed.provider != AgentKind::OpenCode.provider()
+            && !parsed.id.is_empty()
+            && parsed.id != "default")
+            .then(|| format!("{}/{}", parsed.provider, parsed.id))
     }
-    let entries = settings["agents"].as_object();
-    let mut agents = Map::new();
-    for name in ["general", "explore"].into_iter().chain(
-        entries
-            .into_iter()
-            .flatten()
-            .filter(|(name, entry)| {
-                !BUILT_IN.contains(&name.as_str())
-                    && matches!(entry["mode"].as_str(), Some("subagent" | "all"))
-            })
-            .map(|(name, _)| name.as_str()),
-    ) {
-        let entry = entries.and_then(|entries| entries.get(name));
-        if entry.is_none_or(|entry| entry.get("model").is_none() && entry["disabled"] != true) {
-            agents.insert(name.into(), json!({"model":model}));
+    let default = model(&settings["subagent_model"]);
+    let mut agents: Map<String, Value> = settings["agents"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, entry)| !kuvo_store::subagents::reserved(name) && entry.is_object())
+        .map(|(name, entry)| (name.clone(), entry.clone()))
+        .collect();
+    if let Some(default) = &default {
+        for name in ["general", "explore"] {
+            agents.insert(name.into(), json!({"model":default}));
+        }
+    }
+    for (name, entry) in &mut agents {
+        if kuvo_store::subagents::reserved(name) {
+            continue;
+        }
+        let model = model(&entry["model"]).or_else(|| default.clone());
+        let fields = entry.as_object_mut().expect("object checked above");
+        fields.shift_remove("model");
+        fields.shift_remove("migrationNeedsPermissionsReview");
+        if !entry_disabled(fields)
+            && let Some(model) = model
+        {
+            fields.insert("model".into(), json!(model));
         }
     }
     if agents.is_empty() {
         json!({})
     } else {
-        json!({"agents":agents})
+        json!({"agents": agents})
     }
+}
+
+fn entry_disabled(entry: &Map<String, Value>) -> bool {
+    entry.get("disabled") == Some(&Value::Bool(true))
 }
 
 #[cfg(test)]
@@ -787,12 +684,22 @@ mod tests {
     }
 
     #[test]
-    fn opencode_models_dont_override_explicit_or_disabled_agents() {
+    fn opencode_projects_custom_roles_and_only_its_own_models() {
+        let settings = json!({"subagent_model":"openai/gpt-5","agents":{
+            "reviewer":{"mode":"subagent","model":{"providerID":"x","id":"y"},"system":"Review"},
+            "disabled":{"mode":"subagent","disabled":true},
+            "native":{"mode":"subagent","model":"codex-cli/gpt-5"},
+            "plan":{"mode":"primary"}
+        }});
         assert_eq!(
-            opencode_layer(
-                &json!({"subagent_model":"openai/gpt-5","agents":{"explore":{"model":"x/y"},"general":{"disabled":true}}})
-            ),
-            json!({})
+            opencode_layer(&settings),
+            json!({"agents":{
+                "reviewer":{"mode":"subagent","model":"x/y","system":"Review"},
+                "disabled":{"mode":"subagent","disabled":true},
+                "native":{"mode":"subagent","model":"openai/gpt-5"},
+                "general":{"model":"openai/gpt-5"},
+                "explore":{"model":"openai/gpt-5"}
+            }})
         );
         assert_eq!(
             opencode_layer(&json!({"subagent_model":"codex-cli@work/gpt-5"})),
@@ -801,12 +708,6 @@ mod tests {
         assert_eq!(
             opencode_layer(&json!({"subagent_model":"gpt-5"})),
             json!({})
-        );
-        assert_eq!(
-            opencode_layer(
-                &json!({"subagent_model":"openai/gpt-5","agents":{"plan":{"mode":"subagent"}}})
-            ),
-            json!({"agents":{"general":{"model":"openai/gpt-5"},"explore":{"model":"openai/gpt-5"}}})
         );
     }
 }

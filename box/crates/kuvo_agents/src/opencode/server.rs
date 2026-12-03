@@ -665,7 +665,16 @@ impl Inner {
             ));
         }
         let root = self.root.clone();
-        tokio::task::spawn_blocking(move || kuvo_store::settings::project_opencode(&root)).await??;
+        let agents = tokio::task::spawn_blocking(move || {
+            let projected = if agents.is_some() || !root.join(kuvo_store::subagents::FILE).is_file() { agents } else {
+                let location = if kuvo_store::settings::is_mac(&root) {
+                    crate::permissions::ConfigLocation::Desktop
+                } else { crate::permissions::ConfigLocation::Machine };
+                crate::custom_subagents::opencode_layer(&crate::custom_subagents::Source::new(root.clone(), location).settings()?).get("agents").cloned()
+            };
+            kuvo_store::settings::project_opencode(&root)?;
+            Ok::<_, io::Error>(projected)
+        }).await??;
         kuvo_store::files::private_folder(&self.folder)?;
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
