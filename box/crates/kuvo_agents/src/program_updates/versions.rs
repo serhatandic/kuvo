@@ -11,12 +11,12 @@ fn pattern(cell: &'static OnceLock<Regex>, text: &str) -> &'static Regex {
 /// The first version number in some text: "2.1.156 (Claude Code)", "codex-cli 0.159.3".
 pub(crate) fn version_in(text: &str) -> Option<String> {
     static VERSION: OnceLock<Regex> = OnceLock::new();
-    let found = pattern(&VERSION, r"\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b").captures(text)?;
+    let found = pattern(&VERSION, r"\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\b").captures(text)?;
     Some(found[1].to_owned())
 }
 
 /// Comparing the numbers part by part (a pre-release before its release).
-pub(crate) fn compare_versions(a: &str, b: &str) -> Ordering {
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let split = |version: &str| {
         let mut pieces = version.split('-');
         let main = pieces.next().unwrap_or_default().to_owned();

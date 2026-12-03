@@ -189,13 +189,15 @@ export type Mention = Infer<typeof MENTION>;
 
 /** A pull request's checks as the box counts them from GitHub's: skipped and neutral ones count as
  * passed, cancelled, timed out and the like as failed, the rest still under way. */
-export const GLANCE_CHECKS = object({ passed: number, failed: number, pending: number });
+export const GLANCE_CHECKS = object({ passed: number, failed: number, pending: number, "state?": words("pending", "failing", "passing") });
 
 /** A session's pull request: its number and page, and once GitHub was read, its state, its size
  * and its checks (left out where it has none). */
 export const GLANCE_PULL = object({
   number: number, url: string, "state?": words("open", "draft", "merged", "closed"),
   "additions?": number, "deletions?": number, "checks?": GLANCE_CHECKS,
+  "title?": string, "branch?": string, "headSha?": string, "updatedAt?": string,
+  "reviewDecision?": words("review_required", "changes_requested", "approved"), "mergeable?": bool,
 });
 
 /** What a session's row and its card show beyond the session itself (`kuvo/sessions/glance`): the
@@ -338,6 +340,8 @@ export const SESSION_FACTS = object({
   "blocked?": words("error", "limit"),
   "retrying?": literal(true),
   "unread?": number,
+  "pull?": GLANCE_PULL,
+  "branch?": string,
 });
 
 /** What "Show more" under a project's list adds next: `count` more, asked for with `cursor`
@@ -393,6 +397,7 @@ export const SESSION_LIST = object({ ...PENDING_COMPUTERS,
   archivedGroups: list(object({ directory: string, title: string, kind: words("project", "chat", "bot"), sessions: list(string) })),
   needsYou: list(NEEDS_YOU),
   "pending?": list(string),
+  "pullReasons?": map(string),
 });
 
 // Full setup lists. Identity and availability are stamped by the receiving box, never by a peer.

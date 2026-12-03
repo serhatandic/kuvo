@@ -37,7 +37,7 @@ impl Writer {
                 .iter_mut()
                 .find(|entry| entry["id"] == oldest.id)
                 .ok_or_else(|| bad("The earlier Work Queue link could not be found."))?;
-            if !unlink_session(saved, session, who, now) {
+            if !unlink_session(saved, session, who, now, all) {
                 append_event(
                     saved,
                     json!({"at":now,"by":who,"kind":"edited","fields":["sessions"]}),
@@ -96,6 +96,7 @@ pub(in crate::queue::items) fn unlink_session(
     session: &str,
     who: &Value,
     now: i64,
+    all: &[Item],
 ) -> bool {
     let mut links = store::array(row.get("sessions")).to_vec();
     let before = links.len();
@@ -104,6 +105,21 @@ pub(in crate::queue::items) fn unlink_session(
         return false;
     }
     row["sessions"] = links.into();
+    let mut asking = store::array(row.get("needsYouAutomatically")).to_vec();
+    let before = asking.len();
+    asking.retain(|id| id != session);
+    if asking.len() != before {
+        if asking.is_empty() {
+            row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
+            if row["status"] == "needs-you" {
+                row["status"] = "in-progress".into();
+                row["order"] = json!(place(all, row["id"].as_str(), "in-progress", false));
+                append_event(row, json!({"at":now,"by":who,"kind":"moved","from":"needs-you","to":"in-progress"}));
+            }
+        } else {
+            row["needsYouAutomatically"] = asking.into();
+        }
+    }
     if last_word(row, session) != Some("started") {
         return false;
     }
@@ -194,87 +210,105 @@ impl StartLink {
     async fn start_if_running(&self, session: &str) {
         if self.0.engine.session_running(session) {
             let catalog = self.0.sessions.catalog();
-            self.session_activity(session, catalog.title(session).unwrap_or(session), true).await;
+            self.session_activity(session, catalog.title(session).unwrap_or(session), Activity::Started).await;
         }
     }
 }
 
-/// Conditional changes are checked again under the queue writer's lock on the
-/// computer keeping the item, not just against the caller's read copy.
-pub(super) fn activity_status(item: &Item, session: &str, working: bool) -> Option<&'static str> {
+/// Lifecycle changes are conditional on the authoritative item, not a read copy.
+#[derive(Clone, Copy)]
+pub enum Activity {
+    Started,
+    Asked,
+    Answered,
+}
+
+impl Activity {
+    pub(super) fn phase(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Asked => "asked",
+            Self::Answered => "answered",
+        }
+    }
+
+    pub(super) fn from_phase(phase: &str) -> Option<Self> {
+        match phase {
+            "started" => Some(Self::Started),
+            "asked" => Some(Self::Asked),
+            "answered" => Some(Self::Answered),
+            _ => None, // Older computers' "ended" must not move an item to review.
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::Asked => "needs-you",
+            _ => "in-progress",
+        }
+    }
+}
+
+pub(super) fn activity_status(item: &Item, session: &str, activity: Activity) -> Option<&'static str> {
     if item.removed.is_some() {
         return None;
     }
     let link = item.sessions.iter().find(|link| link["session"] == session)?;
-    // Explicit working:true already records a start for this link.
     let started = link["firstTurn"] == true || item.events.iter().any(|event| {
         event["kind"] == "started"
             && event["by"]["session"] == session
             && event["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
     });
-    match (working, item.status.as_str()) {
-        (true, "todo" | "backlog" | "waiting") => Some("in-progress"),
-        (true, "in-progress") if !started => Some("in-progress"),
-        (true, "in-review") if automatic_review(item) => Some("in-progress"),
-        (false, "in-progress") => Some("in-review"),
+    match (activity, item.status.as_str()) {
+        (Activity::Started, "todo" | "backlog" | "waiting") => Some("in-progress"),
+        (Activity::Started, "in-progress") if !started => Some("in-progress"),
+        (Activity::Asked, "in-progress") => Some("needs-you"),
+        (Activity::Asked, "needs-you") if !automatic_asks(item).is_empty() && !automatic_asks(item).iter().any(|id| id == session) => Some("needs-you"),
+        (Activity::Answered, "needs-you") if automatic_asks(item).iter().any(|id| id == session) =>
+            Some(if automatic_asks(item).len() == 1 { "in-progress" } else { "needs-you" }),
         _ => None,
     }
 }
 
-// Older boxes wrote the end note and the status event together, without marking
-// the event. Recognize those writes too, even if the conversation was renamed.
-fn end_note(note: &Value, session: &str) -> bool {
-    note["by"]["session"] == session
-        && note["text"].as_str().is_some_and(|text| {
-            text.starts_with("Session \"") && text.ends_with("\" ended its turn.")
-        })
-}
-
-fn automatic_review(item: &Item) -> bool {
-    // The newest real status move, not a reorder, decides. The durable flag
-    // remains after the bounded history has dropped that move.
-    let automatic = item.saved.get("reviewedAutomatically").unwrap_or(&Value::Null);
-    let Some(event) = item.events.iter().rev().find(|event| {
-        event["kind"] == "moved" && event["to"] == "in-review" && event["from"] != event["to"]
-    }) else {
-        return automatic["at"].is_number() && automatic["session"].is_string();
-    };
-    (automatic["at"] == event["at"] && automatic["session"] == event["by"]["session"])
-        || event["by"]["session"].as_str().is_some_and(|session| {
-        item.notes.iter().any(|note| {
-            note["at"] == event["at"] && end_note(note, session)
-        })
-    })
-}
-
-/// The main checks this against its own row, not a potentially older read copy.
-pub(super) fn has_end_note(item: &Item, session: &str) -> bool {
-    item.sessions.iter().find(|link| link["session"] == session).is_some_and(|link| {
-        link["endNoted"] == true || item.notes.iter().any(|note| {
-            note["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
-                && end_note(note, session)
-        })
-    })
-}
-
-pub(super) fn mark_end_noted(row: &mut Value, session: &str) {
-    if let Some(link) = row["sessions"].as_array_mut()
-        .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
-    {
-        link["endNoted"] = true.into();
-    }
+pub(super) fn automatic_asks(item: &Item) -> Vec<String> {
+    store::array(item.saved.get("needsYouAutomatically"))
+        .iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 impl StartLink {
-    /// A real turn has started or become idle. Use the ordinary queue tool
-    /// write path, including main-computer forwarding and its offline outbox.
-    pub(crate) async fn session_activity(&self, session: &str, title: &str, working: bool) {
+    /// Recover the automatic waiting state after a restart, including an ask
+    /// that was answered just before the previous resident stopped.
+    pub(crate) async fn waiting_sessions(&self) -> HashSet<String> {
+        let store = self.0.store.clone();
+        blocking(move || {
+            Ok(store.items()?.iter()
+                .filter(|item| item.removed.is_none() && item.status == "needs-you")
+                .flat_map(automatic_asks).collect())
+        }).await.unwrap_or_default()
+    }
+
+    pub(crate) async fn session_idle(&self, session: &str) {
+        let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned();
+        let Some(known) = known else { return; };
+        let store = self.0.store.clone();
+        let session_id = session.to_owned();
+        let Ok(pending) = blocking(move || {
+            Ok(store.items()?.iter()
+                .filter(|item| known.contains(&item.id) && !item.sessions.iter().any(|row| row["session"] == session_id))
+                .map(|item| item.id.clone()).collect::<HashSet<_>>())
+        }).await else { return; };
+        let mut links = self.1.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(ids) = links.get_mut(session) {
+            ids.retain(|id| pending.contains(id));
+            if ids.is_empty() { links.remove(session); }
+        }
+    }
+
+    /// Use the ordinary queue write path, including forwarding and the offline outbox.
+    pub(crate) async fn session_activity(&self, session: &str, title: &str, activity: Activity) {
         let writer = &self.0;
         let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
-        let known = {
-            let mut links = self.1.lock().unwrap_or_else(|error| error.into_inner());
-            if working { links.get(session).cloned() } else { links.remove(session) }
-        }.unwrap_or_default();
+        let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned().unwrap_or_default();
         if !kuvo_store::queue_preferences::enabled(home)
             || !writer.engine.queue_session_enabled(session).await
         {
@@ -284,22 +318,18 @@ impl StartLink {
         let session_id = session.to_owned();
         let Ok(items) = blocking(move || {
             Ok(store.items()?.into_iter().filter_map(|item| {
-                let status = activity_status(&item, &session_id, working).or_else(|| {
-                    // The main may already have the link or the start that our
-                    // read copy hasn't received yet. It checks both in its lock.
+                let status = activity_status(&item, &session_id, activity).or_else(|| {
+                    // The authority can already have the link or start absent in our copy.
                     let linked = item.sessions.iter().any(|row| row["session"] == session_id);
-                    let pending_link = known.contains(&item.id) && !linked;
-                    (item.on_main && item.removed.is_none() && (pending_link || linked))
-                        .then_some(if working { "in-progress" } else { "in-review" })
+                    (item.on_main && item.removed.is_none() && (known.contains(&item.id) || linked))
+                        .then_some(activity.target())
                 })?;
                 Some((item.id, status))
             }).collect::<Vec<_>>())
         }).await else { return; };
+        if items.is_empty() { return; }
         let name = limit(&plain_name(title), 200);
         let name = if name.is_empty() { session } else { &name };
-        if items.is_empty() {
-            return;
-        }
         for (id, status) in items {
             let caller = kuvo_engine::ActiveTool {
                 root: session.to_owned(),
@@ -309,35 +339,10 @@ impl StartLink {
                 directory: None,
                 call: None,
             };
-            let mut arguments = json!({"item":id,"status":status,"_kuvoLifecycle":if working {"started"} else {"ended"}});
-            if !working {
-                arguments["note"] = format!("Session \"{name}\" ended its turn.").into();
-            }
-            // A refusal (e.g. GitHub closed this item) is not a turn failure.
+            let arguments = json!({"item":id,"status":status,"_kuvoLifecycle":activity.phase()});
             let _ = writer.run_tool("queue_update", arguments, caller, None, &writer.engine, true).await;
         }
         writer.copies.confirm().await;
-    }
-}
-
-impl Writer {
-    /// Don't present a shared item for review while another linked turn runs.
-    /// The authority knows its local turns directly and the other computers'
-    /// current activity through the same session lists the app reads.
-    pub(super) fn another_session_running(&self, item: &Item, ended: &str) -> bool {
-        let view = self.peers.view();
-        item.sessions.iter().filter_map(|link| link["session"].as_str())
-            .filter(|session| *session != ended)
-            .any(|session| {
-                if self.engine.session_running(session) {
-                    return true;
-                }
-                view.owner_of(RecordScope::Session, session, self.peers.now())
-                    .filter(|owner| !owner.local)
-                    .and_then(|owner| owner.key)
-                    .and_then(|key| view.peer_sessions(&key))
-                    .is_some_and(|rows| rows.iter().any(|row| row.id == session && row.facts.running == Some(true)))
-            })
     }
 }
 
