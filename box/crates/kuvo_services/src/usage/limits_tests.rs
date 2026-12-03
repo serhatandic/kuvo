@@ -594,8 +594,9 @@ mod notice_and_peer_tests {
         // A successful response that omits the plan must not make the old
         // label newer than the other computer's independently named plan.
         b.observe_facts(shared.clone(), vec![Window { read: at + MIN, ..turn }], Some(Facts {
-            checked: Some(at + MIN), ..Default::default()
+            checked: Some(at + MIN), partial: true, ..Default::default()
         }), at + MIN).unwrap();
+        assert_eq!(b.answer(at + MIN)["data"]["rows"][0]["windows"].as_array().unwrap().len(), 2);
         b.observe_facts(shared.clone(), vec![], Some(Facts {
             checked: Some(at + MIN),
             problem: Some(crate::usage::plan_facts::Problem::changed("Claude")),
