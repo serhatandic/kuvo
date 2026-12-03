@@ -11,6 +11,7 @@ outputs.pages
 projects.remove
 projects.remove.remote
 sessions.read.project
+sessions.unread
 sign-in.forward
 work-queue.lifecycle
 work-queue.main
