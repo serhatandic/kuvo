@@ -780,20 +780,37 @@ impl Work {
         while began.elapsed() < READ_WAIT {
             let _ = std::fs::write(&alive, "");
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if let Some(reply) = std::fs::read(&file)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            if file.is_file()
+                && let Ok(_claim) = kuvo_store::locks::try_file_lock(&file.with_extension("consume.lock"))
+                && let Some(reply) = std::fs::read(&file)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             {
-                let _ = std::fs::remove_file(&file);
-                answer = Some(
-                    match (
-                        reply["text"].as_str(),
-                        reply["failed"].as_str().or(reply["note"].as_str()),
-                    ) {
-                        (Some(text), _) => Ok(text.to_owned()),
-                        (None, why) => Err(why.unwrap_or("it couldn't be read").to_owned()),
-                    },
-                );
+                // The resident's fallback claim shares this lock. Re-seal the
+                // name if its publication was interrupted before consuming it.
+                if kuvo_store::files::seal_file(&file).is_err() {
+                    continue;
+                }
+                // Unlink may succeed before syncing its parent fails. Keep
+                // the parsed reply and retry the barrier, not the file read.
+                loop {
+                    if kuvo_store::files::remove_file_synced(&file).is_ok() {
+                        answer = Some(
+                            match (
+                                reply["text"].as_str(),
+                                reply["failed"].as_str().or(reply["note"].as_str()),
+                            ) {
+                                (Some(text), _) => Ok(text.to_owned()),
+                                (None, why) => Err(why.unwrap_or("it couldn't be read").to_owned()),
+                            },
+                        );
+                        break;
+                    }
+                    if began.elapsed() >= READ_WAIT {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
                 break;
             }
             if self.peers.view().away(&peer.key) {
