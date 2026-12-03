@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A renewed subscription shows as active again without reconnecting.
+
 - Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
 - The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Kuvo writes far less to disk while agents work.

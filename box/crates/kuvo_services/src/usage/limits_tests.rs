@@ -1120,3 +1120,74 @@ mod notice_and_peer_tests {
         );
     }
 }
+
+/// No client or quota window is needed for an ended provider to be checked again.
+#[tokio::test]
+async fn ended_engine_plans_are_rechecked_without_clients_or_windows() {
+    use crate::usage::plan_facts::{Facts, Problem, ProblemKind};
+    let home = tempfile::tempdir().unwrap();
+    let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+        .await.unwrap().start(None).unwrap();
+    let service = Service::new(
+        home.path().to_owned(),
+        settings::Service::new(home.path().to_owned(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture-local".into(),
+    );
+    let at = now();
+    let accounts = [
+        ("opencode-go", Provider::Opencode, "Go"),
+        ("xai", Provider::Grok, "SuperGrok"),
+    ].map(|(provider, maker, plan)| {
+        let account = Account {
+            provider: provider.into(),
+            service: maker,
+            account: None,
+            label: None,
+            identity: Some(Account::identity_of(provider)),
+            sign_in: "fixture".into(),
+            login: None,
+            notice_card: None,
+        };
+        service.observe_facts(account.clone(), vec![], Some(Facts {
+            problem: Some(Problem::new(ProblemKind::Ended, "Subscription ended")),
+            checked: Some(at - 1),
+            next: Some(at),
+            ..Default::default()
+        }), at).unwrap();
+        (account, plan)
+    });
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut registry = Registry::new();
+    register_refresh(&mut registry, service.clone(), {
+        let service = service.clone();
+        move |selected, _| {
+            let (service, sent, accounts) = (service.clone(), sent.clone(), accounts.clone());
+            async move {
+                let selected = selected.expect("Only the ended provider needs polling");
+                let (account, plan) = accounts.iter().find(|(a, _)| a.provider == selected).unwrap();
+                let at = now().max(at);
+                service.observe_facts(account.clone(), vec![], Some(Facts {
+                    plan: Some((*plan).into()),
+                    checked: Some(at),
+                    ..Default::default()
+                }), at).unwrap();
+                sent.send(selected).unwrap();
+                false
+            }
+        }
+    }, || async {});
+    let mut renewed = BTreeSet::new();
+    for _ in 0..2 {
+        renewed.insert(tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
+            .await.expect("The deadline reader did not run").unwrap());
+    }
+    assert_eq!(renewed, BTreeSet::from(["opencode-go".into(), "xai".into()]));
+    let answer = service.answer(now());
+    let accounts = answer["data"]["accounts"].as_array().unwrap();
+    for provider in renewed {
+        let row = accounts.iter().find(|row| row["provider"] == provider).unwrap();
+        assert!(row["problem"].is_null(), "Renewed account still reads as ended: {row}");
+    }
+}
