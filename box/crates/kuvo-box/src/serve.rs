@@ -844,6 +844,14 @@ pub async fn run(
     .with_history(usage_settings, limits.clone())
     .with_directory(peers.reader())
     .with_cursor(standalone_plans.clone());
+    // The accepted roster is already available. Bind the saved Insights
+    // projection before requests can arrive, not after the peer follower starts.
+    if let Err(error) = insights.peer_roster(usage_history_peers::scope(
+        &peers.reader().view(),
+        &setup.handle(),
+    )) {
+        eprintln!("Couldn't keep usage roster: {error}");
+    }
     let cursor_watch = insights.follow_cursor(routes.client_activity());
     let price_watch = insights.follow_prices(&account);
     let usage_watch = kuvo_os::watch::WatchHub::default();
