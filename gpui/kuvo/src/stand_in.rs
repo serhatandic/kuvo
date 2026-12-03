@@ -776,6 +776,11 @@ impl StandIn {
         self.state().queue.before_open_counts = true;
     }
 
+    /// A beta.57 view with an incomplete summary from an older member.
+    pub fn queue_old_peer_untold(&self, untold: usize) {
+        self.state().queue.old_peer_untold = untold;
+    }
+
     /// What it says an item added with nothing said starts as.
     pub fn new_items_start(&self, status: &str, priority: &str) {
         self.state().queue.starts = Some((status.to_owned(), priority.to_owned()));
