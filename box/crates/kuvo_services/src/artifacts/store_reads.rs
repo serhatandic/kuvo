@@ -30,31 +30,33 @@ impl StoreInner {
     pub(super) fn list(&self, scope: &Scope, limit: usize, before: Option<&str>) -> (Vec<Summary>, Option<String>) {
         let (mut seen, mut artifacts) = (HashSet::new(), Vec::new());
         let after: Option<Vec<&str>> = before.map(|b| b.split('|').collect());
-        for artifact in self.artifacts.values(scope, true) {
-            if !Self::matches(&artifact, scope) || !artifact.versions.iter().any(|v| v.before != Some(true)) {
-                continue;
+        self.artifacts.read_values(scope, true, |rows| {
+            for artifact in rows {
+                if !Self::matches(&artifact, scope) || !artifact.versions.iter().any(|v| v.before != Some(true)) {
+                    continue;
+                }
+                if !seen.insert(self.file_of(&artifact).to_owned()) { continue; }
+                if artifact.pinned.is_some() {
+                    if before.is_none() { artifacts.push(make_summary(artifact)); }
+                    continue;
+                }
+                if artifacts.len() >= limit && !artifacts.iter().any(|item| item.header.pinned.is_none()) {
+                    return (artifacts, None);
+                }
+                if let Some(after) = &after && later(&[&artifact.updated, &artifact.id], after) <= 0 {
+                    continue;
+                }
+                if artifacts.len() >= limit {
+                    let next = {
+                        let last = artifacts.last().unwrap();
+                        format!("{}|{}", last.header.updated, last.header.id)
+                    };
+                    return (artifacts, Some(next));
+                }
+                artifacts.push(make_summary(artifact));
             }
-            if !seen.insert(self.file_of(&artifact).to_owned()) { continue; }
-            if artifact.pinned.is_some() {
-                if before.is_none() { artifacts.push(make_summary(artifact)); }
-                continue;
-            }
-            if artifacts.len() >= limit && !artifacts.iter().any(|item| item.header.pinned.is_none()) {
-                return (artifacts, None);
-            }
-            if let Some(after) = &after && later(&[&artifact.updated, &artifact.id], after) <= 0 {
-                continue;
-            }
-            if artifacts.len() >= limit {
-                let next = {
-                    let last = artifacts.last().unwrap();
-                    format!("{}|{}", last.header.updated, last.header.id)
-                };
-                return (artifacts, Some(next));
-            }
-            artifacts.push(make_summary(artifact));
-        }
-        (artifacts, None)
+            (artifacts, None)
+        })
     }
 
     pub(super) fn session_outputs(&self, sessions: Option<&[String]>) -> Vec<Summary> {
@@ -64,14 +66,16 @@ impl StoreInner {
         };
         let (mut seen, mut found) = (HashSet::new(), Vec::new());
         for scope in scopes {
-            for artifact in self.artifacts.values(&scope, false) {
-                if seen.insert(artifact.id.clone())
-                    && !artifact.where_.sessions.is_empty()
-                    && artifact.versions.iter().any(|v| v.before != Some(true))
-                {
-                    found.push(artifact);
+            self.artifacts.read_values(&scope, false, |rows| {
+                for artifact in rows {
+                    if seen.insert(artifact.id.clone())
+                        && !artifact.where_.sessions.is_empty()
+                        && artifact.versions.iter().any(|v| v.before != Some(true))
+                    {
+                        found.push(artifact);
+                    }
                 }
-            }
+            });
         }
         self.one_each(found).into_iter().map(make_summary).collect()
     }
@@ -100,50 +104,53 @@ impl StoreInner {
         kept
     }
 
-    pub(super) fn timeline(&self, scope: &Scope, limit: usize, before: Option<&str>) -> (Vec<(ArtifactHeader, Version)>, Option<String>) {
+    /// Keep only the requested newest page. A caller doing a Library backfill
+    /// projects it to handovers; unrelated versions occupy just their rank key.
+    pub(super) fn timeline<T>(&self, scope: &Scope, limit: usize, before: Option<&str>, mut project: impl FnMut(&ArtifactHeader, Version) -> T) -> (Vec<T>, Option<String>) {
         let after: Option<Vec<&str>> = before.map(|b| b.split('|').collect());
-        let mut entries = Vec::new();
-        for artifact in self.artifacts.values(scope, false) {
-            if !Self::matches(&artifact, scope) { continue; }
-            let header = artifact.header;
-            for version in artifact.versions {
-                if version.before == Some(true) { continue; }
-                let padded = format!("{:09}", version.n);
-                if let Some(after) = &after && later(&[&version.at, &header.id, &padded], after) <= 0 { continue; }
-                if scope.group.as_deref().is_some_and(|g| version.group.as_ref().map(|x| x.id.as_str()) != Some(g)) { continue; }
-                if scope.bot.as_deref().is_some_and(|b| {
-                    version.by.bot.as_deref() != Some(b)
-                        && !(version.by.kind != WhoKind::Agent && header.where_.bots.iter().any(|x| x == b))
-                }) { continue; }
-                if scope.session.as_deref().is_some_and(|s| version.turn.as_ref().map(|t| t.session.as_str()) != Some(s)) { continue; }
-                if scope.by.as_deref().is_some_and(|b| version.by.bot.as_deref() != Some(b)) { continue; }
-                entries.push((header.clone(), version));
+        let mut entries = std::collections::BTreeMap::new();
+        self.artifacts.read_values(scope, false, |rows| {
+            for artifact in rows {
+                if !Self::matches(&artifact, scope) { continue; }
+                let header = artifact.header;
+                for version in artifact.versions {
+                    if version.before == Some(true) { continue; }
+                    let padded = format!("{:09}", version.n);
+                    if let Some(after) = &after && later(&[&version.at, &header.id, &padded], after) <= 0 { continue; }
+                    if scope.group.as_deref().is_some_and(|g| version.group.as_ref().map(|x| x.id.as_str()) != Some(g)) { continue; }
+                    if scope.bot.as_deref().is_some_and(|b| {
+                        version.by.bot.as_deref() != Some(b)
+                            && !(version.by.kind != WhoKind::Agent && header.where_.bots.iter().any(|x| x == b))
+                    }) { continue; }
+                    if scope.session.as_deref().is_some_and(|s| version.turn.as_ref().map(|t| t.session.as_str()) != Some(s)) { continue; }
+                    if scope.by.as_deref().is_some_and(|b| version.by.bot.as_deref() != Some(b)) { continue; }
+                    let key = (version.at.clone(), header.id.clone(), padded);
+                    if entries.len() > limit && entries.first_key_value().is_some_and(|(oldest, _)| &key <= oldest) { continue; }
+                    entries.insert(key, project(&header, version));
+                    if entries.len() > limit.saturating_add(1) { entries.pop_first(); }
+                }
             }
-        }
-        entries.sort_by(|(a_h, a_v), (b_h, b_v)| {
-            later(
-                &[&a_v.at, &a_h.id, &format!("{:09}", a_v.n)],
-                &[&b_v.at, &b_h.id, &format!("{:09}", b_v.n)],
-            ).cmp(&0)
         });
         let has_more = entries.len() > limit;
-        entries.truncate(limit);
-        let next = has_more.then(|| entries.last().map(|(h, v)| format!("{}|{}|{:09}", v.at, h.id, v.n))).flatten();
-        (entries, next)
+        if has_more { entries.pop_first(); }
+        let next = has_more.then(|| entries.first_key_value().map(|((at, id, n), _)| format!("{at}|{id}|{n}"))).flatten();
+        (entries.into_values().rev().collect(), next)
     }
 
     pub(super) fn prunable(&self) -> Vec<(String, u64, String, u64)> {
         let mut found = Vec::new();
-        for artifact in self.artifacts.values(&Scope::default(), false) {
-            if artifact.pinned.is_some() || kinds_kept_whole(artifact.kind) { continue; }
-            let deleted = artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted);
-            let newest_n = (!deleted).then(|| artifact.versions.iter().rev().find(|v| v.kept).map(|v| v.n)).flatten();
-            for version in &artifact.versions {
-                if version.kept && Some(version.n) != newest_n {
-                    found.push((artifact.id.clone(), version.n, version.at.clone(), version.size));
+        self.artifacts.read_values(&Scope::default(), false, |rows| {
+            for artifact in rows {
+                if artifact.pinned.is_some() || kinds_kept_whole(artifact.kind) { continue; }
+                let deleted = artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted);
+                let newest_n = (!deleted).then(|| artifact.versions.iter().rev().find(|v| v.kept).map(|v| v.n)).flatten();
+                for version in &artifact.versions {
+                    if version.kept && Some(version.n) != newest_n {
+                        found.push((artifact.id.clone(), version.n, version.at.clone(), version.size));
+                    }
                 }
             }
-        }
+        });
         found.sort_by(|a, b| a.2.cmp(&b.2));
         found
     }

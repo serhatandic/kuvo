@@ -177,20 +177,26 @@ async fn request_start(
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).await.unwrap();
-    let status = line.split_whitespace().nth(1).unwrap().parse().unwrap();
     loop {
         line.clear();
-        assert_ne!(
-            reader.read_line(&mut line).await.unwrap(),
-            0,
-            "truncated reply headers"
-        );
-        if line == "\r\n" {
-            break;
+        assert_ne!(reader.read_line(&mut line).await.unwrap(), 0, "missing reply status");
+        let status = line.split_whitespace().nth(1).unwrap().parse::<u16>().unwrap();
+        loop {
+            line.clear();
+            assert_ne!(
+                reader.read_line(&mut line).await.unwrap(),
+                0,
+                "truncated reply headers"
+            );
+            if line == "\r\n" {
+                break;
+            }
+        }
+        // A large catch-up can send 102 Processing before the actual answer.
+        if !(100..200).contains(&status) {
+            return (status, reader);
         }
     }
-    (status, reader)
 }
 
 async fn request(
@@ -1792,6 +1798,177 @@ async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
     })
     .await
     .expect("the computer started and was measured");
+}
+
+/// Read the kernel's lifetime high-water mark, not a sample taken after the
+/// resident has already freed the large allocations. Linux RSS includes code,
+/// so the same budget is deliberately conservative there.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn startup_peak_mib(pid: u32) -> f64 {
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
+        peak.split_whitespace().next().unwrap().parse::<f64>().unwrap() / 1024.0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("footprint").arg(pid.to_string()).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = String::from_utf8(output.stdout).unwrap();
+        let peak = text.lines().find_map(|line| line.trim().strip_prefix("phys_footprint_peak:")).unwrap();
+        let mut fields = peak.split_whitespace();
+        let size = fields.next().unwrap().parse::<f64>().unwrap();
+        size * match fields.next().unwrap() { "GB" => 1024.0, "MB" => 1.0, "KB" => 1.0 / 1024.0, unit => panic!("unknown footprint unit {unit}") }
+    }
+}
+
+/// Populate the database the real resident initialized, rather than duplicating
+/// its schema in the test. These are invented observations, not conversation words.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn seed_usage(home: &Path) {
+    let mut db = rusqlite::Connection::open(home.join("agents/usage/insights.sqlite")).unwrap();
+    // This disposable fixture is written in one transaction after the first
+    // resident exits. Don't spend the budget or the build lane on a giant WAL.
+    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; PRAGMA cache_size=-32768;").unwrap();
+    let tx = db.transaction().unwrap();
+    let now = system_clock() - 86_400_000;
+    let key = encode(&public(1));
+    let mut event = tx.prepare("INSERT INTO event (key,seq,received,at,session,computer,provider,account,model,human,partial,skills,body) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)").unwrap();
+    let mut native = tx.prepare("INSERT INTO native_call VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").unwrap();
+    let account = format!("{key}/codex");
+    // The first resident has already checkpointed these synthetic log files.
+    // Use its actual root and source keys so catch-up doesn't throw away the index.
+    let sources: Vec<(String, String, i64)> = {
+        let mut query = tx.prepare("SELECT source,provider,managed FROM native_file WHERE kind='codex' ORDER BY source").unwrap();
+        query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    assert_eq!(sources.len(), 650, "the resident indexed the fixture logs");
+    tx.execute("INSERT OR REPLACE INTO state VALUES('sequence','338512')", []).unwrap();
+    for i in 0..338_512 {
+        let id = format!("{i:064x}");
+        let session = format!("ses_fixture{:04}", i % 2890);
+        let native_session = format!("native_fixture{:04}", i % 2890);
+        let body = json!({"key":id,"at":now,"session":session,"computer":key,"provider":"codex","account":account,"model":"fixture","title":"A synthetic conversation about working in a project, with a longer title like an actual conversation", "bot":"bot_fixture", "botName":"Fixture coordinator", "root":session,"call":id,"agent":"codex","accountObserved":true,"attributed":true,"tokens":{"input":100,"output":100,"cacheRead":100,"cacheWrite5m":0,"cacheWrite1h":0},"skills":[]});
+        event.execute(rusqlite::params![id,i+1,now,now,session,key,"codex",account,"fixture",0,0,"[]",body.to_string()]).unwrap();
+        let body = json!({"at":now,"session":native_session,"model":"fixture","pricing_model":"fixture","counts":{"input":100,"output":100,"cacheRead":100,"cacheWrite5m":0,"cacheWrite1h":0,"reasoning":0,"total":300,"fast":false,"ultrafast":false},"billed":null,"call":id,"message":id,"request":id,"sidechain":false,"has_speed":false});
+        let (source, provider, managed) = &sources[i as usize % sources.len()];
+        native.execute(rusqlite::params![source,i,0,provider,"codex",managed,id,id,0,300,0,native_session,now,body.to_string(),i+1]).unwrap();
+    }
+    drop((event, native));
+    tx.execute("INSERT INTO native_price (source,position,ordinal,model,tokens,cost,unknown) SELECT source,position,ordinal,'fixture',300,0,0 FROM native_call", []).unwrap();
+    tx.commit().unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_busy_computer_starts_and_catches_up_within_its_memory_budget() {
+    use std::io::{BufWriter, Write};
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    fixture(home, "", 1, None);
+    let native_logs = support::user_folder(home).join(".codex");
+    fs::create_dir_all(&native_logs).unwrap();
+    for i in 0..650 {
+        fs::write(native_logs.join(format!("rollout-{i}.jsonl")), b"{}\n").unwrap();
+    }
+    let insights = "kuvo/agents/api/kuvo/insights?period=7";
+    let mut first = time::timeout(Duration::from_secs(120), async {
+        let (first, record) = start(home).await;
+        loop {
+            let (status, view) = request(&record, "GET", insights, None, true).await;
+            assert_eq!(status, 200, "{view}");
+            if view["data"]["state"] != "loading" { break; }
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        first
+    }).await.expect("the blank computer initialized its index");
+    first.kill().await.unwrap();
+
+    // Fixture generation is not startup. A heavily shared build computer may
+    // take minutes to seed the disk; only the resident's catch-up is timed.
+    seed_usage(home);
+    busy_computer(home, 2890, 1000);
+    outputs_journal(home, 50_000);
+    // A few long legacy conversations (up to ~50 MB on the Mini), including
+    // old Codex file citations. Most of their words are irrelevant to startup.
+    let mut content = vec![json!({"type":"text","text":"Made :codex-file-citation{path=\"/scratch/project/src/module_0/file_0.rs\" purpose=\"output\"}"})];
+    for i in 0..50 {
+        content.push(json!({"type":"tool","id":format!("part_{i}"),"name":"shell","state":{"status":"completed","input":{"command":"fixture"},"output":"x".repeat(800)}}));
+    }
+    let now = system_clock() - 86_400_000;
+    let message = json!({"type":"assistant","id":"msg_fixture","time":{"created":now,"completed":now},"model":{"providerID":"codex-cli","id":"fixture"},"content":content}).to_string();
+    for (session, count) in (0..1826).map(|i| (i, if i < 3 { 1000 } else { 12 })) {
+        let file = home.join(format!("agents/sessions/ses_fixture{session:04}/messages.json"));
+        let mut out = BufWriter::new(fs::File::create(file).unwrap());
+        out.write_all(b"[").unwrap();
+        for n in 0..count {
+            if n > 0 { out.write_all(b",").unwrap(); }
+            out.write_all(message.replacen("msg_fixture", &format!("msg_{n}"), 1).as_bytes()).unwrap();
+        }
+        out.write_all(b"]").unwrap();
+        out.flush().unwrap();
+    }
+    fs::create_dir_all(home.join("library")).unwrap();
+    // The new resident must also finish a one-time Library catch-up.
+    let backfill = home.join("library/backfill.json");
+    if backfill.exists() { fs::remove_file(&backfill).unwrap(); }
+    let report = home.join("fixture-report.md");
+    fs::write(&report, "A fixture report").unwrap();
+    write(home, "agents/sessions/ses_fixture2889/messages.json", json!([
+        {"type":"assistant","id":"msg_report","time":{"created":now,"completed":now},
+         "content":[{"type":"tool","name":"show_file","id":"part_report","state":{"input":{"path":report}}}]}
+    ]));
+    let mut library = BufWriter::new(fs::File::create(home.join("library/log.jsonl")).unwrap());
+    for i in 0..1600 {
+        serde_json::to_writer(&mut library, &json!({"id":format!("lib_{i}"),"path":format!("/scratch/image_{i}.png"),"name":format!("image_{i}.png"),"kind":"image","type":"image/png","how":"shown","session":"ses_fixture0000","at":"2026-11-20T10:00:00.000Z"})).unwrap();
+        library.write_all(b"\n").unwrap();
+    }
+    library.flush().unwrap();
+    drop(library);
+    time::timeout(Duration::from_secs(600), async {
+        // Start on a home from an earlier version. Opening the Library and Outputs
+        // is what makes their catch-up finish, not an arbitrary wait after launch.
+        let (resident, record) = start(home).await;
+        for path in ["kuvo/sessions/list", "kuvo/library", "kuvo/artifacts/storage", "kuvo/artifacts?project=%2Fscratch%2Fproject&limit=20"] {
+            let (status, body) = request(&record, "GET", path, None, true).await;
+            assert_eq!(status, 200, "{path}: {body}");
+            if path.contains("project=") {
+                assert_eq!(body["artifacts"].as_array().unwrap().len(), 20);
+                assert!(body["next"].is_string());
+            }
+            eprintln!("{path}: peak {:.1} MiB", startup_peak_mib(resident.id().unwrap()));
+        }
+        loop {
+            let (status, view) = request(&record, "GET", insights, None, true).await;
+            assert_eq!(status, 200, "{view}");
+            if view["data"]["state"] != "loading" {
+                assert!(view["data"]["totals"]["calls"].as_u64().unwrap_or_default() >= 338_512, "usage catch-up keeps the indexed calls: {view}");
+                break;
+            }
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        let db = rusqlite::Connection::open_with_flags(home.join("agents/usage/insights.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.busy_timeout(Duration::from_secs(3)).unwrap();
+        let native_count: u64 = db.query_row("SELECT COUNT(*) FROM native_call", [], |r| r.get(0)).unwrap();
+        assert_eq!(native_count, 338_512, "catch-up retains the already indexed calls");
+        drop(db);
+        while !backfill.exists() {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+        let (status, library) = request(&record, "GET", "kuvo/library", None, true).await;
+        assert_eq!(status, 200);
+        assert!(library.to_string().contains("fixture-report.md"), "{library}");
+        let cited = kuvo_services::artifacts::ArtifactStore::id_of("/scratch/project/src/module_0/file_0.rs");
+        let (status, artifact) = request(&record, "GET", &format!("kuvo/artifacts/{cited}"), None, true).await;
+        assert_eq!(status, 200, "{artifact}");
+        assert!(artifact["shown"].is_number(), "the old citation was recovered: {artifact}");
+        let peak = startup_peak_mib(resident.id().unwrap());
+        eprintln!("startup and catch-up peak {peak:.1} MiB");
+        // A 1 GiB container needs room for the coding agents and its file cache.
+        // The Linux high-water RSS also counts the program's mapped code.
+        assert!(peak < 400.0, "startup and catch-up used {peak:.1} MiB (budget 400 MiB)");
+    }).await.expect("the seeded computer started and caught up");
 }
 
 /// How long a computer shaped like the Mini takes to start, and to answer what the app asks most.

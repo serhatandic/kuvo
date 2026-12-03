@@ -81,16 +81,18 @@ impl ArtifactIndex {
         Ok(())
     }
 
-    pub fn values(&self, scope: &Scope, ordered: bool) -> Vec<Artifact> {
+    /// Keep the SQLite cursor alive while the caller reads one artifact at a time.
+    /// In particular, a storage count or the first page never needs every body.
+    pub fn read_values<T>(&self, scope: &Scope, ordered: bool, read: impl FnOnce(&mut dyn Iterator<Item = Artifact>) -> T) -> T {
         let order = if ordered { " ORDER BY pinned DESC, updated DESC, artifact.id DESC" } else { "" };
         let (filter, args): (&str, Vec<&str>) = match (scope.session.as_deref(), scope.bot.as_deref()) {
             (Some(s), _) => (" WHERE artifact.id IN (SELECT id FROM scope WHERE kind = ? AND name = ?)", vec!["session", s]),
             (_, Some(b)) => (" WHERE artifact.id IN (SELECT id FROM scope WHERE kind = ? AND name = ?)", vec!["bot", b]),
             _ => ("", Vec::new()),
         };
-        let Ok(mut stmt) = self.db.prepare(&format!("SELECT body FROM artifact{filter}{order}")) else { return Vec::new() };
-        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0)) else { return Vec::new() };
-        rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect()
+        let Ok(mut stmt) = self.db.prepare(&format!("SELECT body FROM artifact{filter}{order}")) else { return read(&mut std::iter::empty()) };
+        let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0)) else { return read(&mut std::iter::empty()) };
+        read(&mut rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()))
     }
 
     fn pair_query(&self, sql: &str, after: &str) -> Vec<(String, String)> {
