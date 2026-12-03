@@ -2978,3 +2978,72 @@ test("adding a personality refuses a malformed standalone library", { skip: !rus
   assert.equal(reply.status,503,reply.text);
   assert.equal(readFileSync(file,"utf8"),kept);
 });
+
+test("auto archive age is off by default and follows setup settings on each owner", {skip: !rust, timeout:120000}, async t => {
+  const {computer, leases} = await bench(t, {agents:true});
+  const main = await computer("Archive Studio"), other = await computer("Archive Lab");
+  const route = "kuvo/agents/api/kuvo/usage/settings";
+  const old = Date.now() - 31 * 86400000;
+  main.agents.seed("ses_old", {created:old,updated:old});
+  main.agents.seed("ses_pinned", {created:old,updated:old,metadata:{"kuvo.pinned":true}});
+  main.agents.seed("ses_recent", {created:Date.now(),updated:Date.now()});
+  main.agents.seed("ses_witness", {created:old+20*86400000,updated:old+20*86400000});
+  main.agents.seed("ses_unfinished", {created:old,updated:old,messages:[
+    {type:"user",text:"Unrecovered turn",time:{created:old}}
+  ]});
+  main.agents.seed("ses_parent", {created:old,updated:old});
+  main.agents.seed("ses_remoteParent", {created:old,updated:old});
+  main.agents.seed("ses_child", {created:old,updated:old,metadata:{kuvo:{startedBy:"ses_parent"}}});
+  const near = main.connect(await main.start().ready());
+  await main.agents.holdTurn("ses_child");
+  const setup = await near("GET","kuvo/setup");
+  const invite = await near("POST","kuvo/computers/add/code",{},{"x-kuvo-from":"mac"});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),"Main did not claim a relay lease");
+  const joined = await other.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  other.agents.seed("ses_farOld",{created:old,updated:old});
+  other.agents.seed("ses_farHelper",{created:old,updated:old,metadata:{kuvo:{startedBy:"ses_remoteParent"}}});
+  const far = other.connect(await other.start().ready());
+  await other.agents.holdTurn("ses_farHelper");
+  await until(async()=>(await near("GET","kuvo/work/background/ses_remoteParent")).json.activity?.sessions
+      ?.some(row=>row.session==="ses_farHelper" && row.state==="working"),"Other computer's helper did not appear",20000);
+  await until(async()=>(await far("GET","kuvo/work/background/ses_parent")).json.activity?.sessions
+      ?.some(row=>row.session==="ses_child" && row.state==="working"),"Main computer's helper did not appear",20000);
+  const read = async (call,id)=>(await call("GET","kuvo/sessions/list")).json.sessions?.[id];
+  await until(async()=>await read(near,"ses_old") && await read(far,"ses_farOld"),"Both inventories did not appear");
+  assert.ok(!(await read(near,"ses_old")).archived);
+  assert.equal((await near("GET",route)).json.data.settings.autoArchiveDays ?? null,null);
+  assert.equal((await near("GET",route)).json.data.settings.autoArchiveMerged ?? false,false);
+  assert.equal((await near("PUT",route,{autoArchiveDays:8})).status,400);
+  assert.equal((await near("PUT",route,{autoArchiveMerged:"true"})).status,400);
+  assert.equal((await near("PUT",route,{autoArchiveDays:30,autoArchiveMerged:false})).status,200);
+  await until(async()=>(await far("GET",route)).json.data.settings.autoArchiveDays===30,"Member did not get preference");
+  await until(async()=>(await read(near,"ses_old"))?.archived && (await read(far,"ses_farOld"))?.archived,"Both owners did not archive");
+  assert.ok(!(await read(near,"ses_pinned")).archived);
+  assert.ok(!(await read(near,"ses_recent")).archived);
+  assert.ok(!(await read(near,"ses_unfinished")).archived);
+  assert.ok(!(await read(near,"ses_parent")).archived);
+  const restored = await near("POST","kuvo/sessions/ses_old/archive",{archived:false});
+  assert.equal(restored.status,200,restored.text);
+  await until(async()=>!(await read(near,"ses_old"))?.archived,"Restore did not appear");
+  const restoredHeader = kept(main,"ses_old");
+  // Force another sweep by changing the preference, with a second old session as evidence.
+  assert.equal((await near("PUT",route,{autoArchiveDays:7})).status,200);
+  await until(async()=>(await read(near,"ses_witness"))?.archived,"Second sweep did not run");
+  assert.ok(!(await read(near,"ses_old")).archived);
+  assert.deepEqual(kept(main,"ses_old"), restoredHeader, "No write for unchanged eligibility");
+  for (const id of ["ses_pinned","ses_recent","ses_unfinished","ses_parent","ses_remoteParent"]) {
+    assert.ok(!(await read(near,id)).archived, id+" was archived");
+  }
+  // Substitute a later, already stale activity stamp for the passage of days.
+  const header = kept(main,"ses_old");
+  const activity = old + 86400000;
+  header.time.activity = activity;
+  write(path.join(main.home,"agents","sessions","ses_old","session.json"),JSON.stringify(header));
+  await until(async()=>(await read(near,"ses_old"))?.updated===activity,"New activity did not appear");
+  assert.equal((await near("PUT",route,{autoArchiveDays:14})).status,200);
+  await until(async()=>(await read(near,"ses_old"))?.archived,"New stale activity did not archive");
+  await main.agents.finishTurn("ses_child");
+  await other.agents.finishTurn("ses_farHelper");
+});

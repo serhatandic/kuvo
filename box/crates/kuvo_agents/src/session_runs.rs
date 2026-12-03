@@ -559,6 +559,14 @@ impl SessionRuns {
         .await
     }
 
+    /// The archive write shares the actor that admits prompts and advances its line.
+    pub async fn archive_idle(
+        &self, session: String, activity: u64, descendants: BTreeSet<String>, held: BTreeSet<String>,
+        patch: crate::session_store::SessionPatch, external_waiting: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> io::Result<Option<serde_json::Map<String, Value>>> {
+        self.line(|reply| line::Request::ArchiveIdle { session, activity, descendants, held, patch, external_waiting, reply }).await
+    }
+
     /// An app note in the same durable line, for the next turn only.
     pub async fn synthetic(
         &self,

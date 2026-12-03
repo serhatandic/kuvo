@@ -399,6 +399,9 @@ impl History {
 }
 
 fn checked_usage(key: &str, value: &Value) -> Option<Value> {
+    if matches!(key, crate::auto_archive::DAYS | crate::auto_archive::MERGED) {
+        return crate::auto_archive::checked(key, value);
+    }
     if key == crate::activity_card::UNIT {
         return crate::activity_card::checked(value);
     }

@@ -24,6 +24,15 @@ use std::{
 const CHECK_STEERS: Duration = Duration::from_secs(1);
 
 pub(super) enum Request {
+    ArchiveIdle {
+        session: String,
+        activity: u64,
+        descendants: BTreeSet<String>,
+        held: BTreeSet<String>,
+        patch: crate::session_store::SessionPatch,
+        external_waiting: Arc<dyn Fn() -> bool + Send + Sync>,
+        reply: Reply<Option<serde_json::Map<String, Value>>>,
+    },
     Prompt {
         session: String,
         input: Box<Input>,
@@ -87,7 +96,8 @@ pub(super) enum Request {
 impl Request {
     fn session(&self) -> &str {
         match self {
-            Self::Prompt { session, .. }
+            Self::ArchiveIdle { session, .. }
+            | Self::Prompt { session, .. }
             | Self::SetDelivery { session, .. }
             | Self::Cancel { session, .. }
             | Self::Edit { session, .. }
@@ -103,6 +113,7 @@ impl Request {
     fn while_editing(self) {
         let busy = || refused("A message edit is under way.");
         match self {
+            Self::ArchiveIdle { reply, .. } => { let _ = reply.send(Ok(None)); }
             Self::Prompt { reply, .. } | Self::SetDelivery { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
@@ -170,17 +181,82 @@ fn missing(session: &str) -> io::Error {
 
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
-        let conversation = state.conversation(request.session());
-        if conversation.editing
-            || conversation
-                .waiting_files
-                .iter()
-                .any(|command| matches!(command, Command::EditResend { .. }))
+        let conversation = if matches!(&request, Request::ArchiveIdle { .. }) {
+            state.conversations.get(request.session())
+        } else {
+            Some(&*state.conversation(request.session()))
+        };
+        if conversation.is_some_and(|conversation|
+            conversation.editing || conversation.waiting_files.iter()
+                .any(|command| matches!(command, Command::EditResend { .. })))
         {
             request.while_editing();
             return;
         }
         match request {
+            Request::ArchiveIdle { session, activity, descendants, mut held, patch, external_waiting, reply } => {
+                let answer = async {
+                    if state.closing || external_waiting() || state.conversations.get(&session).is_some_and(|c| c.retired) {
+                        return Ok(None);
+                    }
+                    // This actor also admits native prompts. Check active identities only,
+                    // walking their current stored ancestry rather than scanning every chat.
+                    held.extend(state.conversations.iter().filter(|(_, c)|
+                        !matches!(c.doing, Doing::Idle) || c.editing || c.recovered.is_some()
+                        || c.own.is_some() || c.checking || c.auto_resume.is_some()
+                        || !c.handing.is_empty() || !c.child_inputs.is_empty())
+                        .map(|(id, _)| id.clone()));
+                    held.extend(self.store.background().work(false).into_keys());
+                    held.extend(self.asks.pending().borrow().keys().map(|key| key.session.clone()));
+                    let mut seen = BTreeSet::new();
+                    let mut pending: Vec<_> = held.into_iter().collect();
+                    while let Some(id) = pending.pop() {
+                        if descendants.contains(&id) {
+                            return Ok(None);
+                        }
+                        if !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        let Some(header) = self.store.read(&id).await? else {
+                            // A helper can have a parent on a different computer.
+                            continue;
+                        };
+                        let fields = header.shared_fields();
+                        let notes = fields.get("metadata").and_then(|m| m.get("kuvo")).unwrap_or(&Value::Null);
+                        pending.extend(header.parent().into_iter().chain(notes["engineFor"].as_str())
+                            .chain(notes["startedBy"].as_str()).chain(notes["line"].as_array().into_iter().flatten().filter_map(Value::as_str))
+                            .map(str::to_owned));
+                    }
+                    let Some(header) = self.store.read(&session).await? else {
+                        return Ok(None);
+                    };
+                    let header = header.shared_fields();
+                    let time = header.get("time").unwrap_or(&Value::Null);
+                    let last = time["activity"].as_u64().or_else(|| time["idle"].as_u64())
+                        .or_else(|| time["created"].as_u64()).unwrap_or(0);
+                    let metadata = header.get("metadata").unwrap_or(&Value::Null);
+                    if last != activity || metadata["kuvo.pinned"] == true
+                        || metadata["kuvo.archived"] == true
+                        || metadata["kuvo"]["archived"] == true
+                        || self.store.open_turn(&session).await?.is_some()
+                        || !self.store.line(&session).await?.is_some_and(|line| line.is_empty())
+                    {
+                        return Ok(None);
+                    }
+                    for entry in self.agents.roster().all() {
+                        if entry.agent.keeps_working(&session).await? {
+                            return Ok(None);
+                        }
+                    }
+                    if external_waiting() || self.asks.pending().borrow().keys().any(|key| descendants.contains(&key.session))
+                        || self.store.background().work(false).keys().any(|id| descendants.contains(id))
+                    {
+                        return Ok(None);
+                    }
+                    self.store.update(&session, patch).await
+                }.await;
+                let _ = reply.send(answer);
+            }
             Request::Prompt {
                 session,
                 input,

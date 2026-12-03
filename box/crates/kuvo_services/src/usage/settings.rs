@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
 const PARTS: &[&str] = &[
+    kuvo_setup::auto_archive::DAYS,
+    kuvo_setup::auto_archive::MERGED,
     "layout",
     "providers",
     "totalSpend",
@@ -151,6 +153,9 @@ fn ids(value: &Value) -> Option<Value> {
     Some(json!(result))
 }
 fn checked(name: &str, value: &Value) -> Option<Value> {
+    if matches!(name, kuvo_setup::auto_archive::DAYS | kuvo_setup::auto_archive::MERGED) {
+        return kuvo_setup::auto_archive::checked(name, value);
+    }
     if name == kuvo_setup::activity_card::UNIT {
         return kuvo_setup::activity_card::checked(value);
     }
@@ -354,6 +359,16 @@ impl Service {
         }
         Ok(())
     }
+    /// Only accepted preferences drive archival, never an optimistic proposal.
+    pub fn auto_archive(&self) -> (Option<u64>, bool) {
+        let Ok(settings) = self.read(self.shared().as_ref()) else { return (None, false); };
+        (
+            settings.units.get(kuvo_setup::auto_archive::DAYS).and_then(|unit| unit.value.as_u64())
+                .filter(|days| matches!(*days, 7 | 14 | 30 | 90)),
+            settings.units.get(kuvo_setup::auto_archive::MERGED).is_some_and(|unit| unit.value == true),
+        )
+    }
+
     pub fn codex_fallback(&self) -> (Option<String>, bool) {
         let shared = self.shared();
         self.read(shared.as_ref())
