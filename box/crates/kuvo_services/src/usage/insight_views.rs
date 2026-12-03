@@ -285,7 +285,7 @@ impl Service {
             let (scanned, issues, stale) = if id == self.own_key() {
                 (counted, issues.iter().cloned().collect::<Vec<_>>(), false)
             } else {
-                let kept = get(&db, &format!("peer/{id}"))?.unwrap_or_default();
+                let kept = self.peer_scan(&db, id)?.unwrap_or_default();
                 let scanned = kept["scanned"].as_i64();
                 let issues = kept["issues"]
                     .as_array()
@@ -483,11 +483,7 @@ pub(super) async fn read_view(
     if matches!(view, View::Detail) && params.get("session").is_none_or(String::is_empty) {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, message));
     }
-    tokio::task::spawn_blocking(move || {
-        service
-            .view(params, view)
-            .map_err(unavailable)
-    })
-    .await
-    .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    tokio::task::spawn_blocking(move || service.view(params, view).map_err(unavailable))
+        .await
+        .map_err(|e| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }

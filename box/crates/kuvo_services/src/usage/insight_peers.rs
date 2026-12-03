@@ -123,6 +123,17 @@ impl Service {
             return Ok(());
         }
         let roster = scope.setup.as_ref().map(|_| scope.peers.clone());
+        if old.setup != scope.setup {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .clear();
+        } else {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .retain(|sender, _| scope.peers.contains_key(sender));
+        }
         *old = scope;
         drop(old);
         self.summary_revision
@@ -153,7 +164,18 @@ impl Service {
                     .collect()
             })
             .unwrap_or_default();
-        super::super::history::own(db, now, &identities)
+        let mut accounts = super::super::history::own(db, now, &identities)?;
+        let observed = self.account_scans.lock().expect("usage account scans");
+        for account in &mut accounts {
+            account.scanned = account.scanned.max(
+                observed
+                    .iter()
+                    .filter(|((provider, _), _)| provider == &account.provider)
+                    .map(|(_, at)| *at)
+                    .max(),
+            );
+        }
+        Ok(accounts)
     }
     pub fn history_snapshot(&self, now: i64) -> Result<history_peers::Snapshot> {
         let _gate = self.gate.lock().expect("insights gate");
@@ -207,6 +229,17 @@ impl Service {
         names.extend(scope.historical.clone());
         names.insert(self.own_key().into(), self.name.clone());
         names
+    }
+    pub(super) fn peer_scan(&self, db: &Connection, sender: &str) -> Result<Option<Value>> {
+        let durable = get(db, &format!("peer/{sender}"))?;
+        Ok(durable.map(|stored| {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .get(sender)
+                .filter(|(old, _)| old == &stored)
+                .map_or(stored, |(_, latest)| latest.clone())
+        }))
     }
     pub(super) fn pending_computers(
         &self,
@@ -407,6 +440,7 @@ impl Service {
         {
             return Ok(None);
         }
+        let before = tx.total_changes();
         let mut seq = integer(&tx, "sequence")?;
         let origins = scope.eligible();
         for mut record in records {
@@ -422,22 +456,46 @@ impl Service {
             &format!("cursor-scope/{sender}"),
             &json!(history_scope(&scope)),
         )?;
+        tx.execute("DELETE FROM event WHERE at<?", [now - 366 * DAY])?;
+        let mut observed = None;
+        let mut coverage_saved = false;
         if !more && scanned.is_some_and(|at| at > 0 && at <= now + DAY) {
             let issues = issues
                 .into_iter()
                 .filter(|s| !s.is_empty() && s.len() <= 512)
                 .take(12)
                 .collect::<Vec<_>>();
-            set(
-                &tx,
-                &format!("peer/{sender}"),
-                &json!({"scanned":scanned,"issues":issues}),
-            )?;
+            let key = format!("peer/{sender}");
+            let next = json!({"scanned":scanned,"issues":issues});
+            // A heartbeat can confirm freshness without a new observation. Persist
+            // the first coverage, an issue change or a real page/checkpoint change.
+            match get(&tx, &key)? {
+                Some(old) if tx.total_changes() == before && old["issues"] == next["issues"] => {
+                    observed = Some((old, next));
+                }
+                _ => {
+                    set(&tx, &key, &next)?;
+                    coverage_saved = true;
+                }
+            }
         }
-        tx.execute("DELETE FROM event WHERE at<?", [now - 366 * DAY])?;
+        let changed = tx.total_changes() != before;
         tx.commit()?;
-        self.summary_revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(observation) = observed {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .insert(sender.into(), observation);
+        } else if coverage_saved {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .remove(sender);
+        }
+        if changed {
+            self.summary_revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         // Acknowledge even the final nonempty page by asking at its new cursor.
         // An empty final reply stops the exchange. Later live pages can be pushed
         // from the acknowledged cursor without waiting for the next heartbeat.

@@ -27,9 +27,12 @@ impl Service {
                 for root in roots {
                     service.fold_native(native_index::Change::Scan(root), &history.limits)?;
                 }
-                service
+                if !service
                     .native_ready
-                    .store(true, std::sync::atomic::Ordering::Release);
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+                {
+                    service.changed_index();
+                }
                 service.fold_engine(
                     super::super::engine_index::databases(&service.engine_folder())?,
                     true,
@@ -42,11 +45,14 @@ impl Service {
                 }
                 let _gate = service.gate.lock().expect("insights gate");
                 let mut db = service.open()?;
-                service.scan(&mut db, Timestamp::now().as_millisecond())?;
-                service
+                let changed =
+                    service.scan_changed(&mut db, Timestamp::now().as_millisecond(), None, true)?;
+                let first = !service
                     .caught_up
-                    .store(true, std::sync::atomic::Ordering::Release);
-                service.changed_index();
+                    .swap(true, std::sync::atomic::Ordering::AcqRel);
+                if changed || first {
+                    service.changed_index();
+                }
                 Ok(())
             };
             count().map_err(|error| error.to_string())
@@ -100,11 +106,22 @@ impl Service {
         };
         // Directory enumeration is tiny and lets a deleted channel lose its history
         // without reopening unchanged databases or touching durable Insights events.
+        let mut changed = false;
         if let Ok(kept) = super::super::engine_index::databases(&folder) {
             let _gate = self.gate.lock().expect("insights gate");
             let db = self.open()?;
             let keys = kept.iter().map(|path| key_of(path)).collect::<Vec<_>>();
-            super::super::engine_hosted_history::retain(&db, &keys)?;
+            changed |= super::super::engine_hosted_history::retain(&db, &keys)?;
+            self.engine_observations
+                .lock()
+                .expect("engine usage observations")
+                .retain(|key, _| keys.contains(key));
+            self.account_scans
+                .lock()
+                .expect("usage account scans")
+                .retain(|(_, source), _| {
+                    !source.starts_with("scan/rust-engine-v1/") || keys.contains(source)
+                });
         }
         let mut failed = false;
         for path in paths {
@@ -112,15 +129,30 @@ impl Service {
                 continue;
             }
             let _gate = self.gate.lock().expect("insights gate");
-            let result = (|| -> Result<()> {
+            let result = (|| -> Result<(bool, Option<Vec<&'static str>>)> {
                 let mut db = self.open()?;
                 let key = key_of(&path);
-                let checkpoint = get(&db, &key)?
+                let durable = get(&db, &key)?;
+                let mut observations = self
+                    .engine_observations
+                    .lock()
+                    .expect("engine usage observations");
+                let durable_checkpoint = durable
+                    .clone()
                     .and_then(|v| {
                         serde_json::from_value::<super::super::engine_index::Checkpoint>(v).ok()
                     })
                     .unwrap_or_default();
+                let migration = !durable_checkpoint.current_format();
+                let checkpoint = observations
+                    .get(&key)
+                    .filter(|(old, _)| old == &durable)
+                    .map(|(_, latest)| latest.clone())
+                    .unwrap_or(durable_checkpoint);
                 let tx = db.transaction()?;
+                let before = tx.total_changes();
+                let mut observed = None;
+                let mut providers = None;
                 let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
                 let mut decoded = 0u64;
                 // Read relevant saved session headers only on a changed engine channel.
@@ -133,15 +165,29 @@ impl Service {
                     lineage::channel_sessions(&tx, &key)?
                 };
                 let mut lines = BTreeMap::<String, lineage::Line>::new();
+                // A full scan is not itself a change. Track existing IDs that
+                // have not been seen, so an older maker can skip unchanged calls.
+                let full_scans = std::cell::RefCell::new(BTreeMap::<i64, BTreeSet<String>>::new());
                 let next = super::super::engine_index::read(
                     &path,
                     now - 366 * DAY,
                     &checkpoint,
                     &known,
                     force_headers,
-                    |version| super::super::engine_hosted_history::reset(&tx, &key, version),
+                    |version| {
+                        full_scans.borrow_mut().insert(
+                            version,
+                            super::super::engine_hosted_history::full_scan_existing(
+                                &tx, &key, version,
+                            )?,
+                        );
+                        Ok(())
+                    },
                     |record, sessions| {
                         decoded += 1;
+                        if let Some(missing) = full_scans.borrow_mut().get_mut(&record.version) {
+                            missing.remove(&record.call);
+                        }
                         super::super::engine_codex_history::observe(&tx, &key, &record, &prices)?;
                         super::super::engine_hosted_history::observe(&tx, &key, &record)?;
                         let line = match lines.entry(record.session.clone()) {
@@ -154,6 +200,11 @@ impl Service {
                     },
                 )?;
                 if let Some((next, sessions)) = next {
+                    for (version, missing) in full_scans.into_inner() {
+                        super::super::engine_hosted_history::finish_full_scan(
+                            &tx, &key, version, &missing,
+                        )?;
+                    }
                     let bots = lineage::Bots::read(&self.home);
                     let nodes = sessions
                         .into_iter()
@@ -161,12 +212,14 @@ impl Service {
                         .collect::<BTreeMap<_, _>>();
                     lineage::keep_channel(&tx, &key, &nodes)?;
                     lineage::take(&tx, 0, &nodes, &bots, &mut seq, force_headers)?;
+                    let data_changed = tx.total_changes() != before;
                     super::super::engine_codex_history::source(
                         &tx,
                         &key,
                         next.sign_in,
                         now,
                         &place,
+                        data_changed,
                     )?;
                     super::super::engine_hosted_history::source(
                         &tx,
@@ -175,35 +228,79 @@ impl Service {
                         now,
                         &go,
                         &zen,
+                        data_changed,
                     )?;
-                    set(&tx, &key, &serde_json::to_value(next)?)?;
-                    set(&tx, &format!("{key}/decoded"), &json!(decoded))?;
-                    set(&tx, "sequence", &json!(seq))?;
+                    let mut found = Vec::new();
+                    if next.sign_in.active() {
+                        found.push("openai");
+                    }
+                    for provider in ["opencode-go", "opencode"] {
+                        let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM engine_hosted_call WHERE source=? AND provider=?)", params![key,provider], |r| r.get(0))?;
+                        if present {
+                            found.push(provider);
+                        }
+                    }
+                    providers = Some(found);
+                    if migration || tx.total_changes() != before {
+                        set(&tx, &key, &serde_json::to_value(next)?)?;
+                        set(&tx, &format!("{key}/decoded"), &json!(decoded))?;
+                        set(&tx, "sequence", &json!(seq))?;
+                    } else {
+                        observed = Some(next);
+                    }
                 }
+                let dirty = tx.total_changes() != before;
                 tx.commit()?;
-                Ok(())
+                if let Some(next) = observed {
+                    if observations.len() >= 512 && !observations.contains_key(&key) {
+                        observations.pop_first();
+                    }
+                    observations.insert(key, (durable, next));
+                } else if dirty {
+                    observations.remove(&key);
+                }
+                Ok((dirty, providers))
             })();
-            if let Err(error) = result {
-                failed = true;
-                eprintln!(
-                    "Couldn't read engine usage database {}: {error}",
-                    path.display()
-                );
+            match result {
+                Ok((dirty, providers)) => {
+                    changed |= dirty;
+                    let key = key_of(&path);
+                    if let Some(providers) = providers {
+                        self.account_scans
+                            .lock()
+                            .expect("usage account scans")
+                            .retain(|(provider, source), _| {
+                                source != &key || providers.contains(&provider.as_str())
+                            });
+                        for provider in providers {
+                            self.remember_account_scan(provider, key.clone(), now);
+                        }
+                    }
+                }
+                Err(error) => {
+                    failed = true;
+                    eprintln!(
+                        "Couldn't read engine usage database {}: {error}",
+                        path.display()
+                    );
+                }
             }
         }
         {
             let mut issues = self.issues.lock().expect("usage issues");
             if failed {
-                issues.insert("opencode".into());
+                changed |= issues.insert("opencode".into());
             } else {
-                issues.remove("opencode");
+                changed |= issues.remove("opencode");
             }
         }
-        let _gate = self.gate.lock().expect("insights gate");
-        let db = self.open()?;
-        set(&db, "rust-local-scan", &json!(now))?;
+        if changed {
+            let _gate = self.gate.lock().expect("insights gate");
+            let db = self.open()?;
+            set(&db, "rust-local-scan", &json!(now))?;
+            self.changed_index();
+        }
         self.remember_counted(now);
-        self.changed_index();
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]

@@ -33,6 +33,24 @@ pub struct Root {
     auth: Option<PathBuf>,
     flat: bool,
 }
+#[cfg(test)]
+impl Root {
+    pub(super) fn fixture(folder: PathBuf, kind: Kind, provider: &str) -> Self {
+        Self {
+            folder,
+            provider: provider.into(),
+            kind,
+            managed: false,
+            label: None,
+            order: 0,
+            auth: None,
+            flat: false,
+        }
+    }
+}
+pub(super) fn scan_key(root: &Root) -> String {
+    format!("native/{}", key(&root.folder))
+}
 fn key(path: &Path) -> String {
     let mut hash = Sha256::new();
     hash.update(path.as_os_str().as_encoded_bytes());
@@ -423,7 +441,10 @@ fn affected(db: &Connection, source: &str) -> Result<BTreeSet<String>> {
     let rows = query.query_map([source], |r| r.get::<_, String>(0))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
-pub fn fold_file(
+/// Latest no-op file observations, bound to their durable checkpoint. A
+/// restart may revisit text, but must never skip uncommitted usage.
+pub(super) type Observations = BTreeMap<String, (String, String)>;
+pub(super) fn fold_file(
     db: &mut Connection,
     home: &Path,
     root: &Root,
@@ -431,6 +452,7 @@ pub fn fold_file(
     now: i64,
     pricing: &super::pricing::Pricing,
     fallback: Option<&str>,
+    observations: &mut Observations,
 ) -> Result<BTreeSet<String>> {
     let source = hash(&json!([key(path), root.provider]));
     let root_key = key(&root.folder);
@@ -441,10 +463,18 @@ pub fn fold_file(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let cursor = before
-        .as_ref()
-        .and_then(|(s, _)| serde_json::from_str::<Cursor>(s).ok())
-        .unwrap_or_default();
+    let latest = before.as_ref().map(|(durable, _)| {
+        observations
+            .get(&source)
+            .filter(|(old, _)| old == durable)
+            .map_or(durable, |(_, latest)| latest)
+    });
+    let parsed = latest.and_then(|s| serde_json::from_str::<Cursor>(s).ok());
+    let migration = root.kind != Kind::Antigravity
+        && parsed
+            .as_ref()
+            .is_none_or(|cursor| !cursor.current_format(root.kind));
+    let cursor = parsed.unwrap_or_default();
     let relative = path.strip_prefix(&root.folder).unwrap_or(path);
     let archive = if root.flat
         && relative
@@ -479,6 +509,7 @@ pub fn fold_file(
         )?;
     }
     if !path.exists() {
+        observations.remove(&source);
         let sessions = affected(db, &source)?;
         let tx = db.transaction()?;
         tx.execute("DELETE FROM native_call WHERE source=?", [&source])?;
@@ -511,9 +542,8 @@ pub fn fold_file(
         let Some(stamp) = super::engine_index::stamp(path)? else {
             return Ok(BTreeSet::new());
         };
-        if before
-            .as_ref()
-            .and_then(|(s, _)| serde_json::from_str::<super::engine_index::Stamp>(s).ok())
+        if latest
+            .and_then(|s| serde_json::from_str::<super::engine_index::Stamp>(s).ok())
             .as_ref()
             == Some(&stamp)
         {
@@ -543,15 +573,105 @@ pub fn fold_file(
             changes.limits,
         )
     };
+    let mut ordinal = 0u64;
+    let mut last_position = None;
+    let events = events
+        .into_iter()
+        .map(|(position, mut event)| {
+            if root.kind == Kind::Grok && event.session.is_none() {
+                event.session = path
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(OsStr::to_str)
+                    .map(str::to_owned);
+            }
+            if last_position != Some(position) {
+                ordinal = 0;
+                last_position = Some(position);
+            } else {
+                ordinal += 1;
+            }
+            (position, ordinal, event)
+        })
+        .collect::<Vec<_>>();
+    let limits = limits
+        .into_iter()
+        .filter(|w| w.read >= now.saturating_sub(20 * 60_000) as u64)
+        .collect::<Vec<_>>();
+    // A SQLite maker or a rewritten log must still be read to verify its usage.
+    // Compare its compact records, not its mutable file timestamps or transcript words.
+    let unchanged = if rewritten && before.is_some() {
+        let mut query = db.prepare("SELECT position,ordinal,body,managed FROM native_call WHERE source=? ORDER BY position,ordinal")?;
+        let mut rows = query.query([&source])?;
+        let mut same_calls = true;
+        for (position, ordinal, event) in &events {
+            let Some(row) = rows.next()? else {
+                same_calls = false;
+                break;
+            };
+            if row.get::<_, u64>(0)? != *position
+                || row.get::<_, u64>(1)? != *ordinal
+                || row.get::<_, String>(2)? != serde_json::to_string(event)?
+                || row.get::<_, bool>(3)? != managed
+            {
+                same_calls = false;
+                break;
+            }
+        }
+        if same_calls {
+            same_calls = rows.next()?.is_none();
+        }
+        // Quota windows are also observations and can be added or removed independently.
+        let mut query =
+            db.prepare("SELECT window,read,body FROM native_limit WHERE source=? AND read>=?")?;
+        let old = query
+            .query_map(params![source, now.saturating_sub(20 * 60_000)], |r| {
+                Ok((
+                    (r.get::<_, String>(0)?, r.get::<_, u64>(1)?),
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
+        let new = limits
+            .iter()
+            .map(|w| Ok(((w.id.clone(), w.read), serde_json::to_string(w)?)))
+            .collect::<std::result::Result<BTreeMap<_, _>, serde_json::Error>>()?;
+        same_calls && old == new
+    } else {
+        !rewritten && events.is_empty() && limits.is_empty()
+    };
+    // Streamed text and incomplete lines may advance a reader without creating
+    // any durable observations. Keep the complete parser state, not just its offset.
+    if let Some((durable, _)) = before.as_ref()
+        && unchanged
+    {
+        // A one-time parser format upgrade must survive restart even when its
+        // compact data agrees with the previous parser. Do not rewrite the calls.
+        if migration {
+            db.execute(
+                "UPDATE native_file SET cursor=?,scanned=? WHERE source=?",
+                params![cursor_body, now, source],
+            )?;
+            observations.remove(&source);
+            return Ok(reordered);
+        }
+        if observations.len() >= 512 && !observations.contains_key(&source) {
+            observations.pop_first();
+        }
+        observations.insert(source, (durable.clone(), cursor_body));
+        return Ok(reordered);
+    }
     let mut sessions = reordered;
     if rewritten {
         sessions.extend(affected(db, &source)?);
     }
     let tx = db.transaction()?;
-    tx.execute(
-        "UPDATE native_sequence SET revision=revision+1 WHERE id=1",
-        [],
-    )?;
+    if !events.is_empty() {
+        tx.execute(
+            "UPDATE native_sequence SET revision=revision+1 WHERE id=1",
+            [],
+        )?;
+    }
     let revision: u64 =
         tx.query_row("SELECT revision FROM native_sequence WHERE id=1", [], |r| {
             r.get(0)
@@ -561,26 +681,11 @@ pub fn fold_file(
         tx.execute("DELETE FROM native_price WHERE source=?", [&source])?;
         tx.execute("DELETE FROM native_limit WHERE source=?", [&source])?;
     }
-    let mut ordinal = 0u64;
-    let mut last_position = None;
-    for (position, mut event) in events {
-        if root.kind == Kind::Grok && event.session.is_none() {
-            event.session = path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(OsStr::to_str)
-                .map(str::to_owned);
-        }
-        if last_position != Some(position) {
-            ordinal = 0;
-            last_position = Some(position);
-        } else {
-            ordinal += 1;
-        }
+    for (position, ordinal, event) in events {
+        let body = serde_json::to_string(&event)?;
         let dedup = event
             .dedup_key(root.kind)
             .unwrap_or_else(|| hash(&json!([source, position, ordinal])));
-        let body = serde_json::to_string(&event)?;
         let processed = event.counts.processed().min(i64::MAX as u64);
         tx.execute("INSERT OR REPLACE INTO native_call VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",params![source,position,ordinal,root.provider,root.kind.name(),managed,dedup,event.message,event.sidechain,processed,event.has_speed,event.session,event.at,body,revision])?;
         if event.at >= now - 35 * DAY {
@@ -603,10 +708,7 @@ pub fn fold_file(
         "DELETE FROM native_limit WHERE read<?",
         [now.saturating_sub(20 * 60_000)],
     )?;
-    for window in limits
-        .into_iter()
-        .filter(|w| w.read >= now.saturating_sub(20 * 60_000) as u64)
-    {
+    for window in limits {
         tx.execute(
             "INSERT OR REPLACE INTO native_limit VALUES(?,?,?,?,?)",
             params![
@@ -620,6 +722,7 @@ pub fn fold_file(
     }
     tx.execute("INSERT INTO native_file(source,root,provider,kind,managed,label,cursor,scanned,source_order) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(source) DO UPDATE SET cursor=excluded.cursor,scanned=excluded.scanned,label=excluded.label,source_order=excluded.source_order",params![source,root_key,root.provider,root.kind.name(),managed,root.label,cursor_body,now,source_order])?;
     tx.commit()?;
+    observations.remove(&source);
     Ok(sessions)
 }
 /// Register native thread IDs for a portable conversation. The native observations
@@ -1038,7 +1141,7 @@ pub fn reconcile_roots(
     }
     for ((root_key, provider), root) in wanted {
         let place = place_of(computer, &root.folder, None);
-        tx.execute("INSERT INTO native_root VALUES(?,?,?,?,?,?) ON CONFLICT(root,provider) DO UPDATE SET label=excluded.label,place=excluded.place",params![root_key,provider,root.kind.name(),root.label,now,place])?;
+        tx.execute("INSERT INTO native_root VALUES(?,?,?,?,?,?) ON CONFLICT(root,provider) DO UPDATE SET label=excluded.label,place=excluded.place WHERE native_root.label IS NOT excluded.label OR native_root.place IS NOT excluded.place",params![root_key,provider,root.kind.name(),root.label,now,place])?;
     }
     tx.commit()?;
     Ok(sessions)
