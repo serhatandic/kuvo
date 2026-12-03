@@ -38,15 +38,17 @@ working files. Processes running under the same user account are not isolated
 from one another, so Kuvo cannot protect against a deliberately misbehaving
 same-user process accessing that account's data or other processes.
 
-## Bring 0.7's saved website sign-ins over (existing box contract)
+## Bring 0.7's saved website sign-ins over
 
-Only show this action on the Mac where the old sign-ins were saved. Read
+Only the authenticated local app on the Mac where the old sign-ins were saved
+receives this offer and can act on it. Read
 `GET kuvo/box/rehome`. When `state: "done"`, `way: "move"` and
 `owed` includes `"passwords"`, offer the import. Explain before starting
 that macOS may ask to allow Kuvo to read the old Keychain entries. Start it
 with `POST kuvo/box/rehome`, body `{"signIns": true}` from the authenticated
 local app. A new run responds 202; an already-running run responds 200.
-`signInsWaiting` is the count of old passwords when known, and
+`signInsWaiting` is a metadata-only count of old passwords when known (an
+older helper may not provide it), and
 `signInsDismissed: true` hides the offer. Set or clear that preference with
 `POST kuvo/box/rehome` and `{signInsDismissed: true}` or `{signInsDismissed: false}`.
 Poll the status while `signIns.state` is `"asking"`; `signIns.total` and
@@ -54,7 +56,9 @@ Poll the status while `signIns.state` is `"asking"`; `signIns.total` and
 `"failed"` use `signIns.added`, `signIns.kept` and `signIns.message`
 when present. `signIns.skipped` lists `{site, username?, why}` for entries
 left behind, and `signIns.failure: "denied"` distinguishes a Keychain denial
-from other failures. An entry that cannot be verified in the vault remains in the
+from other failures. The currently registered helper is preferred for reading
+passwords only if it has the original app’s signing identifier; an older
+helper that cannot identify the denial leaves that field absent. An entry that cannot be verified in the vault remains in the
 older Keychain; no silent loss. Refresh the vault after the import.
 
 ## Setup-wide list and computer-local copies
