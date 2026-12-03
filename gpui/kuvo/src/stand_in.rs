@@ -3297,6 +3297,7 @@ impl StandIn {
                 if state.bell.rows.is_some() { features.push(kuvo_box::notices::RETAINED); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
+                if state.settings.vault.on { features.push(kuvo_box::vault::SSH_KEY_CHECK); }
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
                 if state.older { features.clear(); }
                 // (As a box says it of itself, by the list the app draws.)

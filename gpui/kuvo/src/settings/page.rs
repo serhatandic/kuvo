@@ -929,7 +929,7 @@ impl Render for SettingsView {
         });
         let confirm = self.confirm.clone().map(|confirm| {
             let card = confirm_card(
-                ConfirmIds { card: "settings-confirm", cancel: "confirm-cancel", go: "confirm-go" },
+                ConfirmIds { card: "settings-confirm", cancel: "confirm-cancel", go: "confirm-go", calm: confirm.calm },
                 &self.confirm_focus,
                 (confirm.title, confirm.body, confirm.button),
                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
@@ -1084,6 +1084,54 @@ impl Render for SettingsView {
                 .into_any_element();
             sheet_keyed(card, "account-rename", cx)
         });
+        // Why some of Kuvo 0.7's sign-ins stayed in the Keychain: each, and the box's reason.
+        let why_skipped = self.why_skipped.then(|| self.old_sign_ins.clone()).flatten().map(|said| {
+            let close = |this: &mut SettingsView, cx: &mut Context<SettingsView>| {
+                this.why_skipped = false;
+                cx.notify();
+            };
+            let rows = said.skipped.iter().enumerate().map(|(ix, skipped)| {
+                let name = match &skipped.username {
+                    Some(username) => format!("{} · {username}", skipped.site),
+                    None => skipped.site.clone(),
+                };
+                div()
+                    .py(space::S2)
+                    .when(ix > 0, |d| d.border_t_1().border_color(c.border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_ui(TypeSize::Small).medium().text_color(c.text).child(name))
+                    .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(skipped.why.clone()))
+            });
+            let count = said.skipped.len();
+            let card = div()
+                .id("settings-why-skipped")
+                .debug_selector(|| "settings-why-skipped".into())
+                .track_focus(&self.confirm_focus)
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        close(this, cx);
+                    }
+                }))
+                .w(px(480.))
+                .max_w_full()
+                .p(space::S6)
+                .flex()
+                .flex_col()
+                .gap(space::S3)
+                .rounded(radius::CARD)
+                .bg(c.elevated)
+                .border_1()
+                .border_color(c.border)
+                .shadow(cx.theme().elevated_shadow())
+                .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(if count == 1 { "1 Sign-in Stayed in the Keychain".to_owned() } else { format!("{count} Sign-ins Stayed in the Keychain") }))
+                .child(div().id("settings-why-skipped-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col().children(rows))
+                .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child("Nothing was taken out of the Keychain for these. Add them by hand if you need them."))
+                .child(div().flex().justify_end().pt(space::S2).child(Button::new("settings-why-skipped-done", "Done").primary().on_click(cx.listener(move |this, _, _, cx| close(this, cx)))))
+                .into_any_element();
+            sheet_keyed(card, "settings-why-skipped", cx)
+        });
         let sign_in = self.sign_in.clone().map(|sheet_view| sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), cx));
         let form = self.form().cloned().map(|form| sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), cx));
         div()
@@ -1099,6 +1147,7 @@ impl Render for SettingsView {
             .children(sign_in)
             .children(form)
             .children(folder_picker)
+            .children(why_skipped)
     }
 }
 
@@ -1107,6 +1156,8 @@ pub(crate) struct ConfirmIds {
     pub card: &'static str,
     pub cancel: &'static str,
     pub go: &'static str,
+    /// What goes ahead destroys nothing: its button is the primary one, not red.
+    pub calm: bool,
 }
 
 /// A confirm as a box words it (its question, what it comes to, the button that goes ahead), drawn
@@ -1173,7 +1224,10 @@ pub(crate) fn confirm_card_parts(
         .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
         .child(message)
         .children(choice)
-        .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child(Button::new(ids.go, label).destructive().on_click(go)))
+        .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child({
+            let go_button = Button::new(ids.go, label);
+            if ids.calm { go_button.primary() } else { go_button.destructive() }
+        }.on_click(go)))
         .into_any_element()
 }
 

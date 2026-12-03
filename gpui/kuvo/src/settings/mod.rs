@@ -14,6 +14,7 @@
 //! only the rows on screen. Each group of rows is one card.
 
 mod described;
+mod old_sign_ins;
 pub mod form;
 pub mod layout;
 pub(crate) mod page;
@@ -38,7 +39,7 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct, keyboard};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct, keyboard};
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -149,6 +150,8 @@ struct Confirm {
     body: String,
     button: String,
     act: Act,
+    /// What goes ahead destroys nothing (its button isn't red).
+    calm: bool,
 }
 
 /// The Settings area: its sidebars and its pages.
@@ -254,6 +257,12 @@ pub struct SettingsView {
     focus: FocusHandle,
     tasks: HashMap<String, Task<()>>,
     list_filters: HashMap<String, String>,
+    /// Described lists' rows as built, for their search; and which reading of the pages it is.
+    lists: std::cell::RefCell<described::ListCache>,
+    page_stamp: u64,
+    /// Kuvo 0.7's saved sign-ins on this Mac, as the box says they stand; and Why some stayed open.
+    old_sign_ins: Option<kuvo_box::vault::SignIns>,
+    why_skipped: bool,
     /// Where each page was scrolled to as it was left, by its place: it opens there again.
     scrolled: HashMap<String, gpui::ListOffset>,
     /// Where the page just opened goes back to, once it has the items to be scrolled there.
@@ -429,6 +438,10 @@ impl SettingsView {
             focus: cx.focus_handle(),
             tasks: HashMap::new(),
             list_filters: HashMap::new(),
+            lists: Default::default(),
+            page_stamp: 0,
+            old_sign_ins: None,
+            why_skipped: false,
             scrolled: HashMap::new(),
             scroll_back: None,
             left: HashMap::new(),
@@ -724,6 +737,7 @@ impl SettingsView {
         if let Some(left) = left {
             self.sections = left.sections;
             self.pages = left.pages;
+            self.page_stamp += 1;
             self.fields = left.fields;
             self.blurs = left.blurs;
             self.expanded = left.expanded;
@@ -927,7 +941,14 @@ impl SettingsView {
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
-                Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some() }),
+                Some(Reading::Ready(page)) if entry.id == "vault" && let Some(said) = self.old_sign_ins.as_ref().filter(|_| self.old_sign_ins_here()) => {
+                    let mut blocks = described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp });
+                    // (After what waits for you: the 0.7 card, then the shelves.)
+                    let at = blocks.iter().position(|block| !matches!(block, Block::Group(_, _, rows) if rows.iter().any(|row| row.key.starts_with("row-ask-")))).unwrap_or(blocks.len());
+                    blocks.insert(at, old_sign_ins::block(said));
+                    blocks
+                }
+                Some(Reading::Ready(page)) => described::blocks(page, &described::Drawing { section: &entry.id, busy: &self.busy, replacing: &self.replacing, here: self.client.as_ref().is_some_and(BoxClient::here), filters: &self.list_filters, expanded: &self.expanded, confirms: self.confirm_you.is_some(), lists: Some(&self.lists), page_stamp: self.page_stamp }),
                 Some(Reading::Failed(why)) => vec![Block::Note { key: format!("note-page-{}", entry.id), words: format!("{} couldn’t be read: {why}", entry.title), busy: false, warning: true }],
                 _ => vec![rows::note(&format!("note-page-{}", entry.id), format!("Reading {}…", entry.title), true)],
             },
@@ -1003,6 +1024,10 @@ impl SettingsView {
     }
 
     /// The line under a row on the page open, as drawn.
+    pub fn row_title(&self, key: &str) -> Option<String> {
+        self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.title.clone())
+    }
+
     pub fn row_detail(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }
@@ -1231,6 +1256,12 @@ impl SettingsView {
             let subscription = cx.on_blur(&handle, window, move |this, _, cx| this.save_field(&left, true, cx));
             self.blurs.insert(key, subscription);
         }
+    }
+
+    /// How many list rows were ever built from what the box described (for tests: a search's
+    /// keystroke builds none).
+    pub fn list_rows_built(&self) -> usize {
+        self.lists.borrow().built
     }
 
     /// A field's row's value as it's drawn (for tests).
@@ -1464,7 +1495,12 @@ impl SettingsView {
 
     fn read_entry(&mut self, section: &Entry, cx: &mut Context<Self>) {
         match (section.drawn, section.id.as_str()) {
-            (Drawn::Described, id) => self.read_page(id, cx),
+            (Drawn::Described, id) => {
+                if id == "vault" {
+                    self.read_old_sign_ins(cx);
+                }
+                self.read_page(id, cx);
+            }
             (Drawn::Own, "accounts") => {
                 self.follow_account_changes(cx);
                 self.run("read-accounts", |client| client.sign_in_accounts(), |this, read, cx| this.take_accounts(read, cx), cx);
@@ -1581,9 +1617,15 @@ impl SettingsView {
         self.run(format!("page-{section}"), { let id = id.clone(); move |client| client.settings_page(&id) }, move |this, read, _| this.take_page(&id, read), cx);
     }
 
+    /// A page as it's read now (its lists are built again from it).
+    fn put_page(&mut self, section: String, page: Reading<Page>) {
+        self.page_stamp += 1;
+        self.pages.insert(section, page);
+    }
+
     fn take_page(&mut self, section: &str, read: kuvo_box::Result<Page>) {
         let before = self.pages.remove(section).unwrap_or(Reading::NotYet);
-        self.pages.insert(section.to_owned(), reading(read, &before));
+        self.put_page(section.to_owned(), reading(read, &before));
     }
 
     // MARK: Changes
@@ -1611,11 +1653,11 @@ impl SettingsView {
                 } else if let Some((_, shown, _)) = self.fields.get_mut(&key) {
                     *shown = None;
                 }
-                self.pages.insert(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page));
             }
             Ok(Changed::Stale { message, page }) => {
                 self.problem = Some(message);
-                self.pages.insert(section.to_owned(), Reading::Ready(page));
+                self.put_page(section.to_owned(), Reading::Ready(page));
             }
             Err(error) => {
                 self.problem = Some(said(&error));
@@ -1690,7 +1732,7 @@ impl SettingsView {
                     );
                 }
             }
-            Act::Form { at, action, form } => self.open_form(at, action, *form, cx),
+            Act::Form { at, action, form } => self.open_form(at, action, (*form).clone(), cx),
             Act::Code { at, action } => {
                 let key = described::key(&at.row);
                 let Some(code) = self.codes.get(&key).map(|(field, _)| field.read(cx).text().trim().to_owned()) else { return };
@@ -1787,6 +1829,7 @@ impl SettingsView {
                 }, cx);
             }
             Act::Section(id) => cx.emit(Pick { place: box_key(self.computer.as_deref().unwrap_or_default(), &id), record: true }),
+            Act::OldSignIns(act) => self.old_sign_ins_act(act, cx),
             Act::Go(place) => {
                 self.search.update(cx, |field, cx| field.set_text("", cx));
                 cx.emit(Pick { place, record: true });
@@ -2057,7 +2100,7 @@ impl SettingsView {
     /// Opens the confirm the box asked for, with its words; `act` is what going ahead does.
     fn ask(&mut self, title: String, body: String, button: String, act: Act) {
         self.focus_confirm = true;
-        self.confirm = Some(Confirm { title, body, button, act });
+        self.confirm = Some(Confirm { title, body, button, act, calm: false });
     }
 
     fn confirmed(&mut self, cx: &mut Context<Self>) {
@@ -2116,7 +2159,7 @@ impl SettingsView {
                 // (What it shows changed meanwhile: the page under it is the box's now; the sheet
                 // stays with what was typed, and says so.)
                 FormEvent::Stale(page) => {
-                    this.pages.insert(at.section.clone(), Reading::Ready(page.clone()));
+                    this.put_page(at.section.clone(), Reading::Ready(page.clone()));
                 }
                 FormEvent::Cancelled => {
                     this.form = None;

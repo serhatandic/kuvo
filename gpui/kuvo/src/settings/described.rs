@@ -35,6 +35,52 @@ pub struct Drawing<'a> {
     pub confirms: bool,
     /// The rows whose breakdown is open, by key.
     pub expanded: &'a [String],
+    /// A list's rows as last built, kept while the page and the rest of this are as they were:
+    /// a search's keystroke only picks among them (a thousand sign-ins aren't built again).
+    pub lists: Option<&'a std::cell::RefCell<ListCache>>,
+    /// Which reading of the page this is: a new one builds its lists again.
+    pub page_stamp: u64,
+}
+
+/// The lists' rows as built, by the list's key, and how many rows were ever built (for tests).
+#[derive(Default)]
+pub struct ListCache {
+    lists: std::collections::HashMap<String, std::rc::Rc<Built>>,
+    pub built: usize,
+}
+
+/// A list's rows, each with the words a search finds it by (its name and its line, lowercase), and
+/// what they were built from.
+struct Built {
+    stamp: Stamp,
+    rows: Vec<(Row, String)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Stamp {
+    section: String,
+    page: u64,
+    busy: Vec<(String, String)>,
+    replacing: Vec<String>,
+    expanded: Vec<String>,
+    here: bool,
+    confirms: bool,
+}
+
+/// `described`'s items as rows, built once for the page as it's drawn and kept for its search.
+fn list_rows(described: &Described, drawing: &Drawing) -> std::rc::Rc<Built> {
+    let stamp = Stamp { section: drawing.section.to_owned(), page: drawing.page_stamp, busy: drawing.busy.to_vec(), replacing: drawing.replacing.to_vec(), expanded: drawing.expanded.to_vec(), here: drawing.here, confirms: drawing.confirms };
+    let build = || Built { rows: described.items.iter().map(|item| (row(item, drawing), format!("{}\n{}", item.title, item.line.as_deref().unwrap_or_default()).to_lowercase())).collect(), stamp: stamp.clone() };
+    let Some(cache) = drawing.lists else { return std::rc::Rc::new(build()) };
+    let id = format!("{}/{}", drawing.section, described.id);
+    if let Some(built) = cache.borrow().lists.get(&id).filter(|built| built.stamp == stamp) {
+        return built.clone();
+    }
+    let built = std::rc::Rc::new(build());
+    let mut cache = cache.borrow_mut();
+    cache.built += built.rows.len();
+    cache.lists.insert(id, built.clone());
+    built
 }
 
 pub fn key(id: &str) -> String {
@@ -95,11 +141,12 @@ pub fn blocks(page: &Page, drawing: &Drawing) -> Vec<Block> {
             if let Some(search) = &described.search {
                 rows.push(Row::new(key(&described.id), String::new(), String::new(), Control::Field { unit: None, lines: None, masked: false, value: query.clone(), placeholder: search.placeholder.clone(), revision: String::new(), save: Act::Filter, more: Vec::new(), browse: None, picks: Vec::new(), busy: None }));
             }
-            let query_lower = query.to_lowercase();
+            let query_lower = query.trim().to_lowercase();
             let list_matches = described.title.to_lowercase().contains(&query_lower);
-            let items: Vec<_> = described.items.iter().filter(|item| query.is_empty() || list_matches || item.title.to_lowercase().contains(&query_lower) || item.line.as_deref().unwrap_or_default().to_lowercase().contains(&query_lower)).collect();
-            rows.extend(items.iter().map(|item| row(item, drawing)));
-            if items.is_empty() {
+            let built = list_rows(described, drawing);
+            let before = rows.len();
+            rows.extend(built.rows.iter().filter(|(_, words)| query_lower.is_empty() || list_matches || words.contains(&query_lower)).map(|(row, _)| row.clone()));
+            if rows.len() == before {
                 rows.push(Row::new(format!("{}-empty", key(&described.id)), String::new(), if query.is_empty() { described.empty.clone().unwrap_or_else(|| "None yet.".into()) } else { described.search.as_ref().map(|search| search.empty.replace("{query}", &query)).unwrap_or_default() }, Control::None));
             }
             if let Some(add) = add_last {
@@ -326,7 +373,7 @@ fn push(described: &Described, action: &Action, drawing: &Drawing) -> Push {
         (Some(address), None) => opens(address, drawing.here).then(|| Act::Open(address.clone())),
         (None, None) if action.copies.is_some() => action.copies.clone().map(Act::Copy),
         (None, None) => Some(match &action.form {
-            Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: Box::new(form.clone()) },
+            Some(form) => Act::Form { at: At::of(drawing.section, described), action: action.id.clone(), form: form.clone().into() },
             None => Act::Do { at: At::of(drawing.section, described), action: action.id.clone(), confirm: action.confirm.clone(), asked: false },
         }),
     };
@@ -352,7 +399,7 @@ mod tests {
         ] }] }))
         .unwrap();
         let filters = std::collections::HashMap::new();
-        let drawing = Drawing { section: "asks", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false };
+        let drawing = Drawing { section: "asks", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         match blocks(&page, &drawing).into_iter().next() {
             Some(Block::Group(_, _, mut rows)) => rows.remove(0).control,
             _ => panic!("no group"),
@@ -371,7 +418,7 @@ mod tests {
         .unwrap();
         let filters = std::collections::HashMap::new();
         let busy = [("row-compaction".to_owned(), "Saving…".to_owned()), ("row-tidies".to_owned(), "Saving…".to_owned())];
-        let drawing = Drawing { section: "conversations", busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false };
+        let drawing = Drawing { section: "conversations", busy: &busy, replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         assert!(matches!(&rows[0].control, Control::Menu { shown: Some(shown), .. } if shown == "400k tokens"), "{:?}", rows[0].control);
         assert!(matches!(rows[1].control, Control::Switch { on: true, .. }), "{:?}", rows[1].control);
@@ -404,7 +451,7 @@ mod tests {
         ] }] }))
         .unwrap();
         let filters = std::collections::HashMap::new();
-        let drawing = Drawing { section: "things", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false };
+        let drawing = Drawing { section: "things", busy: &[], replacing: &[], here: true, filters: &filters, expanded: &[], confirms: false, lists: None, page_stamp: 0 };
         let Some(Block::Group(_, _, rows)) = blocks(&page, &drawing).into_iter().next() else { panic!("no group") };
         let Control::Buttons(pushes) = &rows[0].control else { panic!("not buttons") };
         assert!(pushes[0].act.is_none() && pushes[1].act.is_some());

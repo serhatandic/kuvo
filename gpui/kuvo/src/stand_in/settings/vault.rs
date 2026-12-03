@@ -1,7 +1,9 @@
 //! The stand-in's Vault (`kuvo/settings/vault`), as a box describes it (PROTOCOL.md, "A box's
-//! settings", Vault): fixed pages the real box answered (`vault.json`, made by
-//! `box/test/make-vault-fixture.ts` from the box's own code, for a machine named lokum, as your other
-//! devices read it), the checks its Add Item form answered, and what's sent kept for tests. Show's
+//! settings", Vault; docs/architecture/vault-08.md): a fixed page in the 0.8 box's shape and words
+//! (`vault.json`, written after the Rust box's `settings/vault.rs`: Website Sign-ins and SSH Keys,
+//! each row's who line and exceptions), the checks its Add forms answered, and what's sent kept for
+//! tests. A pasted SSH key's check (`kuvo/vault/ssh-key/check`) and the 0.7 sign-ins' hand-over
+//! (`kuvo/box/rehome`) answer as a test sets them. Show's
 //! values (`kuvo/vault/items/<id>/values`) are made up here, never in the fixture: each read is kept
 //! (`shown`), as the vault notes one. No vault logic is copied: an action changes only what a test
 //! looks for (an answered ask goes, a renamed item shows its name, a deleted one goes).
@@ -27,11 +29,17 @@ pub struct Vault {
     pub shown: Vec<String>,
     /// The values `…/check` was sent, in order.
     pub checked: Vec<Value>,
+    /// The keys `kuvo/vault/ssh-key/check` was sent, in order.
+    pub keys_checked: Vec<String>,
+    /// `kuvo/box/rehome`'s answer, where there's a move to say (the 0.7 sign-ins' hand-over).
+    pub rehome: Option<Value>,
+    /// What `POST kuvo/box/rehome` was sent, in order.
+    pub rehome_sent: Vec<Value>,
 }
 
 impl Default for Vault {
     fn default() -> Vault {
-        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new() }
+        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new() }
     }
 }
 
@@ -73,6 +81,39 @@ impl Vault {
         fixture()["section"].clone()
     }
 
+    /// A page with `count` more website sign-ins (`site-<n>.example`, `user<n>@example.com`), as a
+    /// vault of a thousand reads.
+    pub fn with_sign_ins(&mut self, count: usize) {
+        let page = &mut self.page;
+        let Some(list) = page["groups"].as_array_mut().into_iter().flatten().flat_map(|group| group["rows"].as_array_mut().into_iter().flatten()).find(|row| row["id"] == json!("items")) else { return };
+        let template = list["items"][0].clone();
+        let items = list["items"].as_array_mut().expect("items");
+        for n in 0..count {
+            let mut item = template.clone();
+            item["id"] = json!(format!("item-v_many{n:05}"));
+            item["title"] = json!(format!("Site {n}"));
+            item["line"] = json!(format!("Sign-in · user{n}@example.com · site-{n}.example · My bots"));
+            items.push(item);
+        }
+        list["search"] = json!({ "placeholder": "Search the vault", "empty": "Nothing in the vault matches “{query}”." });
+        changed(list);
+    }
+
+    /// The vault holds nothing yet, as a new one reads.
+    pub fn empty(&mut self) {
+        let page = &mut self.page;
+        for group in page["groups"].as_array_mut().into_iter().flatten() {
+            for row in group["rows"].as_array_mut().into_iter().flatten() {
+                if let Some(items) = row.get_mut("items").and_then(Value::as_array_mut) {
+                    items.clear();
+                }
+            }
+        }
+        if let Some(groups) = page["groups"].as_array_mut() {
+            groups.retain(|group| group["id"] != json!("asks") && group["id"] != json!("pause"));
+        }
+    }
+
     pub fn page(&self) -> Value {
         if self.locked { fixture()["locked"].clone() } else { self.page.clone() }
     }
@@ -101,8 +142,32 @@ impl Vault {
 
 impl Settings {
     pub(super) fn vault_answer(&mut self, method: &str, segments: &[&str], body: &Value) -> Option<(u16, Value)> {
+        if let (Some(rehome), ["kuvo", "box", "rehome"]) = (self.vault.rehome.as_mut(), segments) {
+            if method == "POST" {
+                self.vault.rehome_sent.push(body.clone());
+                if body["signIns"] == json!(true) {
+                    rehome["signIns"] = json!({ "state": "asking" });
+                }
+                if let Some(dismissed) = body["signInsDismissed"].as_bool() {
+                    rehome["signInsDismissed"] = json!(dismissed);
+                }
+            }
+            return Some((200, rehome.clone()));
+        }
         if !self.vault.on {
             return None;
+        }
+        // A pasted key, as the box reads it: one with a passphrase refused in its words.
+        if let ("POST", ["kuvo", "vault", "ssh-key", "check"]) = (method, segments) {
+            let key = body["privateKey"].as_str().unwrap_or_default().to_owned();
+            self.vault.keys_checked.push(key.clone());
+            return Some(if key.contains("ENCRYPTED") || key.contains("aes256-ctr") {
+                refused(400, "This key has a passphrase: Kuvo Code's agent uses keys without one (ssh-keygen -p takes it off a copy).")
+            } else if key.contains("BEGIN OPENSSH PRIVATE KEY") && key.contains('\n') {
+                (200, json!({ "sshKeyType": "Ed25519", "sshKeyBits": 256, "sshFingerprint": "SHA256:q3TnV0gYb8m1kJ2pWcZr7QxLs4dEo9fUa0Nv5Lm0" }))
+            } else {
+                refused(400, "This isn’t a private key Kuvo can read. Paste an Ed25519, RSA or ECDSA key, as it is in its file.")
+            });
         }
         if let ("GET", ["kuvo", "vault", "items", id, "values"]) = (method, segments) {
             if self.vault.locked {

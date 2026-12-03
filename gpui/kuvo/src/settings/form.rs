@@ -91,7 +91,14 @@ pub struct FormSheet {
     focus: FocusHandle,
     wants_focus: bool,
     subscriptions: Vec<Subscription>,
+    /// A pasted SSH key, checked as it's pasted through the vault's own route (its form's check is
+    /// sent secrets as dots): the text checked, and what the box said of it, once it has.
+    key_check: Option<(String, Option<Result<kuvo_box::vault::SshKey, String>>)>,
+    checking_key: Option<Task<()>>,
 }
+
+/// The vault's SSH key field, which the box checks as it's pasted (`vault.ssh-key-check`).
+const PRIVATE_KEY: &str = "private_key";
 
 impl EventEmitter<FormEvent> for FormSheet {}
 
@@ -165,6 +172,8 @@ impl FormSheet {
             focus: cx.focus_handle(),
             wants_focus: true,
             subscriptions: Vec::new(),
+            key_check: None,
+            checking_key: None,
             form: form.clone(),
         };
         for field in &form.fields {
@@ -370,7 +379,57 @@ impl FormSheet {
     }
 
     pub fn is_ready(&self) -> bool {
-        !self.sending && !self.stale && self.checked.as_ref().is_some_and(|checked| checked.ready)
+        !self.sending && !self.stale && self.checked.as_ref().is_some_and(|checked| checked.ready) && self.key_ready()
+    }
+
+    /// The pasted key the box checks, where this form has one shown and pasted: its text.
+    fn pasted_key(&self, cx: &App) -> Option<String> {
+        if self.target.section != "vault" || !self.client.advertises(kuvo_box::vault::SSH_KEY_CHECK) {
+            return None;
+        }
+        let values = self.values(cx);
+        let field = self.form.fields.iter().find(|field| field.id == PRIVATE_KEY && field.kind == FieldKind::Secret && field.is_shown(&values))?;
+        values.get(&field.id).and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned)
+    }
+
+    /// No key pasted, or the one pasted is one the box can use.
+    fn key_ready(&self) -> bool {
+        match &self.key_check {
+            None => true,
+            Some((_, said)) => matches!(said, Some(Ok(_))),
+        }
+    }
+
+    /// The pasted key checked through the vault's route, as it is now (exactly as pasted, its line
+    /// breaks kept); nothing pasted, nothing asked.
+    fn check_key(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.pasted_key(cx) else {
+            self.key_check = None;
+            self.checking_key = None;
+            return;
+        };
+        if self.key_check.as_ref().is_some_and(|(checked, _)| *checked == text) {
+            return;
+        }
+        self.key_check = Some((text.clone(), None));
+        let client = self.client.clone();
+        let asked = text.clone();
+        let work = move || client.check_ssh_key(&asked);
+        let then = move |this: &mut FormSheet, done: kuvo_box::Result<Result<kuvo_box::vault::SshKey, String>>, cx: &mut Context<FormSheet>| {
+            if this.key_check.as_ref().is_some_and(|(checked, _)| *checked == text) {
+                this.key_check = Some((text.clone(), Some(done.unwrap_or_else(|error| Err(said(&error))))));
+            }
+            cx.notify();
+        };
+        if !self.live {
+            let done = work();
+            then(self, done, cx);
+            return;
+        }
+        self.checking_key = Some(cx.spawn(async move |this, cx| {
+            let done = cx.background_executor().spawn(async move { work() }).await;
+            this.update(cx, |this, cx| then(this, done, cx)).ok();
+        }));
     }
 
     /// Whether what it shows changed since it opened: it's closed and opened again, not sent.
@@ -395,6 +454,7 @@ impl FormSheet {
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {
+        self.check_key(cx);
         let values = for_check(&self.form.fields, &self.values(cx));
         let (client, target) = (self.client.clone(), self.target.clone());
         let work = move || client.check_setting_form(&target.section, &target.row, &target.was, &target.action, &values);
@@ -440,6 +500,11 @@ impl FormSheet {
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
         if !self.is_ready() || self.all_locked() {
+            return;
+        }
+        // (A key pasted since it was last checked waits for its check.)
+        if self.pasted_key(cx) != self.key_check.as_ref().map(|(checked, _)| checked.clone()) {
+            self.check_key(cx);
             return;
         }
         self.sending = true;
@@ -493,7 +558,20 @@ impl FormSheet {
     }
 
     fn words_for(&self, id: &str) -> Vec<FieldWords> {
-        self.checked.as_ref().map(|checked| checked.fields.iter().filter(|each| each.id == id).cloned().collect()).unwrap_or_default()
+        let mut words: Vec<FieldWords> = self.checked.as_ref().map(|checked| checked.fields.iter().filter(|each| each.id == id).cloned().collect()).unwrap_or_default();
+        if id == PRIVATE_KEY && let Some((_, said)) = &self.key_check {
+            words.push(match said {
+                None => FieldWords { id: id.into(), words: "Checking the key…".into(), tone: WordsTone::Quiet },
+                Some(Ok(key)) => FieldWords { id: id.into(), words: key.words(), tone: WordsTone::Good },
+                Some(Err(why)) => FieldWords { id: id.into(), words: why.clone(), tone: WordsTone::Warning },
+            });
+        }
+        words
+    }
+
+    /// What the box said of the pasted key, as drawn under it (for tests).
+    pub fn key_words(&self) -> Vec<String> {
+        self.words_for(PRIVATE_KEY).into_iter().map(|words| words.words).collect()
     }
 }
 
@@ -632,6 +710,17 @@ impl FormSheet {
         let disabled = why.is_some() || is_locked(field);
         let control: AnyElement = match field.kind {
             FieldKind::Text | FieldKind::Lines => match self.texts.get(&id).cloned() {
+                // A value to read and not change, set in type (a public key): Copy beside it.
+                Some(entity) if disabled && field.mono && !entity.read(cx).text().is_empty() => {
+                    let text = entity.read(cx).text().to_owned();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .child(div().flex_1().min_w_0().child(framed(format!("settings-form-{id}-field"), entity, field.kind == FieldKind::Lines, true, cx)))
+                        .child(Button::new(SharedString::from(format!("settings-form-{id}-copy")), "Copy").size(ButtonSize::Small).on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))))
+                        .into_any_element()
+                }
                 Some(entity) => framed(format!("settings-form-{id}-field"), entity, field.kind == FieldKind::Lines, field.mono, cx),
                 None => div().into_any_element(),
             },

@@ -4,7 +4,7 @@
   "title": "Vault",
   "group": "Agents & Tools",
   "icon": "shield",
-  "line": "Sign-ins, keys, files and notes agents use without ever seeing them.",
+  "line": "Website sign-ins and SSH keys bots use without ever seeing them.",
   "keywords": [
    "vault",
    "secrets",
@@ -77,29 +77,39 @@
            "kind": "choice",
            "choices": [
             {
-             "id": "v_idt55yz0nj",
-             "title": "App Review Contact",
-             "line": "Note · Bots may read it"
-            },
-            {
-             "id": "v_p4be04q0vz",
-             "title": "App Store Connect",
-             "line": "API Key · issuer_id, value"
-            },
-            {
              "id": "v_xlyqzvmol8",
              "title": "GitHub",
              "line": "Sign-in · octo@example.com · github.com"
             },
             {
-             "id": "v_surknqheuf",
-             "title": "npm Token",
-             "line": "API Key · registry.npmjs.org"
+             "id": "v_linear0001",
+             "title": "Linear",
+             "line": "Sign-in · sam@example.com · linear.app"
             },
             {
-             "id": "v_3emxslx91c",
-             "title": "Signing Key",
-             "line": "File · AuthKey_ABC123.p8"
+             "id": "v_stripe0001",
+             "title": "Stripe",
+             "line": "Sign-in · sam@acme.dev · dashboard.stripe.com"
+            },
+            {
+             "id": "v_vercel0001",
+             "title": "Vercel",
+             "line": "Sign-in · sam@example.com · vercel.com"
+            },
+            {
+             "id": "v_deploy0001",
+             "title": "GitHub Deploy Key",
+             "line": "API Key"
+            },
+            {
+             "id": "v_staging001",
+             "title": "Staging Server",
+             "line": "API Key"
+            },
+            {
+             "id": "v_backups001",
+             "title": "Backups",
+             "line": "API Key"
             }
            ],
            "value": ""
@@ -123,291 +133,27 @@
           }
          ],
          "note": "It needs a Sentry token.",
-         "revision": "NpVasZF4AKcYGkEY"
+         "revision": "2f34448215e7eb2e"
         }
        }
       ],
-      "revision": "TS9GZeiJkIcbq-t1"
+      "revision": "17e0561b2b3cb0e9"
      }
     ]
    },
    {
     "id": "items",
-    "title": "Items",
-    "note": "Kept on lokum, encrypted, with a key only the Kuvo that made it keeps. Agents fill them in or hand them to a command without ever seeing them, only as you allow. Its browser runs as you, so a program you or an agent runs there could get an item an agent there may use.",
+    "title": "Website Sign-ins",
     "rows": [
      {
       "id": "items",
-      "title": "Items",
+      "title": "Website Sign-ins",
       "kind": "list",
       "items": [
        {
-        "id": "item-v_idt55yz0nj",
-        "title": "App Review Contact",
-        "line": "Note · Bots may read it",
-        "kind": "actions",
-        "actions": [
-         {
-          "id": "edit",
-          "title": "Edit…",
-          "form": {
-           "title": "App Review Contact",
-           "submit": "Save",
-           "fields": [
-            {
-             "id": "name",
-             "title": "Name",
-             "kind": "text",
-             "placeholder": "What it’s for, like GitHub",
-             "value": "App Review Contact"
-            },
-            {
-             "id": "text",
-             "title": "Text",
-             "kind": "secret",
-             "multi": true,
-             "placeholder": "Unchanged. Type here to replace it.",
-             "shows": {
-              "route": "kuvo/vault/items/v_idt55yz0nj/values",
-              "field": "text"
-             }
-            },
-            {
-             "id": "readable",
-             "title": "Bots May Read It",
-             "kind": "switch",
-             "line": "For what isn’t a secret, like a contact for App Review.",
-             "value": true
-            }
-           ],
-           "note": "A value left empty stays as it is.",
-           "revision": "jJoaNnb2bzLY3TBD"
-          }
-         },
-         {
-          "id": "who",
-          "title": "Who Can Use It…",
-          "form": {
-           "title": "Who Can Use “App Review Contact”",
-           "submit": "Save",
-           "fields": [
-            {
-             "id": "everyone",
-             "title": "Every agent",
-             "kind": "choice",
-             "choices": [
-              {
-               "id": "own",
-               "title": "On Its Own",
-               "verified": true
-              },
-              {
-               "id": "ask",
-               "title": "Asks Each Time",
-               "verified": true
-              },
-              {
-               "id": "no",
-               "title": "No"
-              }
-             ],
-             "value": "no"
-            },
-            {
-             "id": "add-bot",
-             "title": "Let a Bot Use It",
-             "kind": "choice",
-             "line": "It asks you each time, until you choose On Its Own.",
-             "choices": [
-              {
-               "id": "none",
-               "title": "No One Else"
-              },
-              {
-               "id": "bot_ranger",
-               "title": "Ranger",
-               "verified": true
-              },
-              {
-               "id": "bot_scout",
-               "title": "Scout",
-               "verified": true
-              }
-             ],
-             "value": "none"
-            }
-           ],
-           "note": "Agents never see it: Kuvo fills it in, or hands it to a command they run.",
-           "revision": "hWxmRaddLCmnHe45"
-          }
-         },
-         {
-          "id": "delete",
-          "title": "Delete…",
-          "style": "destructive",
-          "confirm": {
-           "title": "Delete “App Review Contact” from the vault?",
-           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
-           "button": "Delete"
-          }
-         }
-        ],
-        "revision": "EtNugjIHBrBV7bZ-"
-       },
-       {
-        "id": "item-v_p4be04q0vz",
-        "title": "App Store Connect",
-        "line": "API Key · issuer_id, value",
-        "kind": "actions",
-        "actions": [
-         {
-          "id": "edit",
-          "title": "Edit…",
-          "form": {
-           "title": "App Store Connect",
-           "submit": "Save",
-           "fields": [
-            {
-             "id": "name",
-             "title": "Name",
-             "kind": "text",
-             "placeholder": "What it’s for, like GitHub",
-             "value": "App Store Connect"
-            },
-            {
-             "id": "hosts",
-             "title": "Hosts",
-             "kind": "text",
-             "placeholder": "api.example.com (optional)",
-             "value": ""
-            },
-            {
-             "id": "value",
-             "title": "Value",
-             "kind": "secret",
-             "placeholder": "Unchanged",
-             "shows": {
-              "route": "kuvo/vault/items/v_p4be04q0vz/values",
-              "field": "value"
-             }
-            },
-            {
-             "id": "field-issuer_id",
-             "title": "Issuer Id",
-             "kind": "secret",
-             "placeholder": "Unchanged",
-             "shows": {
-              "route": "kuvo/vault/items/v_p4be04q0vz/values",
-              "field": "issuer_id"
-             }
-            },
-            {
-             "id": "remove",
-             "title": "Remove a Field",
-             "kind": "choice",
-             "choices": [
-              {
-               "id": "none",
-               "title": "None"
-              },
-              {
-               "id": "issuer_id",
-               "title": "Issuer Id"
-              }
-             ],
-             "value": "none"
-            },
-            {
-             "id": "more",
-             "title": "Add Fields",
-             "kind": "pairs",
-             "secret": true,
-             "pairs": {
-              "key": "field_name",
-              "value": "Value"
-             },
-             "line": "For a key with more than one part, like an issuer ID.",
-             "value": []
-            }
-           ],
-           "note": "A value left empty stays as it is.",
-           "revision": "pKIc3milVOg7OgwY"
-          }
-         },
-         {
-          "id": "who",
-          "title": "Who Can Use It…",
-          "form": {
-           "title": "Who Can Use “App Store Connect”",
-           "submit": "Save",
-           "fields": [
-            {
-             "id": "everyone",
-             "title": "Every agent",
-             "kind": "choice",
-             "choices": [
-              {
-               "id": "own",
-               "title": "On Its Own",
-               "verified": true
-              },
-              {
-               "id": "ask",
-               "title": "Asks Each Time",
-               "verified": true
-              },
-              {
-               "id": "no",
-               "title": "No"
-              }
-             ],
-             "value": "no"
-            },
-            {
-             "id": "add-bot",
-             "title": "Let a Bot Use It",
-             "kind": "choice",
-             "line": "It asks you each time, until you choose On Its Own.",
-             "choices": [
-              {
-               "id": "none",
-               "title": "No One Else"
-              },
-              {
-               "id": "bot_ranger",
-               "title": "Ranger",
-               "verified": true
-              },
-              {
-               "id": "bot_scout",
-               "title": "Scout",
-               "verified": true
-              }
-             ],
-             "value": "none"
-            }
-           ],
-           "note": "Agents never see it: Kuvo fills it in, or hands it to a command they run.",
-           "revision": "hWxmRaddLCmnHe45"
-          }
-         },
-         {
-          "id": "delete",
-          "title": "Delete…",
-          "style": "destructive",
-          "confirm": {
-           "title": "Delete “App Store Connect” from the vault?",
-           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
-           "button": "Delete"
-          }
-         }
-        ],
-        "revision": "ikH_JPfRatBzshVY"
-       },
-       {
         "id": "item-v_xlyqzvmol8",
         "title": "GitHub",
-        "line": "Sign-in · octo@example.com · github.com",
+        "line": "Sign-in · octo@example.com · github.com · My bots, Scout",
         "kind": "actions",
         "actions": [
          {
@@ -421,23 +167,23 @@
              "id": "name",
              "title": "Name",
              "kind": "text",
-             "placeholder": "What it’s for, like GitHub",
-             "value": "GitHub"
+             "value": "GitHub",
+             "placeholder": "What it’s for, like GitHub"
             },
             {
              "id": "site",
              "title": "Site",
              "kind": "text",
+             "value": "github.com",
              "placeholder": "github.com",
-             "line": "It’s filled in only on this site and those under it.",
-             "value": "github.com"
+             "line": "It’s filled in only on this site and those under it."
             },
             {
              "id": "username",
              "title": "Username",
              "kind": "text",
-             "placeholder": "Email or username",
-             "value": "octo@example.com"
+             "value": "octo@example.com",
+             "placeholder": "Email or username"
             },
             {
              "id": "password",
@@ -453,12 +199,19 @@
              "id": "signInOnly",
              "title": "Only for Signing In",
              "kind": "switch",
-             "line": "Agents sign in with it in the browser, and can’t hand it to a command.",
-             "value": true
+             "value": true,
+             "line": "Agents sign in with it in the browser, and can’t hand it to a command."
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
             }
            ],
            "note": "A value left empty stays as it is.",
-           "revision": "NW4z0bf-E9jPTEVg"
+           "revision": "23979cd652cab58c"
           }
          },
          {
@@ -472,6 +225,7 @@
              "id": "bot-bot_scout",
              "title": "Scout",
              "kind": "choice",
+             "value": "own",
              "choices": [
               {
                "id": "own",
@@ -483,15 +237,36 @@
               },
               {
                "id": "no",
-               "title": "No"
+               "title": "No Separate Rule"
+              }
+             ]
+            },
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "own",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own"
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
               }
              ],
-             "value": "own"
+             "line": "Applies to every bot unless a separate rule requires it to ask."
             },
             {
              "id": "everyone",
-             "title": "Other sessions and bots",
+             "title": "Every agent",
              "kind": "choice",
+             "value": "no",
              "choices": [
               {
                "id": "own",
@@ -508,12 +283,13 @@
                "title": "No"
               }
              ],
-             "value": "no"
+             "line": "Applies even when a bot or project has no separate rule."
             },
             {
              "id": "add-bot",
              "title": "Let a Bot Use It",
              "kind": "choice",
+             "value": "none",
              "line": "It asks you each time, until you choose On Its Own.",
              "choices": [
               {
@@ -521,16 +297,27 @@
                "title": "No One Else"
               },
               {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
                "id": "bot_ranger",
                "title": "Ranger",
                "verified": true
               }
-             ],
-             "value": "none"
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
             }
            ],
-           "note": "Only on github.com. Agents never see the password: Kuvo fills it in.",
-           "revision": "ZPTBsbM4uzOvDBjf"
+           "note": "Only on github.com. Agents never see the password: Kuvo fills it in. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "63c8bb967ae94492"
           }
          },
          {
@@ -544,77 +331,84 @@
           }
          }
         ],
-        "revision": "SETqtFzdU8tsXbaP",
-        "badge": {
-         "words": "On its own",
-         "tone": "good"
-        }
+        "revision": "3850f3f0d521044f"
        },
        {
-        "id": "item-v_surknqheuf",
-        "title": "npm Token",
-        "line": "API Key · registry.npmjs.org",
+        "id": "item-v_linear0001",
+        "title": "Linear",
+        "line": "Sign-in · sam@example.com · linear.app · My bots (asks each time)",
         "kind": "actions",
         "actions": [
          {
           "id": "edit",
           "title": "Edit…",
           "form": {
-           "title": "npm Token",
+           "title": "Linear",
            "submit": "Save",
            "fields": [
             {
              "id": "name",
              "title": "Name",
              "kind": "text",
-             "placeholder": "What it’s for, like GitHub",
-             "value": "npm Token"
+             "value": "Linear",
+             "placeholder": "What it’s for, like GitHub"
             },
             {
-             "id": "hosts",
-             "title": "Hosts",
+             "id": "site",
+             "title": "Site",
              "kind": "text",
-             "placeholder": "api.example.com (optional)",
-             "value": "registry.npmjs.org"
+             "value": "linear.app",
+             "placeholder": "github.com",
+             "line": "It’s filled in only on this site and those under it."
             },
             {
-             "id": "value",
-             "title": "Value",
+             "id": "username",
+             "title": "Username",
+             "kind": "text",
+             "value": "sam@example.com",
+             "placeholder": "Email or username"
+            },
+            {
+             "id": "password",
+             "title": "Password",
              "kind": "secret",
              "placeholder": "Unchanged",
              "shows": {
-              "route": "kuvo/vault/items/v_surknqheuf/values",
-              "field": "value"
+              "route": "kuvo/vault/items/v_linear0001/values",
+              "field": "password"
              }
             },
             {
-             "id": "more",
-             "title": "Add Fields",
-             "kind": "pairs",
-             "secret": true,
-             "pairs": {
-              "key": "field_name",
-              "value": "Value"
-             },
-             "line": "For a key with more than one part, like an issuer ID.",
-             "value": []
+             "id": "signInOnly",
+             "title": "Only for Signing In",
+             "kind": "switch",
+             "value": true,
+             "line": "Agents sign in with it in the browser, and can’t hand it to a command."
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
             }
            ],
            "note": "A value left empty stays as it is.",
-           "revision": "UZTuS8VIo_BHnL-4"
+           "revision": "d0d5191830e575e9"
           }
          },
          {
           "id": "who",
           "title": "Who Can Use It…",
           "form": {
-           "title": "Who Can Use “npm Token”",
+           "title": "Who Can Use “Linear”",
            "submit": "Save",
            "fields": [
             {
-             "id": "everyone",
-             "title": "Every agent",
+             "id": "bots",
+             "title": "My bots",
              "kind": "choice",
+             "value": "ask",
              "choices": [
               {
                "id": "own",
@@ -627,105 +421,16 @@
               },
               {
                "id": "no",
-               "title": "No"
+               "title": "No Separate Rule"
               }
              ],
-             "value": "ask"
+             "line": "Applies to every bot unless a separate rule requires it to ask."
             },
-            {
-             "id": "add-bot",
-             "title": "Let a Bot Use It",
-             "kind": "choice",
-             "line": "It asks you each time, until you choose On Its Own.",
-             "choices": [
-              {
-               "id": "none",
-               "title": "No One Else"
-              },
-              {
-               "id": "bot_ranger",
-               "title": "Ranger",
-               "verified": true
-              },
-              {
-               "id": "bot_scout",
-               "title": "Scout",
-               "verified": true
-              }
-             ],
-             "value": "none"
-            }
-           ],
-           "note": "Agents never see it: Kuvo fills it in, or hands it to a command they run.",
-           "revision": "fccIINCP3xBZMJcw"
-          }
-         },
-         {
-          "id": "delete",
-          "title": "Delete…",
-          "style": "destructive",
-          "confirm": {
-           "title": "Delete “npm Token” from the vault?",
-           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
-           "button": "Delete"
-          }
-         }
-        ],
-        "revision": "vradLYD2Ef246rlK",
-        "badge": {
-         "words": "Asks",
-         "tone": "quiet"
-        }
-       },
-       {
-        "id": "item-v_3emxslx91c",
-        "title": "Signing Key",
-        "line": "File · AuthKey_ABC123.p8",
-        "kind": "actions",
-        "actions": [
-         {
-          "id": "edit",
-          "title": "Edit…",
-          "form": {
-           "title": "Signing Key",
-           "submit": "Save",
-           "fields": [
-            {
-             "id": "name",
-             "title": "Name",
-             "kind": "text",
-             "placeholder": "What it’s for, like GitHub",
-             "value": "Signing Key"
-            },
-            {
-             "id": "file",
-             "title": "File",
-             "kind": "file",
-             "file": {
-              "choose": "Choose File…",
-              "none": "No file chosen"
-             },
-             "line": "At most about 700 KB.",
-             "value": {
-              "name": "AuthKey_ABC123.p8"
-             }
-            }
-           ],
-           "note": "A value left empty stays as it is.",
-           "revision": "1aJDH0048xWLCPFc"
-          }
-         },
-         {
-          "id": "who",
-          "title": "Who Can Use It…",
-          "form": {
-           "title": "Who Can Use “Signing Key”",
-           "submit": "Save",
-           "fields": [
             {
              "id": "everyone",
              "title": "Every agent",
              "kind": "choice",
+             "value": "no",
              "choices": [
               {
                "id": "own",
@@ -742,12 +447,13 @@
                "title": "No"
               }
              ],
-             "value": "no"
+             "line": "Applies even when a bot or project has no separate rule."
             },
             {
              "id": "add-bot",
              "title": "Let a Bot Use It",
              "kind": "choice",
+             "value": "none",
              "line": "It asks you each time, until you choose On Its Own.",
              "choices": [
               {
@@ -755,21 +461,32 @@
                "title": "No One Else"
               },
               {
-               "id": "bot_ranger",
-               "title": "Ranger",
-               "verified": true
-              },
-              {
                "id": "bot_scout",
                "title": "Scout",
                "verified": true
+              },
+              {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
               }
-             ],
-             "value": "none"
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
             }
            ],
-           "note": "Agents never see it: Kuvo fills it in, or hands it to a command they run.",
-           "revision": "hWxmRaddLCmnHe45"
+           "note": "Only on linear.app. Agents never see the password: Kuvo fills it in. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "094468bbf188a83f"
           }
          },
          {
@@ -777,194 +494,976 @@
           "title": "Delete…",
           "style": "destructive",
           "confirm": {
-           "title": "Delete “Signing Key” from the vault?",
+           "title": "Delete “Linear” from the vault?",
            "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
            "button": "Delete"
           }
          }
         ],
-        "revision": "iFdRiiUNz7eBOmcL"
+        "revision": "15c10a5d322f1fda"
+       },
+       {
+        "id": "item-v_stripe0001",
+        "title": "Stripe",
+        "line": "Sign-in · sam@acme.dev · dashboard.stripe.com · My bots · Only on This Mac",
+        "kind": "actions",
+        "actions": [
+         {
+          "id": "edit",
+          "title": "Edit…",
+          "form": {
+           "title": "Stripe",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "name",
+             "title": "Name",
+             "kind": "text",
+             "value": "Stripe",
+             "placeholder": "What it’s for, like GitHub"
+            },
+            {
+             "id": "site",
+             "title": "Site",
+             "kind": "text",
+             "value": "dashboard.stripe.com",
+             "placeholder": "github.com",
+             "line": "It’s filled in only on this site and those under it."
+            },
+            {
+             "id": "username",
+             "title": "Username",
+             "kind": "text",
+             "value": "sam@acme.dev",
+             "placeholder": "Email or username"
+            },
+            {
+             "id": "password",
+             "title": "Password",
+             "kind": "secret",
+             "placeholder": "Unchanged",
+             "shows": {
+              "route": "kuvo/vault/items/v_stripe0001/values",
+              "field": "password"
+             }
+            },
+            {
+             "id": "signInOnly",
+             "title": "Only for Signing In",
+             "kind": "switch",
+             "value": true,
+             "line": "Agents sign in with it in the browser, and can’t hand it to a command."
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": true,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+            }
+           ],
+           "note": "A value left empty stays as it is.",
+           "revision": "93cd633718fb83eb"
+          }
+         },
+         {
+          "id": "who",
+          "title": "Who Can Use It…",
+          "form": {
+           "title": "Who Can Use “Stripe”",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "own",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own"
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ],
+             "line": "Applies to every bot unless a separate rule requires it to ask."
+            },
+            {
+             "id": "everyone",
+             "title": "Every agent",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No"
+              }
+             ],
+             "line": "Applies even when a bot or project has no separate rule."
+            },
+            {
+             "id": "add-bot",
+             "title": "Let a Bot Use It",
+             "kind": "choice",
+             "value": "none",
+             "line": "It asks you each time, until you choose On Its Own.",
+             "choices": [
+              {
+               "id": "none",
+               "title": "No One Else"
+              },
+              {
+               "id": "bot_scout",
+               "title": "Scout",
+               "verified": true
+              },
+              {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
+              }
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
+            }
+           ],
+           "note": "Only on dashboard.stripe.com. Agents never see the password: Kuvo fills it in. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "868d7b1d4723fd37"
+          }
+         },
+         {
+          "id": "delete",
+          "title": "Delete…",
+          "style": "destructive",
+          "confirm": {
+           "title": "Delete “Stripe” from the vault?",
+           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
+           "button": "Delete"
+          }
+         }
+        ],
+        "badge": {
+         "words": "Only on This Mac",
+         "tone": "quiet"
+        },
+        "revision": "10de836779601246"
+       },
+       {
+        "id": "item-v_vercel0001",
+        "title": "Vercel",
+        "line": "Sign-in · sam@example.com · vercel.com · My bots",
+        "kind": "actions",
+        "actions": [
+         {
+          "id": "edit",
+          "title": "Edit…",
+          "form": {
+           "title": "Vercel",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "name",
+             "title": "Name",
+             "kind": "text",
+             "value": "Vercel",
+             "placeholder": "What it’s for, like GitHub"
+            },
+            {
+             "id": "site",
+             "title": "Site",
+             "kind": "text",
+             "value": "vercel.com",
+             "placeholder": "github.com",
+             "line": "It’s filled in only on this site and those under it."
+            },
+            {
+             "id": "username",
+             "title": "Username",
+             "kind": "text",
+             "value": "sam@example.com",
+             "placeholder": "Email or username"
+            },
+            {
+             "id": "password",
+             "title": "Password",
+             "kind": "secret",
+             "placeholder": "Unchanged",
+             "shows": {
+              "route": "kuvo/vault/items/v_vercel0001/values",
+              "field": "password"
+             }
+            },
+            {
+             "id": "signInOnly",
+             "title": "Only for Signing In",
+             "kind": "switch",
+             "value": true,
+             "line": "Agents sign in with it in the browser, and can’t hand it to a command."
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+            }
+           ],
+           "note": "A value left empty stays as it is.",
+           "revision": "e4874f8d148443e3"
+          }
+         },
+         {
+          "id": "who",
+          "title": "Who Can Use It…",
+          "form": {
+           "title": "Who Can Use “Vercel”",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "own",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own"
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ],
+             "line": "Applies to every bot unless a separate rule requires it to ask."
+            },
+            {
+             "id": "everyone",
+             "title": "Every agent",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No"
+              }
+             ],
+             "line": "Applies even when a bot or project has no separate rule."
+            },
+            {
+             "id": "add-bot",
+             "title": "Let a Bot Use It",
+             "kind": "choice",
+             "value": "none",
+             "line": "It asks you each time, until you choose On Its Own.",
+             "choices": [
+              {
+               "id": "none",
+               "title": "No One Else"
+              },
+              {
+               "id": "bot_scout",
+               "title": "Scout",
+               "verified": true
+              },
+              {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
+              }
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": true,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
+            }
+           ],
+           "note": "Only on vercel.com. Agents never see the password: Kuvo fills it in. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "8e1b04fc160bf647"
+          }
+         },
+         {
+          "id": "delete",
+          "title": "Delete…",
+          "style": "destructive",
+          "confirm": {
+           "title": "Delete “Vercel” from the vault?",
+           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
+           "button": "Delete"
+          }
+         }
+        ],
+        "badge": {
+         "words": "Paused",
+         "tone": "warning"
+        },
+        "revision": "dcbe0599cf4bb0c8"
        }
       ],
+      "empty": "No website sign-ins yet. Add one, or save one when you sign in to a site in Kuvo’s browser.",
       "add": {
        "id": "add",
-       "title": "Add Item…",
+       "title": "Add Sign-in…",
        "form": {
-        "title": "Add Item",
+        "title": "Add Website Sign-in",
         "submit": "Add",
         "fields": [
-         {
-          "id": "kind",
-          "title": "Kind",
-          "kind": "choice",
-          "choices": [
-           {
-            "id": "login",
-            "title": "Sign-in"
-           },
-           {
-            "id": "key",
-            "title": "API Key"
-           },
-           {
-            "id": "file",
-            "title": "File"
-           },
-           {
-            "id": "note",
-            "title": "Note"
-           }
-          ],
-          "value": "login"
-         },
          {
           "id": "name",
           "title": "Name",
           "kind": "text",
-          "placeholder": "What it’s for, like GitHub",
-          "value": ""
+          "value": "",
+          "placeholder": "What it’s for, like GitHub"
          },
          {
           "id": "site",
           "title": "Site",
           "kind": "text",
+          "value": "",
           "placeholder": "github.com",
-          "line": "It’s filled in only on this site and those under it.",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "login"
-           ]
-          },
-          "value": ""
+          "line": "It’s filled in only on this site and those under it."
          },
          {
           "id": "username",
           "title": "Username",
           "kind": "text",
-          "placeholder": "Email or username",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "login"
-           ]
-          },
-          "value": ""
+          "value": "",
+          "placeholder": "Email or username"
          },
          {
           "id": "password",
           "title": "Password",
-          "kind": "secret",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "login"
-           ]
-          }
+          "kind": "secret"
          },
          {
           "id": "signInOnly",
           "title": "Only for Signing In",
           "kind": "switch",
-          "line": "Agents sign in with it in the browser, and can’t hand it to a command.",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "login"
-           ]
-          },
-          "value": true
+          "value": true,
+          "line": "Agents sign in with it in the browser, and can’t hand it to a command."
          },
          {
-          "id": "hosts",
-          "title": "Hosts",
-          "kind": "text",
-          "placeholder": "api.example.com (optional)",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "key"
-           ]
-          },
-          "value": ""
-         },
-         {
-          "id": "value",
-          "title": "Value",
-          "kind": "secret",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "key"
-           ]
-          }
-         },
-         {
-          "id": "more",
-          "title": "Other Fields",
-          "kind": "pairs",
-          "secret": true,
-          "pairs": {
-           "key": "field_name",
-           "value": "Value"
-          },
-          "line": "For a key with more than one part, like an issuer ID.",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "key"
-           ]
-          },
-          "value": []
-         },
-         {
-          "id": "file",
-          "title": "File",
-          "kind": "file",
-          "file": {
-           "choose": "Choose File…",
-           "none": "No file chosen"
-          },
-          "line": "At most about 700 KB.",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "file"
-           ]
-          }
-         },
-         {
-          "id": "text",
-          "title": "Text",
-          "kind": "secret",
-          "multi": true,
-          "shown": {
-           "field": "kind",
-           "is": [
-            "note"
-           ]
-          }
-         },
-         {
-          "id": "readable",
-          "title": "Bots May Read It",
+          "id": "onlyHere",
+          "title": "Only on This Mac",
           "kind": "switch",
-          "line": "For what isn’t a secret, like a contact for App Review.",
-          "shown": {
-           "field": "kind",
-           "is": [
-            "note"
-           ]
-          },
-          "value": false
+          "value": false,
+          "line": "Keep the saved value on this computer instead of sharing it with your other computers."
          }
         ],
-        "note": "Kept on lokum, encrypted, with a key only the Kuvo that made it keeps. Agents fill them in or hand them to a command without ever seeing them, only as you allow. Its browser runs as you, so a program you or an agent runs there could get an item an agent there may use.",
-        "revision": "qKui_W5ZgL_5bCqO"
+        "revision": "0e9a289685d8a6ca"
        }
       },
-      "empty": "Nothing yet. Add a sign-in, a key, a file or a note for your agents to use.",
-      "revision": "ZwZQyZjc03iBG8hL"
+      "revision": "d9c10782d959d74e"
+     }
+    ]
+   },
+   {
+    "id": "ssh-keys",
+    "title": "SSH Keys",
+    "rows": [
+     {
+      "id": "ssh-keys",
+      "title": "SSH Keys",
+      "kind": "list",
+      "items": [
+       {
+        "id": "item-v_deploy0001",
+        "title": "GitHub Deploy Key",
+        "line": "Ed25519 · SHA256:q3TnV0gYb8m1kJ2pWcZr7QxLs4dEo9fUa0Nv5Lm0 · My bots",
+        "kind": "actions",
+        "actions": [
+         {
+          "id": "edit",
+          "title": "Edit…",
+          "form": {
+           "title": "GitHub Deploy Key",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "name",
+             "title": "Name",
+             "kind": "text",
+             "value": "GitHub Deploy Key",
+             "placeholder": "What it’s for, like GitHub"
+            },
+            {
+             "id": "private_key",
+             "title": "Private Key",
+             "kind": "secret",
+             "multi": true,
+             "mono": true,
+             "placeholder": "Unchanged"
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+            },
+            {
+             "id": "publicKey",
+             "title": "Public Key",
+             "kind": "text",
+             "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq3TnV0gYb8m1kJ2p6WcZr7QxLs4dEo9fUa0Nv5Lm0 kuvo@this-mac",
+             "can": {
+              "why": "Safe to share. This is the public key."
+             },
+             "mono": true
+            }
+           ],
+           "note": "A value left empty stays as it is.",
+           "revision": "17091661dcf29cf0"
+          }
+         },
+         {
+          "id": "who",
+          "title": "Who Can Use It…",
+          "form": {
+           "title": "Who Can Use “GitHub Deploy Key”",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "own",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own"
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ],
+             "line": "Applies to every bot unless a separate rule requires it to ask."
+            },
+            {
+             "id": "everyone",
+             "title": "Every agent",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No"
+              }
+             ],
+             "line": "Applies even when a bot or project has no separate rule."
+            },
+            {
+             "id": "add-bot",
+             "title": "Let a Bot Use It",
+             "kind": "choice",
+             "value": "none",
+             "line": "It asks you each time, until you choose On Its Own.",
+             "choices": [
+              {
+               "id": "none",
+               "title": "No One Else"
+              },
+              {
+               "id": "bot_scout",
+               "title": "Scout",
+               "verified": true
+              },
+              {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
+              }
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
+            }
+           ],
+           "note": "Bots never see the private key: Kuvo signs for them. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "868d7b1d4723fd37"
+          }
+         },
+         {
+          "id": "delete",
+          "title": "Delete…",
+          "style": "destructive",
+          "confirm": {
+           "title": "Delete “GitHub Deploy Key” from the vault?",
+           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
+           "button": "Delete"
+          }
+         }
+        ],
+        "revision": "52e2428f22081b62"
+       },
+       {
+        "id": "item-v_staging001",
+        "title": "Staging Server",
+        "line": "RSA · SHA256:Wc9dL2xQe7Hk0aPzR4tY1uI8oP3aS6dF2gH5jK7lZ0x · Mira (asks each time)",
+        "kind": "actions",
+        "actions": [
+         {
+          "id": "edit",
+          "title": "Edit…",
+          "form": {
+           "title": "Staging Server",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "name",
+             "title": "Name",
+             "kind": "text",
+             "value": "Staging Server",
+             "placeholder": "What it’s for, like GitHub"
+            },
+            {
+             "id": "private_key",
+             "title": "Private Key",
+             "kind": "secret",
+             "multi": true,
+             "mono": true,
+             "placeholder": "Unchanged"
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+            },
+            {
+             "id": "publicKey",
+             "title": "Public Key",
+             "kind": "text",
+             "value": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDWc9dL2xQe7Hk0aPz deploy@staging",
+             "can": {
+              "why": "Safe to share. This is the public key."
+             },
+             "mono": true
+            }
+           ],
+           "note": "A value left empty stays as it is.",
+           "revision": "bcb0eb0d5116c608"
+          }
+         },
+         {
+          "id": "who",
+          "title": "Who Can Use It…",
+          "form": {
+           "title": "Who Can Use “Staging Server”",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "bot-bot_mira",
+             "title": "Mira",
+             "kind": "choice",
+             "value": "ask",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ]
+            },
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ],
+             "line": "Applies to every bot unless a separate rule requires it to ask."
+            },
+            {
+             "id": "everyone",
+             "title": "Every agent",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No"
+              }
+             ],
+             "line": "Applies even when a bot or project has no separate rule."
+            },
+            {
+             "id": "add-bot",
+             "title": "Let a Bot Use It",
+             "kind": "choice",
+             "value": "none",
+             "line": "It asks you each time, until you choose On Its Own.",
+             "choices": [
+              {
+               "id": "none",
+               "title": "No One Else"
+              },
+              {
+               "id": "bot_scout",
+               "title": "Scout",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
+              }
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
+            }
+           ],
+           "note": "Bots never see the private key: Kuvo signs for them. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "63e2a32ec54e9d35"
+          }
+         },
+         {
+          "id": "delete",
+          "title": "Delete…",
+          "style": "destructive",
+          "confirm": {
+           "title": "Delete “Staging Server” from the vault?",
+           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
+           "button": "Delete"
+          }
+         }
+        ],
+        "revision": "7d53ba3f91a27709"
+       },
+       {
+        "id": "item-v_backups001",
+        "title": "Backups",
+        "line": "Ed25519 · SHA256:Fp8sKe1Rv3NmT6uYb2Wc9dL2xQe7Hk0aPzR4tY1uI8o · My bots · studio-mini is away. It holds this item.",
+        "kind": "actions",
+        "actions": [
+         {
+          "id": "edit",
+          "title": "Edit…",
+          "form": {
+           "title": "Backups",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "name",
+             "title": "Name",
+             "kind": "text",
+             "value": "Backups",
+             "placeholder": "What it’s for, like GitHub"
+            },
+            {
+             "id": "private_key",
+             "title": "Private Key",
+             "kind": "secret",
+             "multi": true,
+             "mono": true,
+             "placeholder": "Unchanged"
+            },
+            {
+             "id": "onlyHere",
+             "title": "Only on This Mac",
+             "kind": "switch",
+             "value": false,
+             "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+            },
+            {
+             "id": "publicKey",
+             "title": "Public Key",
+             "kind": "text",
+             "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFp8sKe1Rv3NmT6uY backups@studio-mini",
+             "can": {
+              "why": "Safe to share. This is the public key."
+             },
+             "mono": true
+            }
+           ],
+           "note": "A value left empty stays as it is.",
+           "revision": "46072d7adc4c880b"
+          },
+          "can": {
+           "why": "studio-mini is away. It holds this item."
+          }
+         },
+         {
+          "id": "who",
+          "title": "Who Can Use It…",
+          "form": {
+           "title": "Who Can Use “Backups”",
+           "submit": "Save",
+           "fields": [
+            {
+             "id": "bots",
+             "title": "My bots",
+             "kind": "choice",
+             "value": "own",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own"
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time"
+              },
+              {
+               "id": "no",
+               "title": "No Separate Rule"
+              }
+             ],
+             "line": "Applies to every bot unless a separate rule requires it to ask."
+            },
+            {
+             "id": "everyone",
+             "title": "Every agent",
+             "kind": "choice",
+             "value": "no",
+             "choices": [
+              {
+               "id": "own",
+               "title": "On Its Own",
+               "verified": true
+              },
+              {
+               "id": "ask",
+               "title": "Asks Each Time",
+               "verified": true
+              },
+              {
+               "id": "no",
+               "title": "No"
+              }
+             ],
+             "line": "Applies even when a bot or project has no separate rule."
+            },
+            {
+             "id": "add-bot",
+             "title": "Let a Bot Use It",
+             "kind": "choice",
+             "value": "none",
+             "line": "It asks you each time, until you choose On Its Own.",
+             "choices": [
+              {
+               "id": "none",
+               "title": "No One Else"
+              },
+              {
+               "id": "bot_scout",
+               "title": "Scout",
+               "verified": true
+              },
+              {
+               "id": "bot_mira",
+               "title": "Mira",
+               "verified": true
+              },
+              {
+               "id": "bot_ranger",
+               "title": "Ranger",
+               "verified": true
+              }
+             ]
+            },
+            {
+             "id": "paused",
+             "title": "Pause",
+             "kind": "switch",
+             "value": false,
+             "line": "Stops bots from using this item. Computers that are away stop when they reconnect."
+            }
+           ],
+           "note": "Bots never see the private key: Kuvo signs for them. To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.",
+           "revision": "868d7b1d4723fd37"
+          },
+          "can": {
+           "why": "studio-mini is away. It holds this item."
+          }
+         },
+         {
+          "id": "delete",
+          "title": "Delete…",
+          "style": "destructive",
+          "confirm": {
+           "title": "Delete “Backups” from the vault?",
+           "body": "Agents can’t use it any more. The account or service it’s for isn’t affected.",
+           "button": "Delete"
+          },
+          "can": {
+           "why": "studio-mini is away. It holds this item."
+          }
+         }
+        ],
+        "badge": {
+         "words": "Only on studio-mini",
+         "tone": "quiet"
+        },
+        "revision": "1775b21d46ae262e"
+       }
+      ],
+      "empty": "No SSH keys yet. Paste one or make a new one.",
+      "add": {
+       "id": "add",
+       "title": "Add SSH Key…",
+       "form": {
+        "title": "Add SSH Key",
+        "submit": "Add",
+        "fields": [
+         {
+          "id": "name",
+          "title": "Name",
+          "kind": "text",
+          "value": "",
+          "placeholder": "What it’s for, like GitHub"
+         },
+         {
+          "id": "keySource",
+          "title": "Key",
+          "kind": "choice",
+          "value": "paste",
+          "choices": [
+           {
+            "id": "paste",
+            "title": "Paste One"
+           },
+           {
+            "id": "generate",
+            "title": "Make a New Ed25519 Key"
+           }
+          ]
+         },
+         {
+          "id": "private_key",
+          "title": "Private Key",
+          "kind": "secret",
+          "multi": true,
+          "mono": true,
+          "placeholder": "Paste your private key",
+          "shown": {
+           "field": "keySource",
+           "is": [
+            "paste"
+           ]
+          }
+         },
+         {
+          "id": "onlyHere",
+          "title": "Only on This Mac",
+          "kind": "switch",
+          "value": false,
+          "line": "Keep the saved value on this computer instead of sharing it with your other computers."
+         }
+        ],
+        "revision": "c5fb5df6c355e050"
+       }
+      },
+      "revision": "3896c5c9270fe05b"
      }
     ]
    },
@@ -974,11 +1473,11 @@
      {
       "id": "pause",
       "title": "Pause Agents’ Use",
-      "line": "Stops every agent on lokum from using the vault at once. What they ask still comes to you.",
+      "line": "Stops bots from using the vault. Computers that are away stop when they reconnect.",
       "kind": "switch",
       "value": false,
       "can": true,
-      "revision": "LraErgD6hV-ncnKZ"
+      "revision": "82b299ef9e39cba7"
      },
      {
       "id": "paused-bot_ranger",
@@ -1008,41 +1507,41 @@
        {
         "id": "activity-a_xy1y6o4sck",
         "title": "You, on your Mac, looked at “npm Token”",
-        "line": "Nov 16, 2026 at 2:30 PM",
+        "line": "Nov 16, 2026, 2:30 PM · This Mac",
         "kind": "status",
-        "revision": "Z7DBrqSCZsqW7cs6"
+        "revision": "4123b0a79a662d4e"
        },
        {
         "id": "activity-a_twihbga0mh",
         "title": "Refused “App Store Connect” on evil.example: not one of its sites. Ranger was paused",
-        "line": "Nov 16, 2026 at 2:00 PM",
+        "line": "Nov 16, 2026, 2:00 PM · devbox",
         "kind": "status",
         "tone": "warning",
-        "revision": "Z7DBrqSCZsqW7cs6"
+        "revision": "62aa7a0710c5435f"
        },
        {
         "id": "activity-a_om3rhi3kxt",
         "title": "Scout used “GitHub” on github.com",
-        "line": "Nov 16, 2026 at 1:00 PM",
+        "line": "Nov 16, 2026, 1:00 PM · This Mac",
         "kind": "status",
-        "revision": "Z7DBrqSCZsqW7cs6"
+        "revision": "b88202abc68ec42c"
        },
        {
         "id": "activity-a_tez07cw498",
         "title": "Added “GitHub”",
-        "line": "Nov 16, 2026 at 12:00 PM",
+        "line": "Nov 16, 2026, 12:00 PM · This Mac",
         "kind": "status",
-        "revision": "Z7DBrqSCZsqW7cs6"
+        "revision": "ac86e8b3ee8f3910"
        }
       ],
-      "revision": "yMcqB1CP_IRHdyzc"
+      "revision": "fd1441731a358c35"
      }
     ]
    }
   ],
   "notes": [
    {
-    "words": "Agents can’t use keys, files and notes from lokum’s vault yet. Sign-ins you let them use on their own still fill.",
+    "words": "Your vault’s key is kept in each computer’s own safe store (the Keychain on a Mac). Bots never see website passwords or SSH private keys: Kuvo fills them in or signs for them. Programs running as you on a computer may reach what you can.",
     "tone": "quiet"
    }
   ]
@@ -1053,7 +1552,7 @@
   "groups": [],
   "notes": [
    {
-    "words": "lokum’s vault is locked since it started again, so its agents can’t use it. Unlocking it takes the key it was made with, which this app doesn’t keep.",
+    "words": "This Mac’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.",
     "tone": "warning"
    }
   ]
@@ -1100,10 +1599,12 @@
   }
  },
  "items": {
-  "item-v_idt55yz0nj": "App Review Contact",
-  "item-v_p4be04q0vz": "App Store Connect",
   "item-v_xlyqzvmol8": "GitHub",
-  "item-v_surknqheuf": "npm Token",
-  "item-v_3emxslx91c": "Signing Key"
+  "item-v_linear0001": "Linear",
+  "item-v_stripe0001": "Stripe",
+  "item-v_vercel0001": "Vercel",
+  "item-v_deploy0001": "GitHub Deploy Key",
+  "item-v_staging001": "Staging Server",
+  "item-v_backups001": "Backups"
  }
 }
