@@ -21,7 +21,7 @@ const fn tab(id: &'static str, title: &'static str, icon: IconName, sections: &'
 
 /// A computer's tabs, in order. A section a newer box describes that no tab names is drawn on
 /// Advanced, so nothing it says is lost.
-pub const TABS: &[Tab] = &[
+pub(crate) const TABS: &[Tab] = &[
     tab("overview", "Overview", IconName::Computer, &["computer"], "running restart version devices connect macos allows helper"),
     tab("accounts", "Accounts", IconName::User, &["accounts", "usage"], "sign in plan provider api key coding agents limits notices"),
     tab("agents", "Agents", IconName::Bot, &["models", "new-sessions", "conversations", "custom-auto", "agents"], "default model thinking subagents titles summarize mcp servers tools marketplace"),
@@ -34,7 +34,7 @@ pub const TABS: &[Tab] = &[
 ];
 
 /// The tab a computer opens on.
-pub const FIRST_TAB: &str = "overview";
+pub(crate) const FIRST_TAB: &str = "overview";
 
 /// A computer's box sections drawn on one of the topics instead: the same on all your
 /// computers (the topic, then the section).
@@ -58,11 +58,11 @@ pub fn tab_of(section: &str, given: Option<&str>) -> &'static Tab {
 }
 
 /// Whether `section` is drawn on one of the topics or elsewhere, rather than on a tab.
-pub fn off_tabs(section: &str) -> bool {
+pub(crate) fn off_tabs(section: &str) -> bool {
     ELSEWHERE.contains(&section) || SHARED.iter().any(|(_, shared)| *shared == section)
 }
 
 /// The shared sections drawn on `topic`.
-pub fn shared_on(topic: &str) -> impl Iterator<Item = &'static str> + '_ {
+pub(crate) fn shared_on(topic: &str) -> impl Iterator<Item = &'static str> + '_ {
     SHARED.iter().filter(move |(on, _)| *on == topic).map(|(_, section)| *section)
 }

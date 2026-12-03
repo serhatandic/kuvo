@@ -1483,7 +1483,7 @@ fn a_bot_whose_making_never_finished_says_so_offers_only_delete_and_a_refused_de
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_bot_unfinished("bot_wren");
     stand_in.set_bot_unfinished("bot_docs");
-    let (workspace, cx) = open(cx, stand_in.clone());
+    let (_workspace, cx) = open(cx, stand_in.clone());
     click(cx, "rail-bots");
     // Each row says so, in place of its job or where it lives.
     assert!(shown(cx, "bot-line-bot_wren-Unfinished") && shown(cx, "bot-line-bot_docs-Unfinished"));

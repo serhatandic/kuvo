@@ -619,7 +619,7 @@ struct OpenMenus(Vec<(gpui::WeakFocusHandle, Option<FocusHandle>)>);
 impl gpui::Global for OpenMenus {}
 
 /// Whether a menu has the keyboard (a selection it was opened over still shows as in use).
-pub fn is_menu_focused(window: &Window, cx: &App) -> bool {
+pub(crate) fn is_menu_focused(window: &Window, cx: &App) -> bool {
     cx.try_global::<OpenMenus>().is_some_and(|menus| menus.0.iter().filter_map(|(menu, _)| menu.upgrade()).any(|menu| menu.contains_focused(window, cx)))
 }
 

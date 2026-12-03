@@ -17,13 +17,13 @@ fn boxed(mark: impl IntoElement) -> AnyElement {
 }
 
 /// A colour's name, as a swatch says it on hover: the box's id, capitalised ("mint" is "Mint").
-pub fn color_name(id: &str) -> String {
+pub(crate) fn color_name(id: &str) -> String {
     let mut letters = id.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// A status's mark, by its id: a ring that fills as work moves on, a check done, a cross canceled.
-pub fn status_mark(id: &str, cx: &App) -> AnyElement {
+pub(crate) fn status_mark(id: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let ring = |color: gpui::Hsla| div().flex().items_center().justify_center().size(px(13.)).rounded(radius::PILL).border(px(1.5)).border_color(color);
     match id {
@@ -42,7 +42,7 @@ pub fn status_mark(id: &str, cx: &App) -> AnyElement {
 
 /// A priority's mark, by its id: three bars, as many filled as it's pressing (all of them, red,
 /// for Urgent).
-pub fn priority_mark(id: &str, cx: &App) -> AnyElement {
+pub(crate) fn priority_mark(id: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let (filled, color) = match id {
         "urgent" => (3, c.danger),
@@ -55,18 +55,18 @@ pub fn priority_mark(id: &str, cx: &App) -> AnyElement {
 }
 
 /// No priority set: three short faint dashes in the priority mark's place.
-pub fn no_priority_mark(cx: &App) -> AnyElement {
+pub(crate) fn no_priority_mark(cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     boxed(div().flex().items_center().gap(px(1.5)).children((0..3).map(|_| div().w(px(3.)).h(px(1.5)).rounded(px(1.)).bg(c.text_muted))))
 }
 
 /// A label's dot, in its colour.
-pub fn label_dot(color: &str) -> AnyElement {
+pub(crate) fn label_dot(color: &str) -> AnyElement {
     div().size(px(8.)).flex_none().rounded(radius::PILL).bg(look_tint(color)).into_any_element()
 }
 
 /// A label as an item wears it: its dot and its name.
-pub fn label_chip(name: &str, color: &str, cx: &App) -> AnyElement {
+pub(crate) fn label_chip(name: &str, color: &str, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div()
         .flex()
@@ -95,7 +95,7 @@ fn agent_mark(id: &str) -> Option<(kuvo_ui::icon::Mark, String)> {
 
 /// Who an item is for: a bot's still face where the box gave its look; a coding agent's own mark;
 /// else an initial.
-pub fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels, cx: &App) -> AnyElement {
+pub(crate) fn who_mark(look: Option<&Look>, id: &str, name: &str, size: Pixels, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     match (look, agent_mark(id)) {
         (Some(look), _) => bot_face(id, look, size),
