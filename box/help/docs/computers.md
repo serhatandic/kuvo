@@ -16,7 +16,7 @@ You can add a Mac or a Linux server you reach with SSH, like a Mac mini or a VPS
 
 1. In **Computers**, click **Add a Computer…**
 2. Type its **SSH host**, the way you'd type it after `ssh`, or pick one from your SSH config.
-3. Click **Add Machine**.
+3. Click **Add Computer**.
 
 Kuvo installs itself there over SSH and shows each step. Once it's done, the computer appears beside **This Mac**, and its sessions and bots show in the app too.
 
@@ -26,7 +26,7 @@ A sandbox is a computer like any other. Rent one from any sandbox company, or us
 
 ## The main computer
 
-One of your computers is the **main computer**. It approves new devices, keeps the list of your computers, and coordinates updates. To hand that role to another computer, click **Make Main Computer…** on its page in **Computers**.
+One of your computers is the **main computer**. It approves new devices, keeps the list of your computers, and coordinates updates. To hand that role to another computer, click **Make Main** at the foot of its page in **Computers**, then **Hand Over Main Computer**.
 
 ## While a computer is off
 
@@ -40,7 +40,9 @@ Kuvo updates itself on every computer.
 
 ## Remove a computer
 
-Open the computer's page in **Computers**, and under **Manage** click **Remove from setup…**:
+Open the computer's page in **Computers**, and click **Unlink…** (or **Remove…** for an older setup) at the foot of the page:
 
 - **Unlink** takes it out of your setup.
-- **Unlink & Wipe** also erases Kuvo there, with its sessions and bots. If the computer is off, it's wiped the next time it comes online.
+- **Unlink + wipe** also erases Kuvo there, with its sessions and bots. Confirm with **Unlink & Wipe** (or **Unlink & Queue Wipe** if the computer is off, to wipe it the next time it comes online).
+
+Your last computer offers **Wipe…** instead, with **Wipe This Computer** in its confirmation sheet.

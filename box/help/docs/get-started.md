@@ -41,6 +41,6 @@ Open **Computers** (⌃4) and click **Add a Computer…** to add a Mac or Linux 
 
 ## Uninstall
 
-1. Open **Computers** and pick a computer. Click **Remove from setup…** under **Manage**.
-2. Choose **Unlink** to take it out of your setup, or **Unlink & Wipe** to also erase Kuvo, its sessions and its bots there. For your last computer, Kuvo asks you to wipe it.
+1. Open **Computers** and pick a computer. Click **Unlink…** (or **Remove…** for an older setup) at the foot of its page.
+2. Choose **Unlink** to take it out of your setup, or **Unlink + wipe** to also erase Kuvo, its sessions and its bots there, and confirm. For your last computer, choose **Wipe…** instead and confirm with **Wipe This Computer**.
 3. Quit Kuvo and move it from Applications to the Trash.
