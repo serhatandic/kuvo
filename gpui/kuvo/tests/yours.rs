@@ -1281,6 +1281,7 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     assert!(found[0].rows.iter().all(|row| row.title == "Choose model 1–9"), "{found:?}");
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "⌘b").iter().any(|group| group.rows.iter().any(|row| row.title == "Show or hide the sidebar")));
     assert!(kuvo::settings::keyboard::groups(&shortcuts, "zzz").is_empty());
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
     click(cx, "rail-settings");
     click(cx, "setting-shortcuts");
     // The search on the page itself, then a card for each group.
@@ -1289,6 +1290,18 @@ fn shortcuts_come_from_the_running_keymap_and_can_be_searched(cx: &mut TestAppCo
     cx.simulate_input("zz-no-such-shortcut");
     cx.run_until_parked();
     assert!(!shown(cx, "row-shortcut-0") && shown(cx, "shortcuts-empty"));
+    // Settings' own search finds a shortcut, and opening it shows the page at its row.
+    let rename = groups.iter().flat_map(|group| &group.rows).find(|row| row.title == "Rename session").expect("Rename session").key.clone();
+    cx.simulate_keystrokes("cmd-a backspace");
+    click(cx, "settings-search");
+    cx.simulate_input("rename session");
+    cx.run_until_parked();
+    assert!(shown(cx, &format!("found-{rename}")) && !shown(cx, &rename));
+    click(cx, &format!("found-{rename}"));
+    cx.run_until_parked();
+    assert!(!shown(cx, &format!("found-{rename}")), "the result is gone");
+    assert!(shown(cx, &rename), "the page is scrolled to the row");
+    assert!(!shown(cx, "row-shortcut-search"), "(the row first, the search above it out of view)");
 }
 
 #[test]
