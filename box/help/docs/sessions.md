@@ -1,0 +1,47 @@
+---
+title: Sessions
+description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
+updated: 2026-11-27
+---
+
+A session is a conversation with a coding agent. It runs on one of your computers, in a project, and keeps going while the app is closed.
+
+## Start a session
+
+Press ⌘N, or choose **File › New Session**. Above the message field, pick the project, or **No project** for a plain chat. In the message field:
+
+- **Runs on** picks the computer.
+- The model menu picks the agent and model (⇧⌘M).
+- **Local** works in the project's folder. **Worktree** works in a copy on a branch of its own.
+
+To add a project, click **+** beside **Projects**, or choose **File › Open Folder…** (⌘O). Name it and add its folders, all on one computer.
+
+## Send, steer and queue
+
+- **Return** sends. While the agent is working, what you send steers it: the agent reads it at its next step, without waiting for the run to end.
+- **⌘Return** queues the message for after this run. Queued messages wait above the field. **Send Now** stops the agent's current step and gives it the message.
+- **Stop** stops the current step.
+
+Type `@` to mention a file. Drop files on the field, or click **Attach**, to send them along.
+
+<!-- picture: a session with the side panel open on Changes -->
+
+## The side panel
+
+Open it with ⌥⌘0 or the button at the top right. Each session has its own tabs, and **+** opens a new one:
+
+- **Changes** (⌥⌘I): what changed in the project, file by file. Discard a change, or write a message and click **Commit** or **Commit and Push** (⌘Return).
+- **Files** (⌥⌘F): the project's files.
+- **Terminal**: a shell on the session's computer, in its folder.
+- **Browser**: the computer's browser. Watch the agent browse, or use the page yourself.
+- **Side chat**: a quick question on the side, without interrupting the session.
+
+## Worktrees
+
+Pick **Worktree** before the first message, and the session works in its own copy of the project, on its own branch. Your project folder stays as it is. When it's done, open **Branches** from **Changes** and click **Merge into** your branch. Or click **Create Pull Request…** to push it for review. Where worktrees go is in **Settings › Worktrees**.
+
+## Manage sessions
+
+Right-click a session in the sidebar to rename it (⌘R), pin it, archive it (⌘⌫), delete it (⇧⌘⌫), or **Move to…** another of your computers. Archived sessions are in **Settings › Archived Sessions**, and stay searchable.
+
+Sessions waiting for you show under **Needs you**, at the top of the sidebar.

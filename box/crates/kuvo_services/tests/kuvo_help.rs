@@ -1,0 +1,157 @@
+//! A stand-in agent calls the same authenticated MCP relay as real agents.
+//! Other routes are a test setup's computer and sign-in readings.
+use kuvo_agents::tool_relay::{ToolPlaces, ToolRelay};
+use kuvo_protocol::routes::{get_kuvo_accounts_catalog, get_kuvo_computers, get_kuvo_integrations};
+use kuvo_server::{Access, LineTiming, Registry, Reply, RouteReply};
+use kuvo_services::browser::tools::ToolServer;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+#[tokio::test]
+async fn help_an_agent_asks_offline_about_this_release_and_setup() {
+    let scratch = tempfile::tempdir().unwrap();
+    std::fs::create_dir(scratch.path().join("run")).unwrap();
+    std::fs::write(
+        scratch.path().join("run/app.json"),
+        r#"{"desktopVersion":"0.8.0-beta.1","host":{"password":"private-host-password"}}"#,
+    )
+    .unwrap();
+    let server = Arc::new(ToolServer::new(scratch.path().to_owned(), false).unwrap());
+    let mut routes = Registry::new();
+    routes.register::<get_kuvo_computers::Spec, _, _>(Access::Any, |_| async {
+        Ok(RouteReply::forwarded(Reply::json(http::StatusCode::OK, json!({
+            "mainComputer":"private-key", "computers":[
+                {"key":"private-key","name":"Mini","systemType":"mac","reach":"connected","here":true,"kuvo":"0.8.0","address":"private-address"},
+                {"key":"private-key2","name":"PC","systemType":"windows","reach":"away","ssh":["private-ssh"]}
+            ]
+        }))))
+    });
+    routes.register::<get_kuvo_accounts_catalog::Spec, _, _>(Access::Any, |call| async move {
+        assert!(call.request.path.contains("passive=1"));
+        Ok(RouteReply::forwarded(Reply::json(http::StatusCode::OK, json!({
+            "agents":[{"name":"Claude Code","state":"signedIn","metadata":{"accountLabel":"private-email"},"connections":[{"line":"private-email"}]}],
+            "engine":[{"name":"OpenAI","state":"signedOut"}]
+        }))))
+    });
+    routes.register::<get_kuvo_integrations::Spec, _, _>(Access::Any, |_| async {
+        Ok(RouteReply::forwarded(Reply::json(http::StatusCode::OK, json!({
+            "integrations":[{"title":"Notion","added":true,"health":"connected","token":"private-token"},{"title":"Slack","added":false},{"title":"Web Mail","added":false,"siteSignedIn":true}]
+        }))))
+    });
+    let dispatcher = routes.build(LineTiming::default());
+    server.attach(&dispatcher);
+    let relay = ToolRelay::new(None, Arc::new(ToolPlaces::default())).unwrap();
+    relay.set_native(server);
+    let holder = relay.allocate_holder();
+    let tools = relay
+        .relayed_tools("ses_help", holder)
+        .await
+        .unwrap()
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let call = |method: &'static str, params: Value| {
+        let client = client.clone();
+        let url = tools.url.clone();
+        let authorization = tools.authorization.clone();
+        async move {
+            let response = client
+                .post(url)
+                .header("Authorization", authorization)
+                .header("Accept", "application/json, text/event-stream")
+                .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            let value: Value = response.json().await.unwrap();
+            assert!(value["error"].is_null(), "{value}");
+            value["result"].clone()
+        }
+    };
+    let opened = call("initialize", json!({"protocolVersion":"2025-06-18"})).await;
+    let instructions = opened["instructions"].as_str().unwrap();
+    assert!(instructions.contains("call kuvo_help"));
+    assert!(!instructions.contains("webfetch"));
+    let listed = call("tools/list", json!({})).await;
+    assert!(
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "kuvo_help")
+    );
+    let ask = |params: Value| call("tools/call", json!({"name":"kuvo_help","arguments":params}));
+    let answer = ask(json!({"question":"How do I add a new machine?", "platform":"mac","version":"unavailable-version"})).await;
+    assert_eq!(answer["isError"], false);
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("private-"), "{text}");
+    let reply: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(reply["versionMatches"], false);
+    assert_eq!(reply["localDesktopVersion"], "0.8.0-beta.1");
+    assert_eq!(reply["localDesktopVersionMatches"], false);
+    assert_eq!(reply["setup"]["computers"][0]["name"], "Mini");
+    assert_eq!(
+        reply["paths"][0]["steps"],
+        json!(["Sidebar", "Computers", "Add a Computer…"])
+    );
+    assert!(
+        reply["setup"]["accountsOnAgentComputer"].is_null(),
+        "unrelated question must not read accounts"
+    );
+    let answer =
+        ask(json!({"question":"Where do I sign in to my Claude account and connect Notion?"}))
+            .await;
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("private-"), "{text}");
+    let signs: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        signs["setup"]["accountsOnAgentComputer"][0]["state"],
+        "signedIn"
+    );
+    assert_eq!(signs["setup"]["localIntegrations"][0]["name"], "Notion");
+    assert_eq!(signs["setup"]["localIntegrations"][1]["name"], "Web Mail");
+    assert_eq!(signs["setup"]["localIntegrations"][1]["siteSignedIn"], true);
+    assert!(
+        reply["guide"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|section| section["page"] == "computers")
+    );
+    assert_eq!(ask(json!({"question":""})).await["isError"], true);
+    assert_eq!(
+        ask(json!({"question":"How?", "platform":"invalid"})).await["isError"],
+        true
+    );
+
+    let questions: Vec<Value> =
+        serde_json::from_str(include_str!("../../../help/questions.json")).unwrap();
+    assert!(questions.len() >= 48);
+    let mut failures = Vec::new();
+    for question in &questions {
+        for platform in question["platforms"].as_array().unwrap() {
+            let answer = ask(json!({"question":question["question"],"platform":platform})).await;
+            assert_eq!(answer["isError"], false, "{answer}");
+            let reply: Value =
+                serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+            let paths = reply["paths"].as_array().unwrap();
+            if !paths
+                .iter()
+                .take(6)
+                .any(|path| path["steps"] == question["path"])
+            {
+                failures.push(format!(
+                    "{} ({platform}) expected {}: {}",
+                    question["question"], question["path"], reply["paths"]
+                ));
+            }
+            assert!(
+                paths
+                    .iter()
+                    .all(|path| path["platforms"].as_array().unwrap().contains(platform))
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    relay.shutdown().await;
+}

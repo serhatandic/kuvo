@@ -592,7 +592,7 @@ impl FormSheet {
         cx.notify();
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
         cx.emit(FormEvent::Cancelled);
     }
 

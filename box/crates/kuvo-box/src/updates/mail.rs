@@ -61,18 +61,18 @@ impl PullProgress {
 /// for each peer only its latest requested release can still be current.
 #[derive(Default)]
 struct PendingChecks {
-    check: bool,
+    check: Option<Option<String>>,
     retries: BTreeMap<[u8; 32], PreparedRelease>,
 }
 
 impl PendingChecks {
     fn pending(&self) -> bool {
-        self.check || !self.retries.is_empty()
+        self.check.is_some() || !self.retries.is_empty()
     }
 
     fn take(&mut self) -> Option<Check> {
-        if std::mem::take(&mut self.check) {
-            Some(Check::Peer)
+        if let Some(target) = self.check.take() {
+            Some(Check::Peer(target))
         } else {
             self.retries.pop_first().map(|(_, release)| Check::PeerRetry(release))
         }
@@ -145,7 +145,9 @@ impl Mail {
                 }
                 if let Some(value) = envelope.0.get("release") {
                     if value["check"] == true {
-                        if checks_open { pending.check = true; }
+                        if checks_open {
+                            pending.check = Some(value["target"].as_str().filter(|target| target.len() <= 128).map(str::to_owned));
+                        }
                         continue;
                     }
                     if let Some(retry) = value.get("retry")
@@ -201,8 +203,8 @@ impl Mail {
         }))
     }
 
-    pub(super) async fn request_check(&self, peer: &Host) -> io::Result<()> {
-        self.send(peer, json!({"check":true})).await
+    pub(super) async fn request_check(&self, peer: &Host, target: Option<&str>) -> io::Result<()> {
+        self.send(peer, json!({"check":true,"target":target})).await
     }
 
     pub(super) async fn request_retry(
@@ -521,7 +523,7 @@ mod pressure_tests {
     async fn accepted_checks_survive_a_full_update_mailbox() {
         let (checks, mut receiver) = mpsc::channel(1);
         checks.send(Check::Offered).await.unwrap_or_else(|_| panic!("mailbox stopped"));
-        let mut pending = PendingChecks { check: true, ..PendingChecks::default() };
+        let mut pending = PendingChecks { check: Some(None), ..PendingChecks::default() };
         let release = |version: &str| PreparedRelease { version: version.into(), sha256: "fixture".into() };
         pending.retries.insert([1; 32], release("1"));
         pending.retries.insert([1; 32], release("2"));
@@ -532,7 +534,7 @@ mod pressure_tests {
         for expected in [None, Some("2"), Some("3")] {
             checks.reserve().await.unwrap().send(pending.take().unwrap());
             match (expected, receiver.recv().await) {
-                (None, Some(Check::Peer)) => {}
+                (None, Some(Check::Peer(None))) => {}
                 (Some(version), Some(Check::PeerRetry(release))) => assert_eq!(release.version, version),
                 _ => panic!("lost pending update request"),
             }

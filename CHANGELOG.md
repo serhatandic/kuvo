@@ -6,6 +6,27 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Agents’ help follows the current Computers buttons for adding, handing over the main role and unlinking computers.
+
+- The new-session view no longer has a dotted background, so Settings › Appearance has no Dotted background switch either.
+- New Codex threads start again after an update that happened while a Codex turn was running: the update left Codex's held app-server unread, so every new thread, resume and limits check timed out after a minute.
+- Computers shows the update's reasons in the box's own words, in the header line and on a computer that's behind, and a sandbox's plan card says when its billing changes at renewal.
+- Settings › Agents has two new rows for sessions: auto-archive inactive sessions (off, or after 7, 14, 30 or 90 days) and auto-archive after the pull request is merged.
+- Outputs shows how many outputs there really are (not the first page's 200), its last picture says how many more there are and opens all of them, and an older computer that can't count shows no number.
+- The Activity panel no longer says "Last known activity" at its top.
+- A conversation that can't take messages (such as a Codex subagent) no longer offers + , attach, mode or model pickers: its row shows only its model and level, and one line with the way to the conversation to write in.
+- Work Queue status pills stay in one row that scrolls sideways, with even spacing around them; the pill that is on scrolls into view when it is chosen from elsewhere.
+- The Skills page no longer has "Other Places" (Add Place): the buttons at the top add skills.
+- Clicking the dimmed backdrop behind a sheet or dialog (New Skill and the others) closes it, the same as Cancel.
+- Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
+- In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
+- With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
+- Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+- Update All prioritizes the release already being prepared, and Computers describes why a computer is behind or catching up. Sandbox changes say which plan and billing period take effect at renewal.
+
+- Settings › Keyboard groups the shortcuts into cards by where they work, with each key drawn as its own keycap, similar shortcuts shown together (such as “Choose model 1–9”), and search that hides groups with no match.
+- Ask any agent or bot how to use Kuvo; it can look up the app’s labels, bundled help and setup without the website.
+
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Settings › Vault keeps website sign-ins and SSH keys on their own lists, each saying who can use it, with a search that stays quick with a thousand sign-ins.

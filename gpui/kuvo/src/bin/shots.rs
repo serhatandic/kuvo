@@ -509,10 +509,6 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "runs-on", width: 1280., height: 820., session: None, typed: Some("Look at the deploy logs"), empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "runs-on-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "computer-settings", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computer_settings) },
-    Screen { slug: "landing-sky-dawn", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dawn) },
-    Screen { slug: "landing-sky-day", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_day) },
-    Screen { slug: "landing-sky-dusk", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_dusk) },
-    Screen { slug: "landing-sky-night", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sky_night) },
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     // What the box asks itself: an item from the vault.
     Screen { slug: "asking-vault", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -594,6 +590,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    // #5493: the pill row, narrow, with the last status chosen from elsewhere: its pill scrolls into view.
+    Screen { slug: "queue-active-pill", width: 640., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
     Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
@@ -886,11 +884,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-agents-new", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_new) },
     Screen { slug: "settings-agents-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(agents_list) },
     Screen { slug: "settings-a-yours", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours) },
+    // #5509: where the auto-archive rows are: Usage before, the Agents topic after.
+    Screen { slug: "settings-usage-archive", width: 1280., height: 2300., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(usage_page) },
+    Screen { slug: "settings-yours-agents", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_agents) },
     Screen { slug: "settings-yours-privacy", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_privacy) },
     Screen { slug: "settings-yours-voice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_voice) },
     Screen { slug: "settings-yours-panel", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_panel) },
     Screen { slug: "settings-yours-general", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_general) },
     Screen { slug: "settings-yours-shortcuts", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-all", width: 1280., height: 2950., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts) },
+    Screen { slug: "settings-yours-shortcuts-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_search) },
+    Screen { slug: "settings-yours-shortcuts-none", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_shortcuts_none) },
     Screen { slug: "settings-yours-notifications", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_notifications) },
     Screen { slug: "settings-yours-appearance", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance) },
     // Text size (`-small`, `-larger`: the smallest and largest), in Settings and in a
@@ -1048,6 +1052,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1127-all", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
+    // #5505: Outputs says how many there are in all (not the page's 200), and its last picture how many more.
+    Screen { slug: "outputs5505-totals", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     // Activity as its own column right of the chat (#5120, D1's quiet list): a busy conversation
     // and a quiet one, with the side panel closed and then open beside it.
@@ -1380,23 +1386,6 @@ fn full_access_question(workspace: &mut Workspace, _window: &mut Window, cx: &mu
     }
 }
 /// A new session in the website project, set to start in a worktree of its own.
-/// The landing's sky at a fixed hour, so each time of day can be seen (every other screen shows noon).
-fn sky_dawn(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(6.5, cx);
-}
-
-fn sky_day(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(12., cx);
-}
-
-fn sky_dusk(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(19., cx);
-}
-
-fn sky_night(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.set_sky_hour(23., cx);
-}
-
 fn landing_worktree(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.new_session(None, window, cx);
     workspace.pick_place(kuvo_box::models::StartIn::Project("/Users/sam/Projects/website".into()), cx);
@@ -3795,7 +3784,6 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     if matches!(screen.slug, "first-run-starting" | "first-run-unreachable") {
                         workspace.await_box(cx);
                         if screen.slug == "first-run-unreachable" {
@@ -4436,7 +4424,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
-                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z"),
+                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
                     Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z"),
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
@@ -4452,7 +4440,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);
-                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }] }));
+                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }],
+                        "reason": "devbox is getting 0.8.0-beta.44 now; studio-mini updates when it’s back.", "behindReasons": { "key_devbox": "It’s getting 0.8.0-beta.44 now, and switches with your other computers." } }));
                 } else {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
@@ -4642,6 +4631,27 @@ fn main() -> anyhow::Result<()> {
                             "kind": "document", "type": "text/plain", "latest": { "n": 1 }
                         }), b"notes");
                     }
+                }
+            }
+            if screen.slug == "outputs5505-totals" {
+                use serde_json::json;
+                stand_in.enable_output_kind_filter();
+                let png = |r: u8, g: u8, b: u8| {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::from_pixel(160, 100, image::Rgba([r, g, b, 255])).write_to(&mut out, image::ImageFormat::Png).expect("a picture");
+                    out.into_inner()
+                };
+                for ix in 0..260 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_doc_{ix:020}"), "path": format!("/Users/sam/Projects/website/notes/note-{ix}.md"), "name": format!("note-{ix}.md"),
+                        "kind": "document", "type": "text/markdown", "latest": { "n": 1 }
+                    }), b"notes");
+                }
+                for ix in 0..40u8 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_img_{ix:020}"), "path": format!("/Users/sam/Projects/website/shots/pic-{ix}.png"), "name": format!("pic-{ix}.png"),
+                        "kind": "image", "type": "image/png", "latest": { "n": 1 }
+                    }), &png(60 + ix * 4, 120, 220 - ix * 3));
                 }
             }
             if screen.slug == "conversation-activity-pictures" {
@@ -5122,7 +5132,6 @@ fn main() -> anyhow::Result<()> {
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     workspace.read_at_once(cx);
                     if let Some(session) = screen.session {
                         workspace.open_read_at_once(session, window, cx);
@@ -5162,6 +5171,14 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if screen.slug == "queue-active-pill" {
+                // The last status chosen once the row is drawn, as a link from elsewhere would (not by clicking its pill).
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
+                })?;
+                cx.run_until_parked();
+            }
             if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));
@@ -5670,7 +5687,6 @@ fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::pa
             let workspace = root.downcast::<Workspace>().expect("the workspace");
             workspace.update(cx, |workspace, cx| {
                 workspace.set_now(NOW, cx);
-                workspace.set_sky_hour(12., cx);
                 workspace.read_at_once(cx);
                 pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
             });
@@ -5748,7 +5764,6 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 let workspace = root.downcast::<Workspace>().expect("the workspace");
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
-                    workspace.set_sky_hour(12., cx);
                     workspace.read_at_once(cx);
                     // The queue seen, so its icon shows only what these shots mark.
                     kuvo::yours::change(kuvo::yours::Change::QueueOpened("here".into(), NOW, 99), cx);
@@ -6121,6 +6136,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     Ok(())
 }
 
+fn usage_page(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "Usage", window, cx); }
+fn yours_agents(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/agents", window, cx); }
 fn yours_privacy(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/privacy", window, cx); }
 fn yours_voice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/voice", window, cx); }
 
@@ -6129,6 +6146,14 @@ fn yours_panel(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 fn yours_shortcuts(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "yours/shortcuts", window, cx); }
+fn yours_shortcuts_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("model", cx));
+}
+fn yours_shortcuts_none(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/shortcuts", window, cx);
+    view.update(cx, |view, cx| view.search_shortcuts("zoom", cx));
+}
 
 fn help_menu(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { w.toggle_help_menu(window, cx); }
 fn whats_new(w: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) { w.show_whats_new(cx); }

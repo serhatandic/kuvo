@@ -26,7 +26,7 @@ mod colors;
 mod contrast;
 mod palette;
 
-pub use colors::{Art, BotTone, Colors, Shadows, Sky, Thumb, Viewer, look_tint, mix};
+pub use colors::{Art, BotTone, Colors, Shadows, Thumb, Viewer, look_tint, mix};
 pub use contrast::{
     APCA_BODY, APCA_FAINT, APCA_MARK, APCA_MUTED, APCA_TERMINAL, apca_contrast,
     ensure_minimum_contrast,

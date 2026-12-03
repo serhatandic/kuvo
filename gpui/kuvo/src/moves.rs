@@ -849,7 +849,7 @@ impl Render for MovesView {
                                 cx.listener(|view, _, window, cx| view.submit(window, cx)),
                             )),
                     );
-                sheet(card.into_any_element(), cx)
+                sheet(card.into_any_element(), crate::overlay::closing(cx, |view: &mut Self, window, cx| view.close_confirm(window, cx)), cx)
             });
 
         div().absolute().inset_0().children(prompt)

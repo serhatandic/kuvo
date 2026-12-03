@@ -98,9 +98,6 @@ pub struct Appearance {
     pub dark_theme: Option<String>,
     #[serde(rename = "textSize", deserialize_with = "or_default")]
     pub text_size: TextSize,
-    /// The dotted sky behind a new session turned off (it's on unless you turn it off).
-    #[serde(rename = "plainBackground", deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
-    pub plain_background: bool,
     /// The rail's areas hidden from it, by their slug (`queue`, `library`…); the rest show.
     /// (Written even when none is hidden: a page's fields are only ever added to the file, so one
     /// left out would keep what was hidden before.)
@@ -420,7 +417,6 @@ pub enum Change {
     Sound(bool),
     Dock(bool),
     ShareAnonymousUsage(bool),
-    DottedBackground(bool),
     /// An area of the rail shown or hidden, by its slug.
     ShowInSidebar(String, bool),
     SendWith(SendWith),
@@ -468,7 +464,6 @@ impl Change {
             Change::Sound(on) => yours.notifications.sound = on,
             Change::Dock(on) => yours.notifications.dock = on,
             Change::ShareAnonymousUsage(on) => yours.privacy.share_anonymous_usage = on,
-            Change::DottedBackground(on) => yours.appearance.plain_background = !on,
             Change::ShowInSidebar(slug, on) => {
                 let hidden = &mut yours.appearance.hidden_areas;
                 hidden.retain(|each| *each != slug);

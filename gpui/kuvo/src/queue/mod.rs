@@ -274,6 +274,10 @@ pub struct QueueView {
     filters: Vec<Filter>,
     /// The statuses picked as chips, by id, in the box's order (none: what's open).
     statuses: Vec<String>,
+    /// The pill row's scroll, and the pills that were on when it last brought one into view (so a
+    /// change of them, from anywhere, scrolls to the first on, once).
+    chips_scroll: ScrollHandle,
+    chips_scrolled_for: std::cell::RefCell<Vec<String>>,
     /// What's deleted is listed under the whole queue (from the ⋯ menu).
     show_deleted: bool,
     /// Groups folded or unfolded by hand, by their key (a status's id, or Deleted).
@@ -416,6 +420,8 @@ impl QueueView {
             text_focus: None,
             filters: Vec::new(),
             statuses: Vec::new(),
+            chips_scroll: ScrollHandle::new(),
+            chips_scrolled_for: std::cell::RefCell::new(Vec::new()),
             show_deleted: false,
             folds: HashMap::new(),
             folded_parents: std::collections::HashSet::new(),
