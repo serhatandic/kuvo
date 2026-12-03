@@ -8,9 +8,8 @@ mod tests;
 pub(crate) mod turn;
 
 pub use allowance::{covers, remember};
-pub(crate) use settings::settings_object;
+pub(crate) use settings::{read_mcp_rules, settings_object, read_blocks};
 pub use settings::ConfigLocation;
-pub(crate) use settings::read_blocks;
 
 use crate::session::PermissionAsk;
 use serde::{Deserialize, Serialize};
@@ -266,7 +265,7 @@ pub fn outside_card(
         })
 }
 
-fn strictest<'a>(
+pub(crate) fn strictest<'a>(
     rules: impl DoubleEndedIterator<Item = &'a Rule> + Clone,
     action: &str,
     names: &[&str],

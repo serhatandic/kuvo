@@ -180,7 +180,7 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     let (c_st, _) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/github/connect", Some(json!({ "token": "ghp_secret123456" }))).await;
     assert_eq!(c_st, 423);
 
-    // Custom open app projects directly into opencode.json and removes cleanly
+    // A custom open app belongs to Kuvo’s relay, not the coding agent settings.
     let (cust_st, cust) = dispatch_json(&disp, Method::POST, "kuvo/marketplace/apps/custom", Some(json!({
         "title": "Docs MCP",
         "url": "https://docs.example.com/mcp",
@@ -195,11 +195,16 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     assert_eq!(status, 200);
     assert_eq!(repeated["id"], "docs-mcp");
     assert_eq!(repeated["installed"], true);
-    let cfg: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/kuvo-settings-v1.json")).unwrap()).unwrap();
-    assert_eq!(cfg["mcp"]["servers"]["marketplace-docs-mcp"]["url"], "https://docs.example.com/mcp");
+    let SettingsRead::Ok(cfg) = mp.service.config.read_settings() else { panic!("settings") };
+    assert!(cfg.get("mcp").is_none());
+    let index = tmp.path().join("box/box/marketplace/mcp-tools-v1.json");
+    let cfg: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    let entry = &cfg["marketplace-docs-mcp"];
+    assert!(entry["url"].as_str().unwrap().starts_with("http://127.0.0.1:"));
+    assert!(entry["url"].as_str().unwrap().ends_with("/marketplace/mcp/docs-mcp"));
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/docs-mcp", None).await.0, 200);
-    let cfg_after: Value = serde_json::from_str(&fs::read_to_string(tmp.path().join("box/box/kuvo-settings-v1.json")).unwrap()).unwrap();
-    assert!(cfg_after["mcp"]["servers"]["marketplace-docs-mcp"].is_null());
+    let cfg_after: Value = serde_json::from_slice(&fs::read(index).unwrap()).unwrap();
+    assert_eq!(cfg_after, json!({}));
 
     // Keep key variable used
     assert!(!key.expose().is_empty());
@@ -588,10 +593,13 @@ async fn one_field_integration_check_add_and_remove() {
     assert!(added.get("signIn").is_none());
     assert!(added.get("signInError").is_none());
     let SettingsRead::Ok(cfg) = settings.read_settings() else { panic!("settings") };
-    let entry = &cfg["mcp"]["servers"]["marketplace-fixture-docs"];
+    assert!(cfg.get("mcp").and_then(|m| m["servers"].get("marketplace-fixture-docs")).is_none());
+    let index: Value = serde_json::from_slice(&fs::read(tmp.path().join("box/box/marketplace/mcp-tools-v1.json")).unwrap()).unwrap();
+    let entry = &index["marketplace-fixture-docs"];
     assert_eq!(entry["oauth"], false);
-    assert_eq!(entry["headers"], json!({"authorization":"Bearer {env:FIXTURE_DOC_KEY}","X-Foo":"bar"}));
-    assert_eq!(entry["codemode"], true);
+    assert!(entry["headers"]["Authorization"].as_str().unwrap().starts_with("Bearer "));
+    assert!(!entry.to_string().contains("FIXTURE_DOC_KEY"));
+    assert!(!entry.to_string().contains("X-Foo"));
     assert_eq!(dispatch_json(&disp, Method::DELETE, "kuvo/marketplace/apps/fixture-docs", None).await.0, 200);
     skills.stop();
     mp.stop().await;

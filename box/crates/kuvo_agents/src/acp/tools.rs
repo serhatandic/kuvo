@@ -235,11 +235,11 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         .unwrap_or(raw)
         .clone();
     let plain = |name: &str| {
-        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (name.starts_with("integration_") && b == b'-'))
     };
     if server.and_then(Value::as_str) == Some(TOOL_SERVER_NAME)
         && let Some(tool) = tool.filter(|tool| plain(tool))
-        && known.has(tool) != Some(false)
+        && (tool.starts_with("integration_") || known.has(tool) != Some(false))
     {
         return (format!("{TOOL_SERVER_NAME}_{tool}"), args);
     }
@@ -247,7 +247,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
         .into_iter()
         .flatten()
         .find_map(server_prefixed)
-        && known.has(&name) != Some(false)
+        && (name.starts_with("integration_") || known.has(&name) != Some(false))
     {
         return (format!("{TOOL_SERVER_NAME}_{name}"), args);
     }
@@ -294,7 +294,7 @@ fn server_prefixed(text: &str) -> Option<String> {
         .iter()
         .find_map(|sep| rest.strip_prefix(sep))?;
     let name = rest.trim_end();
-    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || (name.starts_with("integration_") && b == b'-')))
         .then(|| name.into())
 }
 
@@ -347,7 +347,10 @@ pub(crate) fn permission_action(call: &Call, name: &str) -> String {
 
 /// Whether Kuvo Code knows the kind of access an ask is for.
 pub(crate) fn classified(action: &str) -> bool {
-    CLASSIFIED.contains(&action) || action.starts_with(&format!("{TOOL_SERVER_NAME}_"))
+    if let Some(tool) = action.strip_prefix(&format!("{TOOL_SERVER_NAME}_")) {
+        return !tool.starts_with("integration_") || tool == "integration_list";
+    }
+    CLASSIFIED.contains(&action)
 }
 
 /// What an ask is about: a command, the paths, or what its input names.

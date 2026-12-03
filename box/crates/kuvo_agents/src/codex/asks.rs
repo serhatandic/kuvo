@@ -302,11 +302,9 @@ async fn elicitation(
     planning: bool,
 ) -> std::io::Result<Value> {
     let server = params["serverName"].as_str().unwrap_or("mcp").to_owned();
-    // Codex asking before an MCP tool runs: your permissions answer it, as any agent's tool. In
-    // Plan, another server's tool, which may change things, is still asked about below.
-    if params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
-        && (!planning || server == TOOLS_SERVER)
-    {
+    // Integrations share Kuvo's MCP connection, not the built-in tools'
+    // approval classification. Preserve the remote-tool ask, including Plan.
+    if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" {
         let named = params["message"].as_str().and_then(|message| {
             let start = message.find("tool \"")? + 6;
             let end = message[start..].find('"')?;
@@ -317,18 +315,24 @@ async fn elicitation(
             .map(str::to_owned)
             .or(named)
             .unwrap_or_else(|| "tool".into());
-        let mut request = ask(
-            &id,
-            None,
-            &format!("{server}_{tool}"),
-            vec!["*".into()],
-            &params["message"],
-        );
-        request.unclassified = server != TOOLS_SERVER;
-        let decision = sink.permission(request).await?;
-        return Ok(
-            json!({ "action": if decision == Decision::Reject { "decline" } else { "accept" }, "content": null }),
-        );
+        let builtin = server == TOOLS_SERVER
+            && (!tool.starts_with("integration_") || tool == "integration_list");
+        if !planning || builtin {
+            let action = format!("{server}_{tool}");
+            let action = crate::tool_relay::integration_action(&action, &Value::Null).unwrap_or(action);
+            let mut request = ask(
+                &id,
+                None,
+                &action,
+                vec!["*".into()],
+                &params["message"],
+            );
+            request.unclassified = !builtin;
+            let decision = sink.permission(request).await?;
+            return Ok(
+                json!({ "action": if decision == Decision::Reject { "decline" } else { "accept" }, "content": null }),
+            );
+        }
     }
     let named = params["serverName"].as_str().unwrap_or("A tool");
     elicitation_form(sink.as_ref(), id, named, &params).await

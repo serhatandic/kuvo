@@ -96,11 +96,12 @@ pub async fn run(
         .or(bootstrap.relay)
         .map(Relay::start);
     prepared.record_build(VERSION)?;
-    let (tools, browser_tools) =
+    let (tools, browser_tools, tool_engine) =
         agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
     kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
     let opencode = agents::opencode_server(home, std::env::vars_os().collect(), Some(&tools));
+    if let Some(server) = &opencode { tool_engine.attach(server); }
     // Read the existing OpenCode server only if there is one; otherwise import the file.
     if !home.join(kuvo_store::subagents::FILE).is_file() {
         let listed = match &opencode {
