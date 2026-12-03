@@ -93,7 +93,7 @@ pub struct FileText {
 }
 
 /// The most of a file a viewer reads (`kuvo/file/text`'s `max`): past it, the box says it's too big.
-pub const SHOWN_MOST: u64 = 2 * 1024 * 1024;
+pub(crate) const SHOWN_MOST: u64 = 2 * 1024 * 1024;
 
 impl BoxClient {
     /// The folders worth starting in on this box's computer, as it suggests them.
