@@ -822,30 +822,56 @@ test("a paused queue stays paused when its last message is taken back", { timeou
 
 test("Stop on an empty queue keeps two later messages waiting and releases them one turn at a time", { timeout: 45000 }, async t => {
   const session = "ses_stopEmpty";
-  const { here, record } = await busyOnAgents(t, "stop-while-empty", session);
-  here.agents.script("msg_firstLate", [said("First"), { until: "first-done" }]);
+  const { here } = await onAgents(t, "stop-while-empty", [session], { start: false });
+  let record;
   const base = `kuvo/sessions/${session}`;
   const queue = base + "/queue";
-  const stop = await request(record, "POST", base + "/stop", undefined, desktop);
-  assert.deepEqual(stop.json, { paused: true, held: [] });
-  for (const id of ["msg_firstLate", "msg_secondLate"]) {
-    const add = await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop);
-    assert.deepEqual(add.json, { waits: true });
+  try {
+    // The ACP fixture logs a prompt before reading its script. Install both
+    // scripts before sending so the running agent cannot read a partial rewrite.
+    here.agents.script("Keep busy", [said("Working"), "hang"]);
+    here.agents.script("msg_firstLate", [said("First"), { until: "first-done" }]);
+    record = await here.start().ready();
+    const sent = await request(record, "POST", base + "/send",
+      { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop);
+    assert.equal(sent.status, 200, sent.text);
+    // Stop the live turn, not merely a prompt the stand-in has received.
+    await until(async () => (await here.agents.rows(record, session)).some(row =>
+      row.type === "assistant" && row.content?.some(block => block.type === "text" && block.text === "Working")),
+      "The busy turn never appeared in the transcript.", 20000);
+    const stop = await request(record, "POST", base + "/stop", undefined, desktop);
+    assert.equal(stop.status, 200, stop.text);
+    assert.deepEqual(stop.json, { paused: true, held: [] });
+    for (const id of ["msg_firstLate", "msg_secondLate"]) {
+      const add = await request(record, "POST", base + "/send", { id, words: id, delivery: "queue" }, desktop);
+      assert.deepEqual(add.json, { waits: true });
+    }
+    const items = await until(async () => {
+      const items = await queueItems(record, session);
+      return items?.length === 2 && items;
+    }, "both saved messages to be listed");
+    assert.deepEqual(items.map(row => [row.id, row.on]), [["msg_firstLate", "box"], ["msg_secondLate", "box"]]);
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+    const resume = await request(record, "POST", queue + "/resume", undefined, desktop);
+    assert.equal(resume.status, 200, resume.text);
+    await until(() => here.agents.prompts().length === 2, "The first saved message never went.", 20000);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate"]);
+    here.agents.go("first-done");
+    await until(() => here.agents.prompts().length === 3, "the second message to follow the completed turn", 20000);
+    assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate", "msg_secondLate"]);
+  } catch (error) {
+    const snapshot = record ? await Promise.allSettled([
+      request(record, "GET", queue, undefined, desktop),
+      here.agents.rows(record, session),
+    ]) : [];
+    const [queueState, timeline] = snapshot.map(result =>
+      result.status === "fulfilled" ? result.value : String(result.reason));
+    let agent;
+    try { agent = here.agents.heard(); } catch (error) { agent = String(error); }
+    t.diagnostic(JSON.stringify({ queue: queueState, timeline, agent }));
+    throw error;
   }
-  const items = await until(async () => {
-    const items = await queueItems(record, session);
-    return items?.length === 2 && items;
-  }, "both saved messages to be listed");
-  assert.deepEqual(items.map(row => [row.id, row.on]), [["msg_firstLate", "box"], ["msg_secondLate", "box"]]);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
-  const resume = await request(record, "POST", queue + "/resume", undefined, desktop);
-  assert.equal(resume.status, 200, resume.text);
-  await until(() => here.agents.prompts().length === 2, "The first saved message never went.", 20000);
-  await new Promise(resolve => setTimeout(resolve, 500));
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate"]);
-  here.agents.go("first-done");
-  await until(() => here.agents.prompts().length === 3, "the second message to follow the completed turn", 20000);
-  assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy"), "msg_firstLate", "msg_secondLate"]);
 });
 
 test("Steer releases only one held message and starts a saved draft when selected", { timeout: 45000, skip: heldUnmarked }, async t => {
