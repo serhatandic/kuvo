@@ -579,13 +579,13 @@ impl StoreInner {
         if !self.journal_consistent || (!self.restoring && self.root.join("restore-intent.json").try_exists()?) {
             return Err(io::Error::other("The artifact journal must be reopened before another write"));
         }
-        let previous = match version {
-            Some(version) => self.artifacts.get_checked(&artifact.id)?
-                .and_then(|old| old.versions.into_iter().find(|old| old.n == version.n)),
-            None => None,
-        };
+        // Copy accounting and the index fold use the same authoritative prior
+        // row. There is one writer under the store lock; don't deserialize its
+        // growing version history a second time inside the same operation.
+        let previous = self.artifacts.get_checked(&artifact.id)?;
+        let previous_version = version.and_then(|v| previous.as_ref()?.versions.iter().find(|old| old.n == v.n));
         let kept = |v: &Version| v.kept.then(|| v.hash.clone()).flatten().map(|hash| (hash, v.size));
-        let old_copy = previous.as_ref().and_then(kept);
+        let old_copy = previous_version.and_then(kept);
         let new_copy = version.and_then(kept);
         if let Some((hash, _)) = &new_copy {
             if !valid_copy_hash(hash) { return Err(io::ErrorKind::InvalidData.into()) }
@@ -594,7 +594,7 @@ impl StoreInner {
         let line = format!("{}\n", encode_journal_line(&artifact.header, version)?);
         let log_file = self.root.join("log").join(format!("{}.jsonl", &stamp(self.now())[..7]));
         let result = kuvo_store::files::append_journal_record(&log_file, line.as_bytes())
-            .and_then(|()| self.artifacts.appended(artifact, version, true));
+            .and_then(|()| self.artifacts.appended(previous, artifact, version, true));
         let lines = match result {
             Ok(lines) => lines,
             Err(error) => {

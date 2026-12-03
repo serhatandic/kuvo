@@ -71,6 +71,13 @@ impl ArtifactIndex {
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(io::Error::other(format!("Outputs index did not enter WAL mode: {mode}")));
         }
+        // A large journal replay can grow the WAL far beyond the usual auto-
+        // checkpoint. At the next safe recycle, release that high-water allocation
+        // without adding another checkpoint or interfering with concurrent readers.
+        let page_size: i64 = db.query_row("PRAGMA page_size", [], |row| row.get(0)).map_err(io::Error::other)?;
+        let checkpoint: i64 = db.query_row("PRAGMA wal_autocheckpoint", [], |row| row.get(0)).map_err(io::Error::other)?;
+        let wal_limit = (32 + checkpoint * (page_size + 24)).max(4 * 1024 * 1024);
+        db.pragma_update(None, "journal_size_limit", wal_limit).map_err(io::Error::other)?;
         db.execute_batch(
             "PRAGMA synchronous = FULL; PRAGMA cache_size = -1024; PRAGMA temp_store = FILE;
              CREATE TABLE IF NOT EXISTS state (stamp TEXT NOT NULL, lines INTEGER NOT NULL);
@@ -94,8 +101,8 @@ impl ArtifactIndex {
     /// Fold exactly one authoritative journal entry. An operation may write
     /// several entries; a newly prepared version must not be included in a
     /// checkpoint before its own journal entry has been appended.
-    pub(crate) fn put_entry(&self, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
-        let mut artifact = match self.get_checked(&header.id)? {
+    fn put_entry(&self, previous: Option<Artifact>, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
+        let mut artifact = match previous {
             Some(mut existing) => { existing.header = header; existing }
             None => Artifact::from_header(header, Vec::new()),
         };
@@ -229,10 +236,10 @@ impl ArtifactIndex {
         })
     }
 
-    pub fn appended(&mut self, artifact: &Artifact, version: Option<&Version>, consistent: bool) -> io::Result<usize> {
+    pub fn appended(&mut self, previous: Option<Artifact>, artifact: &Artifact, version: Option<&Version>, consistent: bool) -> io::Result<usize> {
         let stamp = self.stamp()?;
         self.update::<usize, io::Error>(|this| {
-            this.put_entry(artifact.header.clone(), version.cloned())?;
+            this.put_entry(previous, artifact.header.clone(), version.cloned())?;
             this.db.query_row("UPDATE state SET stamp = CASE WHEN ? THEN ? ELSE stamp END, lines = lines + 1 RETURNING lines", params![consistent, stamp], |row| row.get(0)).map_err(io::Error::other)
         })
     }
