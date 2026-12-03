@@ -277,7 +277,15 @@ impl AccountView {
                     })))
                     .child(div().debug_selector(|| "account-asking-go".into()).child(Button::new("account-asking-go", asking.go.clone()).destructive().on_click(cx.listener(|this, _, _, cx| this.cancel(cx))))),
             );
-        Some(crate::overlay::sheet("account-asking-sheet", card, cx))
+        Some(crate::overlay::sheet(
+            "account-asking-sheet",
+            card,
+            crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.asking = None;
+                cx.notify();
+            }),
+            cx,
+        ))
     }
 }
 

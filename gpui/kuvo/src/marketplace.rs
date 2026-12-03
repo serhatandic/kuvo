@@ -91,7 +91,6 @@ enum FormFor {
     Custom,
     Create,
     Edit { id: String, was: Option<String> },
-    Place,
     Preview,
 }
 
@@ -1393,10 +1392,6 @@ impl MarketplaceView {
                 let (description, instructions) = (text("description"), text("instructions"));
                 self.run(move |client| client.edit_skill(&id, &description, &instructions, was.as_deref()), |this, done, _, cx| this.after_skill(done, cx), window, cx);
             }
-            FormFor::Place => {
-                let place = values.values().next().and_then(|value| value.as_str()).unwrap_or_default().to_owned();
-                self.run(move |client| client.add_skill_place(&place), |this, done, _, cx| this.after_skill(done, cx), window, cx);
-            }
             FormFor::Preview => {
                 let from = values.values().next().and_then(|value| value.as_str()).unwrap_or_default().trim().to_owned();
                 self.preview_from(from, window, cx);
@@ -1931,7 +1926,7 @@ impl MarketplaceView {
                 out.push(self.group(category.title.clone(), Some(items.len()), more, body, cx));
             }
         }
-        // This computer's own skills: Recently Deleted and Other Places.
+        // This computer's own skills: Recently Deleted. (Other Places is gone: #5474.)
         let yours = self.category.as_deref().is_none_or(|category| category == "Your skills");
         if section == Section::Skills && yours && self.words.trim().is_empty() && let Some(here) = &area.here {
             if let Some(problem) = &here.problem {
@@ -1960,43 +1955,6 @@ impl MarketplaceView {
                     .collect();
                 let body = div().flex().flex_col().gap(space::S1).child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(deleted.note.clone())).children(rows).into_any_element();
                 out.push(self.group(deleted.title.clone(), None, false, body, cx));
-            }
-            if let Some(places) = here.places.clone() {
-                let rows: Vec<AnyElement> = places
-                    .items
-                    .iter()
-                    .map(|place| {
-                        let index: usize = place.id.parse().unwrap_or(0);
-                        self.plain_row(
-                            format!("market-place-{index}"),
-                            place.title.clone(),
-                            None,
-                            Button::new(SharedString::from(format!("market-place-remove-{index}")), places.remove.title.clone())
-                                .size(ButtonSize::Small)
-                                .on_click(cx.listener(move |this, _, window, cx| this.page_action(move |client| client.remove_skill_place(index), window, cx)))
-                                .into_any_element(),
-                            cx,
-                        )
-                    })
-                    .collect();
-                let add = places.add.clone();
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(div().text_ui(TypeSize::Caption).text_color(c.text_faint).child(places.note.clone()))
-                    .children(rows)
-                    .child(
-                        div().pt(space::S2).child(
-                            Button::new("market-place-add", add.title.clone()).size(ButtonSize::Small).icon(IconName::Plus).on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(form) = add.form.clone() {
-                                    this.open_form(form, FormFor::Place, window, cx);
-                                }
-                            })),
-                        ),
-                    )
-                    .into_any_element();
-                out.push(self.group(places.title.clone(), None, false, body, cx));
             }
         }
         out
@@ -2933,7 +2891,11 @@ impl MarketplaceView {
                 cx.listener(|this, _: &ClickEvent, window, cx| this.confirmed(window, cx)),
                 cx,
             );
-            return Some(crate::settings::page::sheet(card, cx));
+            let dismiss = crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.confirming = None;
+                cx.notify();
+            });
+            return Some(crate::settings::page::sheet(card, dismiss, cx));
         }
         let card = match &self.sheet {
             Some(Sheet::Add(_)) => self.add_sheet(cx),
@@ -2944,7 +2906,7 @@ impl MarketplaceView {
             Some(Sheet::Skill(_)) => self.skill_sheet(cx),
             None => None,
         }?;
-        Some(crate::settings::page::sheet(card, cx))
+        Some(crate::settings::page::sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx))
     }
 
     #[cfg(feature = "stand-in")]

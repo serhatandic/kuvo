@@ -13,7 +13,7 @@ use kuvo_box::{
     wakes::{Cancel, Schedule},
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
     theme::{radius, space},
 };
 
@@ -127,10 +127,6 @@ pub(crate) struct Source {
     pub live: bool,
     pub now: Option<f64>,
 }
-
-/// The room a group's icon takes, and as much before each of its rows' words, so they start on
-/// one line: as wide as the card's other rows' icons.
-const MARK: gpui::Pixels = px(20.);
 
 /// How many rows of each group an embedded schedule shows before Show All.
 const EMBEDDED_ROWS: usize = 3;
@@ -280,6 +276,7 @@ impl WakeSchedule {
     ) -> AnyElement {
         let c = cx.theme().colors.clone();
         let pad_x = if self.embedded { space::S2 } else { space::S3 };
+        let words = format!("{key}-words");
         div()
             .id(gpui::SharedString::from(key.clone()))
             .debug_selector(move || key)
@@ -291,8 +288,6 @@ impl WakeSchedule {
             .py(space::S1_5)
             .rounded(radius::NAV)
             .hover(move |s| s.bg(c.hover))
-            // (Its words start where its group's title does, after the group's icon: #5380.)
-            .child(div().flex_none().w(MARK))
             .child(
                 div()
                     .flex_1()
@@ -302,6 +297,7 @@ impl WakeSchedule {
                     .gap(px(1.))
                     .child(
                         div()
+                            .debug_selector(move || words)
                             .min_w_0()
                             .text_ui(TypeSize::Small)
                             .text_color(c.text)
@@ -347,8 +343,6 @@ impl WakeSchedule {
     fn subgroup_header(
         &self,
         selector: &'static str,
-        icon: IconName,
-        icon_color: gpui::Hsla,
         title: &'static str,
         subtitle: &'static str,
         count: usize,
@@ -371,9 +365,9 @@ impl WakeSchedule {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .child(div().flex_none().w(MARK).flex().justify_center().child(Icon::new(icon).size(IconSize::XSmall).color(icon_color)))
                     .child(
                         div()
+                            .debug_selector(move || format!("{selector}-title"))
                             .flex_none()
                             .text_ui(TypeSize::Caption)
                             .medium()
@@ -586,8 +580,6 @@ impl Render for WakeSchedule {
                                     .gap(px(2.))
                                     .child(self.subgroup_header(
                                         "wake-group-wakeups",
-                                        IconName::Clock,
-                                        c.accent,
                                         "Wake-ups",
                                         "Scheduled prompts",
                                         wakes_count,
@@ -607,8 +599,6 @@ impl Render for WakeSchedule {
                                     .gap(px(2.))
                                     .child(self.subgroup_header(
                                         "wake-group-watches",
-                                        IconName::Eye,
-                                        c.success,
                                         "Watches",
                                         "Recurring checks",
                                         watches_count,

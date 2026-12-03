@@ -1,0 +1,178 @@
+// Real account HTTP server and a local OpenPanel Track stand-in. The forwarded wire payload,
+// not an internal validator, is the privacy boundary under test.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, test } from "node:test";
+import { call, clock, DAY, deps, HOUR, START, useService } from "./http.ts";
+
+const env = { OPENPANEL_TRACK_URL: "", OPENPANEL_CLIENT_ID: "stub-client", OPENPANEL_CLIENT_SECRET: "stub-secret" };
+const marker = "private_marker_123";
+const route = "/analytics/v1/batch";
+const install = "a".repeat(32);
+const setup = "b".repeat(32);
+let server: Server;
+let delivered: { body: any; headers: Record<string, unknown>; path: string }[];
+let fail: boolean;
+beforeEach(async () => {
+  delivered = [];
+  fail = false;
+  server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    delivered.push({ body: JSON.parse(Buffer.concat(chunks).toString()), headers: req.headers, path: req.url! });
+    res.writeHead(fail ? 503 : 200);
+    res.end(fail ? marker : "{}");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  env.OPENPANEL_TRACK_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/track`;
+});
+useService(env);
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+const common = { surface: "box", schema: 1, version: "0.8.0-beta.2", os: "macos", cpu: "arm64", install_id: install, setup_id: setup };
+function event(name = "box_started", properties: Record<string, unknown> = {}, at = START) {
+  return { name, at, properties: { ...common, ...properties } };
+}
+function send(events: unknown[], ip?: string) {
+  return call("POST", route, { body: { events, content: marker }, ip, headers: {
+    authorization: `Bearer ${marker}`, "user-agent": marker, cookie: marker, "x-client-ip": marker, "x-forwarded-for": marker,
+  } });
+}
+const payload = (name: string, properties: Record<string, unknown>, at = START) => ({
+  type: "track", payload: { name, profileId: setup, properties: {
+    ...common, ...properties, platform: properties.os ?? common.os, event_schema_version: 1,
+    __timestamp: new Date(at).toISOString(), __ip: "0.0.0.0",
+  } },
+});
+
+test("only catalog values get to OpenPanel, never private content or the source address", async () => {
+  const response = await send([
+    { ...event("turn_finished", { agent: "codex", provider: "openai", model: "gpt-4o", end: "completed", tokens_input: 22, cost_usd: 0.25,
+      duration_ms: -1, tool_calls: "3", cause: marker, prompt: marker, __ip: marker,
+      ["__proto__"]: { leak: marker }, constructor: marker, event_schema_version: marker }), text: marker },
+    event("turn_finished", { model: marker }),
+    event("system_stalled", { frames: `kuvo_${marker}`, duration_ms: 3000 }),
+    event("system_stalled", { frames: "kuvo_setup::actor::request" }),
+    event("site_visited", { domain: `https://example.com/${marker}` }),
+    event("site_visited", { domain: "example.co.uk" }),
+    event("daily_inventory", { changed_settings: "browser,git" }),
+    event("daily_inventory", { changed_settings: "git,browser" }),
+    event("system_crashed", { commit: "0123456789ab" }),
+    event("notification_acted", { surface: "desktop", kind: "ask", os: "linux" }),
+    event(marker), event("box_started", { install_id: marker }),
+    event("box_started", { setup_id: install + "\n" }),
+    event("box_started", { version: `0.8.0-${marker.replaceAll("_", "")}` }),
+    event("box_started", { schema: 2 }),
+    event("notification_acted"),
+  ], "198.51.100.77");
+  assert.equal(response.status, 202);
+  assert.deepEqual(response.json, { accepted: 10, dropped: 6, dropped_properties: 15 });
+  const expected = [
+    payload("turn_finished", { agent: "codex", provider: "openai", model: "gpt-4o", end: "completed", tokens_input: 22, cost_usd: 0.25 }),
+    payload("turn_finished", {}),
+    payload("system_stalled", { duration_ms: 3000 }),
+    payload("system_stalled", { frames: "kuvo_setup::actor::request" }),
+    payload("site_visited", {}),
+    payload("site_visited", { domain: "example.co.uk" }),
+    payload("daily_inventory", { changed_settings: "browser,git" }),
+    payload("daily_inventory", {}),
+    payload("system_crashed", { commit: "0123456789ab" }),
+    payload("notification_acted", { surface: "desktop", kind: "ask", os: "linux" }),
+  ];
+  assert.deepEqual(delivered.map((v) => v.body).sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    expected.sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+  assert.ok(!JSON.stringify(delivered).includes(marker));
+  assert.ok(!JSON.stringify(delivered).includes("198.51.100.77"));
+  for (const item of delivered) {
+    assert.equal(item.path, "/track");
+    assert.equal(item.headers["openpanel-client-id"], "stub-client");
+    assert.equal(item.headers["openpanel-client-secret"], "stub-secret");
+    assert.equal(item.headers["x-client-ip"], "0.0.0.0");
+    assert.equal(item.headers.cookie, undefined);
+    assert.equal(item.headers.authorization, undefined);
+  }
+  // The analytics path must not use the account DB's persistent counters.
+  assert.deepEqual(deps().db.all("SELECT * FROM rate_counters"), []);
+});
+
+test("event times are retained within seven days and clamped outside that window", async () => {
+  const result = await send([event("box_started", { start_ms: 1 }, START - 8 * DAY), event("box_started", { start_ms: 2 }, START + DAY), event("box_started", { start_ms: 3 }, START - HOUR)]);
+  assert.equal(result.status, 202);
+  assert.deepEqual(delivered.map(({ body }) => body).sort((a,b) => a.payload.properties.start_ms - b.payload.properties.start_ms),
+    [payload("box_started", { start_ms: 1 }, START - 7 * DAY), payload("box_started", { start_ms: 2 }), payload("box_started", { start_ms: 3 }, START - HOUR)]);
+});
+
+test("an install's quota holds across addresses and refills with time", async () => {
+  const batch = Array.from({length: 100}, () => event());
+  for (let i = 1; i <= 6; i++) assert.equal((await send(batch, `198.51.100.${i}`)).status, 202);
+  const blocked = await send([event()], "198.51.100.9");
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "6");
+  assert.equal(delivered.length, 600);
+  clock.advance(HOUR);
+  assert.equal((await send([event()], "198.51.100.9")).status, 202);
+  assert.equal(delivered.length, 601);
+});
+
+test("one address cannot mint unlimited install IDs", async () => {
+  const events = Array.from({length: 50}, (_, i) => event("box_started", { install_id: i.toString(16).padStart(32, "0") }));
+  assert.equal((await send(events)).status, 202);
+  const blocked = await send([event()]);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "86400");
+  assert.equal(delivered.length, 50);
+  clock.advance(DAY);
+  assert.equal((await send([event()])).status, 202);
+  assert.equal(delivered.length, 51);
+});
+
+test("an address is limited even when all the events are unknown", async () => {
+  const batch = Array.from({ length: 100 }, () => event(marker));
+  for (let i = 0; i < 60; i++) {
+    const result = await send(batch);
+    assert.equal(result.status, 202);
+    assert.deepEqual(result.json, { accepted: 0, dropped: 100, dropped_properties: 0 });
+  }
+  const blocked = await send([event()]);
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "1");
+  assert.equal(delivered.length, 0);
+  assert.equal((await send([event()], "198.51.100.2")).status, 202);
+});
+
+test("bad batches are refused and a failed upstream is not acknowledged", async () => {
+  assert.equal((await call("POST", route, { rawBody: "{" })).status, 400);
+  assert.equal((await call("POST", route, { body: { events: "bad" } })).status, 400);
+  assert.equal((await send(Array.from({ length: 101 }, () => event()))).status, 413);
+  assert.equal((await call("POST", route, { body: { events: [event("box_started", { content: marker.repeat(5000) })] } })).status, 413);
+  assert.equal((await call("POST", route, { body: { events: [] }, ip: "" })).status, 400);
+  assert.equal(delivered.length, 0);
+  fail = true;
+  const response = await send([event()]);
+  assert.equal(response.status, 503);
+  assert.deepEqual(response.json, { error: "analytics_unavailable" });
+});
+
+test("the actual Kuvo stall steps can all be forwarded", async () => {
+  const root = new URL("../../", import.meta.url);
+  const source = execFileSync("git", ["grep", "-h", "-o", 'kuvo_telemetry::steps::step("[^"]*")', "--", "box/crates"], { cwd: root, encoding: "utf8" });
+  const frames = [...new Set([...source.matchAll(/step\("([^"]+)"\)/g)].map((m) => m[1]!))].sort().join(",");
+  assert.notEqual(frames, "");
+  const response = await send([event("system_stalled", { frames }), event("box_started", { version: "0.0.0-dev" })]);
+  assert.deepEqual(response.json, { accepted: 2, dropped: 0, dropped_properties: 0 });
+  assert.deepEqual(delivered.find(({body}) => body.payload.name === "system_stalled")?.body, payload("system_stalled", { frames }));
+  assert.deepEqual(delivered.find(({body}) => body.payload.name === "box_started")?.body, payload("box_started", { version: "0.0.0-dev" }));
+});
+
+test("previously seen installs can share an address without using its new-install allowance", async () => {
+  const known = Array.from({length: 50}, (_, i) => event("box_started", { install_id: i.toString(16).padStart(32, "0") }));
+  assert.equal((await send(known, "198.51.100.4")).status, 202);
+  assert.equal((await send(known, "198.51.100.5")).status, 202);
+  assert.equal((await send([event()], "198.51.100.5")).status, 202);
+  assert.equal(delivered.length, 101);
+});

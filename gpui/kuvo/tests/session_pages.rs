@@ -25,13 +25,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
         kuvo::bind_keys(cx);
     });
     let client = BoxClient::new(stand_in);
-    let window = cx.add_window(move |window, cx| {
-        let mut workspace = Workspace::new(client, false, window, cx);
-        // Keep the landing sky independent of the wall clock as well as the session times.
-        // Noon exercises the dense daytime dots at the tall viewport used for the sidebar.
-        workspace.set_sky_hour(12., cx);
-        workspace
-    });
+    let window = cx.add_window(move |window, cx| Workspace::new(client, false, window, cx));
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(4000.)));

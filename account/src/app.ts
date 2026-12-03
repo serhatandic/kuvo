@@ -12,6 +12,7 @@ import {
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
+import { Analytics } from "./analytics.ts";
 import { secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
@@ -156,6 +157,7 @@ export interface Service {
 
 export function createService(deps: Deps): Service {
   const routes: Route[] = [];
+  const analytics = deps.config.openPanel ? new Analytics(deps.config.openPanel, deps.clock) : null;
   const route = (method: string, path: string, handler: Handler) => routes.push({ method, segments: path.split("/").filter(Boolean), handler });
   const admin = (method: string, path: string, handler: Handler) =>
     route(method, `/v1/admin${path}`, (c) => {
@@ -166,6 +168,19 @@ export function createService(deps: Deps): Service {
   route("GET", "/health", () => {
     deps.db.get("SELECT 1");
     return new Response("ok");
+  });
+
+  // Public, anonymous and separate from account identity and its database.
+  route("POST", "/analytics/v1/batch", async (c) => {
+    if (c.url.pathname !== "/analytics/v1/batch") return json({ error: "not_found" }, 404);
+    if (!analytics) return json({ error: "analytics_unavailable" }, 503);
+    try {
+      return await analytics.batch(await c.body(), c.ip());
+    } catch (error) {
+      if (error instanceof ApiError) return error.toResponse();
+      console.error("analytics: request failed");
+      return json({ error: "internal" }, 500);
+    }
   });
 
   // Public.
@@ -379,6 +394,7 @@ export function createService(deps: Deps): Service {
     },
 
     async everyMinute() {
+      analytics?.prune();
       await expireHolds(deps);
       await reconcileSubscriptions(deps);
       await checkBoatAlarms(deps);

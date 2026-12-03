@@ -105,6 +105,55 @@ fn several_accounts_start_closed_and_a_row_opens_in_place(cx: &mut TestAppContex
     assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"), "again closes it");
 }
 
+/// #5502: opening a second account's details must not move the card away from the pointer (it
+/// grew upward, to fit, and the pointer, now outside it, closed it): one edge of the card stays
+/// where it was, the rows scroll in the room it has, and both accounts' details are open at once.
+#[gpui::test]
+fn opening_both_accounts_never_moves_the_card_off_the_pointer(cx: &mut TestAppContext) {
+    for height in [900., 560.] {
+        let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+        cx.simulate_resize(size(px(1200.), px(height)));
+        cx.run_until_parked();
+        rest_on(cx, "ring-0");
+        let mut last = bounds(cx, "ring-card").unwrap();
+        for row in ["ledger-claude-$20", "ledger-claude-Max"] {
+            let at = bounds(cx, row).unwrap_or_else(|| panic!("{row} at {height}")).center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            let card = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card closed after {row} at {height}"));
+            assert!(card.contains(&at), "the pointer is still over the card at {height}: {card:?} / {at:?}");
+            assert!(card.top() == last.top() || card.bottom() == last.bottom(), "one edge stays where it was at {height}: {last:?} -> {card:?}");
+            assert!(card.top() >= px(0.) && card.bottom() <= px(height), "inside the window at {height}: {card:?}");
+            last = card;
+        }
+        assert!(shown(cx, "ledger-claude-$20-open") && shown(cx, "ledger-claude-Max-open"), "both open together at {height}");
+    }
+}
+
+/// #5502: moving from a high ring to a low one, the card is placed from the low ring at once and
+/// stays when the pointer reaches it (it was placed from the ring before, then jumped, and the
+/// pointer, off it, closed it).
+#[gpui::test]
+fn a_card_moved_to_a_low_ring_stays_where_it_opened(cx: &mut TestAppContext) {
+    let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    cx.run_until_parked();
+    rest_on(cx, "ring-0");
+    rest_on(cx, "ring-1");
+    let opened = bounds(cx, "ring-card").unwrap();
+    let inside = opened.center();
+    cx.simulate_mouse_move(inside, None, Modifiers::default());
+    cx.run_until_parked();
+    for _ in 0..4 {
+        cx.executor().advance_clock(std::time::Duration::from_micros(16_667));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    let now = bounds(cx, "ring-card").expect("the card stays open under the pointer");
+    assert_eq!((now.top(), now.bottom()), (opened.top(), opened.bottom()), "it didn't move when the pointer reached it");
+    assert!(now.top() >= px(0.) && now.bottom() <= px(700.), "inside the window: {now:?}");
+}
+
 /// Opened rows don't outlive the card: once it closes (the pointer gone), resting on the ring again
 /// shows its accounts closed, as at first.
 #[gpui::test]

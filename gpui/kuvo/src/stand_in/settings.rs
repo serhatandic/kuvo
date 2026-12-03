@@ -60,6 +60,8 @@ pub struct Settings {
     browser: Value,
     usage: Value,
     usage_version: u32,
+    /// The sessions' archive choices (`autoArchiveDays`, `autoArchiveMerged`), as set; both off until then.
+    archive: serde_json::Map<String, Value>,
     /// Your time zone, once picked (`kuvo/settings/clock`).
     zone: Option<String>,
     /// Your instructions for every session, as the setup keeps them.
@@ -309,6 +311,7 @@ impl Default for Settings {
             browser: json!({ "searchEngine": "duckDuckGo", "searchEngines": [{ "id": "google", "title": "Google" }, { "id": "duckDuckGo", "title": "DuckDuckGo" }, { "id": "bing", "title": "Bing" }, { "id": "brave", "title": "Brave Search" }, { "id": "kagi", "title": "Kagi" }, { "id": "ecosia", "title": "Ecosia" }], "tidiesAgentTabs": true, "offersToSave": true, "never": ["bank.example", "intranet.example"] }),
             usage: json!({ "underTenPercent": true, "healthyToClose": false, "closeToRunningOut": true }),
             usage_version: 3,
+            archive: Default::default(),
             zone: None,
             instructions: String::new(),
             new_agent: "automatic".into(),
@@ -717,13 +720,19 @@ impl Settings {
             }
             ("GET", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => (200, self.usage_answer(&[])),
             ("PUT", ["kuvo", "agents", "api", "kuvo", "usage", "settings"]) => {
+                // (The notices are one part with a version; each archive choice stands alone.)
                 let based = body.pointer("/based/notifications").and_then(Value::as_str).map(str::to_owned);
-                if based.as_deref() != Some(self.usage_version().as_str()) {
+                if body.get("notifications").is_some() && based.as_deref() != Some(self.usage_version().as_str()) {
                     return Some((200, self.usage_answer(&["notifications"])));
                 }
                 if let Some(part) = body.get("notifications") {
                     self.usage = part.clone();
                     self.usage_version += 1;
+                }
+                for key in ["autoArchiveDays", "autoArchiveMerged"] {
+                    if let Some(value) = body.get(key) {
+                        self.archive.insert(key.to_owned(), value.clone());
+                    }
                 }
                 (200, self.usage_answer(&[]))
             }
@@ -771,7 +780,7 @@ impl Settings {
 
     fn usage_answer(&self, stale: &[&str]) -> Value {
         json!({ "data": {
-            "settings": { "notifications": self.usage },
+            "settings": { "notifications": self.usage, "autoArchiveDays": self.archive.get("autoArchiveDays").cloned().unwrap_or(Value::Null), "autoArchiveMerged": self.archive.get("autoArchiveMerged").cloned().unwrap_or(json!(false)) },
             "versions": { "notifications": self.usage_version() },
             "imported": true,
             "stale": stale,

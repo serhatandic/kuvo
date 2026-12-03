@@ -173,6 +173,39 @@ fn counts_said(stand_in: &StandIn, route: &str) -> Value {
     said(stand_in, route)["counts"].clone()
 }
 
+/// #5493: the status pills are one row that scrolls sideways (never a second line, the last one
+/// reachable), the same gap between every pill with each separator centred in its gap, the same
+/// space over the row as under it, and its left edge on the search's and the list's.
+#[gpui::test]
+fn the_status_pills_are_one_even_row_that_scrolls_sideways(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let pills = ["open", "needs-you", "in-review", "in-progress", "waiting", "todo", "backlog", "done", "canceled"].map(|id| format!("queue-chip-{id}"));
+    let at = |cx: &mut VisualTestContext, id: &str| bounds(cx, id).unwrap_or_else(|| panic!("{id}"));
+    let (search, row, first) = (at(cx, "queue-search"), at(cx, "queue-chips"), at(cx, "group-needs-you"));
+    assert_eq!((row.left(), first.left()), (search.left(), search.left()), "on the search's and the list's left edge");
+    assert_eq!(row.top() - search.bottom(), first.top() - row.bottom(), "as far over the row as under it");
+    assert!(row.size.height <= px(30.), "one row: {row:?}");
+    let gaps = |cx: &mut VisualTestContext| -> Vec<Pixels> {
+        pills.windows(2).map(|pair| at(cx, &pair[1]).left() - at(cx, &pair[0]).right()).collect()
+    };
+    let gaps_now = gaps(cx);
+    assert!(gaps_now.iter().all(|gap| *gap == gaps_now[0]), "the same gap between every pill: {gaps_now:?}");
+    for (divider, (before, after)) in [("queue-chips-divider-0", ("queue-chip-open", "queue-chip-needs-you")), ("queue-chips-divider-1", ("queue-chip-backlog", "queue-chip-done"))] {
+        let (line, (a, b)) = (at(cx, divider), (at(cx, before), at(cx, after)));
+        assert_eq!(line.center().x, a.right() + (b.left() - a.right()) / 2., "{divider} centred in its gap");
+    }
+    // Narrow: still one row, scrolled sideways to the last pill.
+    cx.simulate_resize(size(px(640.), px(1800.)));
+    cx.run_until_parked();
+    let row = at(cx, "queue-chips");
+    assert!(row.size.height <= px(30.), "still one row when narrow: {row:?}");
+    assert!(at(cx, "queue-chip-canceled").right() > row.right(), "the last pill is past the row's end");
+    scroll_chips_to_the_end(cx);
+    let (row, last) = (at(cx, "queue-chips"), at(cx, "queue-chip-canceled"));
+    assert!(last.right() <= row.right() + px(0.5) && last.left() >= row.left(), "scrolled to the last pill: {last:?} in {row:?}");
+}
+
 /// The page has no header or row of tabs: the title bar says where you are once, the sidebar the
 /// label you're in, and over the list are only the search, the status chips and what narrows it
 /// (#5360).
@@ -1225,8 +1258,10 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
     assert!(!shown(cx, "group-shelved") && !shown(cx, "item-wqi_225"));
     assert!(shown(cx, "queue-chip-shelved-count-1"));
     assert!(shown(cx, "queue-all-open-19") && shown(cx, "queue-chip-open-count-19"), "the box's count of what's open");
+    scroll_chips_to_the_end(cx);
     click(cx, "queue-chip-shelved");
     assert!(shown(cx, "item-wqi_225-status-shelved"));
+    scroll_chips(cx, 2000.);
     click(cx, "queue-chip-open");
 
     // From a row: each closed status, by the box's name.
@@ -1237,6 +1272,7 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
 
     // On its page, shelved: Mark Done is its button, and Mark Canceled is in its menu; Mark
     // Shelved is offered no more.
+    scroll_chips_to_the_end(cx);
     click(cx, "queue-chip-shelved");
     click(cx, "item-wqi_234");
     assert!(shown(cx, "item-finish"));
@@ -1321,10 +1357,47 @@ fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) 
     let title = bounds(cx, "item-wqi_235-title").expect("its title");
     assert!(title.size.width > px(120.) && title.size.width < wide);
     assert!(bounds(cx, "item-wqi_235-more").expect("its menu").right() <= px(760.));
-    // Narrower still, the status chips wrap: none runs past the window.
+    // Narrower still, the status chips stay one row that scrolls sideways (#5493): none runs
+    // past the window once it's scrolled to.
     cx.simulate_resize(size(px(640.), px(1800.)));
     cx.run_until_parked();
+    scroll_chips_to_the_end(cx);
     assert!(bounds(cx, "queue-chip-canceled").expect("its last chip").right() <= px(640.));
+}
+
+/// #5493: the pill that's on scrolls into view when it's off-screen, as when it's chosen from
+/// elsewhere rather than clicked (and Open again when the pills are cleared).
+#[gpui::test]
+fn the_pill_that_is_on_scrolls_into_view_when_chosen_from_elsewhere(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    cx.simulate_resize(size(px(640.), px(1800.)));
+    cx.run_until_parked();
+    let inside = |cx: &mut VisualTestContext, id: &str| {
+        let (row, pill) = (bounds(cx, "queue-chips").expect("the pills"), bounds(cx, id).unwrap_or_else(|| panic!("{id}")));
+        pill.left() >= row.left() && pill.right() <= row.right() + px(0.5)
+    };
+    assert!(inside(cx, "queue-chip-open") && !inside(cx, "queue-chip-canceled"), "the last pill starts out of sight");
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::PickStatus("canceled".into()), cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert!(inside(cx, "queue-chip-canceled"), "the pill chosen is in view");
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::OpenOnly, cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert!(inside(cx, "queue-chip-open"), "Open is back in view when the pills are cleared");
+}
+
+/// The status pills scrolled sideways as far as they go, as the wheel or a trackpad does.
+fn scroll_chips_to_the_end(cx: &mut VisualTestContext) {
+    scroll_chips(cx, -2000.);
+}
+
+/// The pills scrolled sideways by `by` (negative: towards the last).
+fn scroll_chips(cx: &mut VisualTestContext, by: f32) {
+    let row = bounds(cx, "queue-chips").expect("the pills");
+    cx.simulate_event(gpui::ScrollEvent { position: row.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(by), px(0.))), ..Default::default() });
+    cx.run_until_parked();
 }
 
 #[gpui::test]

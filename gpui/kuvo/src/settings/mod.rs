@@ -16,6 +16,7 @@
 mod described;
 mod old_sign_ins;
 pub mod form;
+pub mod keyboard;
 pub mod layout;
 pub(crate) mod page;
 mod rows;
@@ -39,7 +40,7 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct, keyboard};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct};
 pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 
@@ -208,6 +209,9 @@ pub struct SettingsView {
     queue_preferences: Reading<kuvo_box::work_queue::QueuePreferences>,
     offered: Reading<Offered>,
     usage: Reading<UsageSettings>,
+    /// The sessions' archive choices (for all yours), as the window's computer has them: the
+    /// Agents topic's, not the Usage tab's.
+    archive: Reading<UsageSettings>,
     /// The coding agents' state, where the last read of the limits, or of the usage notices, was
     /// refused for it (PROTOCOL.md, "The coding agents' state"): what was read before is kept.
     agents_usage: Option<kuvo_box::Refusal>,
@@ -329,8 +333,8 @@ enum Item {
     Title(String),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's bindings, a line of the flat list.
-    Keys(rows::Shortcut),
+    /// One of Keyboard's shortcuts, a row of its group's card.
+    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -408,6 +412,7 @@ impl SettingsView {
             queue_preferences: Reading::NotYet,
             offered: Reading::NotYet,
             usage: Reading::NotYet,
+            archive: Reading::NotYet,
             agents_usage: None,
             busy: Vec::new(),
             replacing: Vec::new(),
@@ -940,7 +945,7 @@ impl SettingsView {
         match entry.drawn {
             Drawn::Yours => {
                 let (yours, problem) = &self.yours_now;
-                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
+                rows::yours(&entry.id, &rows::YoursFacts { yours, analytics: &self.analytics, queue_preferences: &self.queue_preferences, archive: &self.archive, busy: &self.busy, editors: &self.editors, shortcuts: &self.shortcuts, shortcut_filter: self.list_filters.get("row-shortcut-search").map(String::as_str).unwrap_or(""), problem: problem.as_deref(), notification_settings: &self.notification_settings, updates: self.updates.as_ref().map(|(_, facts)| facts), now: self.now.unwrap_or_else(crate::time::now_ms) })
             }
             Drawn::Own => rows::page(&entry.id, &self.facts()),
             Drawn::Described => match self.pages.get(&entry.id) {
@@ -1154,7 +1159,13 @@ impl SettingsView {
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
-                            Block::Keys(keys) => items.extend(keys.into_iter().map(Item::Keys)),
+                            Block::Keys(groups) => {
+                                for group in groups {
+                                    items.push(Item::Group { label: group.title, words: group.words });
+                                    let count = group.rows.len();
+                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
+                                }
+                            }
                         }
                     }
                 }
@@ -1186,6 +1197,15 @@ impl SettingsView {
             self.list.scroll_to(back);
         }
         cx.notify();
+    }
+
+    /// Keyboard's search, typed as a person would (for the screenshots).
+    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert("row-shortcut-search".into(), text.into());
+        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
+            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
+        }
+        self.rebuild(cx);
     }
 
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
@@ -1445,7 +1465,13 @@ impl SettingsView {
         }
         if self.side == Side::Yours && self.yours == "agents" {
             let home = self.home.clone();
-            self.run_on(home, "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
+            self.run_on(home.clone(), "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
+            self.run_on(home, "read-archive", |client| client.usage_settings(), |this, read, _| {
+                // (A change under way answers with the newer one: an older read doesn't undo it.)
+                if !this.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
+                    this.archive = reading(read, &this.archive);
+                }
+            }, cx);
         }
         // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
         if let Some(account) = self.account_page().cloned() {
@@ -1974,6 +2000,8 @@ impl SettingsView {
                 // A part changed on another computer meanwhile is turned away: the box's is shown.
                 self.change(key, move |client| client.set_usage_notices(notices, based.as_deref()), |this, usage| this.usage = Reading::Ready(usage), cx)
             }
+            Act::SetAutoArchiveDays(days) => self.change_archive("auto-archive-days", move |client| client.set_auto_archive_days(days), cx),
+            Act::SetAutoArchiveMerged(on) => self.change_archive("auto-archive-merged", move |client| client.set_auto_archive_merged(on), cx),
             Act::Update(asked) => {
                 let Some((updates, _)) = self.updates.clone() else { return };
                 updates.update(cx, |updates, cx| match asked {
@@ -2035,6 +2063,23 @@ impl SettingsView {
             },
             cx,
         );
+    }
+
+    /// A change to the archive choices, for all yours: asked of the window's computer, busy while
+    /// it goes (one at a time: a click while one's on its way is let go), then what it answered.
+    fn change_archive(&mut self, key: &str, work: impl FnOnce(&BoxClient) -> kuvo_box::Result<UsageSettings> + Send + 'static, cx: &mut Context<Self>) {
+        if self.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
+            return;
+        }
+        let (key, home) = (key.to_owned(), self.home.clone());
+        self.set_busy(&key, "Saving…");
+        self.run_on(home, key.clone(), work, move |this, done, _| {
+            this.done(&key);
+            match done {
+                Ok(archive) => this.archive = Reading::Ready(archive),
+                Err(error) => this.problem = Some(said(&error)),
+            }
+        }, cx);
     }
 
     /// A change to an account, then the accounts read again.
