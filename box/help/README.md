@@ -34,8 +34,8 @@ the version it actually carries.
 
 Setup readings include computers and their reported versions, and relevant
 account and integration states on the agent's computer. No passwords, URLs,
-account emails, credentials or raw settings are returned. Account reads do not
-start OpenCode or refresh subscriptions. Unavailable or unrequested state is
+account emails, credentials or raw settings are returned. Account reads use only observed native agent sign-ins and a running OpenCode; they do not
+start OpenCode, probe agents, run maintenance, refresh subscriptions or check the separate GitHub for Work Queue sign-in. Unavailable or unrequested state is
 unknown, not a sign that nothing is set up. The installed app list is the
 locally known setup copy, not a new sign-in check on every computer.
 

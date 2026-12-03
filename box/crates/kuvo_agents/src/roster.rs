@@ -299,6 +299,10 @@ impl Entry {
             .await
     }
 
+    pub async fn known_status(&self) -> Option<AccountStatus> {
+        self.known.current().await
+    }
+
     pub async fn credentials_changed(&self) {
         let mut models = self.model_cache.lock().await;
         self.known.reset().await;

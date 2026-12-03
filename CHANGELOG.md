@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Ask any agent or bot how to use Kuvo; it can look up the app’s labels, bundled help and setup without the website.
+
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.

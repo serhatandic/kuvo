@@ -128,6 +128,21 @@ fn known_sign_in(label: &str) -> kuvo_agents::account_check::AccountStatus {
 }
 
 #[tokio::test]
+async fn help_can_read_only_an_already_observed_current_account() {
+    use kuvo_agents::account_check::KnownAccount;
+    let known = KnownAccount::new(std::time::Duration::from_secs(60));
+    assert!(known.current().await.is_none());
+    known.read(false, || async { Ok(known_sign_in("Work")) }).await.unwrap();
+    assert_eq!(known.current().await, Some(known_sign_in("Work")));
+    known.stale().await;
+    assert!(known.current().await.is_none());
+    known.read(false, || async { Ok(known_sign_in("Other")) }).await.unwrap();
+    assert_eq!(known.current().await, Some(known_sign_in("Other")));
+    known.reset().await;
+    assert!(known.current().await.is_none());
+}
+
+#[tokio::test]
 async fn the_last_sign_in_stays_visible_when_the_agent_cannot_answer() {
     use kuvo_agents::account_check::{CheckFailure, KnownAccount};
     let known = KnownAccount::new(std::time::Duration::ZERO);

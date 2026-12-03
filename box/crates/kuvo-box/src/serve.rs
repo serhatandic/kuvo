@@ -696,6 +696,9 @@ pub async fn run(
     )
     .await;
     resident_marketplace.service.give_tool_relay(tools.clone());
+    if let Some(tools) = browser_tools.as_ref() {
+        tools.set_marketplace(&resident_marketplace.service);
+    }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
     // (A machine names itself on its asks; a Mac's own aren't named.)
