@@ -25,6 +25,7 @@ pub(super) fn advertised(
     ];
     features.push("browser");
     features.push("browser.view");
+    features.push("browser.panel-tabs");
     if !is_mac {
         features.push("engine.start");
     }

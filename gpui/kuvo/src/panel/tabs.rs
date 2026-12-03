@@ -89,6 +89,14 @@ impl Strip {
         id
     }
 
+    /// Restores a tab beside the existing ones without replacing the New tab
+    /// page or changing the selection.
+    pub fn append(&mut self, kind: Kind, next: &mut u64) -> u64 {
+        let id = take(next);
+        self.tabs.push(Tab { id, kind });
+        id
+    }
+
     /// Opens the New tab page: the one there is, or one at the end.
     pub fn open_new(&mut self, next: &mut u64) -> u64 {
         if let Some(at) = self.tabs.iter().position(|tab| tab.kind == Kind::New) {

@@ -645,7 +645,10 @@ async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::R
                 .max_by_key(|(_, c)| c.used)
                 .map(|(id, _)| id)
         })
-        .or(state.active.as_ref());
+        .or(state
+            .active
+            .as_ref()
+            .filter(|id| !state.panel_tabs.contains_key(*id)));
     if targets.is_empty() {
         return Ok("No tabs are open.".into());
     }
@@ -655,9 +658,14 @@ async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::R
             .iter()
             .enumerate()
             .map(|(i, t)| format!(
-                "[{}] {}{}",
+                "[{}] {}{}{}",
                 i + 1,
                 describe(t, rights),
+                if state.panel_tabs.contains_key(&t.target_id) {
+                    " (user’s tab)"
+                } else {
+                    ""
+                },
                 if active == Some(&t.target_id) {
                     " (in use)"
                 } else {

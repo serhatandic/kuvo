@@ -627,8 +627,74 @@ test("a cold browser view opens Chrome and restores the page after the resident 
   }
 });
 
+test("personal panel tabs stay separate from agent tabs and can be rediscovered after disconnect",
+  {timeout:90000,skip:!rust||!chromeBuild},async t=>{
+  const {computer,relay}=await bench(t),fs=await import("node:fs"),{until}=await import("./adapter.mjs");
+  const box=await computer("Panel tabs",undefined,()=>({KUVO_BROWSER_IDLE:"5"}));
+  conversation(box,{id:"ses_browser", title:"Browser", directory:box.home});
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  const mcp=await browserMcp(box,record,relay);
+  const url=await webPage(t);
+  let first,second,discovery;
+  try {
+    discovery=await openView(record,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,[]);
+    await discovery.close();discovery=null;
+    assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")),"discovery doesn't launch Chrome");
+    first=await openView(record);
+    first.send({id:1,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"one"}});
+    const a=(await first.until(m=>m.id===1)).result.targetId;
+    first.send({id:2,method:"Kuvo.go",params:{targetId:a,input:url}});
+    assert.ok((await first.until(m=>m.id===2)).result);
+    second=await openView(record);
+    second.send({id:1,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    const b=(await second.until(m=>m.id===1)).result.targetId;
+    assert.notEqual(a,b);
+    second.send({id:9,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    assert.equal((await second.until(m=>m.id===9)).result.targetId,b,"retry does not create another tab");
+    await second.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===a&&p.url.replace(/\/$/,"")===url)&&m.params.pages.some(p=>p.targetId===b&&p.url==="about:blank"));
+    const listed=said(await mcp.call("browser_tabs"));
+    assert.equal((listed.match(/user’s tab/g)||[]).length,2);
+    const personal=Number(/\[(\d+)\].*user’s tab/.exec(listed)[1]);
+    assert.match(said(await mcp.call("browser_tabs",{action:"switch",tab:personal})),/The user/);
+    assert.match(said(await mcp.call("browser_tabs",{action:"close",tab:personal})),/The user/);
+    assert.match(said(await mcp.call("browser_navigate",{url:url+"?agent"})),/Browser fixture/);
+    first.send({id:3,method:"Kuvo.pages"});
+    const facts=(await first.until(m=>m.id===3)).result.pages;
+    assert.equal(facts.find(p=>p.targetId===b).url,"about:blank");
+    assert.ok(facts.some(p=>p.url.includes("?agent")&&!p.panel));
+    await second.close();second=null;
+    discovery=await openView(record,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,["one","two"]);
+    await discovery.close();discovery=null;
+    first.send({id:4,method:"Kuvo.closePanelTab",params:{tab:"two"}});
+    assert.ok((await first.until(m=>m.id===4)).result);
+    first.send({id:5,method:"Kuvo.pages"});
+    const remaining=(await first.until(m=>m.id===5)).result.pages;
+    assert.ok(remaining.some(p=>p.targetId===a));
+    assert.ok(!remaining.some(p=>p.targetId===b));
+    first.send({id:6,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    assert.match((await first.until(m=>m.id===6)).error.message,/closed/);
+    assert.ok(remaining.some(p=>p.url.includes("?agent")));
+    // The stable ID also survives Chrome's ordinary idle shutdown.
+    await first.close();first=null;
+    await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome stayed open",30000);
+    discovery=await openView(record,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,["one"]);
+    await discovery.close();discovery=null;
+    first=await openView(record);
+    const restored=await first.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.panelTab==="one"&&p.url.replace(/\/$/,"")===url));
+    assert.notEqual(restored.params.pages.find(p=>p.panelTab==="one").targetId,a);
+  } finally {
+    await discovery?.close();await second?.close();await first?.close();await mcp.close();
+  }
+});
+
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
-async function openView(record){
+async function openView(record, query=""){
   const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
   const socket=net.createConnection(record.port,"127.0.0.1");let bytes=Buffer.alloc(0),upgraded=false,problem;const messages=[];
   socket.on("data",chunk=>{
@@ -637,7 +703,7 @@ async function openView(record){
     for(;;){if(bytes.length<2)return;let length=bytes[1]&127,offset=2;if(length===126){if(bytes.length<4)return;length=bytes.readUInt16BE(2);offset=4;}else if(length===127){if(bytes.length<10)return;length=Number(bytes.readBigUInt64BE(2));offset=10;}if(bytes.length<offset+length)return;const payload=bytes.subarray(offset,offset+length),opcode=bytes[0]&15;bytes=bytes.subarray(offset+length);if(opcode===1){for(const line of payload.toString().split("\n").filter(Boolean))messages.push(JSON.parse(line));}else if(opcode===2)messages.push({binary:Buffer.from(payload)});}
   });
   socket.on("error",error=>problem=error.message);
-  await once(socket,"connect");socket.write(`GET /kuvo/browser/view HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n\r\n`);
+  await once(socket,"connect");socket.write(`GET /kuvo/browser/view${query} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n\r\n`);
   await until(()=>{if(problem)throw new Error(problem);return upgraded;},"View socket did not open",15000);
   return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
 }

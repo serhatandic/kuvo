@@ -97,3 +97,87 @@ fn bs_browser_streams_its_pages_into_the_panel_on_a_and_goes_where_its_told(cx: 
     assert_eq!(view.read_with(cx, |view, cx| view.address().read(cx).text().to_owned()), address.trim_start_matches("http://").trim_end_matches('/'));
     until(cx, "a picture of B's new page drawn on A", Duration::from_secs(30), |cx| drawn(&view, cx).is_some_and(|frame| frame > first));
 }
+
+#[gpui::test]
+#[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build"]
+fn two_panel_browser_tabs_keep_their_pages_and_close_only_their_own_target(app: &mut TestAppContext) {
+    use kuvo::panel::{Kind, SidePanel};
+    let build = std::env::var_os("KUVO_TEST_CHROME_BUILD").map(PathBuf::from).expect("Chrome build");
+    app.executor().allow_parking();
+    let two = TwoComputers::with_browser(&build);
+    app.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = two.b_from_a();
+    client.connect().unwrap();
+    let window = app.add_window(move |_, cx| {
+        let mut panel = SidePanel::new(client, false, cx);
+        panel.set_shown(true, cx);
+        panel.open(Kind::Browser(0), cx);
+        panel
+    });
+    let panel = window.root(app).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), app).into_mut();
+    cx.simulate_resize(size(px(600.), px(440.)));
+    let selected = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.browser());
+    let target = |cx: &mut VisualTestContext| selected(cx).and_then(|view| view.read_with(cx, |view, _| view.page().map(|p| p.target_id.clone())));
+    let navigate = |cx: &mut VisualTestContext, title| {
+        let (address, asked) = page(title);
+        let view = selected(cx).unwrap();
+        let field = view.read_with(cx, |view, _| view.address().clone());
+        // Submit through the address field's real event, independently of window
+        // focus: this scenario guards the panel's target routing, not typing.
+        field.update(cx, |field, cx| {
+            field.set_text(&address, cx);
+            cx.emit(kuvo_ui::TextFieldEvent::Submit(address.clone()));
+        });
+        until(cx, title, Duration::from_secs(30), |cx| selected(cx).unwrap().read_with(cx, |view, _| view.page().is_some_and(|p| p.url == address)));
+        assert!(asked.load(Ordering::SeqCst) > 0, "the selected browser requested {title}");
+        address
+    };
+    until(cx, "first browser page", Duration::from_secs(60), |cx| target(cx).is_some());
+    let first_id = panel.read_with(cx, |p, _| p.active().unwrap().id);
+    let first = target(cx).unwrap();
+    let first_address = navigate(cx, "First page");
+    panel.update(cx, |p, cx| { p.open_new(cx); p.replace_active(Kind::Browser(0), cx); });
+    until(cx, "second browser page", Duration::from_secs(60), |cx| target(cx).is_some());
+    let second = target(cx).unwrap();
+    assert_ne!(first, second, "a new panel browser must have its own Chrome target");
+    let second_address = navigate(cx, "Second page");
+    panel.update(cx, |p, cx| p.select(first_id, cx));
+    assert_eq!(target(cx).as_deref(), Some(first.as_str()));
+    assert_eq!(selected(cx).unwrap().read_with(cx, |v, _| v.page().unwrap().url.clone()), first_address);
+    // Dropping a window isn't a tab close. A new panel, as after an app restart,
+    // gets both personal tabs back from the same computer.
+    drop(panel);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let client = two.b_from_a();
+    client.connect().unwrap();
+    let window = app.add_window(move |_, cx| {
+        let mut panel = SidePanel::new(client, false, cx);
+        panel.set_shown(true, cx);
+        panel
+    });
+    let panel = window.root(app).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), app).into_mut();
+    cx.simulate_resize(size(px(600.), px(440.)));
+    let tabs = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| {
+        panel.strip().unwrap().tabs().iter().filter(|tab| matches!(tab.kind, Kind::Browser(_))).map(|tab| tab.id).collect::<Vec<_>>()
+    });
+    until(cx, "both personal tabs restored", Duration::from_secs(60), |cx| tabs(cx).len() == 2);
+    let ids = tabs(cx);
+    let selected = |cx: &mut VisualTestContext| panel.read_with(cx, |panel, _| panel.browser());
+    let target = |cx: &mut VisualTestContext| selected(cx).and_then(|view| view.read_with(cx, |v, _| v.page().map(|p| p.target_id.clone())));
+    panel.update(cx, |p, cx| p.select(ids[0], cx));
+    until(cx, "first page restored", Duration::from_secs(30), |cx| target(cx).as_deref() == Some(first.as_str()));
+    panel.update(cx, |p, cx| p.select(ids[1], cx));
+    until(cx, "second page restored", Duration::from_secs(30), |cx| target(cx).as_deref() == Some(second.as_str()));
+    assert_eq!(selected(cx).unwrap().read_with(cx, |v, _| v.page().unwrap().url.clone()), second_address);
+    panel.update(cx, |p, cx| { p.select(ids[0], cx); p.close(ids[1], cx); });
+    until(cx, "only second target closed", Duration::from_secs(30), |cx| selected(cx).unwrap().read_with(cx, |v, _| v.pages().page(&second).is_none()));
+    assert_eq!(target(cx).as_deref(), Some(first.as_str()));
+    assert_eq!(selected(cx).unwrap().read_with(cx, |v, _| v.page().unwrap().url.clone()), first_address);
+    assert_eq!(tabs(cx).len(), 1);
+}
