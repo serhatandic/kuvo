@@ -27,6 +27,20 @@
     ]
   },
   {
+    "question": "Where do I click Add Computer after typing the SSH host?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "Add a Computer…",
+      "Add Computer"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
     "question": "Where do I create a bot?",
     "path": [
       "Sidebar",
@@ -859,8 +873,22 @@
       "Sidebar",
       "Computers",
       "{computer}",
-      "Role in this setup",
-      "Make Main Computer…"
+      "Make Main"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I hand over the main computer after choosing another one?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Make Main",
+      "Hand Over Main Computer"
     ],
     "platforms": [
       "mac",
@@ -874,8 +902,21 @@
       "Sidebar",
       "Computers",
       "{computer}",
-      "Manage",
-      "Remove from setup"
+      "Unlink…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is the Remove button on a computer in an older setup?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Remove…"
     ],
     "platforms": [
       "mac",
@@ -889,8 +930,22 @@
       "Sidebar",
       "Computers",
       "{computer}",
-      "Manage",
       "Unlink…"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is Wipe This Computer after selecting my last computer?",
+    "path": [
+      "Sidebar",
+      "Computers",
+      "{computer}",
+      "Wipe…",
+      "Wipe This Computer"
     ],
     "platforms": [
       "mac",
