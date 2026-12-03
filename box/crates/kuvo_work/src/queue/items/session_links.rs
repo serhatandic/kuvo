@@ -268,7 +268,7 @@ pub(super) fn mark_end_noted(row: &mut Value, session: &str) {
 impl StartLink {
     /// A real turn has started or become idle. Use the ordinary queue tool
     /// write path, including main-computer forwarding and its offline outbox.
-    pub async fn session_activity(&self, session: &str, title: &str, working: bool) {
+    pub(crate) async fn session_activity(&self, session: &str, title: &str, working: bool) {
         let writer = &self.0;
         let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
         let known = {

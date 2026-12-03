@@ -43,7 +43,7 @@ impl References {
         })
     }
 
-    pub fn same_source(&self, a: &Value, b: &Value) -> bool {
+    pub(crate) fn same_source(&self, a: &Value, b: &Value) -> bool {
         let key = |source: &Value| {
             let reference = source["ref"].as_str()?;
             Some(
@@ -122,7 +122,7 @@ impl References {
         })
     }
 
-    pub fn names_summary(&self, item: &Value, reference: &Reference<'_>) -> bool {
+    pub(crate) fn names_summary(&self, item: &Value, reference: &Reference<'_>) -> bool {
         match reference {
             Reference::Id(id) => item["id"] == *id,
             Reference::Number {
