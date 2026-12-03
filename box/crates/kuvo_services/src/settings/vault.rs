@@ -333,7 +333,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         let choices = [
             ("own", "On Its Own"),
             ("ask", "Asks Each Time"),
-            ("no", "No"),
+            ("no", if matches!(who, Who::Everyone { .. }) {"No"} else {"No Separate Rule"}),
         ]
         .into_iter()
         .filter(|(id, _)| confirms || rank(id) <= rank(now))
@@ -382,15 +382,11 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         }
         fields.push(field);
     }
-    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), None));
+    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Applies to every bot unless a separate rule requires it to ask.")));
     fields.push(choose(
         Who::Everyone { everyone: true },
-        if listed.is_empty() && projects.is_empty() {
-            "Every agent".into()
-        } else {
-            "Other sessions and bots".into()
-        },
-        None,
+        "Every agent".into(),
+        Some("Applies even when a bot or project has no separate rule."),
     ));
     let others = known
         .bots
@@ -421,6 +417,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     } else {
         "Only allow the bots and projects that need this item.".into()
     };
+    let note = format!("{note} To allow only particular bots or projects, turn off both My bots and Every agent, then set the separate rules you want. No Separate Rule removes a rule; the broader permissions still apply.");
     json!({"title":format!("Who Can Use “{}”",item.name),"submit":"Save","fields":fields,"note":note})
 }
 fn may_always(ask: &Value) -> bool {
@@ -918,7 +915,7 @@ fn checked(known: &Facts, item: Option<&Item>, values: &Value, submit: bool) -> 
     }
     let mut given = json!({"kind":kind_id(kind),"name":name,"sites":sites,"username":if kind==Kind::Login{text(&values["username"]).trim()}else{""}});
     if values["onlyHere"].is_boolean() { given["onlyHere"] = values["onlyHere"].clone(); }
-    let ssh = item.is_some_and(|i|i.ssh_public_key.is_some()) || values["keySource"].is_string();
+    let ssh = kind == Kind::Key && (item.is_some_and(|i|i.ssh_public_key.is_some()) || (item.is_none() && values["keySource"].is_string()));
     if ssh {
         let private = text(&values["private_key"]);
         let mut secrets = json!({});
@@ -1354,7 +1351,8 @@ async fn checked_form(ctx: &Context, known: &Facts, item: Option<&Item>, values:
     // Older clients send bullets rather than the actual secret in a form
     // check. The explicit key-check route is for the new clients. Never
     // pretend a masked value has been validated.
-    if !private.is_empty() && !private.chars().all(|c| c == '•') {
+    let pasted_ssh = item.map(|i|i.ssh_public_key.is_some()).unwrap_or_else(|| values["kind"] == "key" && values["keySource"] == "paste");
+    if pasted_ssh && !private.is_empty() && !private.chars().all(|c| c == '•') {
         match ctx.ask(Method::POST, "kuvo/vault/ssh-key/check", Some(json!({"privateKey":private}))).await {
             Ok(key) => {
                 let words = format!("{} key ({} bits) · {}", text(&key["sshKeyType"]), key["sshKeyBits"].as_u64().unwrap_or_default(),text(&key["sshFingerprint"]));

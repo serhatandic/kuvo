@@ -2310,7 +2310,9 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.ok(!JSON.stringify(await v.activity()).includes(VAULT_SECRET));
   if (!boxBinary().typescript) {
     const keys=row(await v.page(),"ssh-keys");
-    const added=await v.act(keys,"add",{...opened(keys,"add"),name:"Generated SSH",keySource:"generate",onlyHere:true});
+    const generate={...opened(keys,"add"),name:"Generated SSH",keySource:"generate",onlyHere:true,private_key:"a previously pasted invalid key"};
+    assert.equal((await v.check(keys,"add",generate)).json.ready,true);
+    const added=await v.act(keys,"add",generate);
     assert.equal(added.status,200,added.text);
     const key=(await v.items()).find(i=>i.name==="Generated SSH");
     assert.ok(key.sshPublicKey);
@@ -2389,7 +2391,11 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   let who=action(r,"who").form;
   assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.value,f.choices.map(c=>c.id),f.can?.why??null]),[
     ["bot-bot_scout","ask",["ask","no"],null],["everyone","no",["no"],why],["add-bot","none",["none","bot_ranger"],why]]);
-  assert.equal(who.note,"Only on github.com. Agents never see the password: Kuvo fills it in.");
+  if (boxBinary().typescript) assert.equal(who.note,"Only on github.com. Agents never see the password: Kuvo fills it in.");
+  else {
+    assert.match(who.note,/No Separate Rule removes a rule; the broader permissions still apply/);
+    assert.equal(who.fields.find(f=>f.id==="bot-bot_scout").choices.find(c=>c.id==="no").title,"No Separate Rule");
+  }
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).json.message,why);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_ranger"})).status,403);
   const grants=async()=>(await v.ask("GET","kuvo/vault/grants")).json.grants;
