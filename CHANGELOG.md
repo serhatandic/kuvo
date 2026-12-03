@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Clicking the dimmed backdrop behind a sheet or dialog (New Skill and the others) closes it, the same as Cancel.
 - Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
 - In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
 - With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
