@@ -22,6 +22,7 @@ pub(super) struct Identity {
     pub group: Option<String>,
     pub holder: Option<String>,
     pub ambiguous: bool,
+    pub ssh_shared: bool,
 }
 
 pub(super) struct Bot {
@@ -59,6 +60,8 @@ struct Session {
     location: Option<Location>,
     directory: Option<PathBuf>,
     metadata: Option<Metadata>,
+    model: Option<Value>,
+    context_model: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +220,7 @@ impl Reader {
         }
         let targets = self.targets().await;
         let mut session = self.session(&targets, id).await;
+        let ssh_shared = session.as_ref().and_then(|session| session.context_model.as_ref().or(session.model.as_ref())).and_then(|model| model["providerID"].as_str()).and_then(kuvo_agents::accounts::Provider::of_model).is_some_and(|provider| matches!(provider.kind, kuvo_agents::accounts::AgentKind::OpenCode | kuvo_agents::accounts::AgentKind::Grok | kuvo_agents::accounts::AgentKind::Antigravity));
         for _ in 0..5 {
             let Some(above) = session.as_ref().and_then(Session::above) else {
                 break;
@@ -285,6 +289,7 @@ impl Reader {
             group,
             holder: None,
             ambiguous: false,
+            ssh_shared,
         }
     }
 
@@ -399,23 +404,36 @@ impl Bot {
 
 impl Identity {
     pub fn grant(&self, item: &Item, grants: &[Grant], even_seat: bool) -> Option<How> {
-        let mut how = None;
+        let mut selected: Option<(u8, How)> = None;
         for grant in grants.iter().filter(|grant| grant.item == item.id) {
-            let fits = match &grant.who {
-                Who::Everyone { everyone } => *everyone,
-                Who::Bot { bot } => self.bot.as_ref().is_some_and(|you| you.id == *bot),
-                Who::Project { project } => self.folder.as_ref().is_some_and(|folder| {
-                    folder == Path::new(project) || project != "/" && folder.starts_with(project)
-                }),
+            let specificity = match &grant.who {
+                Who::Everyone { everyone: true } => Some(0),
+                Who::Bots { bots: true } if self.bot.is_some() || self.holder.is_some() => Some(1),
+                Who::Bot { bot } if !self.ambiguous && self.bot.as_ref().is_some_and(|you| you.id == *bot) => Some(2),
+                Who::Project { project } if !self.ambiguous && self.folder.as_ref().is_some_and(|folder| {
+                    folder == Path::new(project) || Path::new(project).parent().is_some() && folder.starts_with(project)
+                }) => Some(2),
+                // An ambiguous shared holder may use an unscoped grant, but
+                // cannot bypass a narrower Ask that could apply to this call.
+                Who::Bot { .. } | Who::Project { .. } if self.ambiguous && grant.how == How::Ask => Some(2),
+                _ => None,
             };
-            if fits {
-                if grant.how == How::Own && (!self.seat || even_seat) {
-                    return Some(How::Own);
-                }
-                how = Some(How::Ask);
+            let Some(specificity) = specificity else { continue };
+            let how = if self.seat && !even_seat { How::Ask } else { grant.how };
+            if selected.is_none_or(|(old, old_how)| specificity > old || (specificity == old && old_how == How::Own && how == How::Ask)) {
+                selected = Some((specificity, how));
             }
         }
-        how
+        selected.map(|(_, how)| how)
+    }
+
+    pub fn ambiguous_ssh_reason(item: &Item, grants: &[Grant]) -> String {
+        let scope = grants.iter().filter(|grant| grant.item == item.id).find_map(|grant| match &grant.who {
+            Who::Bot { bot } => Some(format!("bot {bot}")),
+            Who::Project { project } => Some(format!("project {project}")),
+            _ => None,
+        });
+        scope.map_or_else(|| "This agent can't prove which conversation is asking for this key.".into(), |scope| format!("This key is limited to {scope}, and this agent can't prove which conversation is asking."))
     }
 
     pub fn always_for(&self, account: &Path) -> Option<Who> {
@@ -430,7 +448,7 @@ impl Identity {
         let folder = self
             .folder
             .as_ref()
-            .filter(|folder| *folder != account && **folder != Path::new("/"))?;
+            .filter(|folder| *folder != account && folder.parent().is_some())?;
         Some(Who::Project {
             project: folder.to_str()?.into(),
         })
@@ -444,7 +462,7 @@ fn session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn normalize(path: PathBuf) -> PathBuf {
+pub(super) fn normalize(path: PathBuf) -> PathBuf {
     let path = std::path::absolute(&path).unwrap_or(path);
     let mut out = PathBuf::new();
     for part in path.components() {

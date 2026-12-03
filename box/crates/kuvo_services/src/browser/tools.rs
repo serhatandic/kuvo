@@ -168,15 +168,21 @@ impl ToolServer {
         );
         let mut tools = self.definitions.tools.clone();
         let mut note = self.definitions.instructions.clone();
-        if vault.is_empty() {
+        let legacy_command = vault.iter().any(|t| t["name"] == "vault_run");
+        if !legacy_command {
             tools.retain(|t| t["name"] != "browser_fill");
+        }
+        if vault.is_empty() {
             if let Some(sign_in) = tools.iter_mut().find(|t| t["name"] == "browser_sign_in")
                 && let Some(fields) = sign_in["inputSchema"]["properties"].as_object_mut()
             {
                 fields.remove("item");
             }
-        } else {
+        } else if legacy_command {
             note.push_str(&self.definitions.vault_instructions);
+        } else {
+            note.push_str("
+Use vault_items to see your website sign-ins and SSH keys. Use browser_sign_in with a saved item's name on its own site; SSH and Git use Kuvo's SSH agent where available. If SSH refuses a scoped key, vault_items can explain why. Ask for a missing item with vault_ask. You never receive the secret.");
         }
         note.push_str(&queue_note);
         tools.extend(vault);
@@ -215,6 +221,9 @@ impl ToolServer {
         let operation = params["_meta"]["kuvo.operation"].as_str();
         let body = json!({"name":name,"arguments":params["arguments"].as_object().cloned().unwrap_or_default(),"session":session,"operation":operation});
         let mut extensions = http::Extensions::new();
+        if name.starts_with("vault_") && let Some(session) = session {
+            extensions.insert(crate::vault::VaultToolOrigin { session: session.into(), session_bound });
+        }
         if name.starts_with("queue_")
             && let Some(session) = session
         {

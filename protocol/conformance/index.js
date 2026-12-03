@@ -92,6 +92,7 @@ const areas = new Map([
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
   ["vault-copies", "./vault-copies.test.mjs"],
+  ["vault-policy", "./vault-policy.test.mjs"],
   ["vault-ssh", "./vault-ssh.test.mjs"],
   // Bots, wake-ups and work: their route scenarios (`bots.json` and `wakes.json`).
   ["bot-import", "./bot-import.test.mjs"],

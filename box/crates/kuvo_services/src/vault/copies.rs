@@ -33,6 +33,11 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PARTS: usize = MAX_BYTES.div_ceil(PART_BYTES);
 const FIELD: &str = "vaultCopies";
 
+mod activity;
+mod pause;
+pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
+use activity::{ActivityQuery, ActivityReply, ActivityWaiters};
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Catalogue {
@@ -45,6 +50,8 @@ pub(super) struct Catalogue {
     pub paused_bots: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paused_items: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pause_versions: BTreeMap<String, String>,
 }
 
 impl Catalogue {
@@ -151,6 +158,12 @@ pub(super) struct GrantChange {
     pub before: Option<How>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace_scope: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bots_before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone_before: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub how: Option<How>,
     pub at: u64,
@@ -163,17 +176,24 @@ impl GrantChange {
         })
     }
     fn accepted(&self, catalogue: &Catalogue) -> bool {
-        match self.how {
-            Some(how) => self
-                .current(catalogue)
-                .is_some_and(|grant| grant.how == how && grant.at == self.at),
+        let target = match self.how {
+            Some(how) => self.current(catalogue).is_some_and(|grant| grant.how == how && grant.at == self.at),
             None => self.current(catalogue).is_none(),
-        }
+        };
+        target && (!self.replace_scope || !catalogue.grants.iter().any(|grant| grant.item == self.item && grant.who.broad()))
     }
     fn fits(&self, catalogue: &Catalogue) -> bool {
         self.current(catalogue).map(|grant| grant.how) == self.before
             && self.current(catalogue).map(|grant| grant.at) == self.before_at
+            && (!self.replace_scope || broad_at(catalogue, &self.item, true) == self.bots_before
+                && broad_at(catalogue, &self.item, false) == self.everyone_before)
     }
+}
+
+fn broad_at(catalogue: &Catalogue, id: &str, bots: bool) -> Option<u64> {
+    catalogue.grants.iter().find(|grant| grant.item == id && if bots {
+        matches!(&grant.who, Who::Bots { bots: true })
+    } else { matches!(&grant.who, Who::Everyone { everyone: true }) }).map(|grant| grant.at)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,6 +205,9 @@ pub(super) struct PendingGrant {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Message {
+    Pause { change: PauseChange },
+    ActivityQuery { query: ActivityQuery },
+    ActivityReply { reply: ActivityReply },
     Grant {
         change: GrantChange,
     },
@@ -324,6 +347,7 @@ pub(super) struct Fleet {
     serial: AsyncMutex<()>,
     replies: Mutex<HashMap<String, (ComputerKey, oneshot::Sender<(u16, String)>)>>,
     catalogue_votes: Mutex<HashMap<ComputerKey, (String, u64, bool)>>,
+    activity_waiters: ActivityWaiters,
 }
 
 impl Fleet {
@@ -341,6 +365,7 @@ impl Fleet {
             serial: AsyncMutex::new(()),
             replies: Mutex::new(HashMap::new()),
             catalogue_votes: Mutex::new(HashMap::new()),
+            activity_waiters: Mutex::new(HashMap::new()),
         });
         let service = fleet.clone();
         // The resident owns this service. The event task uses a weak reference
@@ -526,7 +551,7 @@ impl Fleet {
             .roster
             .members
             .iter()
-            .any(|peer| view.lacks(&peer.key, FEATURE))
+            .any(|peer| view.lacks(&peer.key, FEATURE) || view.lacks(&peer.key, "vault.grants-default") || view.lacks(&peer.key, "vault.pause-setup"))
         {
             return Err(Error::refused(
                 409,
@@ -728,10 +753,16 @@ impl Fleet {
                         .filter(|grant| grant.item == item.id)
                         .cloned(),
                 );
+            } else if proposal.before.is_none() {
+                if let Some(grant) = Grant::default_for(item, item.created) {
+                    catalogue.grants.push(grant);
+                }
             }
         } else {
             catalogue.items.retain(|item| item.id != proposal.id);
             catalogue.grants.retain(|grant| grant.item != proposal.id);
+            catalogue.paused_items.remove(&proposal.id);
+            catalogue.pause_versions.remove(&PauseTarget::Item(proposal.id.clone()).key());
         }
         // The main's value (if any) is sealed durably before publishing its
         // signed metadata. A crash between these steps is recovered from intent.
@@ -768,6 +799,7 @@ impl Fleet {
         how: Option<How>,
         now: u64,
         activity: Vec<Entry>,
+        replace_scope: bool,
     ) -> Result<Vec<Grant>> {
         let _serial = self.serial.lock().await;
         let setup = self.setup.vault_setup().ok_or_else(offline)?;
@@ -792,6 +824,9 @@ impl Fleet {
             computer,
             before: previous.map(|grant| grant.how),
             before_at: previous.map(|grant| grant.at),
+            replace_scope,
+            bots_before: replace_scope.then(|| broad_at(&catalogue, id, true)).flatten(),
+            everyone_before: replace_scope.then(|| broad_at(&catalogue, id, false)).flatten(),
             how,
             at: now,
         };
@@ -842,6 +877,7 @@ impl Fleet {
             .ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
+        if change.replace_scope && (change.how.is_none() || !matches!(&change.who, Who::Bot {..} | Who::Project {..})) { return Err(invalid()); }
         if from != change.sender
             || decode_exact::<16>(&change.revision).is_none()
             || matches!(&change.who, Who::Project { .. })
@@ -865,6 +901,9 @@ impl Fleet {
                 || grant.who != change.who
                 || grant.computer != change.computer
         });
+        if change.replace_scope {
+            catalogue.grants.retain(|grant| grant.item != change.item || !grant.who.broad());
+        }
         if let Some(how) = change.how {
             catalogue.grants.push(Grant {
                 item: change.item.clone(),
@@ -1006,6 +1045,18 @@ impl Fleet {
             return;
         };
         match message {
+            Message::ActivityQuery { query } => self.serve_activity(resident, key, query).await,
+            Message::ActivityReply { reply } => self.receive_activity_reply(key, reply),
+            Message::Pause { change } => {
+                let _serial = self.serial.lock().await;
+                if self.host(&key).is_none() { return; }
+                let result = self.decide_pause(resident, &encode(&key), &change).await;
+                let (status, message) = match result {
+                    Ok(()) => (200, String::new()),
+                    Err(error) => (error.status, error.to_string()),
+                };
+                let _ = self.send(host, &json!({"kind":"answer","revision":change.revision,"status":status,"message":message})).await;
+            }
             Message::Grant { change } => {
                 let _serial = self.serial.lock().await;
                 if self.host(&key).is_none() {
@@ -1227,6 +1278,20 @@ impl Fleet {
             return Ok(error.status == 503);
         }
         let catalogue = Catalogue::of(&setup)?;
+        let pause_intents = blocking(resident, |vault| vault.pending_pauses()).await?;
+        for pending in pause_intents {
+            if pending.change.setup != setup.id {
+                blocking(resident, |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
+            } else if pending.change.accepted(&catalogue) {
+                blocking(resident, |vault| vault.settle_pending_pause(&pending)).await?;
+                resident.vault_changed();
+            } else if pending.change.fits(&catalogue) && pending.change.target.valid(&catalogue) {
+                let _ = self.submit_pause(resident, &setup, &pending).await;
+                return Ok(true);
+            } else {
+                blocking(resident, |vault| vault.drop_pending_pause(&pending.change.revision)).await?;
+            }
+        }
         let grant_intents = blocking(resident, |vault| vault.pending_grants()).await?;
         for pending in grant_intents {
             if pending.change.setup != setup.id {
@@ -1341,7 +1406,10 @@ impl Fleet {
                 resident.vault_changed();
             }
         }
-        blocking(resident, |vault| vault.reconcile_fleet_grants(&catalogue)).await?;
+        blocking(resident, |vault| {
+            vault.reconcile_fleet_grants(&catalogue)?;
+            vault.reconcile_fleet_pauses(&catalogue)
+        }).await?;
         let local = blocking(resident, |vault| vault.items()).await?;
         let missing: Vec<_> = catalogue
             .items
@@ -1466,7 +1534,7 @@ impl Fleet {
                             let Some(resident) = resident.upgrade() else { break };
                             let service = self.clone();
                             let key = *key;
-                            if matches!(message, Message::Answer { .. }) { service.receive(&resident, key, message).await; }
+                            if matches!(message, Message::Answer { .. } | Message::ActivityReply { .. }) { service.receive(&resident, key, message).await; }
                             else if let Ok(permit) = workers.clone().try_acquire_owned() { tokio::spawn(async move { let _permit = permit; service.receive(&resident, key, message).await; }); }
                         }
                     }

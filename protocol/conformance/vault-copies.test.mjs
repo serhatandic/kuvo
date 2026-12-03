@@ -2,6 +2,7 @@
 // setup catalogue carries metadata; each resident keeps its own sealed values.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
@@ -117,6 +118,22 @@ test("joined computers keep independent sealed copies, local-only items stay put
     assert.ok(!link.includes(secret("shared")) && !link.includes(secret("dev-only")), "setup catalogue contains no values");
   }
 
+  // SSH keys use the same per-computer sealed copy rule. The fixture key
+  // is generated in memory and compared on each authorized client route.
+  const pasted = generateKeyPairSync("ed25519").privateKey.export({type:"pkcs8",format:"pem"});
+  const sharedKey = await desktop.ask("POST", VAULT+"/items", {kind:"key",name:"Shared SSH",values:{private_key:pasted}});
+  assert.equal(sharedKey.status,200,sharedKey.text);
+  const keyId=sharedKey.json.item.id;
+  const localKey = await desktop.ask("POST", VAULT+"/items", {kind:"key",name:"Local SSH",generate:"ed25519",onlyHere:true});
+  assert.equal(localKey.status,200,localKey.text);
+  const keyPrivate=localKey.json.item.id;
+  const matchesKey=async ask=>(await ask("POST",VAULT+"/items/"+keyId+"/same",{values:{private_key:pasted}},header)).json?.same===true;
+  await until(()=>matchesKey(primary),"the SSH private key did not arrive on main",30000);
+  assert.ok(await matchesKey(b.ask));
+  assert.equal(fs.existsSync(itemPath(main,keyPrivate)),false);
+  assert.notDeepEqual(fs.readFileSync(itemPath(main,keyId)),fs.readFileSync(itemPath(b.other,keyId)));
+  assert.ok((await primary("GET",VAULT+"/grants",undefined,header)).json.grants.some(grant=>grant.item===keyId&&grant.who.bots===true&&grant.how==="own"));
+
   // C is admitted after the items exist. It receives the shared copy, not the
   // secret kept solely on devbox.
   const c = await connect(t, fixture, main, primary, "Later");
@@ -124,6 +141,8 @@ test("joined computers keep independent sealed copies, local-only items stay put
   assert.equal((await listed(c.ask)).find(item => item.id === privateItem.id).availableHere, false);
   assert.equal(fs.existsSync(itemPath(c.other, privateItem.id)), false);
   assert.equal(fs.existsSync(itemPath(c.other, olderPrivate.id)), false);
+  await until(()=>matchesKey(c.ask),"the later computer never got the SSH key",30000);
+  assert.equal(fs.existsSync(itemPath(c.other,keyPrivate)),false);
 
   // The still-running main removes both entries while devbox is away.
   // A returning computer must not keep a usable stale copy, and the physical

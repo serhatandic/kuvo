@@ -15,9 +15,12 @@ projects.remove.remote
 sessions.read.project
 sessions.unread
 sign-in.forward
+vault.activity-merged
 vault.browser-asks
 vault.browser-fill
 vault.copies
+vault.grants-default
+vault.pause-setup
 vault.ssh-agent
 vault.ssh-keys
 vault.system-key

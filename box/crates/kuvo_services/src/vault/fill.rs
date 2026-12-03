@@ -16,7 +16,7 @@ use super::{
     routes::{Resident, body, typed},
 };
 
-pub(super) const AGENTS_LATER: &str = "The user's vault isn't open to agents on this computer yet: its items, keys, files and notes can't be used here. To sign in, call browser_sign_in without an item: a sign-in the user lets you use on this site fills on its own, or else they sign in. For anything else, ask the user in the chat.";
+pub(super) const AGENTS_LATER: &str = "This vault can fill website sign-ins and sign with SSH keys. It does not give values to commands. Ask for a sign-in or SSH key with vault_ask.";
 pub(super) const NOT_CALLING: &str =
     "Only a conversation's own tool call can use the vault, and this one isn't running in it.";
 
@@ -102,7 +102,7 @@ impl Resident {
             program: None,
         };
         let item = self.fill_item(named, field, &caller, &site)?;
-        if !open && item.kind != Kind::Login {
+        if !open && (item.kind != Kind::Login || field) {
             return Err(Error::refused(
                 404,
                 "This vault item is not a website sign-in.",
@@ -118,17 +118,20 @@ impl Resident {
             ));
         }
         let allowed = self
-            .authorize(&item, &caller, &place, true, cancel)
+            .authorize(&item, &caller, &place, false, cancel)
             .await??;
         self.block(|local| {
             // Consent can take minutes; do not use an item changed, removed or
             // paused while the person was answering.
             let current = local.vault.item(&item.id)?.ok_or_else(super::store::missing)?;
-            if current.changed != item.changed || !current.usable_on(&site) {
+            if current.changed != item.changed || current.revision != item.revision || !current.usable_on(&site) {
                 return Err(Error::refused(409, "This vault item changed while you were answering. Try signing in again."));
             }
-            if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? {
+            if let Some(why) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))?) {
                 return Err(Error::refused(403, why));
+            }
+            if !matches!(allowed, super::broker::Allowed::Once) && caller.grant(&current, &local.vault.grants()?, false) != Some(super::How::Own) {
+                return Err(Error::refused(403, "The permission to use this item changed."));
             }
             let values = local.vault.values(&item.id)?;
             let values = filled(&current, values, field, text(&given, "field"))?;
@@ -164,23 +167,15 @@ impl Resident {
             if local.vault.locked() {
                 return Ok(Vec::new());
             }
-            Ok(local
-                .vault
-                .items()?
-                .into_iter()
-                .filter(|item| {
-                    item.kind == Kind::Login
-                        && item.usable_on(&site)
-                        && item.fields.iter().any(|field| field == "password")
-                })
-                .map(|item| {
-                    let mut choice = json!({"id":item.id,"name":item.name,"changed":item.changed});
-                    if let Some(username) = item.username {
-                        choice["username"] = json!(username);
-                    }
-                    choice
-                })
-                .collect())
+            let items = local.vault.items()?;
+            let mut choices = Vec::new();
+            for item in items {
+                if item.kind != Kind::Login || !item.usable_on(&site) || !item.fields.iter().any(|field| field == "password") || local.vault.item_paused(&item.id)?.is_some() { continue; }
+                let mut choice = json!({"id":item.id,"name":item.name,"changed":item.changed});
+                if let Some(username) = item.username { choice["username"] = json!(username); }
+                choices.push(choice);
+            }
+            Ok(choices)
         })
     }
 
@@ -211,10 +206,10 @@ impl Resident {
                     "That sign-in isn't saved for this site.",
                 ));
             }
-            if let Some(why) = local.vault.paused_for(
+            if let Some(why) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(
                 caller.bot.as_ref().map(|bot| bot.id.as_str()),
                 Some(&caller.root),
-            )? {
+            )?) {
                 return Err(Error::refused(403, why));
             }
             let values = local.vault.values(&item.id)?;

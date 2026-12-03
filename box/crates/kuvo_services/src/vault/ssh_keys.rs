@@ -1,7 +1,7 @@
 //! Parse and sign with private keys in memory. The agent receives only a public
 //! blob and a signature in the SSH agent's length-prefixed encoding.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, Verifier};
 use p256::pkcs8::DecodePrivateKey as _;
 use rsa::{
     BoxedUint, PrivateKey as RsaPrivateKey,
@@ -86,6 +86,11 @@ impl Key {
             ) {
                 return Err(unsupported());
             }
+            // OpenSSH stores the public point separately from the scalar.
+            // Validate that the parsed private component really matches it.
+            let probe = b"kuvo-ssh-private-key-validation-v1";
+            let signature: Signature = key.try_sign(probe).map_err(|_| invalid())?;
+            Verifier::verify(key.public_key(), probe, &signature).map_err(|_| invalid())?;
             let blob = key.public_key().to_bytes().map_err(|_| invalid())?;
             return Ok(Self {
                 blob,

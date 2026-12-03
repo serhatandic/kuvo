@@ -41,12 +41,22 @@ impl Answer {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct VaultToolOrigin {
+    pub session: String,
+    pub session_bound: bool,
+}
+
+pub(super) fn supported(item: &Item) -> bool {
+    item.kind == Kind::Login || (item.kind == Kind::Key && item.fields.iter().any(|field| field == "private_key"))
+}
+
 pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
     let listing = resident.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
         let enabled = listing.broker.gate.agents;
         async move {
-            typed::<_, 200>(json!({"tools": if enabled { definitions() } else { Vec::new() }}))
+            typed::<_, 200>(json!({"tools": definitions(enabled)}))
         }
     });
     let resident = resident.clone();
@@ -55,6 +65,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
         async move {
             let given = body(&call.request);
             let name = text(&given, "name").unwrap_or_default();
+            let bound = call.extension::<VaultToolOrigin>().is_some_and(|origin| origin.session_bound && Some(origin.session.as_str()) == text(&given, "session"));
             let answer = if name != "vault_items" {
                 if let Some(operation) = operation(&call.request, &given)? {
                     let asked_at = given.clone();
@@ -70,16 +81,16 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                         .ledger
                         .answer(&call.request.path, &given, operation, async move {
                             runner
-                                .call_tool(&method, &asked_at, &cancel)
+                                .call_tool(&method, &asked_at, bound, &cancel)
                                 .await
                                 .unwrap_or_else(|error| Answer::failure(error.message))
                         })
                         .await?
                 } else {
-                    run(&resident, name, &given, &call.cancel).await
+                    run(&resident, name, &given, bound, &call.cancel).await
                 }
             } else {
-                run(&resident, name, &given, &call.cancel).await
+                run(&resident, name, &given, bound, &call.cancel).await
             };
             typed::<_, 200>(answer)
         }
@@ -90,10 +101,11 @@ async fn run(
     resident: &Arc<Resident>,
     name: &str,
     given: &Map<String, Value>,
+    bound: bool,
     cancel: &CancellationToken,
 ) -> Answer {
     resident
-        .call_tool(name, given, cancel)
+        .call_tool(name, given, bound, cancel)
         .await
         .unwrap_or_else(|error| Answer::failure(error.message))
 }
@@ -134,9 +146,10 @@ impl Resident {
         self: &Arc<Self>,
         name: &str,
         given: &Map<String, Value>,
+        bound: bool,
         cancel: &CancellationToken,
     ) -> Result<Answer> {
-        if !self.broker.gate.agents {
+        if name == "vault_run" && !self.broker.gate.agents {
             return Ok(Answer::failure(AGENTS_LATER));
         }
         let args = given
@@ -145,14 +158,8 @@ impl Resident {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let session = text(given, "session").unwrap_or_default();
-        if name.is_empty()
-            || self
-                .broker
-                .reader
-                .calling(session, &[name], Some(&args))
-                .await
-                .is_none()
-        {
+        let proved = self.broker.reader.calling(session, &[name], Some(&args)).await.is_some();
+        if name.is_empty() || (!proved && !(bound && name != "vault_run" && self.broker.reader.native_running(session).await)) {
             return Ok(Answer::failure(NOT_CALLING));
         }
         let caller = self.broker.reader.caller(session).await;
@@ -172,20 +179,28 @@ impl Resident {
 
     fn list_tool(&self, caller: &Identity) -> Result<Answer> {
         self.block(|local| {
-            let items = local.vault.items()?;
+            let items: Vec<_> = local.vault.items()?.into_iter().filter(|item| self.broker.gate.agents || supported(item)).collect();
+            if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
             let grants = local.vault.grants()?;
             let mut usable = 0;
             let mut lines = Vec::new();
             for item in &items {
-                let Some(how) = caller.grant(item, &grants, false) else { continue };
+                if local.vault.item_paused(&item.id)?.is_some() { continue; }
+                let ssh = item.kind == Kind::Key && supported(item);
+                let shared = Identity { holder: Some("shared".into()), ambiguous: true, ..Identity::default() };
+                let Some(how) = caller.grant(item, &grants, false).or_else(|| ssh.then(|| shared.grant(item, &grants, false)).flatten().filter(|how| *how == How::Own)) else { continue };
                 usable += 1;
+                if ssh && caller.ssh_shared && shared.grant(item, &grants, false) != Some(How::Own) {
+                    lines.push(format!("- “{}”: {}", item.name, Identity::ambiguous_ssh_reason(item, &grants)));
+                    continue;
+                }
                 let site = if item.sites.is_empty() { String::new() } else { format!(" on {}", item.sites.join(", ")) };
                 let fields = if item.kind == Kind::Key && item.fields.len() > 1 { format!(" (fields: {})", item.fields.join(", ")) } else { String::new() };
                 let username = if item.kind == Kind::Login {
                     item.username.as_ref().filter(|name| !name.is_empty()).map_or_else(String::new, |name| format!(", username {name}"))
                 } else { String::new() };
                 let only = if item.sign_in_only == Some(true) { ", only for signing in with browser_sign_in" } else { "" };
-                let grant = if how == How::Own { "yours to use" } else { "the user is asked each time" };
+                let grant = if item.kind == Kind::Key && supported(item) && !cfg!(unix) { "SSH-agent use is not available on native Windows yet" } else if how == How::Own { "yours to use" } else { "the user is asked each time" };
                 lines.push(format!("- “{}”: a {}{site}{username}{fields}{only}; {grant}.", item.name, kind(item.kind)));
                 if item.kind == Kind::Note && item.readable == Some(true) && how == How::Own
                     && let Ok(values) = local.vault.values(&item.id)
@@ -205,8 +220,8 @@ impl Resident {
             }
             let more = if more.is_empty() { more } else { format!("\n\n{more}") };
             Ok(Answer::spoken(format!(
-                "What you may use, by name:\n{}{more}\n\nSign in with browser_sign_in (it fills a sign-in on its own site), fill one field with browser_fill, or hand values to a command with vault_run.",
-                lines.join("\n")
+                "What you may use, by name:\n{}{more}\n\n{}",
+                lines.join("\n"), if self.broker.gate.agents { "Sign in with browser_sign_in, fill one field with browser_fill, or use vault_run in this fixture." } else { "Sign in with browser_sign_in on the item's own site. SSH and Git use Kuvo's SSH agent where available." }
             )))
         })
     }
@@ -236,7 +251,7 @@ impl Resident {
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
         let item = self.block(|local| given.item.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten))?;
-        let Some(item) = item.filter(|_| given.decision != Decision::No) else {
+        let Some(item) = item.filter(|item| given.decision != Decision::No && (self.broker.gate.agents || supported(item))) else {
             return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
         };
         let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
@@ -264,6 +279,8 @@ fn gave_item(item: &Item, once: bool) -> String {
     let once = if once { ", for this once" } else { "" };
     let tool = if item.kind == Kind::Login {
         "browser_sign_in"
+    } else if supported(item) {
+        if cfg!(unix) { "SSH or Git through Kuvo's SSH agent" } else { "SSH-agent use is not available on native Windows yet" }
     } else {
         "vault_run or browser_fill"
     };
@@ -299,16 +316,16 @@ fn cut(text: &str, maximum: usize) -> String {
     cut
 }
 
-fn definitions() -> Vec<Value> {
-    vec![
+fn definitions(legacy: bool) -> Vec<Value> {
+    let mut tools = vec![
         json!({
             "name": "vault_items", "title": "List vault items",
-            "description": "List the vault items you may use (sign-ins, keys, files and notes) by name, with where each may be used and whether the user is asked each time. You never see a value: you name an item, and Kuvo Code fills it in (browser_sign_in, browser_fill) or hands it to a command (vault_run).",
+            "description": "List the website sign-ins and SSH keys you may use, by name, their sites and whether the user is asked each time. You never see a value: Kuvo fills the sign-in in its browser, or provides signatures through its SSH agent.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask the user for something you need from their vault that vault_items doesn't list, like a site's sign-in or an API key. They pick an item or say no; you get its name, never its value. Waits for their answer.",
+            "description": "Ask the user for something you need from their vault that vault_items doesn't list, like a site's sign-in or an SSH key. They pick an item or say no; you get its name, never its value. Waits for their answer.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -325,5 +342,7 @@ fn definitions() -> Vec<Value> {
               "timeout": { "type": "number", "description": "In seconds: 300 by default, 600 at most." }
             }, "required": ["command", "variables", "why"], "additionalProperties": false }
         }),
-    ]
+    ];
+    if !legacy { tools.retain(|tool| tool["name"] != "vault_run"); }
+    tools
 }

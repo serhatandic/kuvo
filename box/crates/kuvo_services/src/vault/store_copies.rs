@@ -3,6 +3,9 @@
 use super::*;
 use crate::vault::copies::{Catalogue, Edit, PendingGrant, Proposal};
 
+#[path = "store_pause.rs"]
+mod pause;
+
 const PENDING: &str = "box/vault/copy-intents-v1";
 const AAD: &str = "kuvo-vault-copy-intent-v1";
 const CATALOGUES_SEEN: &str = "box/vault/catalogues-seen-v1.json";
@@ -14,6 +17,10 @@ pub(super) struct Fence {
     accepted: bool,
     grants: Vec<Grant>,
     here: String,
+    paused_all: bool,
+    paused_bots: BTreeMap<String, String>,
+    paused_items: BTreeMap<String, String>,
+    pause_versions: BTreeMap<String, String>,
 }
 
 impl Vault {
@@ -45,6 +52,10 @@ impl Vault {
             accepted: true,
             grants: catalogue.grants.clone(),
             here: here.into(),
+            paused_all: catalogue.paused_all,
+            paused_bots: catalogue.paused_bots.clone(),
+            paused_items: catalogue.paused_items.clone(),
+            pause_versions: catalogue.pause_versions.clone(),
             allowed: catalogue
                 .items
                 .iter()
@@ -106,6 +117,10 @@ impl Vault {
                 accepted: false,
                 grants: Vec::new(),
                 here: String::new(),
+                paused_all: false,
+                paused_bots: BTreeMap::new(),
+                paused_items: BTreeMap::new(),
+                pause_versions: BTreeMap::new(),
             });
         }
     }
@@ -274,76 +289,64 @@ impl Vault {
     }
 
     pub(in crate::vault) fn keep_pending_grant(&mut self, pending: &PendingGrant) -> Result<()> {
-        let revision = &pending.change.revision;
-        if kuvo_wire::keys::decode_exact::<16>(revision).is_none() {
-            return Err(bad_intent());
-        }
+        self.keep_policy_pending(GRANT_PENDING, "grant", &pending.change.revision, pending, &pending.activity)
+    }
+
+    fn keep_policy_pending<T: Serialize>(&mut self, dir: &str, kind: &str, revision: &str, pending: &T, activity: &[Entry]) -> Result<()> {
+        if kuvo_wire::keys::decode_exact::<16>(revision).is_none() { return Err(bad_intent()); }
         self.make_for_copy()?;
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
-        Activity::new(&self.home).check(&pending.activity)?;
+        Activity::new(&self.home).check(activity)?;
         let key = self.require_file_key()?;
         let mut plain = Zeroizing::new(Vec::new());
         serde_json::to_writer(&mut *plain, pending).map_err(|_| bad_intent())?;
-        let sealed = crypto::seal(&key, plain, &format!("{AAD}:grant:{revision}"))?;
-        files::write_secret(
-            &self.home.join(GRANT_PENDING).join(revision),
-            sealed.as_bytes(),
-        )
-        .map_err(|error| Error::disk("Couldn't keep the vault permission change.", error))
+        let sealed = crypto::seal(&key, plain, &format!("{AAD}:{kind}:{revision}"))?;
+        files::write_secret(&self.home.join(dir).join(revision), sealed.as_bytes())
+            .map_err(|error| Error::disk("Couldn't keep the vault permission change.", error))
     }
 
     pub(in crate::vault) fn pending_grants(&mut self) -> Result<Vec<PendingGrant>> {
-        let entries = match std::fs::read_dir(self.home.join(GRANT_PENDING)) {
+        self.policy_pending(GRANT_PENDING, "grant", |pending: &PendingGrant| &pending.change.revision)
+    }
+
+    fn policy_pending<T: serde::de::DeserializeOwned>(&mut self, dir: &str, kind: &str, revision_of: fn(&T) -> &str) -> Result<Vec<T>> {
+        let entries = match std::fs::read_dir(self.home.join(dir)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => {
-                return Err(Error::disk(
-                    "Couldn't read kept vault permission changes.",
-                    error,
-                ));
-            }
+            Err(error) => return Err(Error::disk("Couldn't read kept vault permission changes.", error)),
         };
         let _writer = Writer::acquire(&self.home)?;
         let key = self.require_file_key()?;
         let mut out = Vec::new();
         for entry in entries {
-            let entry = entry
-                .map_err(|error| Error::disk("Couldn't read a kept permission change.", error))?;
+            let entry = entry.map_err(|error| Error::disk("Couldn't read a kept permission change.", error))?;
             let revision = entry.file_name().into_string().map_err(|_| bad_intent())?;
             if kuvo_wire::keys::decode_exact::<16>(&revision).is_none() {
-                if revision.starts_with(".kuvo-write-")
-                    && entry.file_type().is_ok_and(|kind| kind.is_file())
-                {
-                    files::remove_file_synced(&entry.path()).map_err(|error| {
-                        Error::disk("Couldn't retire a permission write draft.", error)
-                    })?;
+                if revision.starts_with(".kuvo-write-") && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    files::remove_file_synced(&entry.path()).map_err(|error| Error::disk("Couldn't retire a permission write draft.", error))?;
                 }
                 continue;
             }
-            let bytes = files::read(&entry.path())
-                .map_err(|error| Error::disk("Couldn't read the kept permission change.", error))?
-                .ok_or_else(bad_intent)?;
+            let bytes = files::read(&entry.path()).map_err(|error| Error::disk("Couldn't read the kept permission change.", error))?.ok_or_else(bad_intent)?;
             let text = std::str::from_utf8(&bytes).map_err(|_| bad_intent())?;
-            let plain = crypto::open(&key, text, &format!("{AAD}:grant:{revision}"))
-                .ok_or_else(bad_intent)?;
-            let pending: PendingGrant = serde_json::from_slice(&plain).map_err(|_| bad_intent())?;
-            if pending.change.revision != revision {
-                return Err(bad_intent());
-            }
-            files::seal_file(&entry.path())
-                .map_err(|error| Error::disk("Couldn't seal a kept permission change.", error))?;
+            let plain = crypto::open(&key, text, &format!("{AAD}:{kind}:{revision}")).ok_or_else(bad_intent)?;
+            let pending: T = serde_json::from_slice(&plain).map_err(|_| bad_intent())?;
+            if revision_of(&pending) != revision { return Err(bad_intent()); }
+            files::seal_file(&entry.path()).map_err(|error| Error::disk("Couldn't seal a kept permission change.", error))?;
             out.push(pending);
         }
         Ok(out)
     }
 
     pub(in crate::vault) fn drop_pending_grant(&mut self, revision: &str) -> Result<()> {
-        if kuvo_wire::keys::decode_exact::<16>(revision).is_none() {
-            return Err(bad_intent());
-        }
+        self.drop_policy_pending(GRANT_PENDING, revision)
+    }
+
+    fn drop_policy_pending(&mut self, dir: &str, revision: &str) -> Result<()> {
+        if kuvo_wire::keys::decode_exact::<16>(revision).is_none() { return Err(bad_intent()); }
         let _writer = Writer::acquire(&self.home)?;
-        files::remove_file_synced(&self.home.join(GRANT_PENDING).join(revision))
+        files::remove_file_synced(&self.home.join(dir).join(revision))
             .map_err(|error| Error::disk("Couldn't retire the permission change.", error))
     }
 

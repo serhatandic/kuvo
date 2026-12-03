@@ -161,6 +161,14 @@ for await (const line of createInterface({input:process.stdin})) {
   assert.equal(refused.signed, false);
   assert.equal(refused.socket, outcome.socket);
   assert.equal(fs.existsSync(message + ".sig"), false);
+  // One active turn on a shared process is still not proof: other idle
+  // conversations can have children using its socket.
+  controller.write(JSON.stringify({meta:{turns:{first:{session,from:0},second:null}}})+"\n");
+  await until(()=>!readJSON(recordPath).meta.turns?.second,"The second turn did not leave");
+  fs.rmSync(report);
+  controller.write(JSON.stringify({i:"sign"})+"\n");
+  const lone = await until(()=>fs.existsSync(report)&&readJSON(report),"A lone active turn did not finish its scoped request");
+  assert.equal(lone.signed,false,"one active turn is only a hint on a shared holder");
   fs.rmSync(report);
   controller.write(JSON.stringify({ i: "sign-fallback" }) + "\n");
   const usable = await until(() => fs.existsSync(report) && readJSON(report), "The shared holder did not finish its unscoped request");

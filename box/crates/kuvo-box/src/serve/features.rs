@@ -238,6 +238,7 @@ pub(super) fn advertised(
     features.extend(["moves", "moves.check", "moves.two-computers"]);
     // vault routes and service (kuvo_services/vault).
     features.extend(["vault", "vault.same", "vault.system-key", "vault.copies", "vault.browser-fill", "vault.browser-asks", "vault.ssh-keys"]);
+    features.extend(["vault.activity-merged", "vault.pause-setup", "vault.grants-default"]);
     #[cfg(unix)]
     features.push("vault.ssh-agent");
     // live terminal sockets (kuvo_services/terminals.rs).

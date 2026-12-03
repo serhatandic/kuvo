@@ -37,7 +37,6 @@ pub(super) struct Local {
     pub(super) activity: Activity,
     pub(super) clients: Clients,
     bots: PathBuf,
-    gate: super::broker::Gate,
 }
 
 impl Resident {
@@ -68,7 +67,6 @@ impl Resident {
                 activity: Activity::new(home),
                 clients: Clients::new(home),
                 bots,
-                gate: broker.gate,
             }),
             broker,
             fleet: OnceLock::new(),
@@ -108,12 +106,16 @@ impl Resident {
     }
 
     pub(super) async fn keep_grant(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>) -> Result<Vec<Grant>> {
+        self.keep_grant_with_scope(id, who, how, now, activity, false).await
+    }
+
+    async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
         if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed())
             && let Some(catalogue) = fleet.catalogue()?
             && catalogue.items.iter().any(|item| item.id == id) {
-            return fleet.grant(self, id, who, how, now, activity).await;
+            return fleet.grant(self, id, who, how, now, activity, replace_scope).await;
         }
-        let grants = tokio::task::block_in_place(|| self.with(|local| local.vault.set_grant(id, who, how, now, activity)))?;
+        let grants = tokio::task::block_in_place(|| self.with(|local| local.vault.set_grant_with_scope(id, who, how, now, activity, replace_scope)))?;
         self.vault_changed();
         Ok(grants)
     }
@@ -125,6 +127,10 @@ impl Resident {
         super::check_id(id)?;
         let how = given.get("how").filter(|value| !value.is_null()).map(|value| serde_json::from_value::<How>(value.clone()))
             .transpose().map_err(|_| Error::refused(400, "A grant is “own” (on its own) or “ask” (asks each time), or null to take it away."))?;
+        let replace_scope = given.get("replaceScope").map(|value| value.as_bool().ok_or_else(|| Error::refused(400, "Choose whether to replace the broad permission."))).transpose()?.unwrap_or(false);
+        if replace_scope && (how.is_none() || !matches!(&who, Who::Bot{..} | Who::Project{..})) {
+            return Err(Error::refused(400, "Choose a bot or project permission before limiting who can use this item."));
+        }
         let now = millis();
         let entry = tokio::task::block_in_place(|| self.with(|local| {
             let by = local.client_as(request, verified)?;
@@ -135,10 +141,64 @@ impl Resident {
             Entry::client(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot,
                 given.get("how").and_then(Value::as_str).map(str::to_owned), by, now)
         }))?;
-        let grants = self.keep_grant(id, who, how, now, vec![entry]).await?;
+        let grants = self.keep_grant_with_scope(id, who, how, now, vec![entry], replace_scope).await?;
         let grants = if self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().is_some() { grants }
             else { tokio::task::block_in_place(|| self.with(|local| local.grants()))? };
         Ok(json!({"grants":grants}))
+    }
+
+    async fn client_pause(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
+        use super::copies::PauseTarget;
+        let given = body(request);
+        let paused = given.get("paused").and_then(Value::as_bool)
+            .ok_or_else(|| Error::refused(400, "Choose Pause or Resume."))?;
+        let item = given.get("item").filter(|value| !value.is_null())
+            .map(|value| value.as_str().ok_or_else(|| Error::refused(400, "Choose a vault item."))).transpose()?;
+        let bot = given.get("bot").filter(|value| !value.is_null())
+            .map(|value| value.as_str().filter(|bot| PauseTarget::valid_bot(bot))
+                .ok_or_else(|| Error::refused(400, "Choose a bot or conversation."))).transpose()?;
+        if item.is_some() && bot.is_some() { return Err(Error::refused(400, "Pause a bot or an item, not both.")); }
+        if let Some(item) = item { super::check_id(item)?; }
+        let target = if let Some(item) = item { PauseTarget::Item(item.into()) }
+            else if let Some(bot) = bot { PauseTarget::Bot(bot.into()) }
+            else { PauseTarget::All };
+        let entry = tokio::task::block_in_place(|| self.with(|local| {
+            let by = local.client_as(request, verified)?;
+            let metadata = if let Some(id) = item {
+                let listed = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten()
+                    .and_then(|catalogue| catalogue.items.into_iter().find(|item| item.id == id));
+                Some(listed.or(local.vault.item(id)?).ok_or_else(missing)?)
+            } else { None };
+            Entry::client(if paused { Action::Paused } else { Action::Resumed }, metadata.as_ref(),
+                bot.map(str::to_owned), None, by, millis())
+        }))?;
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            fleet.pause(self, target, paused, vec![entry]).await?;
+        } else {
+            tokio::task::block_in_place(|| self.with(|local| {
+                if !local.vault.made() {
+                    local.activity.check(&[])?;
+                    local.vault.make()?;
+                }
+                local.vault.set_local_pause(target, paused, "Paused by you.", entry)
+            }))?;
+            self.vault_changed();
+        }
+        tokio::task::block_in_place(|| self.with(|local| Ok(json!(local.state()?))))
+    }
+
+    async fn client_activity(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
+        let by = tokio::task::block_in_place(|| self.with(|local| local.client_as(request, verified)))?;
+        let filter = Filter::from_path(&request.path);
+        if let Some(fleet) = self.fleet.get() { return fleet.activity(self, filter, by).await; }
+        let mut rows = tokio::task::block_in_place(|| self.with(|local| { local.vault.recover_if_pending()?; local.activity.list(filter, &by, millis()) }))?;
+        let name = self.broker.machine.clone().or_else(|| {
+            let link = std::fs::read(self.broker.home.join("run/link.json")).ok()?;
+            let link: Value = serde_json::from_slice(&link).ok()?;
+            link["name"].as_str().map(str::to_owned)
+        }).unwrap_or_else(|| "This computer".into());
+        for row in &mut rows { row["computer"] = json!(name); row["computerKey"] = json!("here"); }
+        Ok(json!({"entries":rows}))
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.changes.subscribe() }
@@ -284,57 +344,21 @@ impl Resident {
             local.vault.set_grant(id, who, how, now, vec![entry])?;
             Ok(json!({ "grants": local.grants()? }))
         });
-        self.route::<post_kuvo_vault_pause::Spec>(routes, |local, request, _, verified| {
-            let by = local.client_as(request, verified)?;
-            let given = body(request);
-            let paused = given.get("paused").and_then(Value::as_bool) == Some(true);
-            let bot = given
-                .get("bot")
-                .and_then(Value::as_str)
-                .filter(|bot| {
-                    (1..=100).contains(&bot.len())
-                        && bot
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                })
-                .map(str::to_owned);
-            let entry = Entry::client(
-                if paused {
-                    Action::Paused
-                } else {
-                    Action::Resumed
-                },
-                None,
-                bot.clone(),
-                None,
-                by,
-                millis(),
-            )?;
-            local.vault.set_paused(paused, bot.as_deref(), "Paused by you.", entry)?;
-            Ok(json!(local.state()?))
-        });
-        self.route::<get_kuvo_vault_activity::Spec>(routes, |local, request, _, verified| {
-            let by = local.client_as(request, verified)?;
-            let query = request.path.split_once('?').map_or("", |(_, query)| query);
-            let mut filter = Filter::default();
-            for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-                match key.as_ref() {
-                    "item" if filter.item.is_none() => filter.item = Some(value.into_owned()),
-                    "bot" if filter.bot.is_none() => filter.bot = Some(value.into_owned()),
-                    "session" if filter.session.is_none() => {
-                        filter.session = Some(value.into_owned())
-                    }
-                    "before" if filter.before.is_none() => {
-                        filter.before = value.parse().ok().filter(|n: &f64| !n.is_nan())
-                    }
-                    "limit" if filter.limit.is_none() => {
-                        filter.limit = value.parse().ok().filter(|n: &f64| !n.is_nan())
-                    }
-                    _ => (),
-                }
+        let resident = self.clone();
+        routes.register::<post_kuvo_vault_pause::Spec, _, _>(Access::Any, move |call| {
+            let resident = resident.clone();
+            async move {
+                let answer = resident.client_pause(&call.request, call.extension::<VerifiedVaultClient>()).await?;
+                typed::<post_kuvo_vault_pause::Spec, 200>(answer)
             }
-            local.vault.recover_if_pending()?;
-            Ok(json!({ "entries": local.activity.list(filter, &by, millis())? }))
+        });
+        let resident = self.clone();
+        routes.register::<get_kuvo_vault_activity::Spec, _, _>(Access::Any, move |call| {
+            let resident = resident.clone();
+            async move {
+                let answer = resident.client_activity(&call.request, call.extension::<VerifiedVaultClient>()).await?;
+                typed::<get_kuvo_vault_activity::Spec, 200>(answer)
+            }
         });
     }
 
@@ -459,22 +483,12 @@ fn who(value: &Value) -> Option<Who> {
     if let Some(project) = value
         .get("project")
         .and_then(Value::as_str)
-        .filter(|path| path.starts_with('/'))
+        .filter(|path| std::path::Path::new(path).is_absolute())
     {
-        let mut parts = Vec::new();
-        for part in project.split('/') {
-            match part {
-                "" | "." => (),
-                ".." => {
-                    parts.pop();
-                }
-                part => parts.push(part),
-            }
-        }
-        return Some(Who::Project {
-            project: format!("/{}", parts.join("/")),
-        });
+        let folder = super::identity::normalize(std::path::PathBuf::from(project));
+        return Some(Who::Project { project: folder.to_str()?.to_owned() });
     }
+    if value.get("bots").and_then(Value::as_bool) == Some(true) { return Some(Who::Bots { bots: true }); }
     (value.get("everyone").and_then(Value::as_bool) == Some(true))
         .then_some(Who::Everyone { everyone: true })
 }
@@ -520,10 +534,10 @@ impl Local {
     }
 
     fn state(&mut self) -> Result<State> {
-        let mut state = self.vault.state(self.gate.agents)?;
-        state
-            .paused_bots
-            .retain(|who, _| !who.starts_with("bot_") || self.bot_here(who));
+        let mut state = self.vault.state(true)?;
+        if !self.vault.has_fleet_policy() {
+            state.paused_bots.retain(|who, _| !who.starts_with("bot_") || self.bot_here(who));
+        }
         Ok(state)
     }
 

@@ -2356,7 +2356,7 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
 test("Vault Who Can Use It takes access away from any client and gives more only from one that makes sure it's you", async t => {
   const v=await vaultBox(t,"Vault Who",{bots:{bot_scout:"Scout",bot_ranger:"Ranger"}});
   const github=await v.github();
-  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask"},CONFIRMS)).status,200);
+  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask",...(!boxBinary().typescript?{replaceScope:true}:{})},CONFIRMS)).status,200);
   const why="This needs Touch ID or your Mac’s password. Update Kuvo to do it here.";
   let r=item(await v.page(),`item-${github.id}`);
   let who=action(r,"who").form;
