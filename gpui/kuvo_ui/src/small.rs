@@ -132,8 +132,12 @@ impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let checked = self.checked;
+        let disabled = self.disabled;
         let accent_text = c.accent_text;
         let ring = c.focus_ring;
+        let selector = self.id.to_string();
+        // Disabled reads as such at a glance, in light and dark: a filled, sunken box with a soft
+        // edge (no empty well to click) and a faint label.
         let box_ = div()
             .flex()
             .flex_none()
@@ -141,14 +145,20 @@ impl RenderOnce for Checkbox {
             .justify_center()
             .size(px(16.))
             .rounded(radius::SMALL)
-            .map(|d| {
-                if checked {
-                    d.bg(c.accent).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_on_accent))
-                } else {
-                    d.bg(c.surface).border_1().border_color(c.border_strong)
-                }
+            .map(|d| match (checked, disabled) {
+                (true, false) => d.bg(c.accent).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_on_accent)),
+                (true, true) => d.bg(c.sunken).border_1().border_color(c.border).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_faint)),
+                (false, true) => d.bg(c.sunken).border_1().border_color(c.border),
+                (false, false) => d.bg(c.surface).border_1().border_color(c.border_strong),
+            })
+            .when(disabled, |d| {
+                let selector = format!("{selector}-disabled");
+                d.debug_selector(move || selector)
             });
-        let selector = self.id.to_string();
+        let label = self.label.map(|label| {
+            let selector = format!("{selector}-label");
+            div().debug_selector(move || selector).when(disabled, |d| d.text_color(c.text_faint)).child(label)
+        });
         let mut root = div()
             .debug_selector(move || selector)
             .id(self.id)
@@ -159,9 +169,9 @@ impl RenderOnce for Checkbox {
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .child(box_)
-            .children(self.label);
-        if self.disabled {
-            root = root.opacity(0.4);
+            .children(label);
+        if disabled {
+            root = root.cursor_not_allowed();
         } else {
             root = root
                 .cursor_pointer()
