@@ -43,26 +43,12 @@ fn read_list(box_home: &Path, editing: bool) -> Result<Vec<Map<String, Value>>, 
             shape,
         }))
     };
-    let bytes = match std::fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && std::fs::symlink_metadata(&file)
-                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(unreadable(Box::new(error))),
-    };
-    let value =
-        serde_json::from_slice::<Value>(&bytes).map_err(|error| unreadable(Box::new(error)))?;
-    let Value::Object(fields) = value else {
-        return Err(invalid("object"));
+    let Some(kuvo_store::projects::ProjectList { fields, projects: list }) =
+        kuvo_store::projects::ProjectList::<Value>::read(&file).map_err(|error| unreadable(Box::new(error)))?
+    else {
+        return Ok(Vec::new());
     };
     format::check_version(PROJECT_LIST, fields.get("version"), 0, PROJECT_LIST_VERSION)?;
-    let Some(Value::Array(list)) = fields.get("projects") else {
-        return Err(invalid("project list"));
-    };
     if editing
         && list.iter().any(|each| {
             !each

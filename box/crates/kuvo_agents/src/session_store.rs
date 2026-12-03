@@ -193,15 +193,12 @@ impl SessionStore {
                     let Some(directory) = header.directory().map(PathBuf::from) else {
                         continue;
                     };
-                    let agent = match files::read(&entry.path().join("agent.json")) {
-                        Ok(Some(bytes)) => {
-                            match serde_json::from_slice::<Map<String, Value>>(&bytes) {
-                                Ok(agent) => agent,
-                                Err(_) => return Ok(None),
-                            }
+                    let agent = match read_agent(&entry.path()) {
+                        Ok(agent) => agent,
+                        Err(error) => {
+                            eprintln!("Reading snapshot references: {error}");
+                            return Ok(None);
                         }
-                        Ok(None) => Map::new(),
-                        Err(_) => return Ok(None),
                     };
                     let fallback = header
                         .fields
@@ -978,25 +975,12 @@ const LEGACY: [&str; 7] = [
 
 /// The bridge's per-conversation record of its agents (`agent.json`).
 /// Only a missing record starts empty; an unreadable record must stay untouched.
-fn read_agent(folder: &Path) -> io::Result<Map<String, Value>> {
-    let file = folder.join("agent.json");
-    let invalid = |reason: String| {
-        io::Error::new(
-            ErrorKind::InvalidData,
-            format!("Could not read {}: {reason}", file.display()),
-        )
-    };
-    let Some(bytes) = files::read(&file)? else {
-        // A dangling symlink reads as NotFound too, but the record's directory entry exists.
-        return match file.symlink_metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
-            Err(error) => Err(error),
-            Ok(_) => Err(invalid("The saved record exists but cannot be read.".into())),
-        };
-    };
-    let agent = serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
-    validate_agent(&agent).map_err(invalid)?;
-    Ok(agent)
+pub fn read_agent(folder: &Path) -> io::Result<Map<String, Value>> {
+    Ok(files::read_record(&folder.join("agent.json"), |bytes| {
+        let agent = serde_json::from_slice(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        validate_agent(&agent).map_err(|reason| io::Error::new(ErrorKind::InvalidData, reason))?;
+        Ok(agent)
+    })?.unwrap_or_default())
 }
 
 /// Read the shapes Kuvo owns without discarding future fields or the vendor's own keys.

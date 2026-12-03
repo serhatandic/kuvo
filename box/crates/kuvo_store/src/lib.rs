@@ -28,5 +28,9 @@ pub mod settings;
 pub mod subagents;
 pub mod queue_session;
 
+pub mod projects;
+
+pub mod link;
+
 #[cfg(unix)]
 pub mod vault_ssh;
