@@ -3176,8 +3176,9 @@ pub fn row_saying(left: impl IntoIterator<Item = AnyElement>, notices: Vec<kuvo_
         .items_center()
         .gap(space::S1)
         .child(div().flex().flex_none().items_center().gap(space::S1).children(left))
-        // (A notice keeps room for its icon, its action and "+N"; only its words give way.)
-        .child(div().flex_1().when(said.is_none(), |d| d.min_w(space::S2)).flex().items_center().pl(space::S1).children(said))
+        // (A notice keeps room for its icon, its action and "+N"; only its words give way, and it
+        // gives way before the model and mode do: #5494.)
+        .child(div().flex_1().min_w_0().when(said.is_none(), |d| d.min_w(space::S2)).flex().items_center().pl(space::S1).children(said))
         .child(div().flex().flex_shrink(1.).min_w_0().items_center().justify_end().gap(px(2.)).children(right))
         .children(status)
 }
