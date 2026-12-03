@@ -1050,18 +1050,25 @@ fn in_kuvo_only_for_a_conversations_news_reads_as_never() {
     assert_eq!(yours::Show::offered(NoticeKind::Finished), [yours::Show::Everywhere, yours::Show::Never]);
 }
 
-/// Appearance's Dotted background and General's Send with are kept, and read back.
+/// General's Send with is kept, and read back.
 #[test]
-fn the_dotted_background_and_the_send_key_are_kept() {
+fn the_send_key_is_kept() {
     let (_folder, path) = kept();
     let mut store = yours::Store::read(Some(path.clone()));
-    assert!(!store.now().appearance.plain_background, "dots unless turned off");
     assert_eq!(store.now().general.send_with, yours::SendWith::Return);
-    store.change(yours::Change::DottedBackground(false));
     store.change(yours::Change::SendWith(yours::SendWith::CommandReturn));
     let again = yours::Store::read(Some(path));
-    assert!(again.now().appearance.plain_background);
     assert_eq!(again.now().general.send_with, yours::SendWith::CommandReturn);
+}
+
+/// A file from before the Dotted background switch went still loads, and keeps its other settings.
+#[test]
+fn an_old_plain_background_key_is_ignored() {
+    let (_folder, path) = kept();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"appearance":{"plainBackground":true,"textSize":"large"},"general":{"sendWith":"commandReturn"}}"#).unwrap();
+    let store = yours::Store::read(Some(path));
+    assert_eq!(store.now().general.send_with, yours::SendWith::CommandReturn);
 }
 
 #[gpui::test]
