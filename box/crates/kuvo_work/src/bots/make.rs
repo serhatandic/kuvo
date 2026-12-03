@@ -84,13 +84,9 @@ fn pick(list: &[String]) -> Value {
 
 /// The directories of the box's projects, as New Bot offers them.
 pub fn box_projects(home: &Path) -> Vec<(String, String)> {
-    let kept: Value = kuvo_store::files::text_of(&home.join("box/projects.json"))
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    kept["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let kept = kuvo_store::projects::ProjectList::<Value>::read(&home.join("box/projects.json"))
+        .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+    kept.projects.iter()
         .filter(|each| each["removed"] != true)
         .filter_map(|each| {
             let directory = each["directory"].as_str()?;

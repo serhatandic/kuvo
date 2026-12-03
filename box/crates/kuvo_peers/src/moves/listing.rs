@@ -90,7 +90,7 @@ pub(crate) fn is_mac(run: &Path) -> bool {
 }
 
 pub(super) fn checkpointed(run: &Path) -> bool {
-    super::read_json(&run.join("link.json"))
+    super::read_json::<Value>(&run.join("link.json"))
         .ok()
         .flatten()
         .is_some_and(|link| link["setup"]["checkpointed"] == true && link["setup"]["aside"] != true)

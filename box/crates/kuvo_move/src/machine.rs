@@ -342,8 +342,7 @@ fn carry_zone(disk: &Disk, kit: Kit) -> Result<(), Error> {
     let known = |value: &str| jiff::tz::TimeZone::get(value).is_ok();
     let wakes = files::read(&disk.path("wakes/timezone")?)?.unwrap_or_default();
     let wakes = String::from_utf8_lossy(&wakes);
-    let launch = files::read(&disk.path("run/launch.env")?)?.unwrap_or_default();
-    let launch = String::from_utf8_lossy(&launch);
+    let launch = files::read_text(&disk.path("run/launch.env")?)?.unwrap_or_default();
     let from_kit = kit
         .time_zone
         .as_deref()

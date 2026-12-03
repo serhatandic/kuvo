@@ -778,3 +778,42 @@ fn owners_taking_turns_wait_for_each_other_while_a_lock_is_removed() {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn malformed_state_can_start_again_but_user_data_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("record.json");
+    for bytes in [b"{".as_slice(), b"[]", br#"{"size":"five"}"#] {
+        fs::write(&path, bytes).unwrap();
+        #[derive(Debug, serde::Deserialize)]
+        struct Record {
+            size: u32,
+        }
+        assert!(files::read_state::<Record>(&path).unwrap().is_none());
+        assert_eq!(files::read_json::<Record>(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        fs::write(&path, br#"{"size":5}"#).unwrap();
+        assert_eq!(files::read_json::<Record>(&path).unwrap().unwrap().size, 5);
+    }
+}
+
+#[test]
+fn an_io_failure_is_not_missing_even_for_rebuildable_state() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("record.json");
+    fs::create_dir(&path).unwrap();
+    assert!(files::read_state::<serde_json::Value>(&path).is_err());
+    assert!(files::read_json::<serde_json::Value>(&path).is_err());
+    assert!(path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_record_is_not_an_absent_record() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("record.json");
+    std::os::unix::fs::symlink(home.path().join("missing"), &path).unwrap();
+    assert!(files::read_json::<serde_json::Value>(&path).is_err());
+    assert!(files::read_state::<serde_json::Value>(&path).is_err());
+    assert!(path.symlink_metadata().unwrap().file_type().is_symlink());
+}

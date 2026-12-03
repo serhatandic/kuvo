@@ -33,13 +33,7 @@ impl Files {
 
     pub fn read<T: DeserializeOwned>(&self, relative: &str) -> Result<Option<T>, Error> {
         let path = self.path(relative);
-        match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|source| Error::Json { path, source }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(file_error(&path, "read", error)),
-        }
+        kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
     pub fn names(&self, relative: &str) -> Result<Vec<String>, Error> {
