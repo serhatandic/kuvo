@@ -1,10 +1,14 @@
 //! The app's authenticated live browser view. Only the named view commands
 //! are accepted here; the DevTools pipe isn't a client interface.
-use super::{Browser, Living, Page};
+use super::{
+    Browser, Living, Page,
+    prompts::{self, Prompts},
+};
+use crate::vault::Resident;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kuvo_protocol::routes::get_kuvo_browser_view as route;
 use kuvo_server::socket::{Message, Socket};
-use kuvo_server::{Access, Registry, RouteReply, Transport};
+use kuvo_server::{Access, DispatchRequest, Registry, RouteReply, Transport};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -305,7 +309,7 @@ impl Browser {
                 let relay = matches!(request.caller.transport(), Transport::Relay);
                 let (client, server) = Socket::pair();
                 tokio::spawn(async move {
-                    if let Err(error) = serve(browser, server, relay, cancel).await {
+                    if let Err(error) = serve(browser, server, relay, request, cancel).await {
                         eprintln!("Browser view closed: {error}");
                     }
                 });
@@ -318,6 +322,7 @@ async fn serve(
     browser: Browser,
     mut socket: Socket,
     relay: bool,
+    request: DispatchRequest,
     cancel: CancellationToken,
 ) -> io::Result<()> {
     let lease = match tokio::select! {result=browser.acquire()=>result,()=cancel.cancelled()=>return Ok(())}
@@ -358,6 +363,18 @@ async fn serve(
     };
     send(&socket, hello).await?;
     send(&socket, event("Kuvo.pages", live.page_facts().await)).await?;
+    let panel = prompts::client(&request).then(|| Panel {
+        request,
+        vault: browser
+            .vault
+            .lock()
+            .ok()
+            .map(|vault| vault.clone())
+            .unwrap_or_default(),
+        prompts: Arc::new(Mutex::new(Prompts::default())),
+    });
+    let mut prompt_due = false;
+    let mut expiry = tokio::time::interval(Duration::from_secs(1));
     let mut view: Option<View> = None;
     let mut next: Option<Instant> = None;
     let mut frame_id = 0u64;
@@ -377,14 +394,44 @@ async fn serve(
             let output = socket.send.clone();
             let connection = connection.clone();
             let mut working_view = view.clone();
+            let panel = panel.clone();
             let replaces = message["method"] == "Kuvo.view";
             actions.spawn(async move {
-                let result =
-                    command(&live, &output, &connection, &message, &mut working_view).await;
+                let result = command(
+                    &live,
+                    &output,
+                    &connection,
+                    &message,
+                    &mut working_view,
+                    panel.as_ref(),
+                )
+                .await;
+                if let Some(panel) = panel.as_ref() {
+                    panel.flush(&output).await;
+                }
                 (message, replaces, working_view, result)
             });
         }
+        if prompt_due && actions.is_empty() && captures.is_empty() && queue.is_empty() {
+            prompt_due = false;
+            if let (Some(panel), Some(view)) = (panel.clone(), view.clone()) {
+                let live = live.clone();
+                let connection = connection.clone();
+                let output = socket.send.clone();
+                actions.spawn(async move {
+                    panel.offer(&live, &view, &connection, &output).await;
+                    (Value::Null, false, Some(view), Ok(json!({})))
+                });
+            }
+        }
         tokio::select! {
+            _=expiry.tick(), if panel.is_some()=>{
+                let expired = panel.as_ref().and_then(|panel| panel.prompts.try_lock().ok().map(|mut state|{
+                    if prompts::client(&panel.request) { state.expire(); } else { state.close(); }
+                    state.drain_closed()
+                })).unwrap_or_default();
+                for event in expired { send(&socket,event).await?; }
+            },
             ()=cancel.cancelled()=>break Ok(()),
             ()=stopping.cancelled()=>break Ok(()),
             ()=live.changed.notified()=>{if view.as_ref().is_some_and(|v|v.inflight.len()<2){next=Some(Instant::now());}},
@@ -400,7 +447,7 @@ async fn serve(
                     let urgent=matches!(method,"Kuvo.frameAck"|"Kuvo.frameDropped"|"Kuvo.dialogAnswer"|"Kuvo.pages")
                         || method=="Kuvo.go"&&message["params"]["stop"]==true;
                     if urgent {
-                        let result=command(live,&socket.send,&connection,&message,&mut view).await;
+                        let result=command(live,&socket.send,&connection,&message,&mut view,None).await;
                         reply(&socket,&message,result).await?;
                         next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                     } else {
@@ -421,14 +468,17 @@ async fn serve(
                         revision+=1;
                         captures.abort_all();
                         view=working_view;
+                        prompt_due=panel.is_some() && view.is_some();
                     }
+                    if message["method"]=="Kuvo.go" && result.is_ok() && panel.is_some() && view.is_some() {prompt_due=true;}
                     reply(&socket,&message,result).await?;
                     next=view.as_ref().filter(|v|v.inflight.len()<2).map(|_|Instant::now());
                 }
             },
             said=events.recv()=>match said{Ok(value)=>{
+                if value["method"]=="Kuvo.pages" && panel.is_some() && view.is_some() { prompt_due=true; }
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
-            },Err(broadcast::error::RecvError::Lagged(_))=>send(&socket,event("Kuvo.pages",live.page_facts().await)).await?,Err(_)=>break Ok(())},
+            },Err(broadcast::error::RecvError::Lagged(_))=>{prompt_due=panel.is_some()&&view.is_some();send(&socket,event("Kuvo.pages",live.page_facts().await)).await?;},Err(_)=>break Ok(())},
             ()=async{match next{Some(at)=>tokio::time::sleep_until(at).await,None=>std::future::pending().await}},if captures.is_empty()&&actions.is_empty()&&queue.is_empty()=>{
                 let Some(viewing)=view.as_ref()else{next=None;continue;};
                 if viewing.inflight.len()>=2{next=None;continue;}
@@ -542,12 +592,63 @@ fn host_port(input: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
     })
 }
+#[derive(Clone)]
+struct Panel {
+    request: DispatchRequest,
+    vault: Weak<Resident>,
+    prompts: Arc<Mutex<Prompts>>,
+}
+impl Panel {
+    async fn flush(&self, output: &mpsc::Sender<Message>) {
+        let events = self.prompts.lock().await.drain_closed();
+        for event in events {
+            let _ = output.send(encode(event)).await;
+        }
+    }
+    async fn offer(
+        &self,
+        live: &Arc<Living>,
+        view: &View,
+        connection: &str,
+        output: &mpsc::Sender<Message>,
+    ) {
+        let Some(resident) = self.vault.upgrade() else {
+            return;
+        };
+        let target = &view.key.target;
+        let (exists, loading) = {
+            let tabs = live.tabs.lock().await;
+            (
+                tabs.targets.iter().any(|t| &t.target_id == target),
+                tabs.loading.contains(target),
+            )
+        };
+        if !exists {
+            self.prompts.lock().await.close();
+        } else if loading {
+            self.prompts.lock().await.navigating();
+        } else if let Ok(page) = live.attach(target).await {
+            let offer = self
+                .prompts
+                .lock()
+                .await
+                .offer(live, &page, connection, &resident, &self.request)
+                .await;
+            self.flush(output).await;
+            if let Some(event) = offer {
+                let _ = output.send(encode(event)).await;
+            }
+        }
+        self.flush(output).await;
+    }
+}
 async fn command(
     live: &Arc<Living>,
     socket: &mpsc::Sender<Message>,
     connection: &str,
     message: &Value,
     view: &mut Option<View>,
+    panel: Option<&Panel>,
 ) -> io::Result<Value> {
     let name = text(&message["method"]);
     let params = &message["params"];
@@ -576,6 +677,11 @@ async fn command(
             return Ok(json!({}));
         }
         "Kuvo.view" => {
+            if let Some(panel) = panel
+                && view.as_ref().map(|v| v.key.target.as_str()) != params["targetId"].as_str()
+            {
+                panel.prompts.lock().await.close();
+            }
             let Some(target) = params["targetId"].as_str() else {
                 *view = None;
                 let old = live.tabs.lock().await.viewer_sizes.remove(connection);
@@ -709,6 +815,11 @@ async fn command(
                 .await?;
         }
         "Kuvo.go" => {
+            if params["stop"] != true
+                && let Some(panel) = panel
+            {
+                panel.prompts.lock().await.close();
+            }
             if let Some(input) = params["input"].as_str() {
                 let input = input.trim();
                 if ["javascript:", "data:", "blob:"]
@@ -809,9 +920,61 @@ async fn command(
                 });
                 args.insert("modifiers".into(), json!(bits));
             }
-            live.pipe
+            let manual = if let Some(panel) = panel
+                && view.as_ref().is_some_and(|v| v.key.target == target)
+                && panel.vault.upgrade().is_some()
+            {
+                panel
+                    .prompts
+                    .lock()
+                    .await
+                    .before_input(live, &p, connection, &panel.request, params)
+                    .await
+            } else {
+                None
+            };
+            let result = live
+                .pipe
                 .call(method, Value::Object(args), Some(&p.session))
-                .await?;
+                .await;
+            if let (Some(panel), Some(manual)) = (panel, manual) {
+                let offer = panel
+                    .prompts
+                    .lock()
+                    .await
+                    .after_input(live, manual, result.is_ok())
+                    .await;
+                panel.flush(socket).await;
+                if let Some(event) = offer {
+                    socket
+                        .send(encode(event))
+                        .await
+                        .map_err(|_| bad("The browser view closed."))?;
+                }
+            }
+            result.map_err(|_| bad("Couldn't send input to this page."))?;
+        }
+        "Kuvo.passwordUse" | "Kuvo.passwordSave" | "Kuvo.passwordDismiss" => {
+            let panel = panel
+                .filter(|panel| prompts::client(&panel.request))
+                .filter(|_| view.as_ref().is_some_and(|v| v.key.target == target))
+                .ok_or_else(|| bad("Open this sign-in in your browser to answer."))?;
+            let vault = panel
+                .vault
+                .upgrade()
+                .ok_or_else(|| bad("The vault is unavailable."))?;
+            let mut prompts = panel.prompts.lock().await;
+            match name {
+                "Kuvo.passwordUse" => {
+                    prompts
+                        .use_saved(live, &p, &vault, &panel.request, params)
+                        .await?
+                }
+                "Kuvo.passwordSave" => {
+                    return prompts.save(live, &p, &vault, &panel.request, params).await;
+                }
+                _ => prompts.dismiss(params["promptId"].as_str().unwrap_or_default()),
+            }
         }
         "Kuvo.upload" => {
             let Some(files) = params["files"].as_array() else {
