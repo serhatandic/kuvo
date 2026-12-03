@@ -455,7 +455,8 @@ fn save_this_password_asks_under_the_bar_and_save_sends_only_your_consent(cx: &m
 }
 
 /// "Use a saved password?" lists the site's saved sign-ins; Fill sends the one picked with its
-/// change stamp. A refusal is said in the bubble; Not Now closes it, filling nothing.
+/// change stamp. A refusal is said in the bubble (the box closed the prompt first: it's spent,
+/// so only Close is left); Not Now closes one, filling nothing.
 #[gpui::test]
 fn use_a_saved_password_fills_the_one_picked_and_says_a_refusal(cx: &mut TestAppContext) {
     let stand_in = machine();
@@ -469,11 +470,16 @@ fn use_a_saved_password_fills_the_one_picked_and_says_a_refusal(cx: &mut TestApp
     click(cx, "browser-password-fill-1");
     assert_eq!(stand_in.browser_sent_of("Kuvo.passwordUse"), [json!({ "targetId": "P", "promptId": "o1", "itemId": "v_2", "changed": 9 })]);
     assert!(shown(cx, "browser-password-refused") && shown(cx, "browser-password-prompt"));
+    assert!(!shown(cx, "browser-password-fill-0"), "spent: nothing to fill");
+    click(cx, "browser-password-close");
+    assert!(!shown(cx, "browser-password-prompt"));
+    stand_in.browser_refuses_prompts(None);
+    stand_in.browser_says("Kuvo.passwordOffer", json!({ "targetId": "P", "id": "o3", "site": "github.com", "items": [{ "id": "v_1", "name": "GitHub", "changed": 7 }] }));
+    cx.run_until_parked();
     click(cx, "browser-password-not-now");
-    assert_eq!(stand_in.browser_sent_of("Kuvo.passwordDismiss"), [json!({ "targetId": "P", "promptId": "o1" })]);
+    assert_eq!(stand_in.browser_sent_of("Kuvo.passwordDismiss"), [json!({ "targetId": "P", "promptId": "o3" })]);
     assert!(!shown(cx, "browser-password-prompt"));
     // One the box closes goes too.
-    stand_in.browser_refuses_prompts(None);
     stand_in.browser_says("Kuvo.passwordOffer", json!({ "targetId": "P", "id": "o2", "site": "github.com", "items": [{ "id": "v_1", "name": "GitHub", "changed": 7 }] }));
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.shown_prompt().is_some()));

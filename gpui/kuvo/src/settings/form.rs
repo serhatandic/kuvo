@@ -95,6 +95,10 @@ pub struct FormSheet {
     /// sent secrets as dots): the text checked, and what the box said of it, once it has.
     key_check: Option<(String, Option<Result<kuvo_box::vault::SshKey, String>>)>,
     checking_key: Option<Task<()>>,
+    /// The last check didn't reach the box (not its answer): asked again, not kept.
+    key_retry: bool,
+    /// Add was pressed before the key's check came: it goes once the box says the key is fine.
+    submit_when_checked: bool,
 }
 
 /// The vault's SSH key field, which the box checks as it's pasted (`vault.ssh-key-check`).
@@ -180,6 +184,8 @@ impl FormSheet {
             subscriptions: Vec::new(),
             key_check: None,
             checking_key: None,
+            key_retry: false,
+            submit_when_checked: false,
             form: form.clone(),
         };
         for field in &form.fields {
@@ -422,16 +428,28 @@ impl FormSheet {
             self.checking_key = None;
             return;
         };
-        if self.key_check.as_ref().is_some_and(|(checked, _)| *checked == text) {
+        if !self.key_retry && self.key_check.as_ref().is_some_and(|(checked, _)| *checked == text) {
             return;
         }
+        self.key_retry = false;
         self.key_check = Some((text.clone(), None));
         let client = self.client.clone();
         let asked = text.clone();
         let work = move || client.check_ssh_key(&asked);
         let then = move |this: &mut FormSheet, done: kuvo_box::Result<Result<kuvo_box::vault::SshKey, String>>, cx: &mut Context<FormSheet>| {
             if this.key_check.as_ref().is_some_and(|(checked, _)| *checked == text) {
-                this.key_check = Some((text.clone(), Some(done.unwrap_or_else(|error| Err(said(&error))))));
+                let said = match done {
+                    Ok(said) => said,
+                    Err(error) => {
+                        this.key_retry = true;
+                        Err(said(&error))
+                    }
+                };
+                let good = said.is_ok();
+                this.key_check = Some((text.clone(), Some(said)));
+                if std::mem::take(&mut this.submit_when_checked) && good {
+                    this.submit(cx);
+                }
             }
             cx.notify();
         };
@@ -453,6 +471,7 @@ impl FormSheet {
 
     /// Something typed: checked a moment after the last key (at once, where there's no waiting).
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.submit_when_checked = false;
         // (One that changed since it opened keeps saying so: it isn't sent again.)
         if !self.stale {
             self.refused = None;
@@ -513,12 +532,18 @@ impl FormSheet {
     }
 
     pub fn submit(&mut self, cx: &mut Context<Self>) {
-        if !self.is_ready() || self.all_locked() {
-            return;
-        }
-        // (A key pasted since it was last checked waits for its check.)
-        if self.pasted_key(cx) != self.key_check.as_ref().map(|(checked, _)| checked.clone()) {
+        // (A key pasted since it was last checked, or whose check didn't reach the box, is checked
+        // first: it goes once the box says it's fine.)
+        if !self.sending && (self.key_retry || self.pasted_key(cx) != self.key_check.as_ref().map(|(checked, _)| checked.clone())) {
+            self.submit_when_checked = true;
             self.check_key(cx);
+            if self.key_check.is_some() {
+                return;
+            }
+            // (Nothing pasted now: nothing to wait for.)
+            self.submit_when_checked = false;
+        }
+        if !self.is_ready() || self.all_locked() {
             return;
         }
         self.sending = true;
