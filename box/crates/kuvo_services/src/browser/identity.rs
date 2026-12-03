@@ -130,6 +130,7 @@ impl Identity {
             "platformVersion": host.os_version,
             "architecture": if arm { "arm" } else { "x86" },
             "bitness": if host.arch.contains("64") { "64" } else { "32" },
+            "formFactors": ["Desktop"],
             "model": "",
             "mobile": false,
             "wow64": false,
