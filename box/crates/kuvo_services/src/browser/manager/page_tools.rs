@@ -30,6 +30,7 @@ pub(super) async fn perform(
             return Ok(text(tab_list(live, &rights, caller).await?, false));
         }
         let number = integer(&args["tab"]).unwrap_or(0);
+        let panel_gate = live.panel_gate.lock().await;
         let targets = live.refresh_targets().await?;
         let Some(chosen) = number
             .checked_sub(1)
@@ -53,7 +54,9 @@ pub(super) async fn perform(
             ));
         }
         let state = live.tabs.lock().await;
-        if state.held.contains_key(&chosen.target_id) {
+        if state.panel_tabs.contains_key(&chosen.target_id)
+            || state.held.contains_key(&chosen.target_id)
+        {
             return Ok(text(
                 format!(
                     "The user took tab [{number}] over and has it now. Pick another, or carry on without it."
@@ -75,6 +78,7 @@ pub(super) async fn perform(
             ));
         }
         drop(state);
+        drop(panel_gate);
         if action == "close" {
             live.close_page(&chosen.target_id).await?;
             return Ok(text(

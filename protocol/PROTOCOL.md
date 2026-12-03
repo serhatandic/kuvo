@@ -1082,6 +1082,12 @@ closes the socket.
   replaces one not yet sent. The client sends `Kuvo.view` (a null target stops pictures),
   `.frameAck` (only once a picture is shown), `.frameDropped`, `.go`, `.input` (CDP's input
   fields), `.upload` (50 MiB at most), `.hold`, `.claim` and `.dialogAnswer`.
+- With `browser.panel-tabs`, a view sends `Kuvo.newPanelTab {panel, tab}` (the conversation
+  ID, or empty for the landing panel, and a unique stable tab ID) and receives `{targetId}`. Its view, input and navigation
+  resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
+  personal tabs. Disconnecting does not close them. Opening the same socket route with
+  `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
+  without launching an unused browser. Agents list personal tabs but cannot claim or close them.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two

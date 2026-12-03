@@ -18,6 +18,7 @@ use crate::transport::{Request, SocketMessage, SocketOut, is_sockets_not_here};
 
 /// What a box lists where it shows its browser live (a machine's box; a Mac's doesn't).
 pub const FEATURE: &str = "browser.view";
+pub const PANEL_TABS: &str = "browser.panel-tabs";
 const ROUTE: &str = "kuvo/browser/view";
 
 /// Why a computer's browser couldn't be had.
@@ -79,6 +80,8 @@ pub struct Page {
     pub held: bool,
     /// The conversation it's claimed for.
     pub session: Option<String>,
+    pub panel: Option<String>,
+    pub panel_tab: Option<String>,
     pub opener: Option<String>,
     /// The dialog it shows (Chrome's facts), where it shows one.
     pub dialog: Option<Value>,
@@ -157,6 +160,7 @@ pub enum ViewMessage {
     Frame(Frame),
     /// Its answer to a command sent with an id: its words where it refused.
     Answer { id: u64, refused: Option<String> },
+    PanelTabs(Vec<String>),
     /// A typed address names another app's scheme (`mailto:`): a client asks before opening it.
     External { target_id: String, url: String },
     /// Anything else it says (its hello, agents' status, a dialog, the pointer), as it said it.
@@ -212,6 +216,7 @@ fn read_message(message: Value) -> Vec<ViewMessage> {
     let Some(method) = message.get("method").and_then(Value::as_str) else { return Vec::new() };
     let params = message.get("params").cloned().unwrap_or(Value::Null);
     let read = match method {
+        "Kuvo.panelTabs" => serde_json::from_value(params["tabs"].clone()).ok().map(ViewMessage::PanelTabs),
         "Kuvo.pages" => serde_json::from_value(params.clone()).ok().map(ViewMessage::Pages),
         "Kuvo.viewport" => serde_json::from_value(params.clone()).ok().map(ViewMessage::Viewport),
         "Kuvo.external" => match (params.get("targetId").and_then(Value::as_str), params.get("url").and_then(Value::as_str)) {
@@ -230,6 +235,8 @@ fn read_message(message: Value) -> Vec<ViewMessage> {
 pub enum Command {
     /// The pages' facts, again.
     Pages,
+    NewPanelTab { panel: String, tab: String },
+    ClosePanelTab(String),
     /// Pictures of a page, for a view `width` by `height` CSS pixels at `scale` (the display's).
     View { target_id: String, width: u32, height: u32, scale: f32 },
     /// No more pictures.
@@ -377,6 +384,8 @@ impl Command {
     pub fn message(&self, id: Option<u64>) -> Value {
         let (method, params) = match self {
             Command::Pages => ("Kuvo.pages", json!({})),
+            Command::NewPanelTab { panel, tab } => ("Kuvo.newPanelTab", json!({"panel":panel,"tab":tab})),
+            Command::ClosePanelTab(tab) => ("Kuvo.closePanelTab", json!({"tab":tab})),
             Command::View { target_id, width, height, scale } => ("Kuvo.view", json!({ "targetId": target_id, "width": width, "height": height, "scale": scale })),
             Command::StopView => ("Kuvo.view", json!({ "targetId": null })),
             Command::FrameAck(frame_id) => ("Kuvo.frameAck", json!({ "frameId": frame_id })),
@@ -516,6 +525,12 @@ fn read_socket(message: SocketMessage) -> Vec<ViewMessage> {
 }
 
 impl BoxClient {
+    /// Discover the conversation's personal tabs without starting a new browser.
+    pub fn open_panel_tabs(&self, panel: &str) -> Result<BrowserViewConnection, BrowserViewError> {
+        let query = format!("panelTabs={}", crate::paths::query_value(panel));
+        let socket = self.socket(&Request::get(format!("{ROUTE}?{query}")))?;
+        Ok(BrowserViewConnection { incoming: socket.incoming, outgoing: socket.outgoing, next_id: Arc::new(AtomicU64::new(1)) })
+    }
     /// Opens the box's browser's live view: its pages' facts first, then pictures of the page it's
     /// asked to show ([`Command::View`]). A box that doesn't list it isn't asked.
     pub fn open_browser_view(&self) -> Result<BrowserViewConnection, BrowserViewError> {
