@@ -1,0 +1,210 @@
+//! The setup's account as a box answers it (`kuvo/account/*`, docs/architecture/account-plans.md),
+//! for tests and shots: plans and prices, signing in with a code, checkouts whose state a test
+//! moves on, rented sandboxes and the work licence. Nothing real is reached.
+
+use serde_json::{Value, json};
+
+/// How the work licence is held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Licence {
+    #[default]
+    None,
+    /// Bought on its own.
+    Own,
+    /// Included with the first sandbox's plan.
+    Included,
+}
+
+/// A rented sandbox: its name, plan (`starter`, `pro`, `max`), `monthly` or `yearly`, state
+/// (`starting`, `ready`, `renewal_failed`, `paused`…), the key of the computer it joined as (none
+/// while it's getting ready), and its renewal day.
+#[derive(Clone, Debug)]
+pub struct Sandbox {
+    pub id: String,
+    pub name: String,
+    pub plan: &'static str,
+    pub billing: &'static str,
+    pub state: &'static str,
+    pub key: Option<String>,
+    pub renews: &'static str,
+}
+
+impl Sandbox {
+    pub fn new(name: &str, plan: &'static str, billing: &'static str, state: &'static str, renews: &'static str) -> Sandbox {
+        let key = (state != "starting").then(|| format!("key_sb_{name}"));
+        Sandbox { id: format!("sb_{name}"), name: name.to_owned(), plan, billing, state, key, renews }
+    }
+
+    fn rental(&self) -> Value {
+        let (cpus, memory, disk) = size(self.plan);
+        json!({ "id": self.id, "plan": self.plan, "billing": self.billing, "state": self.state, "name": self.name, "computerKey": self.key, "region": "Frankfurt",
+            "cpus": cpus, "memoryGb": memory, "diskGb": disk, "pendingPlan": null, "pendingBilling": null, "overCapacity": false })
+    }
+
+    fn subscription(&self) -> Value {
+        json!({ "id": format!("sub_{}", self.name), "kind": "sandbox", "status": "active", "billing": self.billing, "periodEnd": self.renews, "sandbox": self.rental() })
+    }
+}
+
+/// The account, as the stand-in holds it.
+#[derive(Clone, Debug, Default)]
+pub struct Cloud {
+    pub signed_in: bool,
+    pub licence: Licence,
+    pub sandboxes: Vec<Sandbox>,
+    /// New sandboxes paused for now (`sales: paused`).
+    pub paused: bool,
+    /// A plan sold out (`available: false`).
+    pub sold_out: Option<&'static str>,
+    /// How every checkout stands when it's read (`pending` until a test moves it on).
+    pub checkout: &'static str,
+    /// The checkouts asked for, by plan (or `licence`), and those let go.
+    pub holds: Vec<String>,
+    pub released: Vec<String>,
+    /// The subscriptions cancelled, changed (to which plan), and the waitlists joined.
+    pub cancelled: Vec<String>,
+    pub changed: Vec<(String, String)>,
+    pub waitlisted: Vec<String>,
+    /// The code sent, and the emails it went to; each send's key (`idempotencyKey`).
+    pub sent: Vec<String>,
+    pub keys: Vec<String>,
+}
+
+fn size(plan: &str) -> (u32, u32, u32) {
+    match plan {
+        "starter" => (2, 4, 40),
+        "pro" => (4, 8, 80),
+        _ => (8, 16, 160),
+    }
+}
+
+impl Cloud {
+    /// Signed in, with `sandboxes` and the licence held as `licence`.
+    pub fn signed_in(sandboxes: Vec<Sandbox>, licence: Licence) -> Cloud {
+        Cloud { signed_in: true, licence, sandboxes, checkout: "pending", ..Cloud::default() }
+    }
+
+    pub fn signed_out() -> Cloud {
+        Cloud { checkout: "pending", ..Cloud::default() }
+    }
+
+    fn availability(&self) -> Value {
+        let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
+            let (cpus, memory, disk) = size(id);
+            json!({ "id": id, "name": name, "units": 1, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": self.sold_out != Some(id), "includesLicence": licence, "cpus": cpus, "memoryGb": memory, "diskGb": disk })
+        };
+        json!({ "sales": if self.paused { "paused" } else { "open" }, "sandboxLimit": 5,
+            "plans": [plan("starter", "Starter", 1900, false), plan("pro", "Pro", 4900, true), plan("max", "Max", 9900, true)],
+            "licence": { "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000 } })
+    }
+
+    fn subscriptions(&self) -> Vec<Value> {
+        let mut subscriptions: Vec<Value> = self.sandboxes.iter().filter(|sandbox| !self.cancelled.contains(&format!("sub_{}", sandbox.name))).map(Sandbox::subscription).collect();
+        if self.licence == Licence::Own {
+            subscriptions.push(json!({ "id": "sub_licence", "kind": "licence", "status": "active", "billing": "monthly", "periodEnd": "2027-01-02T00:00:00.000Z", "sandbox": null }));
+        }
+        subscriptions
+    }
+
+    fn licence(&self) -> Value {
+        match self.licence {
+            Licence::None => json!({ "active": false, "via": null, "subscriptionId": null }),
+            Licence::Own => json!({ "active": true, "via": "subscription", "subscriptionId": "sub_licence" }),
+            Licence::Included => json!({ "active": true, "via": "plan", "subscriptionId": self.sandboxes.first().map(|sandbox| format!("sub_{}", sandbox.name)) }),
+        }
+    }
+
+    /// The sandboxes as your computers list them: each with its plan, by the key it joined as (or
+    /// `sandbox:<id>` while it's getting ready).
+    pub fn computers(&self) -> Vec<(Option<String>, Value)> {
+        self.sandboxes
+            .iter()
+            .filter(|sandbox| !self.cancelled.contains(&format!("sub_{}", sandbox.name)))
+            .map(|sandbox| {
+                let mut rental = sandbox.rental();
+                rental["subscriptionId"] = json!(format!("sub_{}", sandbox.name));
+                rental["renews"] = json!(sandbox.renews);
+                rental["status"] = json!("active");
+                (sandbox.key.clone(), rental)
+            })
+            .collect()
+    }
+
+    /// Its answer to `method route`, if it's one of the account's routes; `true`: your computers
+    /// changed.
+    pub fn answer(&mut self, method: &str, route: &str, body: &Value) -> Option<((u16, Value), bool)> {
+        let rest = route.strip_prefix("kuvo/account/")?;
+        let signed_out = || ((401, json!({ "reason": "signed_out", "message": "Sign in first." })), false);
+        Some(match (method, rest) {
+            ("GET", "availability") => ((200, self.availability()), false),
+            ("GET", "me") if self.signed_in => ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false),
+            ("GET", "me") => ((200, json!({ "account": null, "sessionId": null })), false),
+            ("POST", "signin/start") => {
+                let email = body["email"].as_str().unwrap_or_default().to_owned();
+                // (As the account service checks it: 16 to 128 of letters, digits, `_` and `-`.)
+                let key = body["idempotencyKey"].as_str().unwrap_or_default().to_owned();
+                if !(16..=128).contains(&key.len()) || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                    return Some(((400, json!({ "reason": "invalid_request", "message": "The request isn’t valid." })), false));
+                }
+                self.keys.push(key);
+                if !email.contains('@') {
+                    return Some(((400, json!({ "reason": "invalid_email", "message": "That doesn’t look like an email address." })), false));
+                }
+                self.sent.push(email);
+                ((202, json!({ "challengeId": "ch_1", "expiresAt": "2026-12-03T12:10:00.000Z", "resendAt": "2026-12-03T12:01:00.000Z" })), false)
+            }
+            ("POST", "signin/verify") if body["code"] == json!("ABCD1234") => {
+                self.signed_in = true;
+                ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false)
+            }
+            ("POST", "signin/verify") => ((400, json!({ "reason": "wrong_code", "message": "That code isn’t right. Check it and try again.", "attemptsLeft": 4 })), false),
+            ("GET", "sessions") if self.signed_in => ((200, json!({ "sessions": [{ "id": "as_1", "label": "Studio", "createdAt": "2026-12-01T09:00:00.000Z", "lastUsedAt": "2026-12-03T09:00:00.000Z", "current": true }] })), false),
+            ("DELETE", "sessions/as_1") => {
+                self.signed_in = false;
+                ((204, Value::Null), false)
+            }
+            (_, _) if !self.signed_in => signed_out(),
+            ("POST", "holds") => {
+                let plan = body["plan"].as_str().unwrap_or_default().to_owned();
+                self.holds.push(plan.clone());
+                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) })), false)
+            }
+            ("POST", "licence/checkout") => {
+                self.holds.push("licence".into());
+                ((201, json!({ "requestId": format!("lic_{}", self.holds.len()), "checkoutUrl": format!("https://checkout.example/lic_{}", self.holds.len()) })), false)
+            }
+            ("GET", hold) if hold.starts_with("holds/") => {
+                let id = hold.trim_start_matches("holds/");
+                ((200, json!({ "id": id, "state": self.checkout })), false)
+            }
+            ("DELETE", hold) if hold.starts_with("holds/") => {
+                self.released.push(hold.trim_start_matches("holds/").to_owned());
+                ((204, Value::Null), false)
+            }
+            ("GET", "subscriptions") => ((200, json!({ "subscriptions": self.subscriptions() })), false),
+            ("GET", "licence") => ((200, self.licence()), false),
+            ("POST", "billing/portal") => ((200, json!({ "url": "https://billing.example/portal" })), false),
+            ("POST", "waitlist") => {
+                self.waitlisted.push(body["plan"].as_str().unwrap_or_default().to_owned());
+                ((202, json!({ "joined": true })), false)
+            }
+            ("POST", change) if change.starts_with("subscriptions/") && change.ends_with("/change") => {
+                let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
+                let plan = body["plan"].as_str().unwrap_or_default().to_owned();
+                self.changed.push((id.clone(), plan));
+                let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
+                ((200, subscription), true)
+            }
+            ("POST", cancel) if cancel.starts_with("subscriptions/") && cancel.ends_with("/cancel") => {
+                let id = cancel.trim_start_matches("subscriptions/").trim_end_matches("/cancel").to_owned();
+                let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
+                self.cancelled.push(id);
+                if self.licence == Licence::Own && subscription["kind"] == json!("licence") {
+                    self.licence = Licence::None;
+                }
+                ((200, subscription), true)
+            }
+            _ => ((404, json!({ "message": "Not found." })), false),
+        })
+    }
+}
