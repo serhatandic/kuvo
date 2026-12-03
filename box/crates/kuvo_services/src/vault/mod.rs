@@ -42,7 +42,8 @@ pub use session_asks::{
 pub use crypto::{Secret, Values};
 pub use encrypted::Encrypted;
 pub use helper::Launch;
-pub use items::{Item, Kind, site_of};
+pub use items::{Item, Kind};
+pub(crate) use items::site_of;
 pub use signed::{File, Generation, Signed};
 pub use store::{Grant, How, State, Vault, Who};
 

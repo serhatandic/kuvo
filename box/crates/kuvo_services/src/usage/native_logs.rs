@@ -51,7 +51,7 @@ impl Counts {
             .saturating_add(self.cache_write_5m)
             .saturating_add(self.cache_write_1h)
     }
-    pub fn price_tokens(&self) -> super::pricing::Tokens {
+    pub(crate) fn price_tokens(&self) -> super::pricing::Tokens {
         super::pricing::Tokens {
             input: self.input,
             output: self.output,
@@ -562,6 +562,11 @@ pub struct Cursor {
     #[serde(default)]
     codex_format: u8,
 }
+impl Cursor {
+    pub(super) fn current_format(&self, kind: Kind) -> bool {
+        kind != Kind::Codex || self.codex_format == 1
+    }
+}
 fn hash_part(file: &mut File, start: u64, length: usize) -> io::Result<String> {
     file.seek(SeekFrom::Start(start))?;
     let mut buf = vec![0; length];
@@ -665,7 +670,7 @@ pub fn read(file: &Path, kind: Kind, previous: &Cursor, since: i64) -> io::Resul
         .map(|at| at.as_nanos());
     // An older checkpoint admitted noncompact records. Rebuild that file
     // once, then resume its normal append-only cursor.
-    let current_format = kind != Kind::Codex || previous.codex_format == 1;
+    let current_format = previous.current_format(kind);
     if current_format && previous.size == size && previous.modified == modified {
         return Ok(None);
     }

@@ -21,7 +21,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
@@ -138,6 +138,7 @@ fn recheck(
     let state = svc.installations.read().ok()?;
     let nonempty = |state: &installations::Installations| {
         !state.apps.is_empty()
+            || !state.removed_apps.is_empty()
             || !state.skills.is_empty()
             || state
                 .removed_skills

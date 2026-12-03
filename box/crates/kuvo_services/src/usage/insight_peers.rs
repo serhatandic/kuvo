@@ -32,7 +32,7 @@ fn valid_sender(scope: &Scope, sender: &str) -> bool {
 }
 
 impl Service {
-    pub fn peer_reads_whole(&self, service: &str, identity: &str, now: i64) -> bool {
+    pub(crate) fn peer_reads_whole(&self, service: &str, identity: &str, now: i64) -> bool {
         if self.scope().setup.is_none() {
             return false;
         }
@@ -41,7 +41,7 @@ impl Service {
             .expect("usage peer book")
             .reads_whole(self.own_key(), service, identity, now)
     }
-    pub fn cursor_days(
+    pub(crate) fn cursor_days(
         &self,
         provider: &str,
         user: &str,
@@ -54,7 +54,7 @@ impl Service {
             super::super::cursor_history_store::known(&db, provider, user)?,
         ))
     }
-    pub fn save_cursor_day(
+    pub(crate) fn save_cursor_day(
         &self,
         user: &str,
         day: super::super::cursor_history_store::Day,
@@ -66,7 +66,7 @@ impl Service {
         super::super::cursor_history_store::save_day(&mut db, user, day, &pricing, now)
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn keep_cursor_account(
+    pub(crate) fn keep_cursor_account(
         &self,
         provider: &str,
         account: &str,
@@ -84,7 +84,7 @@ impl Service {
         self.changed_index();
         Ok(())
     }
-    pub fn forget_cursor_signin(&self, provider: &str, mark: &str) -> Result<()> {
+    pub(crate) fn forget_cursor_signin(&self, provider: &str, mark: &str) -> Result<()> {
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         if super::super::cursor_history_store::forget_changed(&db, provider, mark)? {
@@ -92,7 +92,7 @@ impl Service {
         }
         Ok(())
     }
-    pub fn retain_cursor_accounts(&self, providers: BTreeSet<String>) -> Result<()> {
+    pub(crate) fn retain_cursor_accounts(&self, providers: BTreeSet<String>) -> Result<()> {
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         if super::super::cursor_history_store::retain(&db, &providers)? {
@@ -123,6 +123,17 @@ impl Service {
             return Ok(());
         }
         let roster = scope.setup.as_ref().map(|_| scope.peers.clone());
+        if old.setup != scope.setup {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .clear();
+        } else {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .retain(|sender, _| scope.peers.contains_key(sender));
+        }
         *old = scope;
         drop(old);
         self.summary_revision
@@ -153,7 +164,18 @@ impl Service {
                     .collect()
             })
             .unwrap_or_default();
-        super::super::history::own(db, now, &identities)
+        let mut accounts = super::super::history::own(db, now, &identities)?;
+        let observed = self.account_scans.lock().expect("usage account scans");
+        for account in &mut accounts {
+            account.scanned = account.scanned.max(
+                observed
+                    .iter()
+                    .filter(|((provider, _), _)| provider == &account.provider)
+                    .map(|(_, at)| *at)
+                    .max(),
+            );
+        }
+        Ok(accounts)
     }
     pub fn history_snapshot(&self, now: i64) -> Result<history_peers::Snapshot> {
         let _gate = self.gate.lock().expect("insights gate");
@@ -207,6 +229,17 @@ impl Service {
         names.extend(scope.historical.clone());
         names.insert(self.own_key().into(), self.name.clone());
         names
+    }
+    pub(super) fn peer_scan(&self, db: &Connection, sender: &str) -> Result<Option<Value>> {
+        let durable = get(db, &format!("peer/{sender}"))?;
+        Ok(durable.map(|stored| {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .get(sender)
+                .filter(|(old, _)| old == &stored)
+                .map_or(stored, |(_, latest)| latest.clone())
+        }))
     }
     pub(super) fn pending_computers(
         &self,
@@ -407,6 +440,7 @@ impl Service {
         {
             return Ok(None);
         }
+        let before = tx.total_changes();
         let mut seq = integer(&tx, "sequence")?;
         let origins = scope.eligible();
         for mut record in records {
@@ -422,22 +456,46 @@ impl Service {
             &format!("cursor-scope/{sender}"),
             &json!(history_scope(&scope)),
         )?;
+        tx.execute("DELETE FROM event WHERE at<?", [now - 366 * DAY])?;
+        let mut observed = None;
+        let mut coverage_saved = false;
         if !more && scanned.is_some_and(|at| at > 0 && at <= now + DAY) {
             let issues = issues
                 .into_iter()
                 .filter(|s| !s.is_empty() && s.len() <= 512)
                 .take(12)
                 .collect::<Vec<_>>();
-            set(
-                &tx,
-                &format!("peer/{sender}"),
-                &json!({"scanned":scanned,"issues":issues}),
-            )?;
+            let key = format!("peer/{sender}");
+            let next = json!({"scanned":scanned,"issues":issues});
+            // A heartbeat can confirm freshness without a new observation. Persist
+            // the first coverage, an issue change or a real page/checkpoint change.
+            match get(&tx, &key)? {
+                Some(old) if tx.total_changes() == before && old["issues"] == next["issues"] => {
+                    observed = Some((old, next));
+                }
+                _ => {
+                    set(&tx, &key, &next)?;
+                    coverage_saved = true;
+                }
+            }
         }
-        tx.execute("DELETE FROM event WHERE at<?", [now - 366 * DAY])?;
+        let changed = tx.total_changes() != before;
         tx.commit()?;
-        self.summary_revision
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(observation) = observed {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .insert(sender.into(), observation);
+        } else if coverage_saved {
+            self.peer_observations
+                .lock()
+                .expect("peer usage observations")
+                .remove(sender);
+        }
+        if changed {
+            self.summary_revision
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         // Acknowledge even the final nonempty page by asking at its new cursor.
         // An empty final reply stops the exchange. Later live pages can be pushed
         // from the acknowledged cursor without waiting for the next heartbeat.

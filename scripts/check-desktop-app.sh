@@ -165,7 +165,7 @@ if (manifest.launch === "rust") {
   if (!list) fail("the Rust release pins (UPDATE_KEYS) couldn't be read.");
   pins = list[1].split(",").map(name => name.trim()).filter(Boolean).map(name => {
     if (!/^[A-Z_0-9]+$/.test(name)) fail("a Rust release pin name couldn't be read.");
-    const pin = source.match(new RegExp('^pub const ' + name + ': &str = "([^"]*)";$', "m"));
+    const pin = source.match(new RegExp('^pub(?:\\([a-z]+\\))? const ' + name + ': &str = "([^"]*)";$', "m"));
     if (!pin) fail("a Rust release pin value couldn't be read.");
     return pin[1];
   }).filter(Boolean);

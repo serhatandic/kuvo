@@ -19,7 +19,8 @@ use crate::{
     accounts::{AgentKind, Provider},
     feed::Feed,
     program_updates::{
-        Accounts, Changed, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
+        Accounts, Changed, Definition, FileStamp, InstallResult, Maintenance, Program, ProgramUpdates, UpdateResult,
+        file_stamp,
         install,
         notices::{ProgramNow, Served, UpdateNotices, agents_update_themselves},
         store,
@@ -257,10 +258,13 @@ impl AccountRows {
         let cell: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>> = Arc::default();
         let (feed, told, noting) = (agents.feed().clone(), agents.clone(), cell.clone());
         let changed: Changed = Arc::new(move |program: &str, ended: Option<&UpdateResult>| {
-            if let Some(result) = ended
-                && let Some(inner) = noting.get().and_then(std::sync::Weak::upgrade)
-            {
-                AccountRows(inner).ended(program, result.updated);
+            if let Some(inner) = noting.get().and_then(std::sync::Weak::upgrade) {
+                if inner.notices.progress(program, ended) {
+                    feed.emit("kuvo.updates.notices.updated", json!({}));
+                }
+                if let Some(result) = ended {
+                    AccountRows(inner).ended(program, result.updated);
+                }
             }
             tell(&feed, &told, program);
         });
@@ -276,6 +280,9 @@ impl AccountRows {
             seen: Plain::default(),
         }));
         let _ = cell.set(Arc::downgrade(&rows.0));
+        if rows.0.notices.recover_interrupted() {
+            rows.feed().emit("kuvo.updates.notices.updated", json!({}));
+        }
         rows.check_programs();
         rows
     }
@@ -315,11 +322,7 @@ impl AccountRows {
                     }
                 }
                 for entry in programs {
-                    let Some(definition) = entry.agent.program() else {
-                        continue;
-                    };
-                    let value = rows.0.updates.maintenance(&definition, false).await;
-                    if rows.noted(&entry, value) {
+                    if rows.read_program(&entry, false).await.is_some_and(|(_, changed)| changed) {
                         for each in rows.0.agents.roster().all() {
                             if each.account.kind == entry.account.kind {
                                 rows.feed().emit(
@@ -337,7 +340,11 @@ impl AccountRows {
 
     /// What `entry`'s program is now, as just read: its notices decided, and whether that's
     /// news. A version that moved on (updated in Terminal) runs anew in each account with it.
-    fn noted(&self, entry: &Entry, value: Maintenance) -> bool {
+    fn noted(&self, entry: &Entry, definition: &Definition, stamp: Option<FileStamp>, value: Maintenance) -> Option<bool> {
+        let current = || entry.agent.program().is_some_and(|now| {
+            now.executable == definition.executable && file_stamp(&now.executable) == stamp
+        });
+        if !current() { return None; }
         let kind = entry.account.kind;
         let program = kind.name();
         let roster = self.0.agents.roster();
@@ -360,16 +367,24 @@ impl AccountRows {
                 drop(self.0.updates.update(Arc::new(own.clone())));
             }
         }
-        let decided = self.0.notices.note(
-            ProgramNow {
-                program: program.into(),
-                name: kind.display_name().into(),
-                provider: own.account.provider().to_string(),
-                maintenance: value.clone(),
-                updates: own.agent.program().is_some() && value.command.is_some(),
-            },
-            automatic,
-        );
+        let (decided, before) = self.0.updates.with_running(program, |running| {
+            // An asynchronous version read of a replaced executable must not retire the
+            // result just published by the updater. The callback shares this observation gate.
+            if !current() { return None; }
+            let decided = self.0.notices.note_running(
+                ProgramNow {
+                    program: program.into(),
+                    name: kind.display_name().into(),
+                    provider: own.account.provider().to_string(),
+                    maintenance: value.clone(),
+                    updates: value.command.is_some(),
+                },
+                automatic,
+                running,
+            );
+            let before = lock(&self.0.maintained).insert(program.into(), value.clone());
+            Some((decided, before))
+        })?;
         if let Some(notice) = decided.told {
             self.feed()
                 .emit("kuvo.updates.notice", json!({ "notice": notice }));
@@ -377,7 +392,6 @@ impl AccountRows {
         if decided.changed {
             self.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
-        let before = lock(&self.0.maintained).insert(program.into(), value.clone());
         if let Some(before) = &before
             && before.installed != value.installed
         {
@@ -409,7 +423,15 @@ impl AccountRows {
             self.feed()
                 .emit("model.updated", json!({ "program": program }));
         }
-        before.as_ref() != Some(&value)
+        Some(before.as_ref() != Some(&value))
+    }
+
+    async fn read_program(&self, entry: &Entry, fresh: bool) -> Option<(Maintenance, bool)> {
+        let definition = entry.agent.program()?;
+        let stamp = file_stamp(&definition.executable);
+        let value = self.0.updates.maintenance(&definition, fresh).await;
+        let changed = self.noted(entry, &definition, stamp, value.clone())?;
+        Some((value, changed))
     }
 
     /// An update of `program` ended: what it is now is noted (its accounts run it anew if its
@@ -427,10 +449,7 @@ impl AccountRows {
         let (rows, program) = (self.clone(), program.to_owned());
         tokio::spawn(async move {
             // (Read afresh by the update: what its accounts list from here.)
-            if let Some(definition) = entry.agent.program() {
-                let value = rows.0.updates.maintenance(&definition, false).await;
-                rows.noted(&entry, value);
-            }
+            rows.read_program(&entry, false).await;
             if updated {
                 rows.feed()
                     .emit("model.updated", json!({ "program": program }));
@@ -441,23 +460,22 @@ impl AccountRows {
     /// Its version and the newest, if they come soon (checking may ask Homebrew or npm): what was
     /// known before otherwise, and its row is said again once they come.
     async fn maintained_soon(&self, entry: &Entry, fresh: bool) -> Option<Maintenance> {
-        let definition = entry.agent.program()?;
+        entry.agent.program()?;
         let (rows, account) = (self.clone(), entry.clone());
         let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let late = answered.clone();
         let asked = tokio::spawn(async move {
-            let value = rows.0.updates.maintenance(&definition, fresh).await;
-            if rows.noted(&account, value.clone()) && late.load(std::sync::atomic::Ordering::SeqCst)
-            {
+            let (value, changed) = rows.read_program(&account, fresh).await?;
+            if changed && late.load(std::sync::atomic::Ordering::SeqCst) {
                 rows.feed().emit(
                     "integration.updated",
                     json!({ "integrationID": account.account.provider().to_string() }),
                 );
             }
-            value
+            Some(value)
         });
         let value = match tokio::time::timeout(Duration::from_secs(2), asked).await {
-            Ok(Ok(value)) => Some(value),
+            Ok(Ok(Some(value))) => Some(value),
             _ => lock(&self.0.maintained)
                 .get(entry.account.kind.name())
                 .cloned(),

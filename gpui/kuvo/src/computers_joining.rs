@@ -34,7 +34,7 @@ pub fn status_line(id: &str, words: String, waiting: bool, cx: &App) -> AnyEleme
 }
 
 /// Try Again, quiet and small; "Trying again…" and off while it's asked.
-pub fn retry_button(id: &str, busy: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+pub(crate) fn retry_button(id: &str, busy: bool, on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
     let selector = format!("joining-retry-{id}");
     let button = Button::new(SharedString::from(selector.clone()), if busy { "Trying again…" } else { "Try Again" }).size(ButtonSize::Small);
     let button = if busy { button.disabled(true) } else { button.on_click(on_retry) };

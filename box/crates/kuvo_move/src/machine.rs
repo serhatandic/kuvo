@@ -44,8 +44,9 @@ pub(super) fn run(
     completed: &mut impl FnMut(Step),
 ) -> Result<(), Error> {
     // Refuse unknown link formats before changing any state.
-    let link_path = disk.path("run/link.json")?;
-    let link = LINK.read(&link_path)?;
+    let link_path = disk.path(kuvo_store::link::PATH)?;
+    let link_lock = kuvo_store::link::lock(&link_path)?;
+    let link = kuvo_store::link::read(&link_path)?.map(|value| LINK.decode(value)).transpose()?;
     settings::take(disk, account_home)?;
     completed(Step::Settings);
     kit(disk)?;
@@ -54,8 +55,9 @@ pub(super) fn run(
         && link.version == 0
         && let Some(projected) = legacy_link(link.fields)
     {
-        save_json(&link_path, &LINK.encode(projected))?;
+        kuvo_store::link::write(&link_path, &LINK.encode(projected))?;
     }
+    drop(link_lock);
     completed(Step::Link);
     outbox(disk)?;
     completed(Step::Outbox);
@@ -342,8 +344,7 @@ fn carry_zone(disk: &Disk, kit: Kit) -> Result<(), Error> {
     let known = |value: &str| jiff::tz::TimeZone::get(value).is_ok();
     let wakes = files::read(&disk.path("wakes/timezone")?)?.unwrap_or_default();
     let wakes = String::from_utf8_lossy(&wakes);
-    let launch = files::read(&disk.path("run/launch.env")?)?.unwrap_or_default();
-    let launch = String::from_utf8_lossy(&launch);
+    let launch = files::read_text(&disk.path("run/launch.env")?)?.unwrap_or_default();
     let from_kit = kit
         .time_zone
         .as_deref()

@@ -15,22 +15,53 @@ pub fn schema(db: &Connection) -> rusqlite::Result<()> {
       CREATE TABLE IF NOT EXISTS engine_hosted_call(source TEXT NOT NULL,version INTEGER NOT NULL,call TEXT NOT NULL,provider TEXT NOT NULL,at INTEGER NOT NULL,model TEXT NOT NULL,tokens INTEGER NOT NULL,cost REAL NOT NULL,PRIMARY KEY(source,version,call));
       CREATE INDEX IF NOT EXISTS engine_hosted_at ON engine_hosted_call(at,call);")
 }
-pub fn source(db: &Connection, key: &str, path: &str, now: i64, go: &str, zen: &str) -> Result<()> {
+pub fn source(
+    db: &Connection,
+    key: &str,
+    path: &str,
+    now: i64,
+    go: &str,
+    zen: &str,
+    changed: bool,
+) -> Result<()> {
     db.execute(
-        "INSERT OR REPLACE INTO engine_channel VALUES(?,?,?,?,?)",
-        params![key, path, now, go, zen],
+        "INSERT INTO engine_channel VALUES(?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET path=excluded.path,scanned=excluded.scanned,go_place=excluded.go_place,zen_place=excluded.zen_place
+         WHERE ?6 OR path IS NOT excluded.path OR go_place IS NOT excluded.go_place OR zen_place IS NOT excluded.zen_place",
+        params![key, path, now, go, zen, changed],
     )?;
     Ok(())
 }
-pub fn reset(db: &Connection, key: &str, version: i64) -> Result<()> {
-    db.execute(
-        "DELETE FROM engine_hosted_call WHERE source=? AND version=?",
-        params![key, version],
+/// Start a full scan with the existing call IDs. Each observed record removes
+/// its ID from this set; only leftovers have genuinely disappeared. A fresh
+/// index does not need to retain all the newly read IDs in memory.
+pub fn full_scan_existing(
+    db: &Connection,
+    key: &str,
+    version: i64,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut query = db.prepare("SELECT call FROM engine_hosted_call WHERE source=?1 AND version=?2 UNION SELECT call FROM engine_codex_call WHERE source=?1 AND table_version=?2")?;
+    let rows = query.query_map(params![key, version], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn finish_full_scan(
+    db: &Connection,
+    key: &str,
+    version: i64,
+    missing: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut hosted = db
+        .prepare_cached("DELETE FROM engine_hosted_call WHERE source=? AND version=? AND call=?")?;
+    let mut codex = db.prepare_cached(
+        "DELETE FROM engine_codex_call WHERE source=? AND table_version=? AND call=?",
     )?;
-    db.execute(
-        "DELETE FROM engine_codex_call WHERE source=? AND table_version=?",
-        params![key, version],
-    )?;
+    for call in missing {
+        hosted.execute(params![key, version, call])?;
+        codex.execute(params![key, version, call])?;
+    }
     Ok(())
 }
 /// Only directory metadata is enumerated, not message rows. An unreadable
@@ -59,10 +90,10 @@ pub fn observe(db: &Connection, key: &str, record: &Record) -> Result<()> {
         || !matches!(record.role.as_str(), "assistant" | "compaction")
         || cost.is_none()
     {
-        db.execute(
+        db.prepare_cached(
             "DELETE FROM engine_hosted_call WHERE source=? AND version=? AND call=?",
-            params![key, record.version, record.call],
-        )?;
+        )?
+        .execute(params![key, record.version, record.call])?;
         return Ok(());
     }
     let n = |v: &serde_json::Value| {
@@ -85,8 +116,9 @@ pub fn observe(db: &Connection, key: &str, record: &Record) -> Result<()> {
             .sum()
         })
         .clamp(0., 1e15) as u64;
-    db.execute(
-        "INSERT OR REPLACE INTO engine_hosted_call VALUES(?,?,?,?,?,?,?,?)",
+    db.prepare_cached(
+        "INSERT INTO engine_hosted_call VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,version,call) DO UPDATE SET provider=excluded.provider,at=excluded.at,model=excluded.model,tokens=excluded.tokens,cost=excluded.cost
+         WHERE provider IS NOT excluded.provider OR at IS NOT excluded.at OR model IS NOT excluded.model OR tokens IS NOT excluded.tokens OR cost IS NOT excluded.cost")?.execute(
         params![
             key,
             record.version,

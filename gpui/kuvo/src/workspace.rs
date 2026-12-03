@@ -944,6 +944,8 @@ impl Workspace {
                     composer.update(cx, |composer, cx| composer.set_computer(asked.clone(), cx));
                 }
                 self.permissions.update(cx, |permissions, cx| permissions.read(cx));
+                // Keep the frequently opened Insights page ready before the user visits it.
+                self.insights.update(cx, |view, cx| view.read_again(cx));
                 let kind = self.info.as_ref().map(|info| info.kind.clone()).unwrap_or_default();
                 for (_, view) in self.areas.clone() {
                     view.update(cx, |view, cx| {
@@ -1568,6 +1570,10 @@ impl Workspace {
             return self.close_notifications(cx);
         }
         self.notifications_open = true;
+        // (What the box keeps in the bell is seen once it's opened: the dot goes, the rows stay.)
+        if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
+            notifier.update(cx, |notifier, cx| notifier.opened(cx));
+        }
         cx.notify();
     }
 
@@ -1730,7 +1736,7 @@ impl Workspace {
             ("unreached", title, detail, false, true, Some(("Try Again".to_owned(), BlockedDo::TryAgain)))
         } else if let Some((feature, page, shows)) = self.area_feature()
             && self.info.as_ref().is_some_and(|info| info.compatibility.is_behind())
-            && !self.client.gate().has(feature)
+            && !self.client.drawn_gate().has(feature)
         {
             let computer = if name == "This Mac" { "this Mac" } else { name.as_str() };
             let title = format!("Kuvo on {computer} needs to update to show {page}");
@@ -5069,7 +5075,7 @@ impl Render for Workspace {
             self.place_panel(cx);
         }
         let in_insights = self.area == Area::Insights;
-        let show_insights = in_insights && self.client.gate().has("usage.insights");
+        let show_insights = in_insights && self.client.drawn_gate().has("usage.insights");
         let insights = self.insights.clone();
         insights.update(cx, |view, cx| view.shown(show_insights, cx));
         // The Library only where this computer's Kuvo has one: its rail button, ⌃7 and View ›

@@ -11,7 +11,7 @@ pub use peers::{
     Asked, LibraryPeers, PartState, PeerComputer, filter_peer_copy, is_part, keep_part, kept_part,
     library_for_peer, merged,
 };
-pub use routes::{FEATURES, LibraryHandle, filter_of, register};
+pub use routes::{FEATURES, LibraryHandle, register};
 pub use service::{LibraryOptions, LibraryService};
 pub use store::{Filter, Handover, How, Item, LibraryKind, LibraryStore, LibraryStoreError};
 pub use thumbnails::{Thumbnail, ThumbnailPlatform, Thumbnails};

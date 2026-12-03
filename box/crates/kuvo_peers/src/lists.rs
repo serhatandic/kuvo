@@ -138,6 +138,8 @@ pub struct Lists {
     pub catalog: Catalog,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bots: Option<BTreeMap<String, BotActivity>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_reason: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -187,6 +189,7 @@ pub struct LocalList {
     pub gone: BTreeMap<String, serde_json::Value>,
     pub needs_you: Option<Vec<NeedsYou>>,
     pub pending: Option<Vec<String>>,
+    pub pull_reason: Option<String>,
 }
 
 impl LocalList {
@@ -233,6 +236,7 @@ impl LocalList {
             .needs_you()
             .map(|rows| rows.iter().filter_map(|row| serde_json::from_value(row.clone()).ok()).collect());
         list.pending = Some(catalog.pending().to_vec()).filter(|pending| !pending.is_empty());
+        list.pull_reason = catalog.pull_reason().map(str::to_owned);
         Some(list)
     }
 
@@ -378,7 +382,7 @@ pub struct QueueWaitingItem {
 impl Local {
     pub fn load(run: &Path) -> Self {
         // Layout 23 predates project counts in some kept files.
-        let list = kept::read::<serde_json::Value>(&run.join("lists/sessions.json")).and_then(
+        let list = kuvo_store::session_seed::read(run,
             |mut value| {
                 for facts in value.get_mut("projects")?.as_object_mut()?.values_mut() {
                     let facts = facts.as_object_mut()?;
@@ -491,6 +495,7 @@ impl Local {
             queues,
             catalog: self.catalog.clone(),
             bots: self.bots.clone(),
+            pull_reason: list.pull_reason.clone(),
         })
     }
 }
@@ -889,7 +894,14 @@ impl View {
             .map(|row| (row.session.clone(), row))
             .collect();
 
+        let mut pull_reasons = BTreeMap::new();
+        if let Some(reason) = local_list.and_then(|list| list.pull_reason.as_ref()) {
+            pull_reasons.insert(local.id.clone(), reason.clone());
+        }
         for (lists, origin) in self.list_origins(now) {
+            if let Some(reason) = &lists.pull_reason {
+                pull_reasons.insert(origin.computer.id.clone(), reason.clone());
+            }
             let project_key = |folder: &str| format!("{}:{folder}", origin.computer.id);
             let mut remote = BTreeMap::new();
             for row in &lists.sessions {
@@ -988,6 +1000,7 @@ impl View {
                 .and_then(|list| list.pending.clone())
                 .filter(|pending| !pending.is_empty()),
             pending_computers: Some(pending_computers),
+            pull_reasons: (!pull_reasons.is_empty()).then_some(pull_reasons),
         })
     }
 

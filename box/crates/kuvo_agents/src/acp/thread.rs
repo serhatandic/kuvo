@@ -162,10 +162,10 @@ impl Conversation {
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?
     }
 
-    pub async fn prepare_records(&self) -> io::Result<()> {
+    pub(crate) async fn prepare_records(&self) -> io::Result<()> {
         self.send(Command::PrepareRecords).await
     }
-    pub async fn unprepare_records(&self) -> io::Result<()> {
+    pub(crate) async fn unprepare_records(&self) -> io::Result<()> {
         self.send(Command::UnprepareRecords).await
     }
     pub async fn handover(&self) -> io::Result<()> {

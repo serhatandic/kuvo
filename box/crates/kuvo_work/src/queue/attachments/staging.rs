@@ -150,7 +150,7 @@ impl ClientFiles {
         Ok(carried.into())
     }
 
-    pub fn stage_agent(
+    pub(crate) fn stage_agent(
         &self,
         store: &Store,
         given: Option<&Value>,
@@ -452,12 +452,9 @@ impl AgentPlaces {
             .filter_map(|folder| folder.canonicalize().ok())
             .collect();
         let own = directory.and_then(|folder| folder.canonicalize().ok());
-        let projects: Value = fs::read(home.join("box/projects.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let others = store::array(projects.get("projects"))
-            .iter()
+        let projects = kuvo_store::projects::ProjectList::<Value>::read(&home.join("box/projects.json"))
+            .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+        let others = projects.projects.iter()
             .find(|project| {
                 directory.is_some_and(|directory| {
                     project["directory"].as_str().map(Path::new) == Some(directory)
@@ -641,7 +638,7 @@ impl Staged {
         }).collect::<Result<Vec<_>,_>>().map(Value::from)
     }
 
-    pub fn with_ids(mut self, ids: impl Iterator<Item = String>) -> Self {
+    pub(crate) fn with_ids(mut self, ids: impl Iterator<Item = String>) -> Self {
         for (entry, id) in self.entries.iter_mut().zip(ids) {
             entry.id = Some(id);
         }

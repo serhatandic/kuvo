@@ -863,6 +863,14 @@ previous one. A compatible engine stays running across the release switch.
   computer's notice, while `data.notice` is the updater's ID. `data.computerID`,
   `data.computerName`, and `subtitle` name the owner; `data.version` is the offered version and
   `data.from` is the installed (or previous) version, when known.
+  At most one update row per program and computer is served. When its computer reports
+  `data.updateState` (`"available"`, `"updating"`, `"updated"`, or `"failed"` with `data.updateError`),
+  that is the authoritative state of the row, including after a reconnect. Its ID stays the
+  same for the offered version and its result; a newer version supersedes it. Clients use the
+  owner name even for results, and only the origin's reach state for offline indications
+  (the merged box supplies `data.awayReason` only when away). The box supplies the existing
+  action/status words in `data.updateLabel`, when there is a button or progress label.
+  Update progress reported by the owner is not inferred from a client's polling connection.
 - With `notices.retained`, the bell is a projection of the latest full feed, not an append-only
   list of new events. `data.seen: "1"` means no new dot or system notification, not removal;
   `pending: "1"` still identifies a retained update. POST `kuvo/setup/notices/seen` or
@@ -1037,7 +1045,9 @@ What a client must know that the routes don't say.
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
 - **Insights.** The box makes the whole screen (`…/insights/summary`); a client draws it as it
-  comes. An answer with `asOf` is the last one kept for that query: ask again shortly. Peers sync
+  comes. An answer with `asOf` is the last usable one for that query while it is being refreshed:
+  draw its numbers and ask again shortly. A computer still sending its usage does not withhold
+  numbers already counted here; `pendingComputers` names the parts still awaited. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
   `usr_you`). Every item is kept by the setup's main (#5340): every other box keeps a read copy and
@@ -1082,6 +1092,12 @@ closes the socket.
   replaces one not yet sent. The client sends `Kuvo.view` (a null target stops pictures),
   `.frameAck` (only once a picture is shown), `.frameDropped`, `.go`, `.input` (CDP's input
   fields), `.upload` (50 MiB at most), `.hold`, `.claim` and `.dialogAnswer`.
+- With `browser.panel-tabs`, a view sends `Kuvo.newPanelTab {panel, tab}` (the conversation
+  ID, or empty for the landing panel, and a unique stable tab ID) and receives `{targetId}`. Its view, input and navigation
+  resolve that tab ID in page facts (`panelTab`) and use its current target, not the global active target. Repeating creation with the same tab ID returns the existing target. `Kuvo.closePanelTab {tab}` closes only
+  personal tabs. Disconnecting does not close them. Opening the same socket route with
+  `?panelTabs=<encoded conversation ID>` returns `Kuvo.panelTabs {tabs}` (stable tab IDs) for restoration
+  without launching an unused browser. Agents list personal tabs but cannot claim or close them.
 - A frame is binary: 4 bytes of big-endian header length, the header JSON
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two

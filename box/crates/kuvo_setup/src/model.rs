@@ -265,38 +265,37 @@ pub(crate) fn matches_grant(device: &Value, key: &str, pairing: &str) -> bool {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Link(pub kuvo_store::link::Link<Setup, AuthorityFields>);
+
+impl std::ops::Deref for Link {
+    type Target = kuvo_store::link::Link<Setup, AuthorityFields>;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+impl std::ops::DerefMut for Link {
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Link {
-    #[serde(skip)]
-    pub devices_disabled: bool,
-    #[serde(default)]
-    pub format_version: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sign: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<Setup>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared_setup: Option<String>,
+pub(crate) struct AuthorityFields {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "known_shared")]
     pub shared: Shared,
     #[serde(default, deserialize_with = "known_outcomes")]
     pub shared_outcomes: Outcomes,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "leadership_by_epoch")]
     pub leadership: BTreeMap<u64, Envelope>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub installer_invites: BTreeMap<String, crate::installer::Invitation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_machine_cleanup: BTreeMap<String, String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+}
+
+fn leadership_by_epoch<'de, D: serde::Deserializer<'de>>(given: D) -> Result<BTreeMap<u64, Envelope>, D::Error> {
+    BTreeMap::<String, Envelope>::deserialize(given)?
+        .into_iter()
+        .map(|(epoch, envelope)| Ok((epoch.parse().map_err(serde::de::Error::custom)?, envelope)))
+        .collect()
 }
 
 pub(crate) struct Identity {
@@ -324,7 +323,7 @@ impl Identity {
         })
     }
 
-    pub fn self_peer(&self, kind: ComputerKind, name: &str) -> Peer {
+    pub(crate) fn self_peer(&self, kind: ComputerKind, name: &str) -> Peer {
         Peer {
             key: self.public.clone(),
             sign: Some(self.sign.clone()),
@@ -389,7 +388,7 @@ impl Link {
             .ok_or(Error::Conflict)
     }
 
-    pub fn member_list(&self) -> Result<Membership, Error> {
+    pub(crate) fn member_list(&self) -> Result<Membership, Error> {
         let setup = self.setup()?;
         if self.shared_setup.as_ref() != Some(&setup.position.id) {
             return Err(Error::Invalid("shared setup scope"));
@@ -399,11 +398,11 @@ impl Link {
 
     /// Only signed, admitted former members can be historical usage origins.
     /// Keep this authority check shared by backup restore and live Insights.
-    pub fn historical_insight_origins(&self) -> Result<BTreeMap<String, String>, Error> {
+    pub(crate) fn historical_insight_origins(&self) -> Result<BTreeMap<String, String>, Error> {
         let setup = self.setup()?;
         self.historical_insight_origins_for(Some(&setup.position.id))
     }
-    pub fn historical_insight_origins_for(
+    pub(crate) fn historical_insight_origins_for(
         &self,
         scope: Option<&str>,
     ) -> Result<BTreeMap<String, String>, Error> {
@@ -647,7 +646,7 @@ impl Link {
         Ok(proof)
     }
 
-    pub fn check_capacity(&self) -> Result<(), Error> {
+    pub(crate) fn check_capacity(&self) -> Result<(), Error> {
         if serde_json::to_vec(&self.shared)
             .expect("shared values serialize")
             .len()
@@ -681,4 +680,44 @@ pub(crate) fn receipt(
         proof,
         status: "committed".into(),
     })
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use crate::{actor::{LINK, update_link}, storage::Files};
+
+    #[test]
+    fn legacy_link_fields_and_unknown_shared_records_survive_an_actor_save() {
+        let home = tempfile::tempdir().unwrap();
+        let files = Files::new(home.path().to_owned());
+        let kept = json!({
+            "formatVersion": 1, "id": "legacy", "name": "Computer", "phones": [],
+            "leadership": { "1": {"d":"old document","s":"old signature"} },
+            "shared": {
+                "setupTimeZone":{"sequence":1,"value":"UTC"},
+                "setupFutureKind":{"sequence":2,"value":"keep"}
+            }
+        });
+        files.write(LINK, &kept).unwrap();
+        let before: Link = files.read(LINK).unwrap().unwrap();
+        assert_eq!(before.id.as_deref(), Some("legacy"));
+        assert_eq!(before.leadership[&1].d, "old document");
+        let mut next = before.clone();
+        next.shared.get_mut(&SharedKind::SetupTimeZone).unwrap().value = json!("Europe/Istanbul");
+        // Another writer changed a legacy field after the actor read its record.
+        {
+            let _lock = kuvo_store::link::lock(&files.path(LINK)).unwrap();
+            let mut current = kept;
+            current["phones"] = json!([{"key":"old device"}]);
+            files.write(LINK, &current).unwrap();
+        }
+        update_link(&files, &before, &mut next, ComputerKind::Machine).unwrap();
+        let actual: Value = files.read(LINK).unwrap().unwrap();
+        assert_eq!(actual["phones"], json!([{"key":"old device"}]));
+        assert_eq!(actual["shared"]["setupFutureKind"]["value"], "keep");
+        assert_eq!(actual["shared"]["setupTimeZone"]["value"], "Europe/Istanbul");
+        assert_eq!(actual["leadership"]["1"]["s"], "old signature");
+        assert_eq!(next.extra["phones"], actual["phones"]);
+    }
 }

@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import {createHash} from "node:crypto";
 import {test} from "node:test";
+import {DatabaseSync} from "node:sqlite";
+import {seedLongOutputHistory} from "./output-history.mjs";
 import {boxBinary, write, request} from "./adapter.mjs";
 import {bench} from "./bench.mjs";
 
@@ -89,13 +91,21 @@ test("a missing file can be restored after its absence is listed",opts,async t=>
 });
 
 test("a corrupt complete artifact journal record cannot be treated as an empty history",opts,async t=>{
-  const {here,child,root,v1,copy}=await fixture(t,"artifact-corrupt");
+  const {here,child,root,v1,copy,id}=await fixture(t,"artifact-corrupt");
   await child.stop();
-  fs.appendFileSync(path.join(root,"log/2026-10.jsonl"),"{not-json}\n");
+  const journal=path.join(root,"log/2026-10.jsonl");
+  const length=fs.statSync(journal).size;
+  fs.appendFileSync(journal,"{not-json}\n");
   const record=await here.start().ready();
   const storage=await request(record,"GET","kuvo/artifacts/storage",undefined,headers);
   assert.notEqual(storage.status,200,storage.text);
   assert.equal(fs.readFileSync(copy(v1),"utf8"),v1);
+  // A failed rebuild rolls its staging tables back, so correcting the
+  // journal lets the same resident retry without discarding its history.
+  fs.truncateSync(journal,length);
+  const repaired=await request(record,"GET",`kuvo/artifacts/${id}`,undefined,headers);
+  assert.equal(repaired.status,200,repaired.text);
+  assert.equal(repaired.json.versions.length,2);
 });
 
 test("only an unfinished journal tail is discarded and old versions remain readable",opts,async t=>{
@@ -109,4 +119,37 @@ test("only an unfinished journal tail is discarded and old versions remain reada
   const detail=await request(record,"GET",`kuvo/artifacts/${id}`,undefined,headers);
   assert.equal(detail.json.versions.length,2);
   assert.equal(fs.readFileSync(copy(v1),"utf8"),v1);
+});
+
+// The strict index replay on upgrade must finish before the resident's
+// 120-second trial ends, even if one output has thousands of saved versions.
+test("a large Outputs journal replays before the resident trial deadline", { skip: boxBinary().typescript, timeout: 100000 }, async t => {
+  const { computer } = await bench(t);
+  const system = process.platform === "win32" ? path.join(process.env.SystemRoot, "System32") : "/usr/bin:/bin";
+  const here = await computer("Long Outputs history", boxBinary(), () => ({
+    PATH: system, KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off",
+    KUVO_TEST_RELEASE_FEED: "http://127.0.0.1:9/boxes.json",
+  }));
+  const { id, updated } = seedLongOutputHistory(here.home);
+  const began = performance.now();
+  const child = here.start();
+  const record = await child.ready();
+  const ready = await request(record, "GET", "kuvo/info", undefined, headers, 60000);
+  assert.equal(ready.status, 200, ready.text);
+  assert.ok(performance.now() - began < 60000, "Replay must leave time to confirm the trial.");
+  const output = await request(record, "GET", "kuvo/artifacts/" + id, undefined, headers);
+  assert.equal(output.status, 200, output.text);
+  assert.equal(output.json.versions.length, 5905);
+  assert.equal(output.json.versions[0].n, 1);
+  assert.equal(output.json.versions[0].edits, 2); // a later interleaved entry replaces it
+  assert.equal(output.json.versions.at(-1).n, 5905);
+  assert.equal(output.json.updated, Date.parse(updated) / 1000);
+  assert.equal(output.json.pinned.by, "you"); // final header-only entry
+  await child.stop();
+  const db = new DatabaseSync(path.join(here.home, "artifacts/index-v1.sqlite"), { readOnly: true });
+  try {
+    const scopes = db.prepare("SELECT name FROM scope WHERE kind = 'session' AND id = ? ORDER BY name").all(id);
+    assert.deepEqual(scopes.map(row => row.name), ["ses_fixture", "ses_older_scope"]);
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'replay_%'").all(), []);
+  } finally { db.close(); }
 });

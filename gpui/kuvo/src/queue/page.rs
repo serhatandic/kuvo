@@ -864,10 +864,23 @@ impl QueueView {
             Sheet::NewLabel => ("New Label".to_owned(), "Add Label", false),
             Sheet::EditLabel(_) => ("Edit Label".to_owned(), "Save", false),
             Sheet::RemoveLabel(id) => (format!("Remove {}?", name_of(id)), "Remove", true),
+            Sheet::DeleteNote { .. } => ("Delete this comment?".to_owned(), "Delete", true),
             _ => (String::new(), "Save", false),
         };
+        let removes = match sheet {
+            Sheet::DeleteNote { note, .. } => {
+                let at = self.whole().and_then(|whole| whole.notes.iter().find(|each| each.id.as_deref() == Some(note.as_str()))).map(|each| each.at);
+                let answered = at.is_some_and(|at| self.whole().is_some_and(|whole| whole.notes.iter().any(|each| each.reply_to == Some(at))));
+                if answered {
+                    "It’s deleted on every computer; its replies stay. The item’s activity says a comment was deleted, without its words."
+                } else {
+                    "It’s deleted on every computer. The item’s activity says a comment was deleted, without its words."
+                }
+            }
+            _ => "It comes off every item that has it. The items themselves stay as they are.",
+        };
         let body: AnyElement = if danger {
-            div().debug_selector(|| "sheet-removes".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child("It comes off every item that has it. The items themselves stay as they are.").into_any_element()
+            div().debug_selector(|| "sheet-removes".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(removes).into_any_element()
         } else {
             let picked = self.label_color.clone();
             let colors = self.queue().map(|said| said.colors.clone()).unwrap_or_default();
@@ -935,10 +948,10 @@ impl QueueView {
         let editor_width = if self.enlarged { f32::from(self.viewport.width) } else { 748. };
         let (width, body) = match &sheet {
             Sheet::New => (editor_width, self.item_sheet(true, window, cx)),
-            Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) => (400., self.label_sheet(&sheet, cx)),
+            Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } => (400., self.label_sheet(&sheet, cx)),
         };
         // Return confirms a label's sheet from anywhere in it (a colour just picked, a removal asked).
-        let enter_saves = matches!(sheet, Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_));
+        let enter_saves = matches!(sheet, Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. });
         div()
             .id(gpui::SharedString::from(format!("queue-sheet-{sheet:?}")))
             .debug_selector(|| "queue-sheet".into())

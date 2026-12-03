@@ -16,7 +16,7 @@ pub enum ConfigLocation {
 
 /// Global settings come from Kuvo’s own durable record.
 /// Project layers are supplied in the engine's application order.
-pub async fn read_blocks(
+pub(crate) async fn read_blocks(
     home: &Path,
     location: ConfigLocation,
     project_layers: Vec<PathBuf>,

@@ -11,7 +11,7 @@ use crate::artifacts::kinds::basename;
 use crate::pictures::{Flights, blocking, digest, run_tool, scratch, version_of};
 pub use crate::pictures::ThumbnailPlatform;
 
-pub const THUMBNAIL_SIDE: u32 = 480;
+pub(crate) const THUMBNAIL_SIDE: u32 = 480;
 const AS_IT_IS_LIMIT: u64 = 25 * 1024 * 1024;
 
 #[derive(Clone, Debug)]

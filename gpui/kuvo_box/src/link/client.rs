@@ -96,9 +96,9 @@ pub mod words {
     pub const VERSION: &str = "It runs a version this app doesn’t know. Update both.";
     /// A refusal's `reason` when the box doesn't take this device (never paired, or removed).
     pub const UNPAIRED: &str = "unpaired";
-    pub const PAIRING_WAIT: &str = "pairing-wait";
-    pub const CLIENT_UPDATE_REQUIRED: &str = "client-update-required";
-    pub const PAIRING_READD: &str = "pairing-readd";
+    pub(crate) const PAIRING_WAIT: &str = "pairing-wait";
+    pub(crate) const CLIENT_UPDATE_REQUIRED: &str = "client-update-required";
+    pub(crate) const PAIRING_READD: &str = "pairing-readd";
 }
 
 /// The box turned this device away: it isn't paired there (any more).
@@ -316,13 +316,13 @@ impl LinkClient {
         self.inner.changed.notify_all();
     }
 
-    pub fn is_taken_back(&self, key: &str) -> bool {
+    pub(crate) fn is_taken_back(&self, key: &str) -> bool {
         self.state().taken_back.contains(key)
     }
 
     /// Waits until a relay connection after the `after`th is up, the message under `key` is taken
     /// back, or `until`: whether the relay's up.
-    pub fn wait_for_relay(&self, after: u64, until: Instant, key: &str) -> bool {
+    pub(crate) fn wait_for_relay(&self, after: u64, until: Instant, key: &str) -> bool {
         let mut state = self.state();
         loop {
             if state.connections > after && matches!(state.connection, Connection::Up { .. }) {
@@ -728,7 +728,7 @@ impl LinkClient {
 
     /// As [`LinkClient::request`]; `eager`: the relay is dialed now even within its wait after a
     /// try that failed (a message sent again, which someone waits on).
-    pub fn request_now(&self, host: &Host, request: &Request, eager: bool) -> Result<Answer> {
+    pub(crate) fn request_now(&self, host: &Host, request: &Request, eager: bool) -> Result<Answer> {
         let mut state = self.session(self.state(), host, None, eager)?;
         let session = state.sessions.get_mut(&host.address).ok_or_else(|| Error::Unreachable(words::CLOSED.into()))?;
         let (id, token) = (session.next, session.token);

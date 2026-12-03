@@ -51,6 +51,8 @@ pub struct Queue {
     /// It's a box from before it counted each label's open items and the whole queue's, and
     /// narrowed a view by status: it says none of those counts and lists every status.
     pub before_open_counts: bool,
+    /// A beta.57 answer with a pre-migration computer whose summary left rows out.
+    pub old_peer_untold: usize,
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -381,7 +383,7 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences"]
+        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", kuvo_box::work_queue::NOTES_EDIT]
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -569,13 +571,15 @@ impl Queue {
             let labels_open: serde_json::Map<String, Value> = self.labels.iter().filter_map(|label| label["id"].as_str()).map(|id| {
                 (id.to_owned(), json!(open.iter().filter(|item| item["labels"].as_array().is_some_and(|labels| labels.iter().any(|each| each == id))).count()))
             }).collect();
-            counts["labels_open"] = labels_open.into();
-            counts["open_total"] = json!(open.len());
+            if self.old_peer_untold == 0 {
+                counts["labels_open"] = labels_open.into();
+                counts["open_total"] = json!(open.len());
+            }
             counts["open_matching"] = json!(open_matching);
             counts["selected_statuses"] = counts["statuses"].clone();
             counts["statuses"] = chips.into();
         }
-        let computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
+        let mut computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
             json!([
                 { "key": DEVBOX.0, "name": DEVBOX.1, "kind": DEVBOX.2, "id": "devbox", "at": now - 2.0 * MINUTE },
                 { "key": STUDIO.0, "name": STUDIO.1, "kind": STUDIO.2, "at": now - 3.0 * HOUR, "away": now - 2.0 * HOUR },
@@ -585,6 +589,11 @@ impl Queue {
         } else {
             json!([])
         };
+        if let Some(old) = computers.as_array_mut().into_iter().flatten().find(|computer| computer["key"] == OLD.0) {
+            if self.old_peer_untold > 0 {
+                old["untold"] = json!(self.old_peer_untold);
+            }
+        }
         // Each status as far down as asked, and how many more it has.
         let mut more = serde_json::Map::new();
         if let Some(rows) = filters.rows {
@@ -768,10 +777,16 @@ impl Queue {
     /// An item whole, with its links to the others as each side keeps them (as a box says them),
     /// where it keeps any; else as its fixture says.
     fn whole_of(&self, item: &Value) -> Value {
+        let mut item = item.clone();
+        identify_notes(&mut item);
+        let item = &item;
         let mut said = whole(item, &self.today());
         let here = item.get("computer").is_none() && item.get("handing").is_none() && item.get("removed").is_none();
         if here && item.get("canLinkItems").is_none() {
             said["canLinkItems"] = json!(true);
+        }
+        if here {
+            said["canEditNotes"] = json!(true);
         }
         let id = &item["id"];
         let mut links = Vec::new();
@@ -861,6 +876,37 @@ impl Queue {
         }
         if item.get("handing").is_some() {
             return refuse("It’s on its way to another computer: it can be changed once it’s there.");
+        }
+        // A note edited or deleted, by its id: alone, the activity saying only that it was.
+        if body.get("noteEdit").is_some() || body.get("noteDelete").is_some() {
+            if body.as_object().is_some_and(|fields| fields.len() > 1) {
+                return refuse("Change a note on its own.");
+            }
+            identify_notes(&mut item);
+            let (note, text) = match (body.get("noteEdit"), body.get("noteDelete")) {
+                (Some(edit), None) => (edit["id"].clone(), Some(edit["text"].as_str().unwrap_or_default().trim().to_owned())),
+                (None, Some(delete)) => (delete["id"].clone(), None),
+                _ => return refuse("Edit or delete one note at a time."),
+            };
+            let Some(place) = item["notes"].as_array().and_then(|notes| notes.iter().position(|each| each["id"] == note)) else {
+                return (409, json!({ "message": "That note isn’t there any more." }));
+            };
+            let kind = match text {
+                Some(text) if text.is_empty() => return refuse("A note can’t be empty: delete it instead."),
+                Some(text) => {
+                    item["notes"][place]["text"] = json!(text);
+                    "note-edited"
+                }
+                None => {
+                    item["notes"].as_array_mut().expect("notes").remove(place);
+                    "note-deleted"
+                }
+            };
+            item["events"].as_array_mut().expect("events").push(json!({ "at": now, "by": { "user": true }, "kind": kind, "noteId": note }));
+            item["updated"] = json!({ "at": now, "by": { "user": true } });
+            let said = self.answered(&item);
+            self.items[at] = item;
+            return (200, json!({ "item": said }));
         }
         // (Saved only over the item as it was when the writing began.)
         if body["ifUpdated"].as_f64().is_some_and(|seen| Some(seen) != item["updated"]["at"].as_f64()) {
@@ -1169,6 +1215,21 @@ fn lanes(rows: &[Value], statuses: &serde_json::Map<String, Value>) -> Value {
     Value::Object(lanes)
 }
 
+/// Gives each of an item's notes its id and number, as a box keeps them: the next of its own
+/// sequence, never one a deleted note had.
+fn identify_notes(item: &mut Value) {
+    let mut next = item["noteSequence"].as_u64().unwrap_or(0);
+    let id = item["id"].as_str().unwrap_or_default().to_owned();
+    if let Some(notes) = item["notes"].as_array_mut() {
+        for note in notes.iter_mut().filter(|note| note.get("id").is_none()) {
+            next += 1;
+            note["id"] = json!(format!("{id}-note-{next}"));
+            note["number"] = json!(next);
+        }
+    }
+    item["noteSequence"] = json!(next);
+}
+
 /// An item as a list shows it: without what it says, with how many notes, files and links it has
 /// and what may be done to it.
 fn summary(item: &Value, today: &str) -> Value {
@@ -1186,7 +1247,7 @@ fn summary(item: &Value, today: &str) -> Value {
         said["lastNote"] = last.clone();
     }
     if let Some(fields) = said.as_object_mut() {
-        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "canLinkItems"] {
+        for field in ["body", "notes", "events", "files", "links", "handed", "bodyMentions", "itemRelations", "canLinkItems", "noteSequence"] {
             fields.remove(field);
         }
     }

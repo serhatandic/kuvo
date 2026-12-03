@@ -225,7 +225,7 @@ static FORMER: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 
 /// `rules` without what a box before put in them for a bot, in their own order: but for what
 /// `kept` (Settings › Permissions) has itself.
-pub fn without_former_asks(rules: &[Rule], kept: &[Rule]) -> Vec<Rule> {
+pub(crate) fn without_former_asks(rules: &[Rule], kept: &[Rule]) -> Vec<Rule> {
     rules
         .iter()
         .filter(|rule| !FORMER.contains(rule) || kept.contains(rule))
@@ -234,7 +234,7 @@ pub fn without_former_asks(rules: &[Rule], kept: &[Rule]) -> Vec<Rule> {
 }
 
 /// Whether `rules` still carry any of it, other than what `kept` has too.
-pub fn has_former_asks(rules: &[Rule], kept: &[Rule]) -> bool {
+pub(crate) fn has_former_asks(rules: &[Rule], kept: &[Rule]) -> bool {
     rules
         .iter()
         .any(|rule| FORMER.contains(rule) && !kept.contains(rule))

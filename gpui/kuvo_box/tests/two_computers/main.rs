@@ -973,8 +973,9 @@ fn bs_fifty_thousand_outputs_are_paged_on_a_and_searched_on_both_with_b_named_wh
     assert!(away["artifacts"].as_array().unwrap().is_empty(), "{away}");
 }
 
-// The app follows setup-wide notices, then reaches the computer named by the notice
-// for Update and acknowledgement. Both programs and the registry are stand-ins.
+// The app follows setup-wide notices, sees them through the computer serving the feed (as the
+// bell does when it's opened: they stay listed), then reaches the computer named by the notice
+// for Update. Both programs and the registry are stand-ins.
 #[test]
 fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     use kuvo_box::{accounts::ProgramUpdate, follow::Followed};
@@ -1007,7 +1008,8 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     assert!(heard.told.notice.in_bell());
     let provider = heard.told.notice.offers_update().expect("Update action");
     let owner = app.peer(&heard.computer.id).expect("B reached from A");
-    owner.acknowledge_update(heard.told.notice.update_notice().unwrap()).expect("seen on B");
+    assert!(app.advertises(kuvo_box::notices::RETAINED), "A keeps the bell");
+    app.notices_seen(std::slice::from_ref(&heard.told.id)).expect("seen through A");
     until("B's acknowledged notice still listed as seen on A", Duration::from_secs(30), || {
         while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
             if frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away)
@@ -1032,11 +1034,27 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
             _ => None,
         }
     });
-    until("B's update notice removed from A when the version arrived", Duration::from_secs(30), || {
+    until("B's update notice settled to Updated on A when the version arrived", Duration::from_secs(30), || {
         while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
-            if frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away)
-                && !frame.notices.iter().any(|row| row.told.id == heard.told.id)
+            if !frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away) {
+                continue;
+            }
+            let updates: Vec<_> = frame.notices.iter()
+                .filter(|row| row.told.notice.is_update() && row.told.notice.provider() == Some(provider))
+                .collect();
+            if let Some(settled) = updates.iter().find(|row| row.told.id == heard.told.id
+                && row.told.notice.data.get("updateState").is_some_and(|state| state == "updated"))
             {
+                assert_eq!(updates.len(), 1, "{updates:?}");
+                assert_eq!(settled.computer.id, two.b.key);
+                assert_eq!(settled.computer.name, "B");
+                let notice = &settled.told.notice;
+                assert_eq!(notice.computer_name(), Some("B"));
+                assert_eq!(notice.update_kind(), Some("updated"));
+                assert_eq!(notice.data.get("updateLabel").map(String::as_str), Some("Updated"));
+                assert_eq!(notice.data.get("version").map(String::as_str), Some("2.0.0"));
+                assert_eq!(notice.offers_update(), None);
+                assert!(notice.in_bell());
                 return Some(());
             }
         }

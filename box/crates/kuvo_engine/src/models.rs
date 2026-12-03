@@ -575,8 +575,9 @@ fn absolute_folder(text: &str) -> Option<PathBuf> {
 async fn known_folder(engine: &Engine, list: &LocalSessions, text: &str) -> Option<PathBuf> {
     let folder = absolute_folder(text)?;
     let matches = |text: &str| absolute_folder(text).as_ref() == Some(&folder);
-    let projects = disk::read::<Value>(&engine.home.join("box/projects.json"))
+    let projects = disk::read::<kuvo_store::projects::ProjectList>(&engine.home.join("box/projects.json"))
         .await
+        .inspect_err(|error| eprintln!("{error}"))
         .ok()
         .flatten()
         .unwrap_or_default();
@@ -585,10 +586,7 @@ async fn known_folder(engine: &Engine, list: &LocalSessions, text: &str) -> Opti
         .ok()
         .flatten()
         .unwrap_or_default();
-    let project = projects["projects"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let project = projects.projects.iter()
         .any(|project| {
             project["removed"] != true
                 && project["directory"].is_string()

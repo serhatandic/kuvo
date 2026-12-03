@@ -260,7 +260,7 @@ impl Service {
                     ))?;
                 let setup = self
                     .link()?
-                    .and_then(|link| link.setup.map(|setup| setup.position.id))
+                    .and_then(|link| link.0.setup.map(|setup| setup.position.id))
                     .ok_or(Error::Message("Wait for accepted backup membership."))?;
                 Ok(Box::new(super::relay::Store::new(
                     computer.clone(),

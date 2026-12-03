@@ -349,7 +349,7 @@ async function webPage(t,requests=[]){
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
   const main=`<!doctype html><meta charset=utf-8><title>Browser fixture</title><link rel=icon href=/favicon.ico><h1>Local browser fixture</h1><button style="position:fixed;left:320px;top:10px;width:100px;height:40px;z-index:9" onclick="confirm('Fixture question')">Ask a question</button><button onclick="document.getElementById('clicked').textContent='Clicked locally'">Click me</button><p id=clicked>Waiting</p><input placeholder="Type here" oninput="document.getElementById('typed').textContent=this.value"><p id=typed>Nothing typed</p><label>Attach <input style="position:fixed;left:20px;top:60px;width:220px;z-index:9" type=file name=attachment onchange="const file=this.files[0];file.text().then(text=>document.getElementById('attached').textContent=file.name+': '+text)"></label><p id=attached>Nothing attached</p><a href=/download>Download example</a><a href=/login>Sign-in fixture</a><div style="height:1800px"></div><p>Bottom of fixture</p>`;
   const login=`<!doctype html><title>Ask fixture</title><h1>Sign-in fixture</h1><button style="position:fixed;left:20px;top:10px;width:120px;height:32px;z-index:9" onclick="navigator.credentials.get({publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Use passkey</button><p id=passkey></p><button onclick="navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(32)}}).catch(e=>document.getElementById('passkey').textContent=e.name)">Look for passkeys quietly</button><label>Username <input autocomplete=username name=username></label><label>Password <input type=password autocomplete=current-password name=password></label><button onclick="document.getElementById('done').textContent='Sign-in entered'">Submit sign-in</button><p id=done></p><label>One-time code <input autocomplete=one-time-code name=code oninput="document.getElementById('codeDone').textContent='Code entered'"></label><p id=codeDone></p>`;
-  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
+  const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/download"){res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
   return `http://localhost:${server.address().port}`;
 }
@@ -412,11 +412,13 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     // The real ask route receives synthetic credentials. Neither secret is
     // part of the model-facing reply or numbered snapshot.
     const username=indexOf(page,/name="username"/),password=indexOf(page,/name="password"/);
-    box.engine.messages.set("ses_browser", [{id:"msg_browser",content:[{type:"tool",name:"browser_sign_in",callID:"call_browser_signin",state:{status:"running",input:{username,password}}}]}]);
+    if(rust) await box.agents.holdTurn("ses_browser",{name:"browser_sign_in",callId:"call_browser_signin",args:{username,password}});
+    else box.engine.messages.set("ses_browser", [{id:"msg_browser",content:[{type:"tool",name:"browser_sign_in",callID:"call_browser_signin",state:{status:"running",input:{username,password}}}]}]);
     const signIn=mcp.call("browser_sign_in",{username,password});
     const signAsk=await Promise.race([signIn.then(result=>{throw new Error("Sign-in returned before an ask: "+JSON.stringify(result));}),until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="signIn");},()=>{const file=path.join(box.home,"run","browser-asks.json");const asks=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")).asks.map(a=>a.kind):[];return "No sign-in ask; disk asks: "+JSON.stringify(asks)+"; MCP: "+mcp.client.log();},45000)]);
     assert.equal((await ask("POST",`kuvo/asks/${signAsk.id}`,{answer:"signIn",username:"fixture-user",password:"fixture-secret"})).status,200);
     page=said(await signIn);assert.match(page,/Filled .*for/);assert.doesNotMatch(page,/fixture-secret|fixture-user/);
+    if(rust) await box.agents.finishTurn("ses_browser");
     const code=mcp.call("browser_ask_code",{index:indexOf(page,/name="code"/),prompt:"Fixture code"});
     const codeAsk=await until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="code");},"No code ask",20000);
     assert.equal((await ask("POST",`kuvo/asks/${codeAsk.id}`,{answer:"code",code:"123456"})).status,200);
@@ -470,7 +472,10 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     write(path.join(box.home,"bin","integrations.json"),JSON.stringify({integrations:[{id:"fixture",title:"Fixture",summary:"Local fixture",kind:"Social",symbol:"at",site:url,how:"In the browser",way:"browser",signInCookie:{domain:"localhost",name:"fixture_login"}}]}));
     const signedIn=async()=>{const result=await ask("GET","kuvo/integrations");assert.equal(result.status,200,result.text);return result.json.integrations.find(i=>i.id==="fixture")?.siteSignedIn;};
     await mcp.call("browser_navigate",{url:url+"/cookie"});
+    // Restored tabs may reload; leave both on pages that don't issue cookies.
+    assert.match(said(await mcp.call("browser_navigate",{url:url+"/session"})),/Saved site session/);
     await mcp.call("browser_new_tab",{url:url.replace("localhost","127.0.0.1")+"/cookie"});
+    assert.match(said(await mcp.call("browser_navigate",{url:url.replace("localhost","127.0.0.1")+"/session"})),/Saved site session/);
     assert.equal(await signedIn(),true);
     const sites=await ask("GET","kuvo/browser/sites");
     assert.ok(sites.json.sites.some(s=>s.site==="localhost"&&s.kinds.includes("cookies")));
@@ -483,6 +488,10 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     await until(async()=>!fs.existsSync(path.join(box.home,"run","browser.pid"))&&await processes()===0,"Chrome did not sleep with MCP still connected",45000);
     assert.match(said(await mcp.call("browser_navigate",{url})),/Browser fixture/);
     assert.ok(await processes()>0,"the same MCP connection woke Chrome again");
+    // A fresh navigation must send the cookie kept before Chrome went idle;
+    // the session endpoint only reads it and never sets a new cookie.
+    assert.match(said(await mcp.call("browser_navigate",{url:url.replace("localhost","127.0.0.1")+"/session"})),/Saved site session/);
+    assert.match(said(await mcp.call("browser_navigate",{url:url+"/session"})),/No saved site session/);
   }catch(error){
     problem=error;
     const log=path.join(box.home,"run","browser.log");
@@ -627,8 +636,74 @@ test("a cold browser view opens Chrome and restores the page after the resident 
   }
 });
 
+test("personal panel tabs stay separate from agent tabs and can be rediscovered after disconnect",
+  {timeout:90000,skip:!rust||!chromeBuild},async t=>{
+  const {computer,relay}=await bench(t),fs=await import("node:fs"),{until}=await import("./adapter.mjs");
+  const box=await computer("Panel tabs",undefined,()=>({KUVO_BROWSER_IDLE:"5"}));
+  conversation(box,{id:"ses_browser", title:"Browser", directory:box.home});
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const resident=box.start(),record=await resident.ready(),ask=box.connect(record);
+  await ask("GET","kuvo/info");
+  const mcp=await browserMcp(box,record,relay);
+  const url=await webPage(t);
+  let first,second,discovery;
+  try {
+    discovery=await openView(record,false,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,[]);
+    await discovery.close();discovery=null;
+    assert.ok(!fs.existsSync(path.join(box.home,"run","browser.pid")),"discovery doesn't launch Chrome");
+    first=await openView(record);
+    first.send({id:1,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"one"}});
+    const a=(await first.until(m=>m.id===1)).result.targetId;
+    first.send({id:2,method:"Kuvo.go",params:{targetId:a,input:url}});
+    assert.ok((await first.until(m=>m.id===2)).result);
+    second=await openView(record);
+    second.send({id:1,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    const b=(await second.until(m=>m.id===1)).result.targetId;
+    assert.notEqual(a,b);
+    second.send({id:9,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    assert.equal((await second.until(m=>m.id===9)).result.targetId,b,"retry does not create another tab");
+    await second.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===a&&p.url.replace(/\/$/,"")===url)&&m.params.pages.some(p=>p.targetId===b&&p.url==="about:blank"));
+    const listed=said(await mcp.call("browser_tabs"));
+    assert.equal((listed.match(/user’s tab/g)||[]).length,2);
+    const personal=Number(/\[(\d+)\].*user’s tab/.exec(listed)[1]);
+    assert.match(said(await mcp.call("browser_tabs",{action:"switch",tab:personal})),/The user/);
+    assert.match(said(await mcp.call("browser_tabs",{action:"close",tab:personal})),/The user/);
+    assert.match(said(await mcp.call("browser_navigate",{url:url+"?agent"})),/Browser fixture/);
+    first.send({id:3,method:"Kuvo.pages"});
+    const facts=(await first.until(m=>m.id===3)).result.pages;
+    assert.equal(facts.find(p=>p.targetId===b).url,"about:blank");
+    assert.ok(facts.some(p=>p.url.includes("?agent")&&!p.panel));
+    await second.close();second=null;
+    discovery=await openView(record,false,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,["one","two"]);
+    await discovery.close();discovery=null;
+    first.send({id:4,method:"Kuvo.closePanelTab",params:{tab:"two"}});
+    assert.ok((await first.until(m=>m.id===4)).result);
+    first.send({id:5,method:"Kuvo.pages"});
+    const remaining=(await first.until(m=>m.id===5)).result.pages;
+    assert.ok(remaining.some(p=>p.targetId===a));
+    assert.ok(!remaining.some(p=>p.targetId===b));
+    first.send({id:6,method:"Kuvo.newPanelTab",params:{panel:"ses_panel",tab:"two"}});
+    assert.match((await first.until(m=>m.id===6)).error.message,/closed/);
+    assert.ok(remaining.some(p=>p.url.includes("?agent")));
+    // The stable ID also survives Chrome's ordinary idle shutdown.
+    await first.close();first=null;
+    await until(()=>!fs.existsSync(path.join(box.home,"run","browser.pid")),"Chrome stayed open",30000);
+    discovery=await openView(record,false,"?panelTabs=ses_panel");
+    assert.deepEqual((await discovery.until(m=>m.method==="Kuvo.panelTabs")).params.tabs,["one"]);
+    await discovery.close();discovery=null;
+    first=await openView(record);
+    const restored=await first.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.panelTab==="one"&&p.url.replace(/\/$/,"")===url));
+    assert.notEqual(restored.params.pages.find(p=>p.panelTab==="one").targetId,a);
+  } finally {
+    await discovery?.close();await second?.close();await first?.close();await mcp.close();
+  }
+});
+
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
-async function openView(record,app=false){
+async function openView(record,app=false,query=""){
   const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
   const socket=net.createConnection(record.port,"127.0.0.1");let bytes=Buffer.alloc(0),upgraded=false,problem;const messages=[];
   socket.on("data",chunk=>{
@@ -637,7 +712,7 @@ async function openView(record,app=false){
     for(;;){if(bytes.length<2)return;let length=bytes[1]&127,offset=2;if(length===126){if(bytes.length<4)return;length=bytes.readUInt16BE(2);offset=4;}else if(length===127){if(bytes.length<10)return;length=Number(bytes.readBigUInt64BE(2));offset=10;}if(bytes.length<offset+length)return;const payload=bytes.subarray(offset,offset+length),opcode=bytes[0]&15;bytes=bytes.subarray(offset+length);if(opcode===1){for(const line of payload.toString().split("\n").filter(Boolean))messages.push(JSON.parse(line));}else if(opcode===2)messages.push({binary:Buffer.from(payload)});}
   });
   socket.on("error",error=>problem=error.message);
-  await once(socket,"connect");socket.write(`GET /kuvo/browser/view HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n${app?"X-Kuvo-From: app\r\n":""}\r\n`);
+  await once(socket,"connect");socket.write(`GET /kuvo/browser/view${query} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n${app?"X-Kuvo-From: app\r\n":""}\r\n`);
   await until(()=>{if(problem)throw new Error(problem);return upgraded;},"View socket did not open",15000);
   return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),has:predicate=>messages.some(predicate),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
 }

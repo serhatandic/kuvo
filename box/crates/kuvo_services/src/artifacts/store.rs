@@ -38,10 +38,10 @@ use super::{
 type HmacSha256 = Hmac<Sha256>;
 
 const ARTIFACT_INDEX_FORMAT: ObjectFormat = ObjectFormat::additive("Artifact index");
-pub const ARTIFACT_SETTINGS_FORMAT: ObjectFormat =
+pub(crate) const ARTIFACT_SETTINGS_FORMAT: ObjectFormat =
     ObjectFormat::additive("Artifact storage settings");
-pub const COPY_LIMIT: u64 = 25 * 1024 * 1024;
-pub const DEFAULT_BUDGET: u64 = 1024 * 1024 * 1024;
+pub(crate) const COPY_LIMIT: u64 = 25 * 1024 * 1024;
+pub(crate) const DEFAULT_BUDGET: u64 = 1024 * 1024 * 1024;
 const LINE_LIMIT: usize = 1024 * 1024;
 const PATCH_LIMIT: usize = 100_000;
 const OUTSIDE_WINDOW_MS: i64 = 5 * 60_000;
@@ -294,7 +294,7 @@ impl ArtifactStore {
     pub fn set_budget(&self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
         self.inner()?.lock().unwrap().set_budget(bytes, confirmed)
     }
-    pub fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
+    pub(crate) fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
 
     pub fn resolve_files(&self) {
         if let Some(inner) = self.history() { resolve_files(&mut inner.lock().unwrap()); }
@@ -579,13 +579,13 @@ impl StoreInner {
         if !self.journal_consistent || (!self.restoring && self.root.join("restore-intent.json").try_exists()?) {
             return Err(io::Error::other("The artifact journal must be reopened before another write"));
         }
-        let previous = match version {
-            Some(version) => self.artifacts.get_checked(&artifact.id)?
-                .and_then(|old| old.versions.into_iter().find(|old| old.n == version.n)),
-            None => None,
-        };
+        // Copy accounting and the index fold use the same authoritative prior
+        // row. There is one writer under the store lock; don't deserialize its
+        // growing version history a second time inside the same operation.
+        let previous = self.artifacts.get_checked(&artifact.id)?;
+        let previous_version = version.and_then(|v| previous.as_ref()?.versions.iter().find(|old| old.n == v.n));
         let kept = |v: &Version| v.kept.then(|| v.hash.clone()).flatten().map(|hash| (hash, v.size));
-        let old_copy = previous.as_ref().and_then(kept);
+        let old_copy = previous_version.and_then(kept);
         let new_copy = version.and_then(kept);
         if let Some((hash, _)) = &new_copy {
             if !valid_copy_hash(hash) { return Err(io::ErrorKind::InvalidData.into()) }
@@ -594,7 +594,7 @@ impl StoreInner {
         let line = format!("{}\n", encode_journal_line(&artifact.header, version)?);
         let log_file = self.root.join("log").join(format!("{}.jsonl", &stamp(self.now())[..7]));
         let result = kuvo_store::files::append_journal_record(&log_file, line.as_bytes())
-            .and_then(|()| self.artifacts.appended(artifact, version, true));
+            .and_then(|()| self.artifacts.appended(previous, artifact, version, true));
         let lines = match result {
             Ok(lines) => lines,
             Err(error) => {

@@ -12,6 +12,7 @@ pub mod layout;
 pub mod locks;
 pub mod release_version;
 pub mod sqlite;
+pub mod session_seed;
 pub mod time_labels;
 pub mod new_sessions;
 pub mod your_instructions;
@@ -27,6 +28,10 @@ pub fn now_ms() -> i64 {
 pub mod settings;
 pub mod subagents;
 pub mod queue_session;
+
+pub mod projects;
+
+pub mod link;
 
 #[cfg(unix)]
 pub mod vault_ssh;

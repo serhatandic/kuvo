@@ -7,8 +7,8 @@
 //!
 //! The address and keys are kept in the box's own folder, so an agent that
 //! outlives its resident (held through an update) reaches its tools at the
-//! same address with the same key. The next resident keeps only the keys of
-//! the conversations whose agents it took up.
+//! same address with the same key. The next resident keeps the keys of
+//! conversations that still have live holders, and prunes only with a complete inventory.
 
 mod integrations;
 mod places;
@@ -16,7 +16,8 @@ mod servers;
 mod settings_servers;
 pub mod sign_ins;
 
-pub use places::{TOOL_SERVER_NAME, ToolPlaces};
+pub use places::ToolPlaces;
+pub(crate) use places::TOOL_SERVER_NAME;
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
 pub use settings_servers::{EngineApi, SettingsServers};
 pub(crate) use integrations::permission_action as integration_action;
@@ -500,54 +501,56 @@ impl ToolRelay {
             .0
             .listening
             .get_or_try_init(|| async {
-                let kept = self.read_record();
-                {
-                    let mut state = self.state();
-                    for (session, key) in kept.keys {
-                        if !state.keys.contains_key(&session) {
-                            state.sessions.insert(key.clone(), session.clone());
-                            state.keys.insert(session, key);
-                        }
-                    }
-                }
-                let any = ("127.0.0.1", 0);
+                let kept = self.read_record()?;
                 let listener = match kept.port {
                     Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
                         Ok(listener) => listener,
                         Err(_) => {
-                            // (Taken meanwhile: agents the resident before
-                            // started reach their tools once they start again.)
                             eprintln!("The tools relay's port {port} is taken: it listens on another.");
-                            TcpListener::bind(any).await?
+                            TcpListener::bind(("127.0.0.1", 0)).await?
                         }
                     },
-                    None => TcpListener::bind(any).await?,
+                    None => TcpListener::bind(("127.0.0.1", 0)).await?,
                 };
                 let port = listener.local_addr()?.port();
+                {
+                    let mut state = self.state();
+                    // The listener is not published yet, so no agent can have
+                    // acquired a key here. A failed earlier initialization must
+                    // not override what is now on disk.
+                    state.keys = kept.keys.into_iter().collect();
+                    state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
+                    // An unchanged address and its keys are already durable.
+                    if kept.port != Some(port) {
+                        self.keep(port, &state)?;
+                    }
+                }
                 let relay = Arc::downgrade(&self.0);
                 tokio::spawn(sweep(relay.clone(), self.0.stop.clone()));
                 let accepting = tokio::spawn(accept(relay, listener, self.0.stop.clone()));
                 Ok::<_, io::Error>((port, accepting))
             })
             .await?;
-        let port = *port;
-        self.keep();
-        Ok(port)
+        Ok(*port)
     }
 
     /// `holder` reaches `session`'s tools through the relay: its key.
     pub async fn hold(&self, session: &str, holder: Holder) -> io::Result<String> {
-        self.port().await?;
+        let port = self.port().await?;
         let mut state = self.state();
+        let key = if let Some(key) = state.keys.get(session) {
+            key.clone()
+        } else {
+            let key = fresh(24);
+            state.keys.insert(session.to_owned(), key.clone());
+            if let Err(error) = self.keep(port, &state) {
+                state.keys.remove(session);
+                return Err(error);
+            }
+            state.sessions.insert(key.clone(), session.to_owned());
+            key
+        };
         state.holders.entry(session.to_owned()).or_default().insert(holder);
-        if let Some(key) = state.keys.get(session) {
-            return Ok(key.clone());
-        }
-        let key = fresh(24);
-        state.keys.insert(session.to_owned(), key.clone());
-        state.sessions.insert(key.clone(), session.to_owned());
-        drop(state);
-        self.keep();
         Ok(key)
     }
 
@@ -577,19 +580,20 @@ impl ToolRelay {
 
     /// As a resident starts: keys kept for conversations none of whose
     /// agents it took up from the one before go.
-    pub fn keep_keys(&self, sessions: &BTreeSet<String>) {
-        {
-            let mut state = self.state();
-            let State { keys, sessions: by_key, holders, .. } = &mut *state;
-            keys.retain(|session, key| {
-                let kept = sessions.contains(session) || holders.contains_key(session);
-                if !kept {
-                    by_key.remove(key);
-                }
-                kept
-            });
+    pub fn keep_keys(&self, sessions: &BTreeSet<String>) -> io::Result<()> {
+        let mut state = self.state();
+        let State { keys, sessions: by_key, holders, .. } = &mut *state;
+        keys.retain(|session, key| {
+            let kept = sessions.contains(session) || holders.contains_key(session);
+            if !kept {
+                by_key.remove(key);
+            }
+            kept
+        });
+        if let Some((port, _)) = self.0.listening.get() {
+            self.keep(*port, &state)?;
         }
-        self.keep();
+        Ok(())
     }
 
     /// `holder` is done with `session`'s tools: once nothing else holds
@@ -611,11 +615,16 @@ impl ToolRelay {
             state.integrations.forget(session);
             let mut stopping = state.servers.forget(session);
             stopping.extend(state.programs.remove(session));
+            self.keep_changed(&state);
             stopping
         };
         stopping.iter().for_each(|program| program.stop());
         self.0.idle_changed.notify_one();
-        self.keep();
+    }
+
+    /// A startup retry can stop as soon as this resident's relay shuts down.
+    pub async fn stopped(&self) {
+        self.0.stop.cancelled().await;
     }
 
     /// Stop listening, and stop the programs. The record stays for the next.
@@ -649,23 +658,27 @@ impl ToolRelay {
         self.state().timing
     }
 
-    fn read_record(&self) -> Record {
-        let path = self.0.record.as_ref();
-        let bytes = path.and_then(|path| files::read(path).ok().flatten());
-        bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fn read_record(&self) -> io::Result<Record> {
+        let Some(path) = &self.0.record else { return Ok(Record::default()); };
+        match files::read(path)? {
+            Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "The tools relay record is invalid.")
+            }),
+            None => Ok(Record::default()),
+        }
     }
 
-    fn keep(&self) {
-        let (Some(path), Some((port, _))) = (&self.0.record, self.0.listening.get()) else {
-            return;
-        };
-        let keys = self.state().keys.clone().into_iter().collect();
-        let record = Record { port: Some(*port), keys };
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| files::write_secret(path, &serde_json::to_vec(&record)?));
-        if let Err(error) = written {
+    /// Call with the state locked, so an older snapshot can never replace a newer one.
+    fn keep(&self, port: u16, state: &State) -> io::Result<()> {
+        let Some(path) = &self.0.record else { return Ok(()); };
+        let record = Record { port: Some(port), keys: state.keys.clone().into_iter().collect() };
+        files::write_secret(path, &serde_json::to_vec(&record)?)
+    }
+
+    fn keep_changed(&self, state: &State) {
+        if let Some((port, _)) = self.0.listening.get()
+            && let Err(error) = self.keep(*port, state)
+        {
             eprintln!("The tools relay's record couldn't be written: {error}");
         }
     }

@@ -454,11 +454,7 @@ fn apply_owners(
     }
 }
 
-fn read_json(path: &Path) -> io::Result<Option<Value>> {
-    files::read(path)?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::from))
-        .transpose()
-}
+use kuvo_store::files::read_json;
 
 fn move_id(id: &str) -> Option<&str> {
     id.strip_prefix("mov_")
