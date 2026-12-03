@@ -9,8 +9,8 @@ use crate::values::{
 };
 
 /// The version of this list for each surface; it goes up when an event's meaning changes.
-pub const BOX_SCHEMA: u64 = 1;
-pub const DESKTOP_SCHEMA: u64 = 1;
+pub(crate) const BOX_SCHEMA: u64 = 1;
+pub(crate) const DESKTOP_SCHEMA: u64 = 1;
 
 words! {
     Surface { Box = "box", Desktop = "desktop" }

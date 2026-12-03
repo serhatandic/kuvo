@@ -159,7 +159,10 @@ impl Backups {
         vault: &dyn VaultBackend,
     ) -> Result<Imported> {
         let (_guard, scratch) = self.scratch()?;
-        healthy(vault)?;
+        let state = vault.state()?;
+        if state.locked || state.tampered {
+            return Err(Error::Message("Open an unlocked, healthy vault first."));
+        }
         if id.reason() != Reason::Vault {
             return Err(Error::Message("Choose a vault export."));
         }

@@ -1371,8 +1371,8 @@ impl AreaView {
         };
         // The counts are the box's (`counts`, across your computers): none is counted here. Each says
         // what it counts, the open items of the whole queue and of each label, whatever narrows
-        // the list; an older box that doesn't count them gets none, never another count in their
-        // place.
+        // the list. The box client's compatibility fallback supplies counts of known open rows
+        // from older boxes, never their counts of all items.
         let counts = &queue.counts;
         let faint_on = |selected: bool| {
             if selected {

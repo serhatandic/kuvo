@@ -269,7 +269,7 @@ impl Recovery {
         }
     }
 
-    pub async fn restore_children(
+    pub(crate) async fn restore_children(
         &mut self,
         store: &crate::session_store::SessionStore,
         feed: Option<crate::feed::Feed>,
@@ -311,7 +311,7 @@ impl Recovery {
         Ok(())
     }
 
-    pub fn is_idle(&self) -> bool {
+    pub(crate) fn is_idle(&self) -> bool {
         self.note.is_none()
             && self.tasks.is_null()
             && self.saved_children.is_empty()
@@ -502,7 +502,7 @@ impl Conversation {
     }
 
     /// Stop an outdated Claude Code holder right away when this conversation is quiet.
-    pub async fn retire_if_quiet(&self) -> io::Result<()> {
+    pub(crate) async fn retire_if_quiet(&self) -> io::Result<()> {
         self.send(Command::RetireIfQuiet).await
     }
 

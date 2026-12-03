@@ -48,7 +48,7 @@ fn request_id(given: &Value) -> Option<String> {
 }
 
 /// A model as a bot keeps it: its id, its provider, and its variant where that's text.
-pub fn bot_model(model: &Value) -> Option<Value> {
+pub(crate) fn bot_model(model: &Value) -> Option<Value> {
     let id = model.get("id")?.as_str()?;
     let provider = model.get("providerID")?.as_str()?;
     let mut kept = json!({"id": id, "providerID": provider});
@@ -83,7 +83,7 @@ fn pick(list: &[String]) -> Value {
 }
 
 /// The directories of the box's projects, as New Bot offers them.
-pub fn box_projects(home: &Path) -> Vec<(String, String)> {
+pub(crate) fn box_projects(home: &Path) -> Vec<(String, String)> {
     let kept: Value = kuvo_store::files::text_of(&home.join("box/projects.json"))
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();

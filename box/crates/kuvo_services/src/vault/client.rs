@@ -49,7 +49,7 @@ impl Clients {
         self.check_client(vault, request, true)
     }
 
-    pub fn check_client(
+    pub(crate) fn check_client(
         &mut self,
         vault: &mut Vault,
         request: &DispatchRequest,
@@ -63,6 +63,9 @@ impl Clients {
             })
         ) {
             return Some("mac".into());
+        }
+        if let Some(pairing) = request.caller.pairing().filter(|pairing| pairing.is_current()) {
+            return Some(format!("paired:{}", kuvo_wire::keys::encode(&pairing.key)));
         }
         if let Some(proof) = request
             .headers
@@ -88,7 +91,7 @@ impl Clients {
             .map(|_| "mac".into())
     }
 
-    pub fn key_request(&mut self, given: serde_json::Map<String, serde_json::Value>) -> bool {
+    pub(crate) fn key_request(&mut self, given: serde_json::Map<String, serde_json::Value>) -> bool {
         serde_json::from_value(serde_json::Value::Object(given))
             .ok()
             .and_then(|proof| self.proved(proof, "kuvo-vault-key", "", true))

@@ -92,6 +92,7 @@ impl Resident {
                 return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
             }
             let field = field_of(&item, field.as_deref())?.into();
+            if item.fields.iter().any(|field| field == "private_key") { return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not through a command.")); }
             Ok(Wanted { variable: variable.clone(), item, field })
         }).collect::<Result<Vec<_>>>())?;
         let mut unique = HashSet::new();

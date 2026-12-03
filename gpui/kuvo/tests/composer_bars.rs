@@ -1231,6 +1231,7 @@ fn activity_sessions_show_their_box_provider_marks_from_the_first_paint(cx: &mut
     ]);
     stand_in.set_background("ses_signup", json!({ "commands": [], "subagents": [], "activity": { "working": 3, "asking": 0, "sessions": rows } }), &[]);
     let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    let model_reads = stand_in.seen_at("GET", "kuvo/sessions/models").len();
     click(cx, "conversation-activity-button");
     assert!(shown(cx, "activity-row-avatar-ses_w0-claude"), "Claude's mark");
     assert!(shown(cx, "activity-row-avatar-ses_w1-codex"), "Codex's mark, for a row on another computer too");
@@ -1239,7 +1240,44 @@ fn activity_sessions_show_their_box_provider_marks_from_the_first_paint(cx: &mut
         assert!(!shown(cx, &format!("activity-working-{id}")), "no spinner on {id}");
     }
     let asked = stand_in.seen_at("GET", "kuvo/sessions/models");
-    assert!(!asked.iter().any(|seen| seen.path.contains("ses_w")), "no second read for the marks: {:?}", asked.iter().map(|seen| &seen.path).collect::<Vec<_>>());
+    assert_eq!(asked.len(), model_reads, "no read after the rows arrived");
+    assert!(!asked.iter().any(|seen| seen.path.contains("ses_w0") || seen.path.contains("ses_w1")), "no extra read for explicit provider fields: {:?}", asked.iter().map(|seen| &seen.path).collect::<Vec<_>>());
+}
+
+/// beta.56's Activity feed has no provider field. Its existing session-model list supplies
+/// the provider before that row is first drawn, including a row on another computer.
+#[gpui::test]
+fn activity_sessions_on_an_older_box_show_their_model_marks_at_first_paint(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let peer = stand_in.peer_box("key_devbox").unwrap();
+    stand_in.set_model_state("ses_w0", json!({"model":{"providerID":"claude-code","id":"opus"},"runs":true}));
+    peer.set_model_state("ses_w1", json!({"model":{"providerID":"codex-cli","id":"gpt-6"},"runs":true}));
+    let rows = json!([
+        {"session":"ses_w0","title":"Local work","state":"working"},
+        {"session":"ses_w1","title":"Remote work","state":"working","computer":"key_devbox"},
+        {"session":"ses_w2","title":"No known model","state":"working"},
+    ]);
+    stand_in.set_background("ses_signup", json!({"commands":[],"subagents":[],"activity":{"working":3,"asking":0,"sessions":rows}}), &[]);
+    let (workspace, cx) = conversation(cx, &stand_in, "ses_signup");
+    let before = stand_in.seen_at("GET", "kuvo/sessions/models").len();
+    let peer_before = peer.seen_at("GET", "kuvo/sessions/models").len();
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-row-avatar-ses_w0-claude"), "the local model's mark");
+    assert!(shown(cx, "activity-row-avatar-ses_w1-codex"), "the remote model's mark");
+    assert!(shown(cx, "activity-row-avatar-ses_w2-none"), "no guessed face");
+    for id in ["ses_w0","ses_w1","ses_w2"] {
+        assert!(!shown(cx, &format!("activity-working-{id}")), "no spinner on {id}");
+    }
+    assert_eq!(stand_in.seen_at("GET", "kuvo/sessions/models").len(), before, "no extra model read after the rows have been taken");
+    assert_eq!(peer.seen_at("GET", "kuvo/sessions/models").len(), peer_before);
+    // An unrelated background command changes; the existing session rows don't need more reads.
+    stand_in.set_background("ses_signup", json!({"commands":[{"id":"shl_1","command":"build","started":NOW}],"subagents":[],"activity":{"working":3,"asking":0,"sessions":rows}}), &[]);
+    let bars = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).bars().clone());
+    bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "activity-row-avatar-ses_w0-claude") && shown(cx, "activity-row-avatar-ses_w1-codex"));
+    assert_eq!(stand_in.seen_at("GET", "kuvo/sessions/models").len(), before);
+    assert_eq!(peer.seen_at("GET", "kuvo/sessions/models").len(), peer_before);
 }
 
 /// A session's Stop is at its row's end only while you point at the row, inside the row, and

@@ -66,7 +66,11 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .filter(|item| !item.is_empty())
                 .map(str::to_owned);
             if let Some(item) = &item {
-                resident.block(|local| local.vault.item(item)?.ok_or_else(missing))?;
+                resident.block(|local| {
+                    let item = local.vault.item(item)?.ok_or_else(missing)?;
+                    if !resident.broker.gate.agents && !super::tools::supported(&item) { return Err(Error::refused(400, "Only a website sign-in or SSH key can be given to an agent.")); }
+                    Ok(())
+                })?;
             }
             let id = call
                 .param("id")

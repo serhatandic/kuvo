@@ -16,21 +16,21 @@ pub const SKIPPED: &[&str] = &[
 ];
 
 const SCRATCH: &[&str] = &["tmp", "temp", ".tmp"];
-pub const CLOCK_SLACK_MS: i64 = 2000;
+pub(crate) const CLOCK_SLACK_MS: i64 = 2000;
 const WALK_LIMIT: usize = 20_000;
 const COMMIT_LIMIT: usize = 100;
 
 /// More files than this made by commands at once are a copy, an archive, a checkout or a
 /// build, not outputs: none of them are recorded.
-pub const BULK: usize = 50;
+pub(crate) const BULK: usize = 50;
 /// A scan stops once it has found more than `BULK`: that many is already bulk.
 pub const FILE_LIMIT: usize = BULK + 1;
 
-pub fn is_skipped(part: &str) -> bool { SKIPPED.contains(&part) }
-pub fn is_scratch_part(part: &str) -> bool { SCRATCH.contains(&part.to_ascii_lowercase().as_str()) }
+pub(crate) fn is_skipped(part: &str) -> bool { SKIPPED.contains(&part) }
+pub(crate) fn is_scratch_part(part: &str) -> bool { SCRATCH.contains(&part.to_ascii_lowercase().as_str()) }
 
 /// Whether `path` is inside a scratch folder (`tmp`, `temp`, `.tmp`) of `project`.
-pub fn in_scratch(path: &str, project: &str) -> bool {
+pub(crate) fn in_scratch(path: &str, project: &str) -> bool {
     let Some(inside) = strip_folder_prefix(path, project) else { return false };
     let parts: Vec<&str> = inside.split(std::path::MAIN_SEPARATOR).collect();
     parts.len() > 1 && parts[..parts.len() - 1].iter().any(|p| is_scratch_part(p))

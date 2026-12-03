@@ -204,7 +204,7 @@ impl Boundary {
                 }))
     }
 
-    pub fn capture_from(
+    pub(crate) fn capture_from(
         files: Files,
         setup: SetupHandle,
         roots: super::inventory::Roots,
@@ -218,7 +218,7 @@ impl Boundary {
         Self::read(files, setup, roots, false)
     }
 
-    pub fn check_capture(&self) -> Result<()> {
+    pub(crate) fn check_capture(&self) -> Result<()> {
         // Capture holds the accepted snapshot from the start of the operation.
         // Replica receipts and new peer announcements can arrive during a large
         // archive. Only a change of setup invalidates the selected destination.

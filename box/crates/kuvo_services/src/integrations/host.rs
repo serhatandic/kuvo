@@ -47,10 +47,10 @@ impl HostInterface {
         }
     }
 
-    pub fn keys_on_host(&self) -> bool { self.keys_on_host }
-    pub fn writes_key_files(&self) -> bool { self.writes_key_files }
+    pub(crate) fn keys_on_host(&self) -> bool { self.keys_on_host }
+    pub(crate) fn writes_key_files(&self) -> bool { self.writes_key_files }
 
-    pub fn app_host(&self) -> Result<Option<HostAddress>, KeysUnavailable> {
+    pub(crate) fn app_host(&self) -> Result<Option<HostAddress>, KeysUnavailable> {
         if !self.keys_on_host { return Ok(None); }
         let file = self.run.join("host.json");
         if file.exists() {
@@ -66,7 +66,7 @@ impl HostInterface {
         Ok(self.launch_host.as_ref().map(|(u, p)| HostAddress { url: u.clone(), password: p.clone(), said: "launch".into() }))
     }
 
-    pub fn open_app_host(&self) -> Option<HostAddress> {
+    pub(crate) fn open_app_host(&self) -> Option<HostAddress> {
         if !self.own_home_mac { return self.app_host().ok().flatten(); }
         let host = crate::mac_app::read(&self.run)?.host?;
         let said = format!("app {} {}", host.url, host.password);
@@ -90,7 +90,7 @@ impl HostInterface {
         Ok(())
     }
 
-    pub async fn ask_host(&self, host: &HostAddress, call: &str, body: &Value, allow_missing: bool) -> Result<Option<Map<String, Value>>, KeysUnavailable> {
+    pub(crate) async fn ask_host(&self, host: &HostAddress, call: &str, body: &Value, allow_missing: bool) -> Result<Option<Map<String, Value>>, KeysUnavailable> {
         self.prove_host(host).await?;
         let secs = if matches!(call, "keys/get" | "keys/set" | "link/identity" | "link/rotate" | "vault/get" | "vault/set") { 120 } else { 15 };
         let resp = match self.client.post(format!("{}/{call}", host.url)).header(HOST_VERSION_HEADER, HOST_VERSION)
@@ -112,7 +112,7 @@ impl HostInterface {
         Ok(Some(answer.and_then(|v| v.as_object().cloned()).unwrap_or_default()))
     }
 
-    pub async fn open_browser_app(&self, bundle: &str) -> Result<(), String> {
+    pub(crate) async fn open_browser_app(&self, bundle: &str) -> Result<(), String> {
         let couldnt = |why: &str| format!("Kuvo Code couldn't be opened in the background on this Mac for its browser ({why}). Ask the user to open Kuvo Code, then try again.");
         let missing = || couldnt("nothing that opens it is running on this Mac");
         let host = self.app_host().ok().flatten().ok_or_else(missing)?;
@@ -129,7 +129,7 @@ impl HostInterface {
         Err(couldnt(&why))
     }
 
-    pub async fn site_sign_ins(&self) -> Option<Map<String, Value>> {
+    pub(crate) async fn site_sign_ins(&self) -> Option<Map<String, Value>> {
         self.ask_host(&self.open_app_host()?, "sites/signed-in", &json!({}), false).await.ok()??.get("sites")?.as_object().cloned()
     }
 }

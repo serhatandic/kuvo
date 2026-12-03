@@ -40,12 +40,12 @@ pub use tabs::{Kind, Strip, Tab};
 
 /// The panel's width when it first opens, and the narrowest and widest it's dragged to.
 pub const WIDTH: Pixels = px(480.);
-pub const NARROWEST: Pixels = px(320.);
-pub const WIDEST: Pixels = px(900.);
+pub(crate) const NARROWEST: Pixels = px(320.);
+pub(crate) const WIDEST: Pixels = px(900.);
 /// The conversation's narrowest beside it: in a window with less room, the panel slides over it.
-pub const CONVERSATION_NARROWEST: Pixels = px(360.);
+pub(crate) const CONVERSATION_NARROWEST: Pixels = px(360.);
 /// The tab strip's height.
-pub const STRIP_HEIGHT: Pixels = px(40.);
+pub(crate) const STRIP_HEIGHT: Pixels = px(40.);
 /// The widest a tab goes, its name in full up to it.
 const TAB_WIDEST: f32 = 200.;
 

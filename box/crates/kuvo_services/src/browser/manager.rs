@@ -5,9 +5,11 @@ mod asks;
 mod page;
 mod passkeys;
 mod pipe;
+mod prompts;
 mod sites;
 mod trial_profile;
 mod view;
+pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 
 use super::install::Installer;
@@ -1366,7 +1368,8 @@ fn finish_download(folder: &Path, guid: &str, name: &str) -> Option<PathBuf> {
         if !target.exists() {
             let source = folder.join(guid);
             if let Err(error) = kuvo_store::files::seal_file(&source)
-                .and_then(|()| kuvo_store::files::replace_synced(&source, &target)) {
+                .and_then(|()| kuvo_store::files::replace_synced(&source, &target))
+            {
                 eprintln!("Couldn't keep a completed browser download: {error}");
                 return None;
             }
@@ -1397,6 +1400,7 @@ pub struct Browser {
     commands: mpsc::UnboundedSender<Command>,
     asks: BrowserAsks,
     events: broadcast::Sender<Value>,
+    vault: Arc<Mutex<std::sync::Weak<crate::vault::Resident>>>,
 }
 pub struct BrowserTask {
     browser: Browser,
@@ -1418,6 +1422,7 @@ impl BrowserTask {
             commands,
             asks,
             events,
+            vault: Arc::new(Mutex::new(std::sync::Weak::new())),
         };
         let task = tokio::spawn(manager(
             home,
@@ -1450,6 +1455,11 @@ impl Drop for BrowserTask {
     }
 }
 impl Browser {
+    pub fn attach_vault(&self, vault: &Arc<crate::vault::Resident>) {
+        if let Ok(mut attached) = self.vault.lock() {
+            *attached = Arc::downgrade(vault);
+        }
+    }
     pub fn events(&self) -> broadcast::Receiver<Value> {
         self.events.subscribe()
     }
@@ -1488,7 +1498,9 @@ impl Browser {
         self.commands
             .send(Command::Acquire(reply))
             .map_err(|_| io::Error::other("The browser is closed."))?;
-        if !self.installer.installed() && let Some((sender, token)) = progress {
+        if !self.installer.installed()
+            && let Some((sender, token)) = progress
+        {
             let _ = sender.send(json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":token,"progress":0,"message":"Getting the browser ready…"}}));
         }
         answer

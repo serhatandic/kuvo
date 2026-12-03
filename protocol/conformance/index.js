@@ -62,6 +62,7 @@ const areas = new Map([
   ["handover", "./handover.test.mjs"],
   ["engine-steering", "./engine-steering.test.mjs"],
   ["engine-sessions", "./engine-sessions.test.mjs"],
+  ["session-prs", "./session-prs.test.mjs"],
   ["terminals", "./terminals.test.mjs"],
   ["engine-typed", "./engine-typed.test.mjs"],
   ["engine-delivery", "./engine-delivery.test.mjs"],
@@ -91,6 +92,9 @@ const areas = new Map([
   ["updates", "./updates.test.mjs"],
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
+  ["vault-copies", "./vault-copies.test.mjs"],
+  ["vault-policy", "./vault-policy.test.mjs"],
+  ["vault-ssh", "./vault-ssh.test.mjs"],
   // Bots, wake-ups and work: their route scenarios (`bots.json` and `wakes.json`).
   ["bot-import", "./bot-import.test.mjs"],
   ["bots", "./routes.test.mjs"],

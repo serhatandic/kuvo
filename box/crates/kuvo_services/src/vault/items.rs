@@ -26,6 +26,8 @@ pub struct Item {
     pub username: Option<String>,
     pub fields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readable: Option<bool>,
@@ -35,6 +37,17 @@ pub struct Item {
     pub changed: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_on_computer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_setup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Signed local inventory only, never in the setup catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_original: Option<bool>,
 }
 
 impl Item {
@@ -50,12 +63,18 @@ impl Item {
             sites: Vec::new(),
             username: None,
             fields: Vec::new(),
+            ssh_public_key: None,
             file_name: None,
             readable: None,
             sign_in_only: None,
             created: now,
             changed: now,
             used: None,
+            origin: None,
+            only_on_computer: None,
+            fleet_setup: None,
+            revision: None,
+            local_original: None,
         };
         if !given.contains_key("name") {
             return Err(Error::refused(400, "Give it a name."));
@@ -69,7 +88,11 @@ impl Item {
         existing: &[Self],
         now: u64,
     ) -> Result<Self> {
-        self.changed = now;
+        self.changed = if existing.iter().any(|item| item.id == self.id) { now.max(self.changed.saturating_add(1)) } else { now };
+        if let Some(only) = given.get("onlyHere") {
+            let only = only.as_bool().ok_or_else(|| Error::refused(400, "Only on this computer is on or off."))?;
+            self.only_on_computer = if only { Some("here".into()) } else { None };
+        }
         if let Some(name) = given.get("name") {
             self.name =
                 nonempty(name, 120).ok_or_else(|| Error::refused(400, "Give it a name."))?;
@@ -117,7 +140,43 @@ impl Item {
         Ok(self)
     }
 
-    pub fn usable_on(&self, host: &str) -> bool {
+    pub(super) fn finish_values(&mut self, values: &mut Values, given: &Map<String, Value>) -> Result<()> {
+        let generate = given.get("generate").map(|value| value.as_str().ok_or_else(|| Error::refused(400, "Kuvo generates Ed25519 SSH keys."))).transpose()?;
+        if self.kind != Kind::Key && (generate.is_some() || values.contains_key("private_key")) {
+            return Err(Error::refused(400, "Save an SSH private key as a key item."));
+        }
+        if generate.is_some() && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) {
+            return Err(Error::refused(400, "Paste a key or generate one, not both."));
+        }
+        self.ssh_public_key = super::ssh_keys::prepare(values, generate)?;
+        self.fields = values.keys().cloned().collect();
+        Ok(())
+    }
+
+    pub(super) fn key_matches(&self, values: &Values) -> bool {
+        self.ssh_public_key.as_ref().is_none_or(|public| {
+            self.kind == Kind::Key && values.get("private_key").and_then(|secret| super::ssh_keys::Key::read(secret).ok()).and_then(|key| key.public_openssh().ok()).as_ref() == Some(public)
+        })
+    }
+
+    /// A copied record from another setup cannot become a new local original.
+    pub(super) fn can_adopt(&self) -> bool {
+        self.fleet_setup.is_none() || self.local_original == Some(true)
+    }
+
+    /// Integration tokens have their own per-computer sign-in lifecycle.
+    pub(super) fn integration_credential(&self) -> bool {
+        crate::marketplace::connections::is_cred_name(&self.name) && self.fields.iter().any(|field| field == "oauth" || field == "token")
+    }
+
+    pub(super) fn public(&self) -> Value {
+        let mut value = serde_json::to_value(self).expect("vault item serializes");
+        let object = value.as_object_mut().expect("vault item object");
+        for field in ["fleetSetup", "revision", "localOriginal"] { object.remove(field); }
+        value
+    }
+
+    pub(crate) fn usable_on(&self, host: &str) -> bool {
         self.sites.iter().any(|site| {
             host == site
                 || (site.contains('.')
@@ -164,7 +223,7 @@ fn sites(given: &Value) -> Result<Vec<String>> {
     Ok(unique)
 }
 
-pub fn site_of(given: &str) -> Option<String> {
+pub(crate) fn site_of(given: &str) -> Option<String> {
     let given = given.trim().to_lowercase();
     let has_scheme = given.split_once("://").is_some_and(|(scheme, _)| {
         scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())

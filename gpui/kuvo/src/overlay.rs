@@ -30,7 +30,7 @@ pub fn backdrop(id: &'static str, cx: &App) -> Stateful<Div> {
 /// `backdrop` over the whole window, from wherever it's made. They all draw at one priority, so
 /// one made later in the window (the window's own over a page's, the Quit note over the window)
 /// draws over one made earlier, and a popover opened from one (drawn after them, at 1) over it.
-pub fn over_window(backdrop: impl IntoElement) -> AnyElement {
+pub(crate) fn over_window(backdrop: impl IntoElement) -> AnyElement {
     deferred(WindowSized { child: backdrop.into_any_element() }).into_any_element()
 }
 

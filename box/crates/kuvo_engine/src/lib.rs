@@ -61,6 +61,7 @@ pub const FEATURES: &[&str] = &[
     "search.setup",
     "sessions.models",
     "sessions.move",
+    "sessions.pull",
     "typed",
     "typed.draft",
     "typed.delivery",
@@ -102,7 +103,7 @@ pub use search::{
     PeerSearch, SearchAvailability, SearchComputer, SearchPeer, SearchPeers, SearchResult,
 };
 pub use session_list::{
-    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, Revision, SessionCatalog,
+    Activity, ActivityState, ArchiveRevision, ListedRow, LocalSessions, PullUpdate, Revision, SessionCatalog,
 };
 pub use session_move::{
     AgentMove, LetterDelivery, LetterDeliveryError, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
@@ -114,7 +115,7 @@ pub use start_session::{
 pub use transcript::{TranscriptError, TranscriptScope, folded};
 pub use waiting::PeerWaiting;
 pub use bot_port::BotEngine;
-pub use wake_port::{BoxMessage, Delivered as WakeDelivered, Unreachable, WAKE_FROM, WAKE_MARKER, WakeEngine};
+pub use wake_port::{BoxMessage, Delivered as WakeDelivered, Unreachable, WAKE_MARKER, WakeEngine};
 pub use worktree_notes::{WorktreeConversation, WorktreeGit};
 
 impl Engine {

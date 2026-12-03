@@ -47,13 +47,8 @@ pub(super) struct NextEdit {
 
 impl Composer {
     /// The message being edited here, by id.
-    pub fn editing_id(&self) -> Option<&str> {
+    pub(crate) fn editing_id(&self) -> Option<&str> {
         self.editing.as_ref().map(|editing| editing.id.as_str())
-    }
-
-    /// Whether Edit on another message waits for this one to be saved or let go.
-    pub fn asks_before_next_edit(&self) -> bool {
-        self.next_edit.is_some()
     }
 
     /// `opened` in the composer to change: what's written now is kept, back after Save or Esc.
@@ -91,7 +86,7 @@ impl Composer {
     }
 
     /// Esc: the edit let go, and what was written before back as it was.
-    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.as_ref().is_some_and(|editing| editing.saving) {
             return;
         }
@@ -204,12 +199,12 @@ impl Composer {
     }
 
     /// Save on the question before another Edit: this one saved, then the other opened.
-    pub fn save_then_next(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_then_next(&mut self, cx: &mut Context<Self>) {
         self.save_edit(cx);
     }
 
     /// Discard on the question before another Edit: this one let go, the other opened.
-    pub fn discard_then_next(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn discard_then_next(&mut self, cx: &mut Context<Self>) {
         if self.editing.as_ref().is_some_and(|editing| editing.saving) {
             return;
         }
@@ -222,7 +217,7 @@ impl Composer {
     }
 
     /// Keep editing: the other Edit let go.
-    pub fn keep_editing(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn keep_editing(&mut self, cx: &mut Context<Self>) {
         self.next_edit = None;
         cx.notify();
     }

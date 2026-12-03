@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -19,6 +20,9 @@ pub(super) struct Identity {
     pub bot: Option<Bot>,
     pub seat: bool,
     pub group: Option<String>,
+    pub holder: Option<String>,
+    pub ambiguous: bool,
+    pub ssh_shared: bool,
 }
 
 pub(super) struct Bot {
@@ -32,6 +36,7 @@ pub(super) struct Reader {
     http: reqwest::Client,
     home: PathBuf,
     bots: PathBuf,
+    engine: Arc<OnceLock<kuvo_engine::Engine>>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +60,8 @@ struct Session {
     location: Option<Location>,
     directory: Option<PathBuf>,
     metadata: Option<Metadata>,
+    model: Option<Value>,
+    context_model: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +112,42 @@ impl Reader {
             home: home.into(),
             http,
             bots: bots.into(),
+            engine: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
+        let _ = self.engine.set(engine);
+    }
+
+    pub async fn native_running(&self, id: &str) -> bool {
+        let Some(engine) = self.engine.get() else {
+            return false;
+        };
+        engine.running_sessions().contains(id)
+    }
+
+    /// For an OpenCode shared process, only the native engine's active
+    /// conversation roots can identify its caller. Never infer it from cwd.
+    pub async fn running_native_roots(&self) -> Vec<String> {
+        let Some(engine) = self.engine.get() else {
+            return Vec::new();
+        };
+        let Some(source) = engine.agent_source() else {
+            return Vec::new();
+        };
+        let mut roots = std::collections::BTreeSet::new();
+        for id in engine.running_sessions().iter() {
+            if let Ok(Some(header)) = source.session(id).await
+                && source.is_engine_tool_session(&Value::Object(header))
+            {
+                let caller = self.caller(id).await;
+                if !caller.root.is_empty() {
+                    roots.insert(caller.root);
+                }
+            }
+        }
+        roots.into_iter().collect()
     }
 
     async fn targets(&self) -> Vec<Target> {
@@ -152,6 +194,12 @@ impl Reader {
     }
 
     async fn session(&self, targets: &[Target], id: &str) -> Option<Session> {
+        if let Some(engine) = self.engine.get()
+            && let Ok(value) = engine.work_engine().session_data(id).await
+            && let Ok(session) = serde_json::from_value::<Session>(value)
+        {
+            return Some(session);
+        }
         let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
         let route = format!("api/session/{id}");
         for target in targets {
@@ -172,6 +220,7 @@ impl Reader {
         }
         let targets = self.targets().await;
         let mut session = self.session(&targets, id).await;
+        let ssh_shared = session.as_ref().and_then(|session| session.context_model.as_ref().or(session.model.as_ref())).and_then(|model| model["providerID"].as_str()).and_then(kuvo_agents::accounts::Provider::of_model).is_some_and(|provider| matches!(provider.kind, kuvo_agents::accounts::AgentKind::OpenCode | kuvo_agents::accounts::AgentKind::Grok | kuvo_agents::accounts::AgentKind::Antigravity));
         for _ in 0..5 {
             let Some(above) = session.as_ref().and_then(Session::above) else {
                 break;
@@ -238,31 +287,37 @@ impl Reader {
             bot,
             seat: is_seat || unsure,
             group,
+            holder: None,
+            ambiguous: false,
+            ssh_shared,
         }
-    }
-
-    #[cfg(unix)]
-    pub async fn folder_bot(&self, folder: &Path) -> Option<Bot> {
-        let bots = self.bots.clone();
-        let folder = folder.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let id = folder
-                .strip_prefix(&bots)
-                .ok()?
-                .components()
-                .next()?
-                .as_os_str()
-                .to_str()?;
-            Bot::read(&bots, id)
-        })
-        .await
-        .ok()
-        .flatten()
     }
 
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {
         if !session_id(id) {
             return None;
+        }
+        if let Some(engine) = self.engine.get()
+            && let Some(source) = engine.agent_source()
+        {
+            match source.session(id).await {
+                Ok(Some(_)) => {
+                    // Known native sessions never fall through to a retained
+                    // legacy transcript if current proof is absent or ambiguous.
+                    for name in tools {
+                        let call = match args {
+                            Some(args) => engine.active_tool(id, name, args).await,
+                            None => engine.active_tool_named(id, name).await,
+                        };
+                        if let Some(call) = call.and_then(|active| active.call) {
+                            return Some(format!("{id}\0{}\0{}", call.0, call.1));
+                        }
+                    }
+                    return None;
+                }
+                Err(_) => return None,
+                Ok(None) => {}
+            }
         }
         let route = format!("api/session/{id}/message?limit=6&order=desc");
         for target in self.targets().await {
@@ -349,23 +404,36 @@ impl Bot {
 
 impl Identity {
     pub fn grant(&self, item: &Item, grants: &[Grant], even_seat: bool) -> Option<How> {
-        let mut how = None;
+        let mut selected: Option<(u8, How)> = None;
         for grant in grants.iter().filter(|grant| grant.item == item.id) {
-            let fits = match &grant.who {
-                Who::Everyone { everyone } => *everyone,
-                Who::Bot { bot } => self.bot.as_ref().is_some_and(|you| you.id == *bot),
-                Who::Project { project } => self.folder.as_ref().is_some_and(|folder| {
-                    folder == Path::new(project) || project != "/" && folder.starts_with(project)
-                }),
+            let specificity = match &grant.who {
+                Who::Everyone { everyone: true } => Some(0),
+                Who::Bots { bots: true } if self.bot.is_some() || self.holder.is_some() => Some(1),
+                Who::Bot { bot } if !self.ambiguous && self.bot.as_ref().is_some_and(|you| you.id == *bot) => Some(2),
+                Who::Project { project } if !self.ambiguous && self.folder.as_ref().is_some_and(|folder| {
+                    folder == Path::new(project) || Path::new(project).parent().is_some() && folder.starts_with(project)
+                }) => Some(2),
+                // An ambiguous shared holder may use an unscoped grant, but
+                // cannot bypass a narrower Ask that could apply to this call.
+                Who::Bot { .. } | Who::Project { .. } if self.ambiguous && grant.how == How::Ask => Some(2),
+                _ => None,
             };
-            if fits {
-                if grant.how == How::Own && (!self.seat || even_seat) {
-                    return Some(How::Own);
-                }
-                how = Some(How::Ask);
+            let Some(specificity) = specificity else { continue };
+            let how = if self.seat && !even_seat { How::Ask } else { grant.how };
+            if selected.is_none_or(|(old, old_how)| specificity > old || (specificity == old && old_how == How::Own && how == How::Ask)) {
+                selected = Some((specificity, how));
             }
         }
-        how
+        selected.map(|(_, how)| how)
+    }
+
+    pub fn ambiguous_ssh_reason(item: &Item, grants: &[Grant]) -> String {
+        let scope = grants.iter().filter(|grant| grant.item == item.id).find_map(|grant| match &grant.who {
+            Who::Bot { bot } => Some(format!("bot {bot}")),
+            Who::Project { project } => Some(format!("project {project}")),
+            _ => None,
+        });
+        scope.map_or_else(|| "This agent can't prove which conversation is asking for this key.".into(), |scope| format!("This key is limited to {scope}, and this agent can't prove which conversation is asking."))
     }
 
     pub fn always_for(&self, account: &Path) -> Option<Who> {
@@ -380,7 +448,7 @@ impl Identity {
         let folder = self
             .folder
             .as_ref()
-            .filter(|folder| *folder != account && **folder != Path::new("/"))?;
+            .filter(|folder| *folder != account && folder.parent().is_some())?;
         Some(Who::Project {
             project: folder.to_str()?.into(),
         })
@@ -394,7 +462,7 @@ fn session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn normalize(path: PathBuf) -> PathBuf {
+pub(super) fn normalize(path: PathBuf) -> PathBuf {
     let path = std::path::absolute(&path).unwrap_or(path);
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -421,5 +489,11 @@ fn json_equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         _ => a == b,
+    }
+}
+
+impl super::Resident {
+    pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
+        self.broker.reader.attach_engine(engine);
     }
 }

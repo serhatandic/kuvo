@@ -62,6 +62,7 @@ pub struct MarketplaceComputer {
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
     pub supports_fleet: bool,
+    pub supports_app_snapshot: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +84,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, supports_skill_removal: true, supports_integrations: true, supports_fleet: true, supports_app_snapshot: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -156,7 +157,37 @@ impl MarketplaceService {
         p
     }
 
+    /// The main holds the installation list. A member may not have received its latest
+    /// signed replication yet (especially after a forwarded removal).
+    async fn refresh_installations(&self) -> Result<(), (u16, Value)> {
+        self.require_setup_view()?;
+        let Some(setup) = self.installations.setup_state().filter(|s| !s.main_here) else { return Ok(()) };
+        let Some(main) = self.peers.computers(&self.computer_name).into_iter()
+            .find(|c| c.key == setup.primary && c.available && c.supports_app_snapshot)
+        else { return Ok(()) };
+        let (status, value) = tokio::time::timeout(Duration::from_secs(3), self.peers.forward(&main.key, PeerAct {
+            method: "GET".into(), item: "installation-snapshot".into(),
+            body: json!({"sequence": setup.sequence}),
+        })).await.map_err(|_| no(503, "The main computer didn’t answer. Try Marketplace again in a moment."))?;
+        if status != 200 { return Err((status, value)); }
+        if !value.is_null() {
+            self.installations.accept_snapshot(value).await
+                .map_err(|_| no(503, "The integration list changed. Try again in a moment."))?;
+            self.connections.project_apps(None);
+            self.connections.clean_removed_connections();
+        }
+        Ok(())
+    }
+
+    fn require_setup_view(&self) -> Result<(), (u16, Value)> {
+        if self.installations.has_setup_handle() && self.installations.setup_state().is_none() {
+            return Err(no(503, "Marketplace is waiting for your setup to reconnect."));
+        }
+        Ok(())
+    }
+
     fn read_state(&self) -> Result<Installations, (u16, Value)> {
+        self.require_setup_view()?;
         self.installations.read().map_err(|e| no(502, &e))
     }
 
@@ -171,7 +202,7 @@ impl MarketplaceService {
 
     fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
         self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| InstalledApp {
-            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), headers: Default::default(), codemode: None,
+            id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), headers: Default::default(), codemode: None, installation: None,
         })
     }
 
@@ -274,14 +305,24 @@ impl MarketplaceService {
     }
 
     pub async fn catalog_view(&self, query: &HashMap<String, String>) -> (u16, Value) {
-        let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
-        let mut app_list = state.apps.clone();
+        let fresh = self.refresh_installations().await.is_ok();
+        let state = match self.read_state() {
+            Ok(s) => s,
+            // The setup isn't ready. The public catalog and local rows can still
+            // be drawn, but never substitute a leftover standalone installation.
+            Err(_) if self.installations.has_setup_handle() && self.installations.setup_state().is_none() => Installations::default(),
+            Err(e) => return e,
+        };
+        // A failed freshness request must not leave a previously cached Connected row
+        // on screen. The local integrations, catalog and skills are still available.
+        let confirmed_apps = if fresh { state.apps.as_slice() } else { &[] };
+        let mut app_list = confirmed_apps.to_vec();
         for a in self.catalog.offered_apps() {
             if !app_list.iter().any(|x| x.id == a.id) {
-                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), headers: Default::default(), codemode: None });
+                app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), headers: Default::default(), codemode: None, installation: None });
             }
         }
-        let mut apps: Vec<Value> = app_list.iter().map(|a| self.app_card(a, state.apps.iter().any(|x| x.id == a.id), false)).collect();
+        let mut apps: Vec<Value> = app_list.iter().map(|a| self.app_card(a, confirmed_apps.iter().any(|x| x.id == a.id), false)).collect();
         apps.extend(self.integration_cards().await);
 
         let cat = self.catalog.catalog();
@@ -396,7 +437,7 @@ impl MarketplaceService {
     pub async fn shared_mutation(&self, item: &str, body: &Value) -> (u16, Value) {
         let res = self.installations.save(|mut state| match item {
             "save-app" | "replace-app" => {
-                let app: InstalledApp = serde_json::from_value(body.get("app").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
+                let mut app: InstalledApp = serde_json::from_value(body.get("app").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_app(&app) { return Err(no(404, MISSING)); }
                 let mut existing: Vec<_> = state.apps.iter().filter(|a| a.id != app.id && duplicates::same_endpoint(&a.url, &app.url))
                     .map(|a| json!({"id":a.id,"revision":duplicates::app_revision(a)})).collect();
@@ -404,6 +445,7 @@ impl MarketplaceService {
                 if (item == "replace-app" && body["replaceApps"] != json!(existing)) || (item == "save-app" && !existing.is_empty()) {
                     return Err((409,json!({"message":"The existing integration changed. Check the address again.","existing":existing})));
                 }
+                state.removed_apps.extend(existing.iter().filter_map(|e| e["id"].as_str().map(str::to_owned)));
                 if let Some(b) = state.apps.iter().find(|a| a.id == app.id) {
                     if body["rejectTaken"] == true || b.url != app.url || b.auth != app.auth || b.origin != app.origin || b.headers != app.headers || b.codemode != app.codemode {
                         return Err(no(409, "An app already uses that name."));
@@ -414,6 +456,9 @@ impl MarketplaceService {
                 }
                 state.apps.retain(|a| !existing.iter().any(|e| e["id"] == a.id));
                 if state.apps.len() >= 60 { return Err(no(413, "Remove an app before adding another.")); }
+                // Only the main assigns the new identity. First-time installs keep the
+                // beta.57 credential format; re-adds must not inherit an old sign-in.
+                app.installation = state.removed_apps.remove(&app.id).then(random_uuid_v4);
                 state.apps.push(app);
                 Ok(state)
             }
@@ -445,7 +490,10 @@ impl MarketplaceService {
             }
             "remove-app" => {
                 let id = opt(body, "id").filter(|s| is_item_id(s)).ok_or_else(|| no(404, MISSING))?;
-                if !state.apps.iter().any(|a| a.id == id) { return Err((200, json!({ "installed": false }))); }
+                // Even an already absent entry is confirmed by a committed revision.
+                if state.apps.iter().any(|a| a.id == id) {
+                    state.removed_apps.insert(id.to_owned());
+                }
                 state.apps.retain(|a| a.id != id);
                 Ok(state)
             }
@@ -492,6 +540,9 @@ impl MarketplaceService {
         match res {
             SaveOutcome::Saved { state, receipt } => {
                 let mut out = json!({ "problems": self.reconcile(Some(&state), &[]) });
+                if matches!(item, "remove-app" | "save-app" | "replace-app") {
+                    self.connections.clean_removed_connections();
+                }
                 if let Some(r) = receipt { out["receipt"] = r; }
                 (200, out)
             }
@@ -515,6 +566,7 @@ impl MarketplaceService {
     }
 
     async fn save_where_kept(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {
+        if let Err(answer) = self.require_setup_view() { return answer; }
         if let Some(setup) = self.installations.setup_state() && !setup.main_here {
             let comps = self.peers.computers(&self.computer_name);
             let Some(p) = comps.iter().find(|c| c.key == setup.primary) else {
@@ -524,7 +576,31 @@ impl MarketplaceService {
                 return no(409, &format!("Update Kuvo Code on {} to remove or restore setup-wide skills.", p.name));
             }
             if !p.available { return no(409, &format!("Update Kuvo Code on {} to use Marketplace there.", p.name)); }
-            return self.peers.forward(&p.key, PeerAct { method: "POST".into(), item: item.into(), body }).await;
+            let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
+            let mut body = body;
+            let changes_app = matches!(item, "save-app" | "replace-app" | "remove-app");
+            if p.supports_app_snapshot && changes_app {
+                body["wantSnapshot"] = json!(true);
+            }
+            let mut result = self.peers.forward(&p.key, PeerAct { method: "POST".into(), item: item.into(), body }).await;
+            if result.0 == 200 && changes_app {
+                let snapshot = result.1.as_object_mut().and_then(|v| v.remove("installationSnapshot"));
+                let accepted = match snapshot {
+                    Some(snapshot) => self.installations.accept_snapshot(snapshot).await.is_ok(),
+                    None => false,
+                };
+                if let Some(id) = removal {
+                    // A successful peer exchange alone is not a successful deletion.
+                    if self.installations.confirm_removal(&id, setup.sequence, result.1["receipt"].clone()).await.is_err() {
+                        return no(409, &format!("{} couldn’t confirm the removal. Check Marketplace again before retrying.", p.name));
+                    }
+                }
+                if accepted || item == "remove-app" {
+                    self.connections.project_apps(None);
+                    self.connections.clean_removed_connections();
+                }
+            }
+            return result;
         }
         let (st, mut val) = self.shared_mutation(item, &body).await;
         if st == 200 && !places.is_empty() && let Some(m) = val.as_object_mut() {
@@ -542,6 +618,12 @@ impl MarketplaceService {
     }
 
     pub async fn marketplace_for_peer(&self, act: PeerAct) -> (u16, Value) {
+        if act.method == "GET" && act.item == "installation-snapshot" {
+            return match self.installations.snapshot(act.body["sequence"].as_u64()).await {
+                Ok(value) => (200, value),
+                Err(_) => no(503, "Marketplace is waiting for the main computer."),
+            };
+        }
         if act.method == "POST" && act.item.starts_with("app-connection/") {
             return self.connection_for_peer(&act).await;
         }
@@ -556,7 +638,14 @@ impl MarketplaceService {
         }
         if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
-            return self.shared_mutation(&act.item, &act.body).await;
+            let mut result = self.shared_mutation(&act.item, &act.body).await;
+            if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "remove-app")
+                && let Ok(snapshot) = self.installations.snapshot(None).await
+                && !snapshot.is_null()
+            {
+                result.1["installationSnapshot"] = snapshot;
+            }
+            return result;
         }
         if let Some(id) = act.item.strip_prefix("options/") && act.method == "GET" {
             let found = self.catalog.offered_agents().into_iter().find(|a| a.id == id)
@@ -662,7 +751,7 @@ impl MarketplaceService {
         if self.catalog_app(id).is_some() {
             return Err(no(409, "Add the app first. Wait for the setup to deliver the change if you added it on another computer."));
         }
-        Err(no(404, MISSING))
+        Err(no(404, "This integration is no longer installed. Refresh Marketplace."))
     }
 
     fn edit_places(&self, f: impl FnOnce(&mut Vec<Value>)) -> (u16, Value) {
@@ -954,7 +1043,7 @@ macro_rules! reg {
         });
     }};
     ($routes:expr, $svc:expr, $spec:ty, app, |$s:ident, $app:ident, $q:ident, $b:ident| $body:expr) => {{
-        reg!($routes, $svc, $spec, id(false), |$s, id, $q, $b| match $s.require_app(&id) { Err(e) => e, Ok($app) => $body });
+        reg!($routes, $svc, $spec, id(false), |$s, id, $q, $b| { match $s.require_app(&id) { Err(e) => e, Ok($app) => $body } });
     }};
 }
 
@@ -988,23 +1077,26 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                         .map_or_else(|| no(404, MISSING), |card| (200, card)));
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
+                s.refresh_installations().await.map_err(pair_refusal)?;
                 reply(match s.read_state() {
                     Err(e) => e,
                     Ok(st) => {
                         let inst = st.apps.iter().find(|a| a.id == id);
-                        inst.cloned().or_else(|| s.catalog_app(&id)).map_or_else(|| no(404, MISSING), |a| (200, s.app_card(&a, inst.is_some(), true)))
+                        inst.cloned().or_else(|| s.catalog_app(&id)).map_or_else(|| no(404, "This integration is no longer installed. Refresh Marketplace."), |a| (200, s.app_card(&a, inst.is_some(), true)))
                     }
                 })
             }
         });
     }
-    reg!(routes, svc, post_kuvo_marketplace_apps_id_add::Spec, id(false), |s, id, _q, b| match s.read_state() {
+    reg!(routes, svc, post_kuvo_marketplace_apps_id_add::Spec, id(false), |s, id, _q, b| {
+        s.refresh_installations().await.map_err(pair_refusal)?;
+        match s.read_state() {
         Err(e) => e,
         Ok(st) => match st.apps.into_iter().find(|a| a.id == id).or_else(|| s.catalog_app(&id)) {
             Some(a) => s.add_catalog_app(&a, &b).await,
             None => no(404, MISSING),
         },
-    });
+    }});
     {
         let s = svc.clone();
         routes.register::<delete_kuvo_marketplace_apps_id::Spec, _, _>(Access::DesktopOrPaired, move |call| {
@@ -1015,18 +1107,8 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                     return reply(s.local_on(computer, "remove-local", json!({"server":server})).await);
                 }
                 if !is_item_id(&id) { return reply((404, json!({}))); }
-                reply(match s.read_state() {
-                    Err(e) => e,
-                    Ok(st) if !st.apps.iter().any(|a| a.id == id) && s.catalog_app(&id).is_none() => no(404, MISSING),
-                    Ok(_) => {
-                        let p = s.save("remove-app", json!({ "id": id }), &[]).await;
-                        if p.0 == 200 {
-                            let connections = s.connections.clone();
-                            let _ = tokio::task::spawn_blocking(move || connections.clean_removed_connections()).await;
-                        }
-                        p
-                    }
-                })
+                // Never decide a shared removal from a member's possibly stale list.
+                reply(s.save("remove-app", json!({ "id": id }), &[]).await)
             }
         });
     }
@@ -1036,6 +1118,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             let (s, raw, b) = (s.clone(), call.param("id").map(str::to_owned), parse_body(&call.request.body));
             async move {
                 let id = decode_id(raw.as_deref(), false).map_err(pair_refusal)?;
+                s.refresh_installations().await.map_err(pair_refusal)?;
                 let app = s.require_app(&id).map_err(pair_refusal)?;
                 if app.auth == "oauth" {
                     let started = s.connections.start_sign_in(&app).await.map_err(|e| pair_refusal(conn_pair(e)))?;

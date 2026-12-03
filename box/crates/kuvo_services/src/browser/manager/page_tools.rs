@@ -5,6 +5,7 @@ pub(super) async fn perform(
     live: &Arc<Living>,
     server: &ToolServer,
     caller: Option<&str>,
+    session_bound: bool,
     params: &Value,
     cancel: &CancellationToken,
 ) -> io::Result<Value> {
@@ -108,6 +109,7 @@ pub(super) async fn perform(
         live,
         p,
         caller,
+        session_bound,
         rights,
         permit.expect("browser turn"),
         args["accept_dialog"] == true,

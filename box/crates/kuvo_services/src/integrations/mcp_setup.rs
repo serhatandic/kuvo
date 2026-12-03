@@ -18,7 +18,7 @@ pub struct ServerSetup {
 pub fn command_words(line: &str) -> Vec<String> { parse_command_words(line, false) }
 
 /// A Windows command's unquoted backslashes are path separators, not shell escapes.
-pub fn command_words_windows(line: &str) -> Vec<String> { parse_command_words(line, true) }
+pub(crate) fn command_words_windows(line: &str) -> Vec<String> { parse_command_words(line, true) }
 
 fn parse_command_words(line: &str, windows: bool) -> Vec<String> {
     let (mut words, mut cur, mut quote, mut has, mut esc, mut had) = (Vec::new(), String::new(), None, false, false, false);
@@ -38,7 +38,7 @@ fn parse_command_words(line: &str, windows: bool) -> Vec<String> {
     words
 }
 
-pub fn quoted_word(word: &str) -> String {
+pub(crate) fn quoted_word(word: &str) -> String {
     if !word.is_empty() && !word.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) { word.into() }
     else { format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\"")) }
 }
