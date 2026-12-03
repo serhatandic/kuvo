@@ -1373,7 +1373,7 @@ fn scroll_chips_to_the_end(cx: &mut VisualTestContext) {
 /// The pills scrolled sideways by `by` (negative: towards the last).
 fn scroll_chips(cx: &mut VisualTestContext, by: f32) {
     let row = bounds(cx, "queue-chips").expect("the pills");
-    cx.simulate_event(gpui::ScrollWheelEvent { position: row.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(by), px(0.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: row.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(by), px(0.))), ..Default::default() });
     cx.run_until_parked();
 }
 
