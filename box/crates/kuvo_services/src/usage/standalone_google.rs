@@ -1,4 +1,4 @@
-//! Google's plans (Antigravity and Gemini), read with the account's own sign-in.
+//! Antigravity plan and quota from the account's own profile or sign-in.
 use super::*;
 
 impl Readers {
@@ -24,7 +24,23 @@ impl Readers {
             self.client
                 .post(self.endpoint(&fixture, &official))
                 .bearer_auth(access)
-                .header("User-Agent", "antigravity/2.24.0")
+                .header("Accept", "application/json")
+                .header(
+                    "User-Agent",
+                    format!(
+                        "antigravity/hub/2.24.0 (aidev_client; os_type={}; arch={})",
+                        if cfg!(target_os = "macos") {
+                            "darwin"
+                        } else {
+                            std::env::consts::OS
+                        },
+                        if cfg!(target_arch = "aarch64") {
+                            "arm64"
+                        } else {
+                            "amd64"
+                        }
+                    ),
+                )
                 .json(&body),
             "Antigravity",
             at,
@@ -96,6 +112,7 @@ impl Readers {
         if let Some(until) = state.waiting("oauth", at) {
             return Err(Problem {
                 kind: ProblemKind::RateLimited,
+                reason: None,
                 message: "Antigravity asked this computer to wait.".into(),
                 until: Some(until),
                 unknown: false,
@@ -120,6 +137,7 @@ impl Readers {
             state.hold("oauth", until);
             return Err(Problem {
                 kind: ProblemKind::RateLimited,
+                reason: None,
                 message: "Antigravity asked this computer to wait.".into(),
                 until: Some(until),
                 unknown: false,
@@ -235,6 +253,7 @@ impl Readers {
             })?;
         let hold = |until: Option<u64>| Problem {
             kind: ProblemKind::RateLimited,
+            reason: None,
             message: "Antigravity asked this computer to wait.".into(),
             until: until.or(Some(at + 60 * MINUTE)),
             unknown: false,
@@ -365,6 +384,9 @@ impl Readers {
             state.mark = account.sign_in.clone();
             state.access = None;
             state.until = 0;
+            state.plan_body = None;
+            state.plan_at = 0;
+            state.held.clear();
         }
         let id = account.account.as_deref().unwrap_or("default");
         state.refusals.prepare(&self.root, id)?;
@@ -390,9 +412,9 @@ impl Readers {
             return Ok(plan);
         }
         let Some(credential) = credential else {
-            return Err(problem(
-                ProblemKind::Failed,
-                "Antigravity says its usage while it runs on this computer. Start a conversation with it to see it.",
+            return Err(Problem::failed(
+                ProblemReason::NoSource,
+                "Antigravity's usage isn't readable on this computer yet.",
             ));
         };
         let mut access = self.google_access(state, credential, id, at, false).await?;
@@ -400,68 +422,119 @@ impl Readers {
         let daily = "https://daily-cloudcode-pa.googleapis.com";
         let path = "v1internal:retrieveUserQuotaSummary";
         let mut bodies = vec![];
-        let mut refused = false;
-        let mut held = None;
-        for base in [main, daily] {
-            match self
-                .google_held_call(state, base, path, &access, json!({}), at)
-                .await
-            {
-                Ok((status, body, _)) if (200..300).contains(&status) => bodies.push(body),
-                Ok((401 | 403, _, _)) if base == main => refused = true,
-                Ok((429, _, retry)) => {
-                    let until = retry.unwrap_or(at + 60 * MINUTE);
-                    held = Some(held.map_or(until, |old: u64| old.min(until)));
+        let mut held: Option<u64> = None;
+        for attempt in 0..2 {
+            // Plan/project can be read less often than the quota.
+            if state.plan_body.is_none() || at.saturating_sub(state.plan_at) >= 60 * MINUTE {
+                for base in [main, daily] {
+                    if let Ok((status, value, _)) = self.google_held_call(
+                        state, base, "v1internal:loadCodeAssist", &access,
+                        json!({"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}), at,
+                    ).await && (200..300).contains(&status) {
+                        state.plan_body = Some(value);
+                        state.plan_at = at;
+                        break;
+                    }
                 }
-                _ => {}
             }
-            if antigravity_summary(&bodies, at)
-                .is_some_and(|w| w.iter().filter(|w| w.id != "argon-weekly").count() == 4)
-            {
+            let project = state
+                .plan_body
+                .as_ref()
+                .and_then(|body| str_at(&body["cloudaicompanionProject"]));
+            let payload = project.map_or_else(|| json!({}), |project| json!({"project":project}));
+            let mut refused = false;
+            let mut forbidden = false;
+            let mut no_subscription = false;
+            let mut last_problem = None;
+            for base in [daily, main] {
+                match self
+                    .google_held_call(state, base, path, &access, payload.clone(), at)
+                    .await
+                {
+                    Ok((status, body, _)) if (200..300).contains(&status) => bodies.push(body),
+                    Ok((401, _, _)) => refused = true,
+                    Ok((403, body, _)) => {
+                        no_subscription |= body["error"]["details"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|detail| detail["reason"] == "SUBSCRIPTION_REQUIRED");
+                        forbidden = true;
+                    }
+                    Ok((429, _, retry)) => {
+                        let until = retry.unwrap_or(at + 60 * MINUTE);
+                        held = Some(held.map_or(until, |old| old.min(until)));
+                    }
+                    Ok((404 | 501, _, _)) => {}
+                    Ok((status, _, _)) => {
+                        last_problem = Some(Problem::refused("Antigravity's quota reader", status))
+                    }
+                    Err(problem) => last_problem = Some(problem),
+                }
+                if antigravity_summary(&bodies, at)
+                    .is_some_and(|w| w.iter().filter(|w| w.id != "argon-weekly").count() == 4)
+                {
+                    break;
+                }
+            }
+            if !bodies.is_empty() {
                 break;
             }
-        }
-        if bodies.is_empty() && refused {
-            state
-                .refusals
-                .refuse(&self.root, id, RefusalKind::Access, &access)?;
-            access = self.google_access(state, credential, id, at, true).await?;
-            match self
-                .google_held_call(state, main, path, &access, json!({}), at)
-                .await?
-            {
-                (status, body, _) if (200..300).contains(&status) => bodies.push(body),
-                (401 | 403, _, _) => {
-                    state
-                        .refusals
-                        .refuse(&self.root, id, RefusalKind::Access, &access)?;
-                    state.refusals.refuse_hash(
-                        &self.root,
-                        id,
-                        RefusalKind::Generation,
-                        &account.sign_in,
-                    )?;
-                    return Err(problem(
-                        ProblemKind::Expired,
-                        "Antigravity turned its sign-in away. Sign in again.",
-                    ));
+            if refused {
+                state
+                    .refusals
+                    .refuse(&self.root, id, RefusalKind::Access, &access)?;
+                if attempt == 0 {
+                    access = self.google_access(state, credential, id, at, true).await?;
+                    state.plan_at = 0;
+                    continue;
                 }
-                (429, _, retry) => {
-                    let until = retry.unwrap_or(at + 60 * MINUTE);
-                    held = Some(held.map_or(until, |old| old.min(until)));
-                }
-                _ => {}
+                state.refusals.refuse_hash(
+                    &self.root,
+                    id,
+                    RefusalKind::Generation,
+                    &account.sign_in,
+                )?;
+                return Err(problem(
+                    ProblemKind::Expired,
+                    "Antigravity turned its sign-in away. Sign in again.",
+                ));
             }
-        }
-        if bodies.is_empty()
-            && let Some(until) = held
-        {
-            return Err(Problem {
-                kind: ProblemKind::RateLimited,
-                message: "Antigravity asked this computer to wait.".into(),
-                until: Some(until),
-                unknown: false,
-            });
+            if no_subscription {
+                return Err(Problem::failed(
+                    ProblemReason::RequestRefused,
+                    "Antigravity reports no quota subscription for this account's project.",
+                ));
+            }
+            if forbidden {
+                state
+                    .refusals
+                    .refuse(&self.root, id, RefusalKind::Access, &access)?;
+                state.refusals.refuse_hash(
+                    &self.root,
+                    id,
+                    RefusalKind::Generation,
+                    &account.sign_in,
+                )?;
+                return Err(problem(
+                    ProblemKind::Expired,
+                    "Antigravity turned its sign-in away. Sign in again.",
+                ));
+            }
+            if let Some(until) = held {
+                return Err(Problem {
+                    kind: ProblemKind::RateLimited,
+                    reason: None,
+                    message: "Antigravity asked this computer to wait.".into(),
+                    until: Some(until),
+                    unknown: false,
+                });
+            }
+            // Earlier Antigravity agents used a different quota endpoint.
+            if let Some(problem) = last_problem {
+                return Err(problem);
+            }
+            break;
         }
         let mut windows = antigravity_summary(&bodies, at);
         if windows.is_none() {
@@ -517,24 +590,23 @@ impl Readers {
                 windows = Some(antigravity_legacy(&configs, at));
             }
         }
-        let windows = windows.filter(|w| !w.is_empty()).ok_or_else(|| {
-            problem(
-                ProblemKind::Failed,
-                "Antigravity's quota response has no readable buckets; the last reading is kept.",
-            )
-        })?;
-        let mut plan = None;
-        let mut partial =
+        let windows = windows
+            .filter(|w| !w.is_empty())
+            .ok_or_else(|| Problem::changed("Antigravity's quota reader"))?;
+        let plan =
+            state
+                .plan_body
+                .as_ref()
+                .and_then(|value| match value["paidTier"]["id"].as_str() {
+                    Some("g1-pro-tier") => Some("Pro".into()),
+                    Some("g1-ultra-tier") => Some("Ultra".into()),
+                    Some("g1-ultra-lite-tier") => Some("Ultra Lite".into()),
+                    _ => str_at(&value["paidTier"]["name"])
+                        .or_else(|| str_at(&value["currentTier"]["name"]))
+                        .map(google_plan),
+                });
+        let partial =
             held.is_some() || windows.iter().filter(|w| w.id != "argon-weekly").count() < 4;
-        if let Ok((status,value,_))=self.google_held_call(state,main,"v1internal:loadCodeAssist",&access,json!({"metadata":{"ideType":"ANTIGRAVITY","platform":"PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}),at).await {
-            partial |= status == 429;
-            if (200..300).contains(&status) {
-            plan=match value["paidTier"]["id"].as_str(){
-                Some("g1-pro-tier")=>Some("Pro".into()),Some("g1-ultra-tier")=>Some("Ultra".into()),Some("g1-ultra-lite-tier")=>Some("Ultra Lite".into()),
-                _=>str_at(&value["paidTier"]["name"]).or_else(||str_at(&value["currentTier"]["name"])).map(google_plan)
-            }
-            }
-        }
         Ok((
             windows,
             Facts {
@@ -568,9 +640,14 @@ pub(super) fn quota_window(
 ) -> Option<Window> {
     let raw = 1.0 - b["remainingFraction"].as_f64()?.clamp(0.0, 1.0);
     let rounded = (raw * 100.0).round() / 100.0;
+    let used = if (raw - rounded).abs() < 1e-12 {
+        rounded
+    } else {
+        raw
+    };
     Some(window(
         id,
-        if rounded == 0.0 { raw } else { rounded },
+        used,
         Some(minutes),
         iso(&b["resetTime"]),
         Some(name),
@@ -693,7 +770,7 @@ pub(super) fn google_plan(raw: &str) -> String {
     if let Some(name) = raw.strip_prefix("Google AI ") {
         return title(&json!(name)).unwrap_or_else(|| name.into());
     }
-    for name in ["Ultra", "Pro", "Free"] {
+    for name in ["Ultra Lite", "Ultra", "Pro", "Free"] {
         if raw
             .to_ascii_lowercase()
             .contains(&name.to_ascii_lowercase())

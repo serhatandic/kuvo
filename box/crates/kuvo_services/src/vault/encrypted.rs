@@ -176,14 +176,8 @@ impl Encrypted {
 
     pub fn delete_values(&self, id: &str) -> Result<()> {
         check_id(id)?;
-        match fs::remove_file(self.folder.join("values").join(id)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(Error::disk(
-                "Couldn't remove the vault's encrypted values.",
-                error,
-            )),
-        }
+        files::remove_file_synced(&self.folder.join("values").join(id))
+            .map_err(|error| Error::disk("Couldn't remove the vault's encrypted values.", error))
     }
 
     fn require_keys(&self) -> Result<&Keys> {

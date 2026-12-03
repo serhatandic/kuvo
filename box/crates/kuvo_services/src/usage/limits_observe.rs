@@ -17,9 +17,13 @@ pub(super) fn log_admitted(state: &Saved, account: &Account) -> bool {
                     .codex_log_accounts
                     .values()
                     .all(|first| first.as_ref() == Some(identity))
-                && state.entries.values().filter(|entry| {
-                    entry.account.service == Provider::Codex && entry.account.account.is_some()
-                }).all(|entry| entry.account.identity.as_ref() == Some(identity))
+                && state
+                    .entries
+                    .values()
+                    .filter(|entry| {
+                        entry.account.service == Provider::Codex && entry.account.account.is_some()
+                    })
+                    .all(|entry| entry.account.identity.as_ref() == Some(identity))
         })
 }
 
@@ -181,7 +185,7 @@ impl Service {
             .values()
             .filter(|entry| same_account(&entry.account, &account))
             .max_by_key(|entry| entry.trails.values().map(|t| t.current.read).max());
-        let mut entry = old.or(sibling).cloned().unwrap_or_else(|| Entry {
+        let mut entry = old.cloned().unwrap_or_else(|| Entry {
             account: account.clone(),
             facts: Default::default(),
             trails: BTreeMap::new(),
@@ -203,21 +207,13 @@ impl Service {
             entry.trails = trails;
             entry.window_order = order;
         }
-        // All local sign-ins to the same maker account keep the same accepted window.
-        // A turn reading of one must not create a second trail or second warning for it.
+        // Notice occurrences belong to the maker account. Other sign-ins
+        // contribute evidence in the account-wide projection, not as this
+        // login's own observed windows.
         if let Some(other) = sibling {
-            for trail in other.trails.values() {
-                if let Some(old_id) = equivalent_trail(&entry.trails, &trail.current) {
-                    let mut current = entry.trails.remove(&old_id).expect("known trail");
-                    if current
-                        .observe(trail.current.clone(), &Default::default())
-                        .is_some()
-                    {
-                        current.merge_fired(trail);
-                    }
-                    entry.trails.insert(current.current.id.clone(), current);
-                } else {
-                    entry.trails.insert(trail.current.id.clone(), trail.clone());
+            for trail in entry.trails.values_mut() {
+                if let Some(other_id) = equivalent_trail(&other.trails, &trail.current) {
+                    trail.merge_fired(&other.trails[&other_id]);
                 }
             }
             for fact in &other.notices {
@@ -260,29 +256,33 @@ impl Service {
             if !only_resets && facts.problem.is_none() {
                 entry.borrowed_until = None;
             }
-            if (entry.account.account.is_none() || entry.account.service == Provider::Cursor)
-                && !only_resets
-            {
+            if !only_resets {
                 if let Some(problem) = facts.problem.as_mut() {
                     if problem.kind == ProblemKind::RateLimited {
                         entry.refusals = entry.refusals.saturating_add(1);
-                        let wait = problem
-                            .until
-                            .map(|until| {
-                                if entry.account.service == Provider::Cursor {
-                                    until
-                                } else {
-                                    until.max(now + 10 * 60_000)
-                                }
-                            })
-                            .unwrap_or_else(|| {
-                                now + (60
-                                    * 60_000
-                                    * (1u64 << entry.refusals.saturating_sub(1).min(3)))
-                                .min(6 * 60 * 60_000)
-                            });
+                        let wait = problem.until.unwrap_or_else(|| {
+                            now + (super::super::readings::REFRESH_INTERVAL_MS
+                                * (1u64 << entry.refusals.saturating_sub(1).min(4)))
+                            .min(60 * 60_000)
+                        });
                         facts.next = Some(wait);
                         problem.until = Some(wait);
+                    } else if problem.kind == ProblemKind::Failed {
+                        entry.refusals = entry.refusals.saturating_add(1);
+                        let delay = if matches!(
+                            problem.reason,
+                            Some(
+                                super::super::plan_facts::ProblemReason::Connection
+                                    | super::super::plan_facts::ProblemReason::Timeout
+                            )
+                        ) {
+                            super::super::readings::REFRESH_INTERVAL_MS
+                        } else {
+                            (super::super::readings::REFRESH_INTERVAL_MS
+                                * (1u64 << entry.refusals.saturating_sub(1).min(4)))
+                            .min(60 * 60_000)
+                        };
+                        facts.next = Some(now.saturating_add(delay));
                     }
                 } else {
                     entry.refusals = 0;
@@ -331,6 +331,7 @@ impl Service {
                     entry.facts.problem = facts.problem;
                     entry.facts.checked = facts.checked;
                     entry.facts.next = facts.next;
+                    entry.facts.hold_until = facts.hold_until.or(entry.facts.hold_until);
                 }
             } else {
                 // A successful reading replaces its old maker windows. A turn-only
@@ -362,6 +363,16 @@ impl Service {
                     BTreeSet::new()
                 };
                 let mut facts = facts;
+                if facts.partial && !entry.no_allowance() {
+                    if facts.balance.is_none() && entry.facts.balance.is_some() {
+                        facts.balance = entry.facts.balance.clone();
+                        facts.values_read = entry.facts.meter_read();
+                    }
+                    if facts.extras.is_empty() && !entry.facts.extras.is_empty() {
+                        facts.extras = entry.facts.extras.clone();
+                        facts.values_read = entry.facts.meter_read();
+                    }
+                }
                 if facts.plan.is_none() && !entry.no_allowance() {
                     facts.plan = entry.facts.plan.clone();
                 }
@@ -395,8 +406,8 @@ impl Service {
             let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
             if let Some(trail) = local.as_mut() {
                 if let Some(fired) = trail.observe_visible(window.clone(), local_toggles.as_ref()) {
-                    trail.codex_account_proven = entry.account.service == Provider::Codex
-                        && heard && !require_current;
+                    trail.codex_account_proven =
+                        entry.account.service == Provider::Codex && heard && !require_current;
                     facts.extend(fired.into_iter().map(|m| {
                         Fact::new(
                             &entry.account,
@@ -420,8 +431,8 @@ impl Service {
             } else {
                 local = Trail::new(window.clone());
                 if let Some(trail) = local.as_mut() {
-                    trail.codex_account_proven = entry.account.service == Provider::Codex
-                        && heard && !require_current;
+                    trail.codex_account_proven =
+                        entry.account.service == Provider::Codex && heard && !require_current;
                 }
                 if toggles.is_none()
                     && let Some(trail) = local.as_mut()
@@ -514,16 +525,6 @@ impl Service {
             || last == 0
             || now.saturating_sub(last) >= 30_000;
         let before = persist.then(|| state.clone());
-        for sibling in state
-            .entries
-            .values_mut()
-            .filter(|s| same_account(&s.account, &entry.account))
-        {
-            sibling.trails = entry.trails.clone();
-            sibling.partial_missing = entry.partial_missing.clone();
-            sibling.window_order = entry.window_order.clone();
-            sibling.notices = entry.notices.clone();
-        }
         if !state.order.contains(&provider) {
             state.order.push(provider.clone());
         }

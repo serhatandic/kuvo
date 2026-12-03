@@ -1,7 +1,7 @@
 //! Resident-local accepted plan limits and their client projections.
 use super::{
     limits_peers::{AWAY, AccountMail, Book, Reading},
-    readings::{FRESH_WINDOW_MS, Milestone, Trail, Window, equivalent_trail},
+    readings::{Milestone, Trail, Window, equivalent_trail},
     settings,
 };
 use kuvo_os::timer_fires::{self, Timer};
@@ -39,17 +39,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Antigravity's plan limits (Gemini's are read with the same sign-in): off. Google doesn't let
-/// other programs use an Antigravity sign-in to reach its services, so while this is off Kuvo
-/// doesn't read them (no token refresh, no call to Google, no question to a running Antigravity,
-/// no read of its sign-in files for them) and shows none, kept here or shared by another computer.
-/// Its conversations, its sign-in and Insights' history from its own logs are not plan limits.
-/// Isolated tests may turn it on (`KUVO_TEST_ANTIGRAVITY_LIMITS=1`).
-const ANTIGRAVITY_PLAN_LIMITS: bool = false;
-
+/// Antigravity readings are enabled in production. An isolated scenario
+/// opts in only when it has a stand-in endpoint.
 fn antigravity_plan_limits() -> bool {
     let test = |name| std::env::var(name).as_deref() == Ok("1");
-    ANTIGRAVITY_PLAN_LIMITS || test("KUVO_TEST_PATH_ONLY") && test("KUVO_TEST_ANTIGRAVITY_LIMITS")
+    if cfg!(test) || test("KUVO_TEST_PATH_ONLY") {
+        test("KUVO_TEST_ANTIGRAVITY_LIMITS")
+    } else {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +249,49 @@ struct Entry {
     borrowed_until: Option<u64>,
 }
 impl Entry {
+    /// The reset a reading proves for this stop. An already accepted, complete reading
+    /// newer than the failure can prove room; a reading near the failure can name a reset
+    /// the error omitted. An unrelated model's meter alone proves neither.
+    fn reset_after(&self, model: &str, stopped_at: u64, now: u64, model_scoped: bool) -> Option<u64> {
+        if self.no_allowance() || self.facts.problem.is_some() {
+            return None;
+        }
+        let model = model.to_ascii_lowercase();
+        let matches = |name: &str| !name.is_empty() && model.contains(&name.to_ascii_lowercase());
+        let model_known = self.trails.values().any(|trail| {
+            trail.current.model.as_deref().is_some_and(matches)
+        });
+        // For a default alias, the actual model can be any of the named windows.
+        let windows: Vec<_> = self.trails.values().map(|trail| &trail.current)
+            .filter(|window| !model_known || window.model.as_deref().is_none_or(matches))
+            .collect();
+        if windows.is_empty()
+            || model_scoped && ((!model_known && model != "default")
+                || !windows.iter().any(|window| window.model.is_some()))
+        {
+            return None;
+        }
+        if !self.facts.partial && self.partial_missing.is_empty()
+            && self.facts.checked.is_some_and(|checked| checked > stopped_at)
+            && windows.iter().all(|window| {
+                window.read > stopped_at && window.fresh(now) && window.used < 0.99
+            })
+        {
+            return Some(now);
+        }
+        let exhausted: Vec<_> = windows.into_iter().filter(|window| {
+            window.used >= 0.995 && window.read.abs_diff(stopped_at) <= 5 * 60_000
+                && window.resets_at.is_none_or(|reset| reset >= stopped_at && reset >= window.read)
+        }).collect();
+        if exhausted.is_empty()
+            || model_scoped && !exhausted.iter().any(|window| window.model.is_some())
+            || exhausted.iter().any(|window| window.resets_at.is_none())
+        {
+            return None;
+        }
+        exhausted.iter().filter_map(|window| window.resets_at).max()
+    }
+
     fn no_allowance(&self) -> bool {
         self.facts.no_allowance == Some(true)
             || match self.account.service {
@@ -470,7 +511,7 @@ pub struct Service {
     peer_book: Arc<Mutex<Book>>,
     remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
-    /// `ANTIGRAVITY_PLAN_LIMITS`, settled once when the resident starts.
+    /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
 }
 impl Service {
@@ -565,7 +606,7 @@ impl Service {
             antigravity: antigravity_plan_limits(),
         }
     }
-    /// Whether Kuvo reads and shows this service's plan limits (`ANTIGRAVITY_PLAN_LIMITS`).
+    /// Whether this resident reads and shows a service.
     pub fn reads(&self, service: &Provider) -> bool {
         self.antigravity || *service != Provider::Antigravity
     }
@@ -578,6 +619,18 @@ impl Service {
         *self.reset_permission.lock().expect("reset permissions") = allowed;
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
+    /// Only accepted observations, not the projected zero after a window expires.
+    pub fn plan_limit_reset(
+        &self,
+        provider: &str,
+        model: &str,
+        stopped_at: u64,
+        model_scoped: bool,
+    ) -> Option<u64> {
+        self.state.lock().ok()?.entries.get(provider)?
+            .reset_after(model, stopped_at, now(), model_scoped)
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -645,12 +698,21 @@ impl Service {
         let answer = self.answer(now());
         let mut by_computer = kuvo_peers::routes::LimitServices::new();
         for row in answer["data"]["rows"].as_array().into_iter().flatten() {
-            let Some(service) = row["service"].as_str() else { continue; };
+            let Some(service) = row["service"].as_str() else {
+                continue;
+            };
             for place in row["boxes"].as_array().into_iter().flatten() {
-                let key = if place["here"] == true { "here" } else { place["key"].as_str().unwrap_or_default() };
+                let key = if place["here"] == true {
+                    "here"
+                } else {
+                    place["key"].as_str().unwrap_or_default()
+                };
                 let services = by_computer.entry(key.to_owned()).or_default();
                 if !services.iter().any(|(id, _)| id == service) {
-                    services.push((service.to_owned(), crate::account_names::plan_title(service)));
+                    services.push((
+                        service.to_owned(),
+                        crate::account_names::plan_title(service),
+                    ));
                 }
             }
         }
@@ -672,14 +734,19 @@ impl Service {
         accounts
             .into_iter()
             .filter(|account| {
-                let local = state.entries.get(&account.provider)
-                    .filter(|entry| entry.account.account.is_none()
-                        && entry.account.sign_in == account.sign_in)
+                let local = state
+                    .entries
+                    .get(&account.provider)
+                    .filter(|entry| {
+                        entry.account.account.is_none() && entry.account.sign_in == account.sign_in
+                    })
                     .map(|entry| &entry.facts);
                 if account.service != Provider::Opencode {
                     return local.is_some_and(|facts| facts.subscription_ended());
                 }
-                let peer = book.peers.iter()
+                let peer = book
+                    .peers
+                    .iter()
                     // Same admitted peers as the rail; scope changes do not
                     // erase an account's established subscription reading.
                     .filter(|(key, _)| book.roster.contains_key(*key))

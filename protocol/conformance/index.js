@@ -1,6 +1,8 @@
 // Node's directory entry for `node --test protocol/conformance`.
 const areas = new Map([
   ["app-routes", "./app-routes.test.mjs"],
+  ["account-plans", "./account-plans.test.mjs"],
+
   ["permissions", "./permissions.test.mjs"],
   ["mentions", "./mentions.test.mjs"],
   ["subagents-panel", "./subagents-panel.test.mjs"],
@@ -33,6 +35,7 @@ const areas = new Map([
   ["agents-opencode-live", "./agents-opencode-live.test.mjs"],
   ["agents-opencode-history", "./agents-opencode-history.test.mjs"],
   ["agents-opencode-models", "./agents-opencode-models.test.mjs"],
+  ["agents-opencode-providers", "./agents-opencode-providers.test.mjs"],
   ["agents-opencode-updates", "./agents-opencode-updates.test.mjs"],
   ["bots-opencode", "./bots-opencode.test.mjs"],
   ["agents-steering", "./agents-steering.test.mjs"],
@@ -83,6 +86,7 @@ const areas = new Map([
   ["projects", "./projects.test.mjs"],
   ["library", "./library.test.mjs"],
   ["marketplace-agents", "./marketplace-agents.test.mjs"],
+  ["marketplace-fleet", "./marketplace-fleet.test.mjs"],
   ["usage", "./usage.test.mjs"],
   ["updates", "./updates.test.mjs"],
   ["switch", "./switch.test.mjs"],

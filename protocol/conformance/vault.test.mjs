@@ -748,3 +748,21 @@ test("a vault point needs its own recovery key and restores fresh items without 
   checkNoPlaintext(target.home, [secret]);
   checkNoPlaintext(disk, [secret, recoveryKey]);
 });
+
+test("an unreadable vault item index refuses a new item without replacing the confirmed roster", async t => {
+  if (boxBinary().typescript) return t.skip("The frozen reference can replace unreadable metadata.");
+  const {computer} = await bench(t);
+  const box = await computer("Vault unreadable index");
+  const secret = value();
+  const {ask,item} = await create(box,secret);
+  const index = path.join(box.home,"box/vault/items.json");
+  const original = fs.readFileSync(index);
+  const invalid = Buffer.from("{unreadable");
+  fs.writeFileSync(index,invalid);
+  const refused = await ask("POST",vault+"/items",{kind:"login",name:"Second login",sites:["second.test"],values:{password:value()}},header);
+  assert.notEqual(refused.status,200,"an unreadable roster must not be replaced with a new one");
+  assert.deepEqual(fs.readFileSync(index),invalid);
+  fs.writeFileSync(index,original);
+  assert.equal((await ask("POST",vault+"/items/"+item.id+"/same",{values:{password:secret}},header)).json.same,true);
+  assert.deepEqual((await ask("GET",vault,undefined,header)).json.items.map(row=>row.id),[item.id]);
+});

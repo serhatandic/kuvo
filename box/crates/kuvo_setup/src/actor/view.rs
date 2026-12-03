@@ -35,6 +35,7 @@ impl Owner {
                     && old.analytics == view.analytics
                     && old.queue_use_revision == view.queue_use_revision
                     && old.subagents_revision == view.subagents_revision
+                    && old.whats_new_seen == view.whats_new_seen
                     && old.ownership.id == view.ownership.id
                     && old.ownership.replacements == view.ownership.replacements
                     && old.ownership.grants_current == view.ownership.grants_current
@@ -164,6 +165,7 @@ pub(super) fn make_view(
         analytics: super::analytics::Shared::of(link.value(SharedKind::SetupAnalytics)),
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
+        whats_new_seen: super::whats_new::kept(link),
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),

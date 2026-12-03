@@ -230,6 +230,8 @@ export const MODEL_ACTION = object({ do: words("signIn", "addKey", "install", "c
  * subagent), so a client names it and offers no choice. */
 export const SESSION_MODEL = object({
   model: nullable(object({ providerID: string, id: string, "variant?": string })),
+  // What the agent uses when no variant was picked; "default" if it doesn't say.
+  "effectiveEffort?": string,
   "name?": string,
   runs: bool,
   "missing?": words("model", "signIn", "key", "install", "gone"),

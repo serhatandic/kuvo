@@ -126,7 +126,7 @@ export const Cursor = {
         {
           id: "composer-2",
           displayName: "Composer 2",
-          parameters: [{ id: "reasoning_effort", values: [{ value: "low" }, { value: "high" }] }],
+          parameters: [{ id: "reasoning_effort", defaultValue: "high", values: [{ value: "low" }, { value: "high" }] }],
         },
         {
           id: "cursor-fast",

@@ -118,6 +118,11 @@ pub fn open_wal(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         busy,
     )?;
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    if cfg!(target_os = "macos") {
+        connection.pragma_update(None, "fullfsync", true)?;
+        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
+    }
     let current = steps.len() as u32;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -137,6 +142,12 @@ pub fn open_wal(
             mode,
         });
     }
+    // WAL mode was verified above; do not depend on a build-time default.
+    let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
+    if synchronous < 2 {
+        return Err(io::Error::other("SQLite writer is not synchronous FULL").into());
+    }
+    crate::files::sync_parent(path)?;
     Ok(connection)
 }
 

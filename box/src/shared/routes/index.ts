@@ -3,6 +3,8 @@
 // and so does an answer that isn't its route's shape.
 
 import { object, type RouteShape, string } from "../shape";
+import { ACCOUNT_ROUTES } from "./account";
+
 import { APPROVAL_ROUTES } from "./approval";
 import { ARTIFACT_ROUTES } from "./artifacts";
 import { ASK_ROUTES } from "./asks";
@@ -48,6 +50,7 @@ export const ERROR = object({ "message?": string, "problem?": string, "reason?":
 export const PASSED_ON = ["api/", "kuvo/agents/"];
 
 export const ROUTES: RouteShape[] = [
+
   ...APPROVAL_ROUTES,
   ...ARTIFACT_ROUTES,
   ...ASK_ROUTES,
@@ -79,4 +82,5 @@ export const ROUTES: RouteShape[] = [
   ...WORK_ROUTES,
   ...WORK_QUEUE_ROUTES,
   ...WORKTREE_ROUTES,
+  ...ACCOUNT_ROUTES,
 ];

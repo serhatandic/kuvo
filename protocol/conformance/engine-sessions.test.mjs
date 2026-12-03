@@ -1814,3 +1814,38 @@ test("a bot’s own wake-up turn with nothing for you is read for you as it ends
   await until(() => ended(2), "your turn to end", 20000, 100);
   await until(async () => (await facts())?.unread !== undefined, "your turn's answer to stay unread", 20000, 100);
 });
+
+test("a starter's letter after a usage reset starts work and the list is no longer blocked", {
+  timeout: 60000, skip: boxBinary().typescript && "The reference does not release this expired stop.",
+}, async t => {
+  const session = "ses_resetLetter", starter = "ses_resetStarter";
+  const { here, record } = await onAgents(t, "queue-reset-letter", [
+    [session, { metadata: { kuvo: { startedBy: starter } } }], starter,
+  ]);
+  // No messages need to wait for the reset watcher to clear the listed stop.
+  here.agents.script("Limit", [said("Working"), { until: "reset-failure" },
+    { error: { code: -32003, message: "Usage limit reached. Try again in 4s." } }]);
+  const base = "kuvo/sessions/" + session;
+  const send = (id, words, delivery) => request(record, "POST", base + "/send", { id, words, delivery }, desktop);
+  const queue = async () => (await request(record, "GET", base + "/queue", undefined, desktop)).json;
+  const letter = text => request(record, "POST", "kuvo/agent-tools",
+    { name: "send_message", session: starter, arguments: { to: session, text, delivery: "now" } }, desktop);
+  assert.equal((await send("msg_limit", "Limit", "steer")).status, 200);
+  await until(() => here.agents.prompts().length === 1, "The first turn never started.");
+  here.agents.go("reset-failure");
+  const stopped = await until(async () => { const q = await queue(); return q.line && q; }, "The limit never stopped the queue.", 20000, 20);
+  assert.match(stopped.line, /It resets at/);
+  assert.doesNotMatch(stopped.line, /didn't say when/);
+  await until(async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json?.sessions?.[session]?.blocked === "limit", "The session was never listed as limited.");
+  // No messages were waiting before the reset: the next letter is the one that starts work.
+  await until(async () => !(await queue()).paused, "The reset never released the queue.", 20000, 20);
+  await until(async () => {
+    const listed = await request(record, "GET", "kuvo/sessions/list", undefined, desktop);
+    const row = listed.json?.sessions?.[session];
+    return row && row.blocked !== "limit";
+  }, "The list still says it is blocked by an expired limit.", 10000, 50);
+  const answer = await letter("After the limit.");
+  assert.equal(answer.status, 200, answer.text);
+  await until(() => here.agents.prompts().some(p => p.includes("After the limit.")), "The starter's letter never arrived.");
+  assert.equal((await queue()).paused, false);
+});

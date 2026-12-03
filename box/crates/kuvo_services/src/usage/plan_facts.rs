@@ -93,10 +93,22 @@ pub enum ProblemKind {
     RateLimited,
     Failed,
 }
+/// Why a read failed, in addition to the older broad problem kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProblemReason {
+    Connection,
+    Timeout,
+    InvalidResponse,
+    RequestRefused,
+    NoSource,
+}
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Problem {
     pub kind: ProblemKind,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ProblemReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
     #[serde(default, skip_serializing_if = "false_value")]
@@ -107,9 +119,43 @@ impl Problem {
         Self {
             kind,
             message: message.into(),
+            reason: None,
             until: None,
             unknown: false,
         }
+    }
+    pub fn failed(reason: ProblemReason, message: impl Into<String>) -> Self {
+        Self {
+            reason: Some(reason),
+            ..Self::new(ProblemKind::Failed, message)
+        }
+    }
+    pub fn transport(what: &str, error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::failed(
+                ProblemReason::Timeout,
+                format!("{what} took too long to answer. Try again."),
+            )
+        } else if error.is_decode() || error.is_builder() {
+            Self::changed(what)
+        } else {
+            Self::failed(
+                ProblemReason::Connection,
+                format!("Couldn't reach {what}. Check the connection and try again."),
+            )
+        }
+    }
+    pub fn changed(what: &str) -> Self {
+        Self::failed(
+            ProblemReason::InvalidResponse,
+            format!("{what} returned an answer Kuvo couldn't read."),
+        )
+    }
+    pub fn refused(what: &str, status: u16) -> Self {
+        Self::failed(
+            ProblemReason::RequestRefused,
+            format!("{what} refused the request (HTTP {status})."),
+        )
     }
 }
 /// Last explicit entitlement from OpenCode Go, separate from a later read failure.
@@ -131,7 +177,11 @@ pub struct Facts {
     /// A completed maker read that could not contain every pool.
     #[serde(default, skip_serializing_if = "false_value")]
     pub partial: bool,
-    #[serde(default, rename = "goEntitlement", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "goEntitlement",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub go_entitlement: Option<GoEntitlement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -148,11 +198,15 @@ pub struct Facts {
     pub values_read: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
+    #[serde(default, rename = "holdUntil", skip_serializing_if = "Option::is_none")]
+    pub hold_until: Option<u64>,
 }
 
 impl Facts {
     pub(super) fn subscription_ended(&self) -> bool {
-        self.problem.as_ref().is_some_and(|p| p.kind == ProblemKind::Ended)
+        self.problem
+            .as_ref()
+            .is_some_and(|p| p.kind == ProblemKind::Ended)
     }
 
     pub(super) fn go_entitlement(&self) -> Option<GoEntitlement> {

@@ -63,6 +63,7 @@ pub(crate) enum ComputerRequest {
     Subagents { before: Value, after: Value },
     ImportSubagents { agents: Map<String, Value> },
     QueueUse { enabled: bool },
+    WhatsNewSeen { version: String },
 }
 
 impl ComputerRequest {
@@ -72,11 +73,15 @@ impl ComputerRequest {
             Self::Offer { .. } => 45,
             Self::Ssh(Action::Page) => 20,
             Self::Ssh(_) | Self::Unlink { .. } | Self::Rename { .. } => 45,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => 20,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => 20,
         })
     }
 
     fn outgoing(&self, at: u64, id: String, position: &Position, by: Submitter) -> Outgoing {
+        if let Self::WhatsNewSeen { version } = self {
+            let (area, method, item) = ("whatsNewSeen".into(), "PUT".into(), "release".into());
+            return Outgoing { act: Act { id, at, area, method, item, body: json!({"version": version}) }, grant: None };
+        }
         if let Self::QueueUse { enabled } = self {
             let (area, method, item) = ("queueUse".into(), "PUT".into(), "switch".into());
             return Outgoing { act: Act { id, at, area, method, item, body: json!({"enabled": enabled}) }, grant: None };
@@ -137,7 +142,7 @@ impl ComputerRequest {
                 })),
             ),
             Self::Ssh(action) => action.wire(),
-            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => unreachable!(),
+            Self::Unlink { .. } | Self::Rename { .. } | Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => unreachable!(),
         };
         let actor = match by {
             Submitter::Computer => None,
@@ -165,7 +170,7 @@ impl ComputerRequest {
         match self {
             Self::Checklist => false,
             Self::Offer { .. } | Self::Unlink { .. } | Self::Rename { .. } => true,
-            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } => false,
+            Self::Analytics { .. } | Self::Instructions { .. } | Self::Subagents { .. } | Self::ImportSubagents { .. } | Self::QueueUse { .. } | Self::WhatsNewSeen { .. } => false,
             Self::Ssh(action) => action.changes(),
         }
     }
@@ -512,7 +517,8 @@ impl Owner {
                 | ComputerRequest::Instructions { .. }
                 | ComputerRequest::Subagents { .. }
                 | ComputerRequest::ImportSubagents { .. }
-                | ComputerRequest::QueueUse { .. } => {
+                | ComputerRequest::QueueUse { .. }
+                | ComputerRequest::WhatsNewSeen { .. } => {
                     unreachable!("the setup owner commits computer changes")
                 }
             };
@@ -632,7 +638,7 @@ impl Owner {
         let change = |act: &Act| {
             act.area == "computers" && matches!(act.method.as_str(), "DELETE" | "PATCH") && act.valid_id()
         };
-        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents") && act.method == "PUT" && act.valid_id());
+        let own_change = |act: &Act| change(act) || (matches!(act.area.as_str(), "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen") && act.method == "PUT" && act.valid_id());
         let (id, answer) = match (unscoped, scoped) {
             (Some(value), None) => {
                 let Some(act) = parse_change_act(value).filter(|act| {
@@ -747,7 +753,12 @@ impl Owner {
     }
 
     async fn forwarded_change(&mut self, act: Act, by: Submitter) -> Response {
-        let done = if act.area == "queueUse" {
+        let done = if act.area == "whatsNewSeen" {
+            let Some(version) = act.body["version"].as_str() else {
+                return refused(400, "Say which version What's New was shown for.");
+            };
+            self.keep_whats_new_seen(version.to_owned()).await
+        } else if act.area == "queueUse" {
             let Some(enabled) = act.body["enabled"].as_bool() else {
                 return refused(400, "Say whether to use the Work Queue.");
             };

@@ -514,7 +514,6 @@ impl Writer {
             }
         }
         revise(&mut row, &mut documents)?;
-        super::super::attachments::remove(&self.store, &item.id, &removed).map_err(internal)?;
         let parsed = Item::read(destination, &row).expect("changed queue item");
         let before = Index::read(item);
         if parsed.body != item.body || parsed.notes != item.notes || before.is_none() {
@@ -530,13 +529,14 @@ impl Writer {
             answer["inlineImagesApplied"] = true.into();
         }
         let source = self.document(&mut documents, &item.owner, now)?;
-        let mut published = Some(published);
+
         if destination == item.owner {
             *source
                 .items
                 .iter_mut()
                 .find(|saved| saved["id"] == item.id)
                 .expect("changed queue item") = row;
+            published.commit();
         } else {
             source.items.retain(|saved| saved["id"] != item.id);
             let target = self.document(&mut documents, destination, now)?;
@@ -545,15 +545,16 @@ impl Writer {
             // Publish the new keeper first. If the source write fails, the
             // newer copy wins the store's ordinary duplicate reconciliation.
             let target = documents.remove(destination).expect("edited queue");
+            published.commit();
             target.save(&self.store).map_err(storage_refusal)?;
-            published.take().expect("published attachments").commit();
         }
         for document in documents.into_values() {
-            let edited = document.owner == item.owner;
             document.save(&self.store).map_err(storage_refusal)?;
-            if edited && let Some(attachments) = published.take() {
-                attachments.commit();
-            }
+        }
+        // Publish every owner document before reclaiming old blobs. On an
+        // uncertain commit the old and new documents may both refer to them.
+        if let Err(error) = super::super::attachments::remove(&self.store, &item.id, &removed) {
+            eprintln!("Work Queue: could not reclaim removed attachments: {error}");
         }
         Ok(answer)
     }

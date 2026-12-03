@@ -268,3 +268,39 @@ test('Codex provenance: a previously accepted Rust log cannot represent one of t
   assert.equal(rows(data).length,2);
   assert.ok(!rows(data).some(r=>r.rings.long),JSON.stringify(rows(data)));
 });
+
+test('duplicate sign-ins on a peer cannot hide the latest maker reading', {timeout:90000}, async t => {
+  if(boxBinary().typescript)return t.skip('Rust keeps one accepted trail for each maker account.');
+  const {computer,leases}=await bench(t);
+  const isolated=folder=>{
+    const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
+    return {...env,KUVO_TEST_PATH_ONLY:'1',KUVO_TEST_PRICE_FEEDS:'off',KUVO_CODEX_ROOT:env.HOME,CODEX_HOME:path.join(env.HOME,'.codex'),PATH:[bin,process.platform==='win32'?path.join(env.SystemRoot,'System32'):'/usr/bin:/bin'].join(path.delimiter)};
+  };
+  const mini=await computer('FixtureMini',undefined,isolated);
+  const laptop=await computer('FixtureLaptop',undefined,isolated);
+  const id=identity('fixture-work'),at=Date.now(),reset=at+2*86400000;
+  sign(path.join(mini.env.HOME,'.codex'),'fixture-work');
+  const weekly=(used,read)=>({id:'secondary',used,minutes:10080,resetsAt:reset,read,source:'usage'});
+  write(path.join(mini.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{identity:id,checked:at-5*60000,next:at+600000,windows:[weekly(.4,at-5*60000)]}},paces:{}}));
+  let resident=mini.start(),call=mini.connect(await resident.ready());
+  const setup=await call('GET','kuvo/setup');
+  const invite=await call('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);
+  await until(()=>leases.leaseFor(setup.json.setup),'Mini lease missing');
+  const joined=await laptop.join(invite.json.code);
+  assert.equal(joined.code,0,joined.log);
+  const peer=await until(async()=>(await call('GET','kuvo/setup')).json.computers?.find(c=>c.name==='FixtureLaptop'),'Laptop not admitted');
+  // Seed two independent sign-ins to the same maker on the other computer.
+  sign(path.join(laptop.env.HOME,'.codex'),'fixture-work');
+  sign(path.join(laptop.home,'agents','codex','accounts','old'),'fixture-work');
+  write(path.join(laptop.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'codex',id:'old'}]));
+  const entry=(used,read)=>({identity:id,checked:read,next:at+600000,windows:[weekly(used,read)]});
+  write(path.join(laptop.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':entry(.8,at),'codex-cli@old':entry(.3,at-10*60000)},paces:{}}));
+  const other=laptop.connect(await laptop.start().ready());
+  await until(async()=> (await read(other)).accounts.filter(a=>a.provider.startsWith('codex-cli')).length===2,'The two sign-ins were not admitted');
+  const data=await until(async()=>{const d=await read(call);return rows(d).find(r=>r.identity===id)?.boxes.length===3&&d;},'Peer readings did not arrive');
+  const row=rows(data).find(r=>r.identity===id);
+  assert.equal(row.rings.long.used,.8,JSON.stringify(row));
+  assert.equal(row.usage.meters[0].share,.8);
+  assert.equal(data.rail.filter(r=>r.key==='codex').length,1);
+});

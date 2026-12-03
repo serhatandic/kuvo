@@ -25,10 +25,9 @@ use super::{
 pub const FEATURES: &[&str] = &["integrations"];
 const SEGMENT_ENCODE: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
-/// OpenCode's one server: running now, what its answers are read from (it's never started for a
-/// read); or, for a change you asked for, started for it (`start`).
+/// OpenCode's one server, while running, or specifically to import a provider sign-in.
 #[derive(Debug, Clone)]
-pub struct EngineTarget { start: bool }
+pub enum EngineTarget { Running, SignIn }
 
 /// What a part of the box asks of OpenCode's one server, through the box's engine.
 #[derive(Clone)]
@@ -41,21 +40,22 @@ impl EngineClient {
     /// Its server, where it's running.
     pub async fn target(&self) -> Option<EngineTarget> {
         let engine = self.engine.as_ref()?;
-        engine.opencode_running().await.then_some(EngineTarget { start: false })
+        engine.opencode_running().await.then_some(EngineTarget::Running)
     }
-    /// Its server, started where it isn't running: for a change you asked for.
-    pub fn started(&self) -> Option<EngineTarget> {
-        self.engine.as_ref().map(|_| EngineTarget { start: true })
+
+    /// A provider sign-in you explicitly asked to import can start OpenCode.
+    pub fn for_sign_in(&self) -> Option<EngineTarget> {
+        self.engine.as_ref().map(|_| EngineTarget::SignIn)
     }
 
     pub async fn call(&self, t: &EngineTarget, method: reqwest::Method, route: &str, folder: Option<&str>) -> Option<Value> {
-        let val = self.engine.as_ref()?.call_opencode(method, route.trim_start_matches('/'), None, folder, t.start).await.ok()?;
+        let val = self.engine.as_ref()?.call_opencode(method, route.trim_start_matches('/'), None, folder, matches!(t, EngineTarget::SignIn)).await.ok()?;
         Some(val.get("data").cloned().unwrap_or(val))
     }
 
     /// A JSON body sent to the engine; its answer's data, or none when it refused.
     pub async fn post(&self, t: &EngineTarget, route: &str, body: &Value) -> Option<Value> {
-        let val = self.engine.as_ref()?.call_opencode(reqwest::Method::POST, route.trim_start_matches('/'), Some(body), None, t.start).await.ok()?;
+        let val = self.engine.as_ref()?.call_opencode(reqwest::Method::POST, route.trim_start_matches('/'), Some(body), None, matches!(t, EngineTarget::SignIn)).await.ok()?;
         Some(val.get("data").cloned().unwrap_or(val))
     }
 

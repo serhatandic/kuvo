@@ -92,6 +92,12 @@ const toolAnswers = shapes.routes.find(route => route.route === "POST kuvo/agent
 toolAnswers[200].object["sendResult?"] = sendResult;
 toolAnswers[503] = { object: { retryToolCall: "bool", message: "string", "sendResult?": sendResult } };
 
+// Rust list projection. The frozen reference may omit it, as may an older computer.
+const unreadSessions = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/session-unread-shape.json", import.meta.url)));
+for (const name of ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events", "GET kuvo/setup/sessions/list/events"]) {
+  shapes.routes.find(route => route.route === name).answers[200].object["unreadSessions?"] = unreadSessions;
+}
+
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.
