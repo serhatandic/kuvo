@@ -1531,6 +1531,16 @@ Numbers follow source order in [codex.test.ts](../../box/test/agents/codex.test.
 | `test.each`: a terminal's start relative to the lead's instruction (4) | Rust: a listed command keeps the start heard from its `item/started` (unit test). Holding the lead's finish on it is the work watcher's (5.1c-6b), which reads that start from the background file. |
 | `test.each`: thinking, a step or more words after asking (3) | Ported to agents-codex on both boxes. |
 
+An adopted Codex app-server keeps its launch-argument and open-file-policy fingerprint in its
+holder. A missing or different fingerprint releases the server after recovered turns, commands
+and short-lived uses settle; a pending turn keeps its old server, and the next launch waits for
+the stopped process to exit before resuming the same thread. Rust-only agents-codex scenarios
+cover a quiet and a running outdated holder, a matching holder, and an outdated holder with
+background terminals. The legacy missing-field cases also ran with beta.56 as predecessor.
+The background command count remains immediate; the individual row now settles for one
+second (Activity's no-flicker behaviour), so case 4 waits for the row rather than assuming
+it is already displayed when the turn ends.
+
 The program updater is shared, in `kuvo_agents::program_updates`: which version
 you have, the newest, the installer that owns it (its own updater, an npm
 global, a Homebrew keg or cask), and the update. Its outcome is kept for every
