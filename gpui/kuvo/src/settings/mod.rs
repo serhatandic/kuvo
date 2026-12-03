@@ -1423,7 +1423,12 @@ impl SettingsView {
         if self.side == Side::Yours && self.yours == "agents" {
             let home = self.home.clone();
             self.run_on(home.clone(), "read-queue-preferences", |client| client.work_queue_preferences(), |this, read, _| this.queue_preferences = reading(read, &this.queue_preferences), cx);
-            self.run_on(home, "read-archive", |client| client.usage_settings(), |this, read, _| this.archive = reading(read, &this.archive), cx);
+            self.run_on(home, "read-archive", |client| client.usage_settings(), |this, read, _| {
+                // (A change under way answers with the newer one: an older read doesn't undo it.)
+                if !this.busy.iter().any(|(busy, _)| busy.starts_with("auto-archive-")) {
+                    this.archive = reading(read, &this.archive);
+                }
+            }, cx);
         }
         // Account: the setup's account, read again as it opens (a purchase made anywhere shows).
         if let Some(account) = self.account_page().cloned() {
