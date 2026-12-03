@@ -132,26 +132,33 @@ impl StoreInner {
         (entries, next)
     }
 
-    pub(super) fn prunable(&self) -> Vec<(String, u64, String, u64)> {
+    pub(super) fn prunable(&self) -> io::Result<Vec<(String, u64, String, u64)>> {
         let mut found = Vec::new();
-        for artifact in self.artifacts.values(&Scope::default(), false) {
-            if artifact.pinned.is_some() || kinds_kept_whole(artifact.kind) { continue; }
-            let deleted = artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted);
-            let newest_n = (!deleted).then(|| artifact.versions.iter().rev().find(|v| v.kept).map(|v| v.n)).flatten();
-            for version in &artifact.versions {
-                if version.kept && Some(version.n) != newest_n {
-                    found.push((artifact.id.clone(), version.n, version.at.clone(), version.size));
+        let mut after = String::new();
+        loop {
+            let batch = self.artifacts.page_checked(&after)?;
+            let Some((last, _)) = batch.last() else { break };
+            after = last.clone();
+            for (_, body) in batch {
+                let artifact: Artifact = serde_json::from_str(&body).map_err(io::Error::other)?;
+                if artifact.pinned.is_some() || kinds_kept_whole(artifact.kind) { continue; }
+                let deleted = artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted);
+                let newest_n = (!deleted).then(|| artifact.versions.iter().rev().find(|v| v.kept).map(|v| v.n)).flatten();
+                for version in &artifact.versions {
+                    if version.kept && Some(version.n) != newest_n {
+                        found.push((artifact.id.clone(), version.n, version.at.clone(), version.size));
+                    }
                 }
             }
         }
         found.sort_by(|a, b| a.2.cmp(&b.2));
-        found
+        Ok(found)
     }
 
-    pub(super) fn storage(&self) -> StorageInfo {
-        let older = self.prunable().iter().map(|(_, _, _, s)| *s).sum();
+    pub(super) fn storage(&self) -> io::Result<StorageInfo> {
+        let older = self.prunable()?.iter().map(|(_, _, _, s)| *s).sum();
         let (free, floor) = self.policy.space();
-        StorageInfo { copies: self.copy_bytes, older, budget: self.budget(), free, floor, low: free < floor }
+        Ok(StorageInfo { copies: self.copy_bytes, older, budget: self.budget(), free, floor, low: free < floor })
     }
 }
 
