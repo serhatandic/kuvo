@@ -7,7 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Computers shows the update's reasons in the box's own words, in the header line and on a computer that's behind, and a sandbox's plan card says when its billing changes at renewal.
-- Settings › Usage has two new rows for sessions: auto-archive inactive sessions (off, or after 7, 14, 30 or 90 days) and auto-archive after the pull request is merged.
+- Settings › Agents has two new rows for sessions: auto-archive inactive sessions (off, or after 7, 14, 30 or 90 days) and auto-archive after the pull request is merged.
 - Outputs shows how many outputs there really are (not the first page's 200), its last picture says how many more there are and opens all of them, and an older computer that can't count shows no number.
 - The Activity panel no longer says "Last known activity" at its top.
 - A conversation that can't take messages (such as a Codex subagent) no longer offers + , attach, mode or model pickers: its row shows only its model and level, and one line with the way to the conversation to write in.
