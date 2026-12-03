@@ -16,6 +16,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
 
 - What’s New is shown once per release across your computers, rather than once on each computer.
+- The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark All as Read says if it couldn’t finish.
+
+- Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
 - Add a computer with its own Kuvo work without losing its conversations, projects or bots; its Work Queue items and custom additions come along. A computer in another setup must be unlinked first, and can be added again even after doing more work.
 - The model picker no longer keeps stale models after you add or remove a provider key, including when you disconnect the last provider.
 - OpenCode stays stopped on computers that don’t use it, and frees its memory a few minutes after its last conversation becomes idle.

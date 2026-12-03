@@ -37,6 +37,7 @@ pub fn register(
                 .find_map(|(key, value)| (key == "project").then(|| value.into_owned()));
             let mut read = 0u64;
             let mut available = false;
+            let mut incomplete = false;
 
             let clicked = jiff::Timestamp::now().as_millisecond();
             let selected_bots = crate::wakes::folder::names(bots.bots_folder())
@@ -70,23 +71,31 @@ pub fn register(
                     .buffer_unordered(8);
                 futures_util::pin_mut!(results);
                 while let Some(result) = results.next().await {
-                    if matches!(result, Ok(Read::Now)) {
-                        read += 1;
+                    match result {
+                        Ok(Read::Now) => read += 1,
+                        Ok(Read::Already) => {}
+                        Ok(Read::Missing) | Err(_) => incomplete = true,
                     }
                 }
                 // A bot's badge also represents its delegated work. Mark only the selected
                 // bots seen, without reading their conversations in other projects for them.
                 let bots = bots.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let seen = tokio::task::spawn_blocking(move || {
+                    let mut complete = true;
                     for bot in selected_bots {
                         if let Err(error) = bots.note_seen(&bot.id, clicked) {
                             eprintln!("Could not mark bot {} seen: {error}", bot.id);
+                            complete = false;
                         }
                     }
                     bots.changed();
+                    complete
                 })
                 .await;
+                incomplete |= !matches!(seen, Ok(true));
                 sessions.request_read_refresh();
+            } else {
+                incomplete = true;
             }
 
             // Groups are not filed under projects. Read them only for the all-computer scope.
@@ -106,13 +115,19 @@ pub fn register(
                     };
                     if groups.request(id, Request::Viewed).await.is_ok() {
                         read += 1;
+                    } else {
+                        incomplete = true;
                     }
                 }
             }
-            if !available {
+            if !available || incomplete {
                 return Err(Refusal::new(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "Nothing here could be read just now. Try again in a moment.",
+                    if available {
+                        "Some conversations couldn’t be marked as read just now. Try again in a moment."
+                    } else {
+                        "Nothing here could be read just now. Try again in a moment."
+                    },
                 ));
             }
             Ok(RouteReply::json::<200>(route::Status200 {
