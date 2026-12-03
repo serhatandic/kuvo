@@ -121,7 +121,8 @@ export const Cursor = {
     async list({ apiKey }) {
       log({ op: "models", apiKey });
       if (apiKey === "bad-key") throw new AuthenticationError("Unauthorized");
-      return [
+      if (existsSync(join(root, "models-unavailable"))) throw new Error("Cursor catalog temporarily unavailable");
+      return readJson(join(root, "models.json"), [
         { id: "default", displayName: "Auto" },
         {
           id: "composer-2",
@@ -133,7 +134,7 @@ export const Cursor = {
           displayName: "Cursor Fast",
           parameters: [{ id: "effort", values: [{ value: "medium" }] }],
         },
-      ];
+      ]);
     },
   },
   auth: {
@@ -159,11 +160,19 @@ export async function createAgentPlatform() {
   return { prewarmLocalWorkspace: async () => undefined };
 }
 
+function validateModel(model) {
+  const list = readJson(join(root, "models.json"), null);
+  if (list && !list.some(m => m.id === model?.id || m.aliases?.includes(model?.id))) {
+    log({ op: "invalid-model", model });
+    throw new Error("Cannot use this model: " + model?.id + ". Available models: " + list.map(m => m.id).join(", "));
+  }
+}
 let nextAgent = 1;
 const makeAgent = (agentId, options) => ({
   agentId,
   close() { log({ op: "close", agentId }); },
   async send(message, sendOptions) {
+    validateModel(sendOptions.model);
     const text = typeof message === "string" ? message : message?.text ?? "";
     log({
       op: "send",
@@ -219,6 +228,7 @@ const makeAgent = (agentId, options) => ({
 
 export const Agent = {
   async create(options) {
+    validateModel(options.model);
     const agentId = "cursor-agent-" + nextAgent++;
     log({
       op: "create",
@@ -234,6 +244,7 @@ export const Agent = {
     return makeAgent(agentId, options);
   },
   async resume(id, options) {
+    validateModel(options.model);
     log({
       op: "resume",
       agentId: id,
