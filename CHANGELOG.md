@@ -9,6 +9,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Activity shows the model provider on sessions from older computers as soon as their rows appear.
 
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.
+- A conversation keeps its last reported model name when its computer temporarily leaves out the model state.
 - Kuvo no longer forgets access to the Work Queue and its other tools for agents running through an update.
 
 - Work Queue sidebar counts stay visible when one of your computers runs an older version.
