@@ -1752,6 +1752,21 @@ test('usage and Insights merge only admitted peer records, retain them across re
   await until(()=>leases.leaseFor(setup.json.setup),'History Studio did not claim its relay lease');
   const joined=await lab.join(invite.json.code);
   assert.equal(joined.code,0,joined.log);
+  if(!boxBinary().typescript){
+    // Lab has joined but its resident is still away. Studio's committed part
+    // is already readable without waiting for Lab's first usage page.
+    await until(async()=>{
+      const response=await main('GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+      return response.status===200&&response.json.data.totals.processed===115
+        &&response.json.data.computers.some(c=>c.name==='HistoryLab');
+    },'Studio did not learn the joined, away computer and index its own usage',30000,250);
+    const started=performance.now();
+    const local=await main('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
+    assert.ok(performance.now()-started<1000,'The away computer delayed the local Insights summary');
+    assert.equal(local.status,200,local.text);
+    assert.equal(local.json.data.state,'ready');
+    assert.equal(local.json.data.totals.tokens,115);
+  }
   seed(lab,'ses_lab_history',40,0.02);
   let resident=lab.start();
   let view=lab.connect(await resident.ready());

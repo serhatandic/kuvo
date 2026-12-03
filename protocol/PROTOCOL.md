@@ -1045,7 +1045,9 @@ What a client must know that the routes don't say.
   that read a limit decides its notice. Usage settings are shared in one setup, each part changed
   whole, the newest (`{v, by}`) winning.
 - **Insights.** The box makes the whole screen (`…/insights/summary`); a client draws it as it
-  comes. An answer with `asOf` is the last one kept for that query: ask again shortly. Peers sync
+  comes. An answer with `asOf` is the last usable one for that query while it is being refreshed:
+  draw its numbers and ask again shortly. A computer still sending its usage does not withhold
+  numbers already counted here; `pendingComputers` names the parts still awaited. Peers sync
   usage records (`insights` mail), and each computer prices them with its own catalog.
 - **The Work Queue.** Each item lives once, in its owner's queue (a session, bot, group chat or
   `usr_you`). Every item is kept by the setup's main (#5340): every other box keeps a read copy and
