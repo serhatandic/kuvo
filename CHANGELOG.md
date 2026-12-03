@@ -23,6 +23,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Computers with long Outputs histories start faster during updates: rebuilding the saved list reads each output’s versions just once, rather than repeatedly folding its entire history.
 
 - If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
+- The new-chat screen stays responsive when working through the sidebar, even in large windows and at the brightest time of day.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
