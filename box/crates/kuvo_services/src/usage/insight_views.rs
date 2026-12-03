@@ -392,7 +392,7 @@ macro_rules! route {
 route!(Overview, "kuvo/agents/api/kuvo/insights");
 route!(Sessions, "kuvo/agents/api/kuvo/insights/sessions");
 route!(Detail, "kuvo/agents/api/kuvo/insights/sessions/:id");
-pub fn register_views(routes: &mut Registry, service: Service) {
+pub(crate) fn register_views(routes: &mut Registry, service: Service) {
     let overview = service.clone();
     routes.register::<Overview, _, _>(Access::Any, move |call| {
         let service = overview.clone();

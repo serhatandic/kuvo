@@ -171,7 +171,7 @@ impl Restores {
         });
     }
 
-    pub async fn answer_peer(&self, read: Read) -> Answer {
+    pub(crate) async fn answer_peer(&self, read: Read) -> Answer {
         if read.item != ROUTE || read.kind != Kind::Record {
             return Answer {
                 status: 404,

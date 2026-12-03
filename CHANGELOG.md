@@ -9,6 +9,29 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Activity shows the model provider on sessions from older computers as soon as their rows appear.
 
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.
+- Work Queue sidebar counts stay visible when one of your computers runs an older version.
+- Removing an integration confirms the change on the main computer. It no longer reappears as connected, and adding it again does not reuse a sign-in left on an away computer.
+- Insights opens on the last known numbers even while Kuvo restarts or another computer is away, and updates them quietly.
+
+- When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
+
+- Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.
+
+- Paste or create an SSH key in your vault. Bots on Mac, Linux and WSL can use it for SSH and Git without being given the private key.
+
+- Bots can sign in on a saved website without seeing its password. Sign-in cards also offer saved sign-ins and let you save one you type, only for its site.
+
+- Your vault list is shared across your computers. Sign-ins and keys have encrypted copies that work offline, unless you keep an item only on one computer.
+
+- Add vault items without keeping an unlock key in the app. Kuvo keeps the key in the computer’s safe store and opens the vault after restarting.
+- Kuvo’s agent tools now tell an agent when it passes an unknown field instead of silently ignoring it.
+
+- Work Queue items move to In review only when someone explicitly marks them ready to check. A linked conversation asking you a question moves its work to Needs you until you answer.
+- Computers with long Outputs histories start faster during updates: rebuilding the saved list reads each output’s versions just once, rather than repeatedly folding its entire history.
+
+- If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
+- The new-chat screen stays responsive when working through the sidebar, even in large windows and at the brightest time of day.
+- OpenCode 2.4.4 updates correctly, and coding agent update notices keep one current row per agent on each computer, with the result preserved after reconnecting.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
@@ -21,6 +44,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 - When the main computer changes, Work Queue items and their copies recover together after an interruption, and a confirmed later change is kept until the new main has it.
 
+- Notifications keep your coding agents' update notices after you open the bell, each with an Update button that updates it on its own computer. The rows line up, and Clear All in the bell's header clears them on every computer.
+- A Work Queue item's comments can be edited in place and deleted (Delete asks first), from Edit and Delete beside each comment.
+- A folded project, folded Chats, and a list's Show more or Show all row show a blue dot when an unread conversation is hidden inside; a conversation whose unread subagent isn't listed shows the dot too.
 - A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
 
 - Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.

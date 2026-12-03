@@ -52,7 +52,7 @@ impl Journal {
         self.seq + 1 - self.entries.len() as u64
     }
 
-    pub fn range_available(&self, from: u64) -> bool {
+    pub(crate) fn range_available(&self, from: u64) -> bool {
         from.saturating_add(1) >= self.first()
     }
 
@@ -164,7 +164,7 @@ impl Journal {
         })
     }
 
-    pub fn asks_are_portable(&self, methods: &[String]) -> bool {
+    pub(crate) fn asks_are_portable(&self, methods: &[String]) -> bool {
         self.pending
             .values()
             .all(|ask| methods.contains(&ask.method))
@@ -209,7 +209,7 @@ impl Journal {
         }
     }
 
-    pub fn acknowledge_answer(&mut self, line: &str) {
+    pub(crate) fn acknowledge_answer(&mut self, line: &str) {
         if self.kind == HoldKind::JsonRpc
             && let Ok(message) = serde_json::from_str::<Value>(line)
             && message.get("method").is_none()

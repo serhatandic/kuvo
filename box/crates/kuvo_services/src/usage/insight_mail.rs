@@ -128,7 +128,7 @@ fn small(s: &str) -> bool {
 }
 const DAY: i64 = 86_400_000;
 impl Record {
-    pub fn is_partial(&self) -> bool {
+    pub(crate) fn is_partial(&self) -> bool {
         !self.human && (self.partial || self.tokens.as_ref().and_then(Buckets::complete).is_none())
     }
     /// Peers can identify only origins authorised by the current signed setup.

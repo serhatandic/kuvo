@@ -95,7 +95,7 @@ impl Records {
     }
 
     /// `bot` did `kind` to its session `session`, now.
-    pub fn note_oversight(&self, bot: &str, session: &str, kind: &str) {
+    pub(crate) fn note_oversight(&self, bot: &str, session: &str, kind: &str) {
         self.locked(".oversight.lock", || {
             let mut marks = self.oversight();
             let mut id = [0u8; 16];

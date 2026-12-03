@@ -779,6 +779,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_updating) },
     // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
+    Screen { slug: "queue5261-note-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_activity) },
+    Screen { slug: "queue5261-note-editing", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_editing) },
+    Screen { slug: "queue5261-note-delete", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue5261_note_delete) },
+    Screen { slug: "sidebar5386-unread-hidden", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(sidebar5386_unread_hidden) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1932,6 +1937,61 @@ fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
     ] })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told, cx));
     w.toggle_notifications(cx);
+}
+
+/// Agents' updates on three computers as a box that keeps the bell lists them (#5382).
+fn bell5382_rows() -> Vec<serde_json::Value> {
+    let row = |id: &str, at: f64, title: &str, body: &str, service: &str, provider: &str, (key, name): (&str, &str)| serde_json::json!({ "id": id, "at": at, "computer": { "id": key, "name": name }, "notice": {
+        "title": title, "body": body, "subtitle": name, "category": "update", "thread": format!("update:{service}"),
+        "data": { "notice": id, "pending": "1", "service": service, "provider": provider, "update": "available", "action": "update", "computerID": key, "computerName": name } } });
+    let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
+    vec![
+        row("ntc_1", 1.0, "Grok 1.0.97 is available", "You have 1.0.77.", "grok", "grok-cli", studio),
+        row("ntc_2", 2.0, "Codex 0.172.0 is available", "You have 0.169.0.", "codex", "codex-cli", devbox),
+        row("ntc_3", 3.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", devbox),
+        row("ntc_4", 4.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", studio),
+        row("ntc_5", 5.0, "Codex 0.172.0 is available", "You have 0.171.0.", "codex", "codex-cli", here),
+        row("ntc_6", 6.0, "Claude Code 2.1.333 is available", "You have 2.1.330.", "claude", "claude-code", here),
+    ]
+}
+
+/// The bell a box keeps, opened (#5382): every computer's update with its Update, the rows lined
+/// up under the heading, and Clear All.
+fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+        "notices": bell5382_rows(),
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
+    w.toggle_notifications(cx);
+}
+
+/// A note written again in its place (#5261).
+fn queue5261_note_editing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_item_activity(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::EditNote("wqi_231-note-2".into()), cx));
+}
+
+/// Deleting a note, asked first (#5261).
+fn queue5261_note_delete(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    queue_item_activity(workspace, window, cx);
+    queue_page(workspace, cx).update(cx, |page, cx| page.act(QueueAct::DeleteNote("wqi_231-note-2".into()), cx));
+}
+
+/// Unread conversations out of sight (#5386): Billing and Chats folded, each with its mark, and
+/// Website's oldest past its first six, marked on Show all.
+fn sidebar5386_unread_hidden(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.toggle_project("key_devbox:/home/sam/billing", cx);
+    workspace.toggle_project(kuvo::sidebar::CHATS, cx);
 }
 
 fn bell_with_agents_updates(w: &mut Workspace, cx: &mut Context<Workspace>) -> gpui::Entity<kuvo::notifications::Notifier> {
@@ -3941,6 +4001,22 @@ fn main() -> anyhow::Result<()> {
                     stand_in.set_facts("ses_sub", |facts| facts["messages"] = serde_json::json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
                 }
             }
+            if screen.slug == "bell5382-kept" {
+                stand_in.keep_bell(bell5382_rows());
+            }
+            if screen.slug == "sidebar5386-unread-hidden" {
+                use kuvo_box::transport::Transport as _;
+                stand_in.share_setup_lists();
+                stand_in.name_unread_targets();
+                for _ in 0..6 {
+                    let _ = stand_in.send(&kuvo_box::transport::Request::post("kuvo/sessions", serde_json::json!({ "project": format!("{}/Projects/website", kuvo::stand_in::HOME) })));
+                }
+                stand_in.unread("ses_lighthouse", NOW - 60_000.0);
+                stand_in.unread("ses_lifetimes", NOW - 60_000.0);
+                if let Some(devbox) = stand_in.peer_box("key_devbox") {
+                    devbox.unread("ses_invoices", NOW - 60_000.0);
+                }
+            }
             if screen.slug == "sidebar-show-more" {
                 for _ in 0..40 {
                     use kuvo_box::transport::Transport as _;
@@ -5315,6 +5391,7 @@ fn main() -> anyhow::Result<()> {
                 "work-item-hover" => Some((ShotHoverTarget::Reference(840), 320)),
                 "reply-items-hover" => Some((ShotHoverTarget::Reference(954), 320)),
                 "queue-item-status-tooltip" => Some((ShotHoverTarget::ItemStatus, 520)),
+                "queue5261-note-hover" => Some((ShotHoverTarget::Note(2), 320)),
                 _ => None,
             };
             if let Some((target, delay_ms)) = hover {

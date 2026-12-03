@@ -293,7 +293,7 @@ impl Service {
                 .filter(|handed| handed.turn == turn)
                 .and_then(|handed| handed.auto.clone());
             conversation.recovered = Some(adopted);
-            self.spawn_start(state, session.clone(), input, policy, None, None, None);
+            self.spawn_start(state, session.clone(), input, policy, None, None);
             resumed.insert(session);
         }
         if !self.restoring.borrow().is_empty() {

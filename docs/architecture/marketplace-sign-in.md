@@ -78,3 +78,22 @@ To resolve a duplicate for an installed app, send the same explicit
 replacement decision to `POST kuvo/marketplace/apps/:id/add`. Recheck before retrying a partial replacement.
 To start the new fleet flow instead of the old local-only OAuth flow, send
 `signInAll:true` in the custom add request and call the start route after add.
+
+Removal is a shared change on the main computer, not a local disconnect. A member
+checks the main's signed commit receipt and the accepted installation revision
+before reporting success. A main advertising `marketplace.app-snapshot` attaches
+the signed Marketplace state to its reply, or answers an explicit refresh; with
+older mains the member waits for ordinary replication of the committed revision.
+A resident with no accepted setup cannot use a leftover standalone store.
+Removed apps disappear from the list and free their names immediately. Re-adding
+a removed name gives it a fresh installation identity, so even a computer that
+missed the removal revision cannot use its previous sign-in.
+
+First-time installations and credential names retain the beta.57 format.
+Older members can still use first-time installations and sign in across
+computers, but their sign-in status for a re-added installation cannot be
+confirmed until they update. An older main can commit and replicate a removal,
+but cannot retain the new removal or installation markers when rewriting the
+installation list. The missed-removal protection therefore requires an updated
+main; an already valid credential is not erased merely because an older main
+omits the new optional field.

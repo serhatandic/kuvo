@@ -25,6 +25,9 @@ pub(super) struct Delta {
     // A delta is sent only after the sender's bot inventory is ready.
     #[serde(skip_serializing_if = "Option::is_none")]
     bots: Option<BTreeMap<String, BotActivity>>,
+    // The empty string clears a previously reported reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pull_reason: Option<String>,
 }
 
 impl Delta {
@@ -56,6 +59,7 @@ impl Delta {
             bots: (before.bots != after.bots)
                 .then(|| after.bots.clone())
                 .flatten(),
+            pull_reason: (before.pull_reason != after.pull_reason).then(|| after.pull_reason.clone().unwrap_or_default()),
         }
     }
 
@@ -67,6 +71,7 @@ impl Delta {
             && self.queues.is_none()
             && self.catalog.is_none()
             && self.bots.is_none()
+            && self.pull_reason.is_none()
     }
 
     pub fn apply(self, copy: &Copy<Lists>, seen: Millis) -> Option<Copy<Lists>> {
@@ -102,6 +107,9 @@ impl Delta {
         }
         if let Some(bots) = self.bots {
             value.bots = Some(bots);
+        }
+        if let Some(reason) = self.pull_reason {
+            value.pull_reason = (!reason.is_empty()).then_some(reason);
         }
         Some(Copy {
             at: self.at,

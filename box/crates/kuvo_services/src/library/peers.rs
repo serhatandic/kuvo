@@ -19,7 +19,7 @@ use super::{
 };
 use crate::artifacts::routes::PendingComputer;
 
-pub const LIST_LIMIT: usize = 1000;
+pub(crate) const LIST_LIMIT: usize = 1000;
 // Peer read replies themselves travel in bounded multipart mail. Leave room for
 // both base64 encodings and the enclosing JSON.
 pub(super) const BYTE_CHUNK: usize = 3 * 1024 * 1024;
@@ -75,7 +75,7 @@ pub fn valid_peer_key(key: &str) -> bool {
 pub fn is_part(val: &Value) -> bool { val.get("items").is_some_and(Value::is_array) }
 fn kept_file(peers_dir: &Path, key: &str) -> PathBuf { peers_dir.join(format!("{key}.json")) }
 
-pub fn kept_of(peers_dir: &Path, key: &str) -> Vec<KeptEntry> {
+pub(crate) fn kept_of(peers_dir: &Path, key: &str) -> Vec<KeptEntry> {
     if !valid_peer_key(key) { return Vec::new(); }
     kuvo_store::files::text_of(&kept_file(peers_dir, key))
         .and_then(|raw| serde_json::from_str::<KeptFile>(&raw).ok())

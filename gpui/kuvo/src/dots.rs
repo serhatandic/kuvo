@@ -46,7 +46,7 @@ impl Dot {
     }
 
     /// A row's dot over a varying background (selected or hovered), nudged to the mark floor.
-    pub fn row_on(self, behind: Hsla, cx: &App) -> AnyElement {
+    pub(crate) fn row_on(self, behind: Hsla, cx: &App) -> AnyElement {
         let color = ensure_minimum_contrast(self.color(cx), behind, APCA_MARK);
         div().flex_none().size(ROW).rounded(radius::PILL).bg(color).into_any_element()
     }
@@ -55,7 +55,7 @@ impl Dot {
     /// not. `behind` is what shows around the icon (its tile, or the rail), and `hovered` that
     /// colour while the pointer is over the element `group` names, so the cut stays clean. It's
     /// found as `{name}-dot-new` or `{name}-dot-needs-you`.
-    pub fn on_icon(self, name: &str, behind: Hsla, hovered: Hsla, group: SharedString, cx: &App) -> AnyElement {
+    pub(crate) fn on_icon(self, name: &str, behind: Hsla, hovered: Hsla, group: SharedString, cx: &App) -> AnyElement {
         let color = self.color(cx);
         let selector = format!("{name}-dot-{}", if self == Dot::NeedsYou { "needs-you" } else { "new" });
         div()

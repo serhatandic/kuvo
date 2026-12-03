@@ -461,6 +461,12 @@ impl View {
         }).min()
     }
 
+    // A notice copy can be old while other authenticated mail from its owner is fresh.
+    // Use both observations for reach; the notice's own timestamp still orders its contents.
+    pub(crate) fn notice_heard(&self, key: &str, seen: Millis) -> Millis {
+        self.announced.get(key).and_then(|entry| entry.heard).unwrap_or(seen).max(seen)
+    }
+
     /// The next instant what's shown of the other computers can change with nothing heard: a
     /// standing, a conversation's activity, or a Connect that's over. The view is told again only
     /// when it changes, so a follower that shows any of these wakes for this too.
@@ -468,14 +474,17 @@ impl View {
         let connecting = self.reaching.values()
             .map(|at| at.saturating_add(crate::manage::TRY_FOR))
             .filter(|at| *at > now);
-        // (Notices and Archived judge a computer by their own copy's age.)
+        // Archived uses its own copy; notices also consider mail since that copy.
         let copies = self.roster.members.iter().flat_map(|peer| {
             let key = encode(&peer.key);
             let release = self.announced.get(&key).and_then(Announcement::release);
-            let seen = [self.notice_copies.get(&peer.key).map(|copy| copy.seen),
-                self.archive_copies.get(&peer.key).map(|copy| copy.seen)];
-            seen.into_iter().flatten()
-                .filter_map(move |seen| self.reach.next_standing_change(&key, Some(seen), None, release, now))
+            let notice = self.notice_copies.get(&peer.key).and_then(|copy| {
+                self.reach.activity_away_at(&key, self.notice_heard(&key, copy.seen), release, now)
+            });
+            let archive = self.archive_copies.get(&peer.key).and_then(|copy| {
+                self.reach.next_standing_change(&key, Some(copy.seen), None, release, now)
+            });
+            notice.into_iter().chain(archive)
         });
         self.next_standing_change(now).into_iter()
             .chain(self.next_activity_change(now))

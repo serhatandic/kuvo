@@ -10,6 +10,23 @@ use tokio::{
     time::timeout,
 };
 
+const PER_QUERY: usize = 50;
+
+/// Keep one bounded GraphQL read for each group of repository/issue/branch requests.
+pub(super) fn batches<T>(requests: &[T]) -> impl Iterator<Item = &[T]> {
+    requests.chunks(PER_QUERY)
+}
+
+pub(super) fn indexed_query<T>(requests: &[T], field: impl Fn(&T) -> String) -> String {
+    use std::fmt::Write;
+    let mut query = String::from("query { ");
+    for (index, request) in requests.iter().enumerate() {
+        let _ = write!(query, "p{index}: {} ", field(request));
+    }
+    query.push('}');
+    query
+}
+
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(30);
 
@@ -37,6 +54,45 @@ impl Unread {
             }
             Self::Failed => "gh couldn't reach GitHub just now: try again in a moment.".into(),
         }
+    }
+}
+
+/// Only file metadata: a CLI account change invalidates cached facts without
+/// reading credentials or making an additional GitHub request.
+#[derive(PartialEq, Eq)]
+pub(super) struct AccountRevision {
+    path: Option<std::path::PathBuf>,
+    modified: Option<std::time::SystemTime>,
+    length: Option<u64>,
+}
+
+pub(super) fn account_revision() -> AccountRevision {
+    use std::{env, path::PathBuf};
+    let nonempty = |name| {
+        env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let path = nonempty("GH_CONFIG_DIR")
+        .or_else(|| nonempty("XDG_CONFIG_HOME").map(|dir| dir.join("gh")))
+        .or_else(|| {
+            if cfg!(windows) {
+                nonempty("APPDATA").map(|dir| dir.join("GitHub CLI"))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            nonempty("HOME")
+                .or_else(|| nonempty("USERPROFILE"))
+                .map(|dir| dir.join(".config/gh"))
+        })
+        .map(|dir| dir.join("hosts.yml"));
+    let metadata = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
+    AccountRevision {
+        path,
+        modified: metadata.as_ref().and_then(|file| file.modified().ok()),
+        length: metadata.map(|file| file.len()),
     }
 }
 

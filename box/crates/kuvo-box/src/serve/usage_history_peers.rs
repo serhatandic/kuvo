@@ -5,7 +5,7 @@ use kuvo_os::timer_fires::Timer;
 use kuvo_peers::{
     SeatParts,
     relay::{RelayEvent, RelayHandle},
-    setup_lists::Reader,
+    setup_lists::{Reader, View},
     usage_seat_mails,
 };
 use kuvo_services::usage::{
@@ -101,6 +101,31 @@ async fn page(
 /// tells it after each round, five minutes apart.
 const REBUILD_SPACING: i64 = 60_000;
 
+pub(super) fn scope(view: &View, setup: &SetupHandle) -> Scope {
+    let scope_id = setup.config_receipt_scope().map(|(id, _)| id);
+    let names = view
+        .roster
+        .members
+        .iter()
+        .map(|m| (encode(&m.key), m.name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    Scope {
+        setup: scope_id.clone(),
+        own: view.roster.here.as_ref().map(|key| encode(key)),
+        peers: if scope_id.is_some() {
+            names
+        } else {
+            BTreeMap::new()
+        },
+        historical: setup.insight_origins(),
+        connected: view
+            .pending("usage.insights", |_| false)
+            .into_iter()
+            .map(|c| c.id)
+            .collect(),
+    }
+}
+
 pub async fn follow(
     service: Service,
     limits: limits::Service,
@@ -133,28 +158,8 @@ pub async fn follow(
     loop {
         let view = directory.view();
         let now = limits::now() as i64;
-        let scope_id = setup.config_receipt_scope().map(|(id, _)| id);
-        let names = view
-            .roster
-            .members
-            .iter()
-            .map(|m| (encode(&m.key), m.name.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let scope = Scope {
-            setup: scope_id.clone(),
-            own: view.roster.here.as_ref().map(|key| encode(key)),
-            peers: if scope_id.is_some() {
-                names
-            } else {
-                BTreeMap::new()
-            },
-            historical: setup.insight_origins(),
-            connected: view
-                .pending("usage.insights", |_| false)
-                .into_iter()
-                .map(|c| c.id)
-                .collect(),
-        };
+        let scope = scope(&view, &setup);
+        let scope_id = scope.setup.clone();
         let hosts = view
             .roster
             .members

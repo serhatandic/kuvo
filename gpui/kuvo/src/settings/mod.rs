@@ -57,7 +57,7 @@ use sign_in::SignIn;
 
 /// The widest a page's cards grow.
 /// The width of a page's column (Marketplace's Your Servers heads its own with it).
-pub const PAGE_WIDTH: f32 = 720.;
+pub(crate) const PAGE_WIDTH: f32 = 720.;
 
 
 /// A place picked in Settings (`record`: by a click, so back and forward go to it), or by the
@@ -77,7 +77,7 @@ pub struct OpenMarketplace {
 }
 
 /// The key of one of your own settings' sections.
-pub fn yours_key(id: &str) -> String {
+pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
 }
 
@@ -590,7 +590,7 @@ impl SettingsView {
     }
 
     /// The box of your computer `key`, where this app reaches it, with its name.
-    pub fn computer_client(&self, key: &str) -> Option<(BoxClient, String)> {
+    pub(crate) fn computer_client(&self, key: &str) -> Option<(BoxClient, String)> {
         let Reading::Ready(computers) = &self.computers else { return None };
         let computer = computers.iter().find(|computer| computer.key == key && !computer.here)?;
         Some((self.home.computer(computer)?, computer.name.clone()))
@@ -2000,7 +2000,7 @@ impl SettingsView {
         self.rebuild(cx);
     }
 
-    pub fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn browse_folder(&mut self, path: String, cx: &mut Context<Self>) {
         let Some(picker) = self.folder_picker.as_mut() else { return };
         if let Some(prev) = picker.folder.take() {
             picker.back = Some(prev.path);
@@ -2063,7 +2063,7 @@ impl SettingsView {
 
     /// Opens a form the box asked to be filled in: done, the page is the box's answer; a folder
     /// field's Choose… opens the page's picker for it.
-    pub fn open_form(&mut self, at: At, action: String, form: kuvo_box::settings_pages::Form, cx: &mut Context<Self>) {
+    pub(crate) fn open_form(&mut self, at: At, action: String, form: kuvo_box::settings_pages::Form, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
         let was = form.revision.clone().unwrap_or_else(|| at.revision.clone());
         let target = form::Target { section: at.section.clone(), row: at.row.clone(), was, action };

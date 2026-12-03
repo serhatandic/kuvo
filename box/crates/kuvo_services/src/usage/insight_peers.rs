@@ -32,7 +32,7 @@ fn valid_sender(scope: &Scope, sender: &str) -> bool {
 }
 
 impl Service {
-    pub fn peer_reads_whole(&self, service: &str, identity: &str, now: i64) -> bool {
+    pub(crate) fn peer_reads_whole(&self, service: &str, identity: &str, now: i64) -> bool {
         if self.scope().setup.is_none() {
             return false;
         }
@@ -41,7 +41,7 @@ impl Service {
             .expect("usage peer book")
             .reads_whole(self.own_key(), service, identity, now)
     }
-    pub fn cursor_days(
+    pub(crate) fn cursor_days(
         &self,
         provider: &str,
         user: &str,
@@ -54,7 +54,7 @@ impl Service {
             super::super::cursor_history_store::known(&db, provider, user)?,
         ))
     }
-    pub fn save_cursor_day(
+    pub(crate) fn save_cursor_day(
         &self,
         user: &str,
         day: super::super::cursor_history_store::Day,
@@ -66,7 +66,7 @@ impl Service {
         super::super::cursor_history_store::save_day(&mut db, user, day, &pricing, now)
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn keep_cursor_account(
+    pub(crate) fn keep_cursor_account(
         &self,
         provider: &str,
         account: &str,
@@ -84,7 +84,7 @@ impl Service {
         self.changed_index();
         Ok(())
     }
-    pub fn forget_cursor_signin(&self, provider: &str, mark: &str) -> Result<()> {
+    pub(crate) fn forget_cursor_signin(&self, provider: &str, mark: &str) -> Result<()> {
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         if super::super::cursor_history_store::forget_changed(&db, provider, mark)? {
@@ -92,7 +92,7 @@ impl Service {
         }
         Ok(())
     }
-    pub fn retain_cursor_accounts(&self, providers: BTreeSet<String>) -> Result<()> {
+    pub(crate) fn retain_cursor_accounts(&self, providers: BTreeSet<String>) -> Result<()> {
         let _gate = self.gate.lock().expect("insights gate");
         let db = self.open()?;
         if super::super::cursor_history_store::retain(&db, &providers)? {

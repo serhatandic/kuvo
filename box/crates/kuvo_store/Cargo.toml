@@ -22,7 +22,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
 
 [target.'cfg(unix)'.dependencies]
-tokio = { version = "1", features = ["signal"] }
+tokio = { version = "1", features = ["signal", "time"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

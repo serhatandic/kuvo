@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 
 /// The name Kuvo Code's own tools have among the engine's servers.
-pub const TOOL_SERVER_NAME: &str = "kuvo-browser";
+pub(crate) const TOOL_SERVER_NAME: &str = "kuvo-browser";
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct ToolProgram {

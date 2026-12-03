@@ -15,9 +15,9 @@ pub const DAY_MS: u64 = 86_400_000;
 /// The failure queue's caps.
 pub const QUEUE_EVENTS: usize = 1000;
 pub const QUEUE_BYTES: usize = 1 << 20;
-pub const QUEUE_DAYS: u64 = 7;
+pub(crate) const QUEUE_DAYS: u64 = 7;
 /// The sent log keeps a week, and at most this much.
-pub const LOG_BYTES: u64 = 1 << 20;
+pub(crate) const LOG_BYTES: u64 = 1 << 20;
 
 /// An event as it goes out: its name, when it happened (ms since 1970) and its properties.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ impl Store {
         queue
     }
 
-    pub fn keep_queue(&self, queue: &[Outgoing]) -> io::Result<()> {
+    pub(crate) fn keep_queue(&self, queue: &[Outgoing]) -> io::Result<()> {
         let path = self.path("queue.jsonl");
         if queue.is_empty() {
             return match fs::remove_file(&path) {
@@ -185,7 +185,7 @@ impl Store {
             .unwrap_or_default()
     }
 
-    pub fn keep_daily(&self, daily: &Daily) -> io::Result<()> {
+    pub(crate) fn keep_daily(&self, daily: &Daily) -> io::Result<()> {
         files::write_atomic_unflushed(&self.path("daily.json"), &serde_json::to_vec(daily)?)
     }
 

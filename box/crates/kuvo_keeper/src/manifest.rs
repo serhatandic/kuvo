@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Release;
 
-pub const RELEASE_UPDATE_KEY: &str = "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=";
+pub(crate) const RELEASE_UPDATE_KEY: &str = "iLSFoygG8wg+r2yj+/qnoMHpZIhPKRNLlf9vpEKmx0A=";
 // Fill with the raw 32-byte Ed25519 public key, base64 encoded, before the 0.8 release.
 // An empty slot is deliberately not a trusted key.
 pub const OFFLINE_UPDATE_KEY: &str = "";
@@ -223,7 +223,7 @@ impl SignedRelease {
     /// release's only one. A computer that names no target runs the TypeScript box, which is in
     /// none of a Rust release's packs (its compatibility pack, under the same version, is the step
     /// before it).
-    pub fn pack_running(&self, target: Option<&str>) -> Option<&Pack> {
+    pub(crate) fn pack_running(&self, target: Option<&str>) -> Option<&Pack> {
         match target {
             Some(target) => self.pack_for(target).ok(),
             None => (!self.launches_rust()).then_some(&self.manifest.pack),

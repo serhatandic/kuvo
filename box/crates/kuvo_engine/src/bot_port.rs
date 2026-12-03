@@ -229,13 +229,8 @@ impl BotEngine {
 /// is, greeted, and taken away.
 impl BotEngine {
     /// Whether the coding agents run on this computer.
-    pub fn agents_here(&self) -> bool {
+    pub(crate) fn agents_here(&self) -> bool {
         self.engine.agent_sessions.get().is_some()
-    }
-
-    /// Whether the coding agent needs its account signed in, from a local check.
-    pub async fn signed_out_agent(&self, provider: &str) -> Option<String> {
-        self.engine.agent_models.as_ref()?.signed_out_name(provider).await.ok()?
     }
 
     /// The models the coding agents run here, as the picker lists them; none where they can't

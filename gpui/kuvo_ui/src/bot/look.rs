@@ -46,7 +46,7 @@ impl Shape {
 }
 
 /// How many points every outline has, so any outline morphs into any other point by point.
-pub const OUTLINE: usize = 120;
+pub(crate) const OUTLINE: usize = 120;
 
 fn superellipse(t: f32, n: f32, a: f32, b: f32) -> (f32, f32) {
     let (s, c) = t.sin_cos();
@@ -55,7 +55,7 @@ fn superellipse(t: f32, n: f32, a: f32, b: f32) -> (f32, f32) {
 }
 
 /// A radial outline: r(θ), θ from the top, clockwise.
-pub fn radial(r: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
+pub(crate) fn radial(r: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
     (0..OUTLINE)
         .map(|i| {
             let th = TAU * i as f32 / OUTLINE as f32;
@@ -66,7 +66,7 @@ pub fn radial(r: impl Fn(f32) -> f32) -> Vec<(f32, f32)> {
 }
 
 /// Smooths an outline's corners by averaging each point with its neighbours.
-pub fn soften(points: Vec<(f32, f32)>, passes: usize) -> Vec<(f32, f32)> {
+pub(crate) fn soften(points: Vec<(f32, f32)>, passes: usize) -> Vec<(f32, f32)> {
     let mut p = points;
     let n = p.len();
     for _ in 0..passes {
@@ -126,7 +126,7 @@ impl Shape {
 
     /// How high the eyes sit on the body: a little above its middle. Their size and spacing are
     /// the same on every body, so bots differ by silhouette and colour, never by their eyes.
-    pub fn eye_height(self) -> f32 {
+    pub(crate) fn eye_height(self) -> f32 {
         match self {
             Shape::Loaf | Shape::Dome => 0.02,
             Shape::Pebble => -0.02,
