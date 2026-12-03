@@ -105,6 +105,31 @@ fn several_accounts_start_closed_and_a_row_opens_in_place(cx: &mut TestAppContex
     assert!(shown(cx, "ledger-claude-Max-closed") && !shown(cx, "card-claude-Max-line-five_hour"), "again closes it");
 }
 
+/// #5502: opening a second account's details must not move the card away from the pointer (it
+/// grew upward, to fit, and the pointer, now outside it, closed it): one edge of the card stays
+/// where it was, the rows scroll in the room it has, and both accounts' details are open at once.
+#[gpui::test]
+fn opening_both_accounts_never_moves_the_card_off_the_pointer(cx: &mut TestAppContext) {
+    for height in [900., 560.] {
+        let (_stand_in, _workspace, cx) = open(cx, UsageSample::Cards);
+        cx.simulate_resize(size(px(1200.), px(height)));
+        cx.run_until_parked();
+        rest_on(cx, "ring-0");
+        let mut last = bounds(cx, "ring-card").unwrap();
+        for row in ["ledger-claude-$20", "ledger-claude-Max"] {
+            let at = bounds(cx, row).unwrap_or_else(|| panic!("{row} at {height}")).center();
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+            let card = bounds(cx, "ring-card").unwrap_or_else(|| panic!("the card closed after {row} at {height}"));
+            assert!(card.contains(&at), "the pointer is still over the card at {height}: {card:?} / {at:?}");
+            assert!(card.top() == last.top() || card.bottom() == last.bottom(), "one edge stays where it was at {height}: {last:?} -> {card:?}");
+            assert!(card.top() >= px(0.) && card.bottom() <= px(height), "inside the window at {height}: {card:?}");
+            last = card;
+        }
+        assert!(shown(cx, "ledger-claude-$20-open") && shown(cx, "ledger-claude-Max-open"), "both open together at {height}");
+    }
+}
+
 /// Opened rows don't outlive the card: once it closes (the pointer gone), resting on the ring again
 /// shows its accounts closed, as at first.
 #[gpui::test]
