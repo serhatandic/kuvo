@@ -143,6 +143,34 @@ class HeavyTests(unittest.TestCase):
             mac.let_go()
         self.assertEqual(self.run_heavy("mac", "true")[0], 0)
 
+    def test_box_refuses_cargo_before_waiting(self):
+        message = "heavy.sh: the box lane doesn't run Cargo; run scripts/cargo-box.sh (or cargo-locked.sh) directly, it queues on its own lane.\n"
+        for command in (
+            ("cargo", "test"),
+            ("scripts/cargo-box.sh", "test"),
+            ("./scripts/cargo-locked.sh", "test"),
+            ("/path/to/cargo-worktree.sh", "test"),
+            ("sh", "-c", "cd box && ../scripts/cargo-box.sh test"),
+            ("sh", "-lc", "cargo test"),
+            ("sh", "-c", '"./scripts/cargo-box.sh" test'),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_heavy("box", *command, KUVO_HEAVY_LOAD="-1"), (64, message))
+
+    def test_box_allows_node_conformance_before_waiting(self):
+        for args in (
+            ("node", "--test", "protocol/conformance"),
+            ("node", "--test", "--test-name-pattern=uses cargo to build", "protocol/conformance"),
+            ("node", "--test", "--test-name-pattern", "cargo", "protocol/conformance"),
+            ("node", "--test", "--test-name-pattern=path/to/cargo", "protocol/conformance"),
+            ("sh", "-c", "node --test --test-name-pattern cargo protocol/conformance"),
+            ("sh", "-c", "node --test --test-name-pattern='test | cargo test' protocol/conformance"),
+        ):
+            with self.subTest(args=args):
+                code, said = self.run_heavy("box", *args, KUVO_HEAVY_LOAD="-1")
+                self.assertEqual(code, WAITS, said)
+                self.assertIn("The Mac is busy", said)
+
     def test_box_cargo_has_its_own_slot(self):
         desktop = Held([HEAVY, "rust"], self.env)
         try:
