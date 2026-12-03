@@ -186,18 +186,19 @@ impl Wakes {
         let found = agents.session(session).await.ok().flatten()?;
         let folder = self.roots().sessions.join(session);
         kuvo_store::files::create_private_dirs(&folder).ok()?;
-        fs::write(folder.join("session"), session).ok()?;
         let directory = found["location"]["directory"]
             .as_str()
             .or(found["directory"].as_str())
             .unwrap_or_default();
-        fs::write(folder.join("directory"), directory).ok()?;
+        kuvo_store::files::write_atomic(&folder.join("directory"), directory.as_bytes()).ok()?;
         // (Every conversation's is the coding agents': said so for a box rolled back to one that
         // reads it.)
-        fs::write(folder.join("via"), "bridge").ok()?;
+        kuvo_store::files::write_atomic(&folder.join("via"), b"bridge").ok()?;
         if found["metadata"]["kuvo.archived"] == Value::Bool(true) {
-            fs::write(folder.join("paused"), "archived").ok()?;
+            kuvo_store::files::write_atomic(&folder.join("paused"), b"archived").ok()?;
         }
+        // A session file is how readers discover this folder. Publish it last.
+        kuvo_store::files::write_atomic(&folder.join("session"), session.as_bytes()).ok()?;
         Some(folder)
     }
 
@@ -247,18 +248,12 @@ impl Wakes {
         let letters = name.split('-').nth(1).unwrap_or_default().to_owned();
         if let Some(summary) = summary {
             let summaries = folder.join("summaries");
-            fs::create_dir_all(&summaries)
-                .and_then(|()| fs::write(summaries.join(&letters), summary))
+            kuvo_store::files::write_atomic(&summaries.join(&letters), summary.as_bytes())
                 .map_err(|_| kept_in())?;
         }
-        let fresh = folder.join(format!(".new-{name}"));
-        fs::write(&fresh, note)
-            .and_then(|()| fs::rename(&fresh, wakes.join(&name)))
-            .map_err(|_| {
-                let _ = fs::remove_file(&fresh);
-                let _ = fs::remove_file(folder.join("summaries").join(&letters));
-                kept_in()
-            })?;
+        // An error after publication may still leave a visible occurrence;
+        // retain its summary rather than erasing a possibly referenced file.
+        kuvo_store::files::write_new(&wakes.join(&name), note.as_bytes()).map_err(|_| kept_in())?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WakeUpScheduled) });
         Ok(name)
     }
@@ -288,15 +283,15 @@ impl Wakes {
         let fresh = folder.join(format!(".new-{letters}"));
         let made = (|| {
             fs::create_dir_all(&fresh)?;
-            fs::write(fresh.join("every"), every)?;
-            fs::write(fresh.join("check"), check)?;
-            fs::write(fresh.join("note"), note)?;
-            fs::write(fresh.join("next"), fire::now().to_string())?;
+            kuvo_store::files::write_atomic(&fresh.join("every"), every.as_bytes())?;
+            kuvo_store::files::write_atomic(&fresh.join("check"), check.as_bytes())?;
+            kuvo_store::files::write_atomic(&fresh.join("note"), note.as_bytes())?;
+            kuvo_store::files::write_atomic(&fresh.join("next"), fire::now().to_string().as_bytes())?;
             if let Some(summary) = summary {
-                fs::write(fresh.join("summary"), summary)?;
+                kuvo_store::files::write_atomic(&fresh.join("summary"), summary.as_bytes())?;
             }
             fs::create_dir_all(folder.join("watches"))?;
-            fs::rename(&fresh, folder.join("watches").join(&letters))
+            kuvo_store::files::replace_synced(&fresh, &folder.join("watches").join(&letters))
         })();
         made.map_err(|_| {
             let _ = fs::remove_dir_all(&fresh);
@@ -406,7 +401,7 @@ impl Wakes {
             if folder.as_deref().is_some_and(folder::moving) {
                 return Err(refused(StatusCode::CONFLICT, MOVING));
             }
-            self.hold_archived(session, archived);
+            self.hold_archived(session, archived).map_err(save_refusal)?;
             if archived
                 && given.get("stop") != Some(&Value::Bool(false))
                 && let Some(engine) = self.inner.engine.agents_wake_engine()
@@ -435,9 +430,9 @@ impl Wakes {
         }
         let hold = folder.join("paused");
         if paused {
-            let _ = fs::write(&hold, "paused");
-        } else if folder::hold(&folder).as_deref() != Some("archived") {
-            let _ = fs::remove_file(&hold);
+            kuvo_store::files::write_atomic(&hold, b"paused").map_err(save_refusal)?;
+        } else if folder::hold_for_change(&folder).map_err(save_refusal)?.as_deref() != Some("archived") {
+            kuvo_store::files::remove_file_synced(&hold).map_err(save_refusal)?;
         }
         self.changed();
         Ok(json!(folder::read(&folder, Detail::Line)))
@@ -445,8 +440,8 @@ impl Wakes {
 
     /// A conversation archived (or brought back) elsewhere: its wake-ups wait while it's archived
     /// and come back with it. A hold of your own stays; a move's becomes archiving's.
-    fn hold_archived(&self, session: &str, archived: bool) {
-        folder::hold_archived(&self.roots().sessions, session, archived);
+    fn hold_archived(&self, session: &str, archived: bool) -> std::io::Result<()> {
+        folder::hold_archived(&self.roots().sessions, session, archived)
     }
 
     async fn post_cancel(
@@ -502,7 +497,7 @@ impl Wakes {
             if folder::moving(&folder) || self.roots().away().contains(session) {
                 return Err(refused(StatusCode::CONFLICT, MOVING));
             }
-            cancel_wake(&folder, &wake.letters);
+            cancel_wake(&folder, &wake.letters).map_err(save_refusal)?;
             self.changed();
             return Ok(());
         }
@@ -510,7 +505,9 @@ impl Wakes {
         if let Some(watch) = watch.filter(|watch| letters(watch))
             && listing.watches.iter().any(|each| each.letters == watch)
         {
-            let _ = tokio::fs::remove_dir_all(folder.join("watches").join(watch)).await;
+            let path = folder.join("watches").join(watch);
+            tokio::task::spawn_blocking(move || kuvo_store::files::remove_tree_synced(&path))
+                .await.map_err(std::io::Error::other).map_err(save_refusal)?.map_err(save_refusal)?;
             self.changed();
             return Ok(());
         }
@@ -580,7 +577,8 @@ impl Wakes {
                 )
             })?;
         if wake.every.is_none() {
-            cancel_wake(&folder, &wake.letters);
+            cancel_wake(&folder, &wake.letters).map_err(|error| refused(StatusCode::CONFLICT,
+                format!("The wake-up was sent, but its schedule couldn't be cleared: {error}")))?;
         }
         self.changed();
         Ok(())
@@ -643,16 +641,20 @@ fn repeat_word(every: &str) -> bool {
 
 /// Takes a wake-up off the schedule by its letters, which a repeating one keeps as its time moves
 /// on, with its summary.
-fn cancel_wake(folder: &Path, wake_letters: &str) {
+fn cancel_wake(folder: &Path, wake_letters: &str) -> std::io::Result<()> {
     if !letters(wake_letters) {
-        return;
+        return Ok(());
     }
-    for name in names(&folder.join("wakes")) {
+    for name in folder::names_checked(&folder.join("wakes"))? {
         if folder::WakeName::parse(&name).is_some_and(|wake| wake.letters == wake_letters) {
-            let _ = fs::remove_file(folder.join("wakes").join(name));
+            kuvo_store::files::remove_file_synced(&folder.join("wakes").join(name))?;
         }
     }
-    let _ = fs::remove_file(folder.join("summaries").join(wake_letters));
+    kuvo_store::files::remove_file_synced(&folder.join("summaries").join(wake_letters))
+}
+
+fn save_refusal(error: std::io::Error) -> Refusal {
+    refused(StatusCode::SERVICE_UNAVAILABLE, format!("Couldn't keep the wake-up change: {error}"))
 }
 
 pub(super) fn register(wakes: Wakes, routes: &mut Registry) {

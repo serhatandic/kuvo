@@ -22,7 +22,7 @@ use std::{
 
 const RECORD: ObjectFormat = ObjectFormat::additive("Repair record");
 
-pub fn repair_selected(home: &Home, keys: &[&str], now: SystemTime) -> io::Result<Value> {
+pub fn repair_selected(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
     files::create_private_dirs(&home.run())?;
     let record = home.run().join("repair.json");
     RECORD.read(&record).map_err(io::Error::other)?;
@@ -49,7 +49,7 @@ pub fn repair_selected(home: &Home, keys: &[&str], now: SystemTime) -> io::Resul
 
 /// Fetch only the selected release if its local signed repair source is lost.
 /// Downloads do not hold the staging lock or disturb running work.
-pub async fn repair_with_fetch(home: &Home, key: &str, feed: &str) -> io::Result<Value> {
+pub async fn repair_with_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<Value> {
     let result = repair_or_fetch(home, key, feed).await?;
     #[cfg(target_os = "linux")]
     if matches!(result["result"].as_str(), Some("sound" | "repaired"))
@@ -68,8 +68,8 @@ pub async fn repair_with_fetch(home: &Home, key: &str, feed: &str) -> io::Result
     Ok(result)
 }
 
-async fn repair_or_fetch(home: &Home, key: &str, feed: &str) -> io::Result<Value> {
-    let first = repair_selected(home, &[key], SystemTime::now())?;
+async fn repair_or_fetch(home: &Home, key: &[String], feed: &str) -> io::Result<Value> {
+    let first = repair_selected(home, key, SystemTime::now())?;
     if first["result"] != "damaged"
         && !(first["result"] == "none"
             && matches!(first["why"].as_str(), Some("noRelease" | "otherVersion")))
@@ -118,7 +118,7 @@ async fn repair_or_fetch(home: &Home, key: &str, feed: &str) -> io::Result<Value
     files::write_secret(&folder.join("pack"), &bytes)?;
     files::write_secret(&folder.join("boxes.json"), candidate.envelope().as_bytes())?;
     drop(lock);
-    repair_selected(home, &[key], SystemTime::now())
+    repair_selected(home, key, SystemTime::now())
 }
 
 fn none(why: &str) -> Value {
@@ -174,7 +174,7 @@ fn retire_visit(home: &Home, now: SystemTime) -> io::Result<()> {
     Ok(())
 }
 
-fn repair(home: &Home, keys: &[&str], now: SystemTime) -> io::Result<Value> {
+fn repair(home: &Home, keys: &[String], now: SystemTime) -> io::Result<Value> {
     if busy(home, now) {
         return Ok(none("busy"));
     }

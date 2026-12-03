@@ -98,12 +98,15 @@ impl SetupHandle {
     /// revision read (`was`): the page as it stands after, or why not.
     pub async fn change_instructions(&self, text: &str, was: &str) -> Result<Value, kuvo_server::Refusal> {
         use http::StatusCode;
-        let now = self.instructions();
+        let now = your_instructions::read_for_change(self.files.root())
+            .map_err(|error| kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, format!("The saved instructions couldn't be read: {error}")))?;
         if was != revision(&now) {
             return Err(kuvo_server::Refusal::json(StatusCode::CONFLICT, json!({"message": "It changed since you read it.", "page": self.instructions_page()})));
         }
         let text = checked(text).map_err(|why| kuvo_server::Refusal::new(StatusCode::BAD_REQUEST, why))?;
         if text == now {
+            kuvo_store::files::seal_state(&self.files.root().join(your_instructions::FILE))
+                .map_err(|error| kuvo_server::Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("They couldn't be kept: {error}")))?;
             return Ok(self.instructions_page());
         }
         let answer = self

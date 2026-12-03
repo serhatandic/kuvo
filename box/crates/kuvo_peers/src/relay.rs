@@ -51,7 +51,7 @@ pub struct Config {
     pub hello: BoxHello,
     /// Device public keys and the identifiers of their pairing grants.
     pub grants: HashMap<[u8; 32], String>,
-    /// Ordinary mail is authenticated against these keys; addresses only prioritize lookup.
+    /// Ordinary mail must come from a roster address and authenticate with its key.
     pub peers: Vec<Host>,
     /// Direct historical SSH enrollers can send mail even before supplying an address.
     pub legacy_enrollers: Vec<[u8; 32]>,
@@ -240,6 +240,7 @@ enum Command {
     Trust {
         grants: HashMap<[u8; 32], String>,
         peers: Vec<Host>,
+        legacy_enrollers: Option<Vec<[u8; 32]>>,
         reply: Option<Reply<()>>,
     },
 }
@@ -261,12 +262,13 @@ impl Command {
             Self::Trust {
                 grants,
                 peers,
+                legacy_enrollers,
                 reply,
             } => {
                 config.grants = grants;
                 config.peers = peers;
-                if reply.is_some() {
-                    config.legacy_enrollers.clear();
+                if let Some(enrollers) = legacy_enrollers {
+                    config.legacy_enrollers = enrollers;
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(()));
@@ -353,6 +355,7 @@ impl Sender {
             .send(Command::Trust {
                 grants,
                 peers,
+                legacy_enrollers: None,
                 reply: None,
             })
             .await
@@ -368,6 +371,23 @@ impl Sender {
         self.request(|reply| Command::Trust {
             grants,
             peers,
+            legacy_enrollers: Some(Vec::new()),
+            reply: Some(reply),
+        })
+        .await
+    }
+
+    /// Apply changes from the released Mac roster, including an enroller being let go.
+    pub async fn trust_legacy(
+        &self,
+        grants: HashMap<[u8; 32], String>,
+        peers: Vec<Host>,
+        enrollers: Vec<[u8; 32]>,
+    ) -> Result<(), Error> {
+        self.request(|reply| Command::Trust {
+            grants,
+            peers,
+            legacy_enrollers: Some(enrollers),
             reply: Some(reply),
         })
         .await
@@ -417,6 +437,7 @@ impl Relay {
         };
         let task = tokio::spawn(
             Owner {
+                mail_keys: MailKeys::new(&config),
                 config,
                 rx,
                 events,
@@ -443,8 +464,96 @@ impl Relay {
     }
 }
 
+/// Index ordinary mail by relay address. Only the historical direct SSH bootstrap
+/// can have trusted keys without addresses; its fallback has one shared time budget,
+/// independent of how many distinct unknown senders contact us.
+struct MailKeys {
+    known: HashMap<Address, [u8; 32]>,
+    unaddressed: Vec<[u8; 32]>,
+    next_legacy_probe: Instant,
+    #[cfg(test)]
+    noise_opens: usize,
+}
+
+impl MailKeys {
+    fn new(config: &Config) -> Self {
+        let mut keys = Self {
+            known: HashMap::new(),
+            unaddressed: Vec::new(),
+            next_legacy_probe: Instant::now(),
+            #[cfg(test)]
+            noise_opens: 0,
+        };
+        keys.refresh(config);
+        keys
+    }
+
+    fn refresh(&mut self, config: &Config) {
+        let mut known: HashMap<_, _> = config
+            .peers
+            .iter()
+            .map(|peer| (peer.address, peer.key))
+            .collect();
+        // Keep a learned address for a still-trusted legacy enroller until its roster
+        // names an address. Neither a removed enroller nor a replaced roster key survives.
+        for (&address, &key) in &self.known {
+            if config.legacy_enrollers.contains(&key)
+                && !config.peers.iter().any(|peer| peer.key == key)
+            {
+                known.entry(address).or_insert(key);
+            }
+        }
+        self.unaddressed = config
+            .legacy_enrollers
+            .iter()
+            .copied()
+            .filter(|key| !known.values().any(|known| known == key))
+            .collect();
+        self.known = known;
+    }
+
+    fn open(
+        &mut self,
+        from: Address,
+        body: &[u8],
+        local: &[u8; 32],
+    ) -> Option<([u8; 32], Envelope)> {
+        if let Some(key) = self.known.get(&from).copied() {
+            #[cfg(test)]
+            {
+                self.noise_opens += 1;
+            }
+            return Envelope::open(body, local, &key)
+                .ok()
+                .map(|mail| (key, mail));
+        }
+        // Managed setups have no addressless keys: one lookup, no Noise opens.
+        if self.unaddressed.is_empty() || Instant::now() < self.next_legacy_probe {
+            return None;
+        }
+        self.next_legacy_probe = Instant::now() + Duration::from_secs(1);
+        for (index, key) in self.unaddressed.iter().copied().enumerate() {
+            #[cfg(test)]
+            {
+                self.noise_opens += 1;
+            }
+            match Envelope::open(body, local, &key) {
+                Ok(mail) => {
+                    self.known.insert(from, key);
+                    self.unaddressed.swap_remove(index);
+                    return Some((key, mail));
+                }
+                Err(kuvo_wire::mail::Error::Noise) => {}
+                Err(_) => break,
+            }
+        }
+        None
+    }
+}
+
 struct Owner {
     config: Config,
+    mail_keys: MailKeys,
     rx: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
     observations: broadcast::Sender<Arc<RelayEvent>>,
@@ -549,6 +658,7 @@ impl Owner {
 
     async fn serve(&mut self, socket: &mut Socket) -> Result<(), Error> {
         let address = address_of(&self.config.secret);
+        self.mail_keys.refresh(&self.config);
         self.quiet = Fences::default();
         let mut last_heard = Instant::now();
         let mut heartbeat = timer_fires::interval_at(
@@ -667,60 +777,38 @@ impl Owner {
                 envelope,
             });
         }
-        let peers = &self.config.peers;
-        let candidates = peers
-            .iter()
-            .filter(|peer| peer.address == from)
-            .chain(peers.iter().filter(|peer| peer.address != from))
-            .map(|peer| &peer.key)
-            .chain(
-                self.config
-                    .legacy_enrollers
-                    .iter()
-                    .filter(|key| !peers.iter().any(|peer| &peer.key == *key)),
-            );
-        for key in candidates {
-            match Envelope::open(body, &self.config.key, key) {
-                Ok(mut envelope) => {
-                    if !self.work_queue_parts.receive(*key, &mut envelope) {
-                        return Ok(());
-                    }
-                    let release_part = envelope
-                        .0
-                        .keys()
-                        .all(|field| matches!(field.as_str(), "at" | "release"))
-                        && envelope.0.get("release").is_some_and(|release| {
-                            release.get("part").and_then(|part| part.as_u64()).is_some()
-                                || release.get("i").and_then(|index| index.as_u64()).is_some()
-                                    && release.get("d").and_then(|data| data.as_str()).is_some()
-                        });
-                    let memory = is_memory(&envelope);
-                    if memory || release_part {
-                        if memory {
-                            envelope.0.retain(|field, _| field == "workQueue");
-                        }
-                        // A release header/want already tells the peer projection who
-                        // is present. Its bounded transfer windows are consumed by
-                        // the authenticated mail subscribers, not the lossless
-                        // durable peer-list queue for every data chunk.
-                        let _ = self.observations.send(Arc::new(RelayEvent::Mail {
-                            from,
-                            key: *key,
-                            envelope,
-                        }));
-                        return Ok(());
-                    }
-                    return self.emit(Event::Mail {
-                        from,
-                        key: *key,
-                        envelope,
-                    });
-                }
-                Err(kuvo_wire::mail::Error::Noise) => {}
-                Err(_) => break,
-            }
+        let Some((key, mut envelope)) = self.mail_keys.open(from, body, &self.config.key) else {
+            return Ok(());
+        };
+        if !self.work_queue_parts.receive(key, &mut envelope) {
+            return Ok(());
         }
-        Ok(())
+        let release_part = envelope
+            .0
+            .keys()
+            .all(|field| matches!(field.as_str(), "at" | "release"))
+            && envelope.0.get("release").is_some_and(|release| {
+                release.get("part").and_then(|part| part.as_u64()).is_some()
+                    || release.get("i").and_then(|index| index.as_u64()).is_some()
+                        && release.get("d").and_then(|data| data.as_str()).is_some()
+            });
+        let memory = is_memory(&envelope);
+        if memory || release_part {
+            if memory {
+                envelope.0.retain(|field, _| field == "workQueue");
+            }
+            // A release header/want already tells the peer projection who
+            // is present. Its bounded transfer windows are consumed by
+            // the authenticated mail subscribers, not the lossless
+            // durable peer-list queue for every data chunk.
+            let _ = self.observations.send(Arc::new(RelayEvent::Mail {
+                from,
+                key,
+                envelope,
+            }));
+            return Ok(());
+        }
+        self.emit(Event::Mail { from, key, envelope })
     }
 
     async fn command(&mut self, socket: &mut Socket, command: Command) -> Result<(), Error> {
@@ -840,12 +928,14 @@ impl Owner {
             Command::Trust {
                 grants,
                 peers,
+                legacy_enrollers,
                 reply,
             } => {
                 self.config.peers = peers;
-                if reply.is_some() {
-                    self.config.legacy_enrollers.clear();
+                if let Some(enrollers) = legacy_enrollers {
+                    self.config.legacy_enrollers = enrollers;
                 }
+                self.mail_keys.refresh(&self.config);
                 self.work_queue_parts
                     .retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
                 self.config.grants = grants;
@@ -1022,4 +1112,57 @@ async fn flush(socket: &mut Socket) -> Result<(), Error> {
         .map_err(|_| Error::WriteTimeout)?
         .map_err(Box::new)?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod mail_key_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn unknown_address_flood_does_no_roster_key_work_and_legacy_probes_are_bounded() {
+        let public = |key| Identity::from_bytes(key, [0; 32]).public();
+        let local = [11; 32];
+        let peer = [12; 32];
+        let mut config = Config {
+            url: String::new(),
+            secret: [21; 32],
+            key: local,
+            hello: BoxHello {
+                v: 1, kind: session::ComputerKind::Machine, name: String::new(),
+                app: String::new(), engine: None,
+            },
+            grants: HashMap::new(),
+            peers: (80..145).map(|marker| Host {
+                key: public([marker; 32]), address: [marker; 16],
+            }).collect(),
+            legacy_enrollers: vec![],
+        };
+        let mut keys = MailKeys::new(&config);
+        for marker in 1..64 {
+            assert!(keys.open([marker; 16], &[marker; 64], &local).is_none());
+        }
+        assert_eq!(keys.noise_opens, 0);
+        let mail = Envelope(serde_json::json!({"at":42}).as_object().unwrap().clone());
+        let sealed = mail.seal(&[80; 32], &public(local)).unwrap();
+        let (_, _, body) = frames::read_frame(&sealed).unwrap();
+        assert_eq!(keys.open([80; 16], body, &local), Some((public([80; 32]), mail.clone())));
+        assert_eq!(keys.noise_opens, 1);
+
+        config.peers.clear();
+        config.legacy_enrollers = vec![public(peer)];
+        keys.refresh(&config);
+        assert!(keys.open([1; 16], &[0; 64], &local).is_none());
+        assert_eq!(keys.noise_opens, 2);
+        for marker in 2..64 {
+            assert!(keys.open([marker; 16], &[marker; 64], &local).is_none());
+        }
+        assert_eq!(keys.noise_opens, 2, "a shared budget, not one per unknown address");
+        time::advance(Duration::from_secs(1)).await;
+        let sealed = mail.seal(&peer, &public(local)).unwrap();
+        let (_, _, body) = frames::read_frame(&sealed).unwrap();
+        assert_eq!(keys.open([12; 16], body, &local), Some((public(peer), mail.clone())));
+        assert_eq!(keys.open([12; 16], body, &local), Some((public(peer), mail)));
+        assert_eq!(keys.noise_opens, 4, "the learned address no longer needs the probe");
+    }
 }

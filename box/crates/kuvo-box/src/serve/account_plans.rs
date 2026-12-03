@@ -1,0 +1,1031 @@
+//! Account calls belong to the setup's main computer. Only the resident keeps the bearer;
+//! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
+//! No payment service is enabled
+//! until the live integration is wired; tests use a loopback account service.
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use http::StatusCode;
+use kuvo_peers::{
+    directory::ComputerKey,
+    relay::{RelayEvent, RelayHandle},
+    setup_lists::Reader,
+};
+use kuvo_protocol::{
+    RouteSpec,
+    routes::{types::GetKuvoComputersStatus200ComputersItemSandbox as Rental, *},
+};
+use kuvo_server::{Access, Registry, Reply, RouteReply};
+use kuvo_wire::{keys::encode, mail::Envelope};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+pub const FEATURE: &str = "account.plans";
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Call {
+    method: String,
+    path: String,
+    body: Option<Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Answer {
+    status: u16,
+    value: Value,
+}
+
+impl Answer {
+    fn error(status: u16, reason: &str, message: &str) -> Self {
+        Self {
+            status,
+            value: json!({"reason":reason, "message":message}),
+        }
+    }
+    fn unavailable() -> Self {
+        Self::error(
+            503,
+            "account_unavailable",
+            "Kuvo Account isn’t available right now.",
+        )
+    }
+    fn signed_out() -> Self {
+        Self::error(401, "signed_out", "Sign in to Kuvo Account first.")
+    }
+    fn me_signed_out() -> Self {
+        Self {
+            status: 200,
+            value: json!({"account":null,"sessionId":null}),
+        }
+    }
+    fn reply(self) -> Reply {
+        let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_GATEWAY);
+        if status == StatusCode::NO_CONTENT {
+            Reply::bytes(status, "application/json", "")
+        } else {
+            Reply::json(status, self.value)
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Session {
+    token: String,
+    #[serde(rename = "sessionId")]
+    session_id: String,
+}
+
+#[derive(Default)]
+struct RentalCache {
+    scope: Option<String>,
+    loaded: bool,
+    known: KnownAccount,
+    fetching: bool,
+    checked: Option<Instant>,
+    revision: u64,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
+struct KnownAccount {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    epoch: Option<u64>,
+    signed_in: Option<bool>,
+    rows: Option<Vec<Rental>>,
+}
+
+#[derive(Clone)]
+pub struct Account {
+    peers: Reader,
+    relay: Option<RelayHandle>,
+    http: Option<reqwest::Client>,
+    endpoint: Option<reqwest::Url>,
+    home: PathBuf,
+    setup: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    epoch: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    // Serializes sign-in and sign-out with purchases and avoids making a purchase with a
+    // credential that's being replaced. Only account operations acquire it.
+    gate: Arc<Mutex<()>>,
+    cache: Arc<std::sync::Mutex<RentalCache>>,
+    changed: tokio::sync::watch::Sender<u64>,
+}
+
+fn random_id() -> Option<String> {
+    let mut bytes = [0; 24];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(encode(&bytes))
+}
+
+impl Account {
+    pub fn new(
+        home: &Path,
+        peers: Reader,
+        relay: Option<RelayHandle>,
+        setup: impl Fn() -> Option<String> + Send + Sync + 'static,
+        epoch: impl Fn() -> Option<u64> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let endpoint = if cfg!(debug_assertions)
+            && std::env::var_os("KUVO_TEST_ACCOUNT_URL").is_some()
+            && kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(
+                home.to_owned(),
+            )?)? {
+            std::env::var("KUVO_TEST_ACCOUNT_URL")
+                .ok()
+                .and_then(|url| reqwest::Url::parse(&url).ok())
+                .filter(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+        } else {
+            None
+        };
+        let http = endpoint
+            .as_ref()
+            .map(|_| {
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(TIMEOUT)
+                    .build()
+            })
+            .transpose()
+            .map_err(std::io::Error::other)?;
+        let this = Self {
+            peers,
+            relay,
+            http,
+            endpoint,
+            home: home.to_owned(),
+            setup: Arc::new(setup),
+            epoch: Arc::new(epoch),
+            gate: Default::default(),
+            cache: Default::default(),
+            changed: tokio::sync::watch::channel(0).0,
+        };
+        if this.enabled() {
+            this.listen();
+            this.follow_owner();
+        }
+        Ok(this)
+    }
+
+    // An older main doesn't have the account routes. All updated computers use the same
+    // first capable member rather than each signing into a separate account. An unheard
+    // or merely offline main is never treated as old.
+    fn owner(&self) -> Option<ComputerKey> {
+        let view = self.peers.view();
+        let roster = &view.roster;
+        let main = roster.main.or(roster.here)?;
+        if Some(main) == roster.here || !view.lacks(&main, FEATURE) {
+            return Some(main);
+        }
+        roster
+            .members
+            .iter()
+            .filter(|m| view.advertises(&m.key, FEATURE))
+            .map(|m| m.key)
+            .chain(roster.here)
+            .min()
+    }
+
+    fn session_path(&self, scope: &Option<String>) -> PathBuf {
+        // Namespaced by the accepted setup: leaving one never signs the next one in.
+        use sha2::{Digest, Sha256};
+        let setup = scope.as_deref().unwrap_or("standalone");
+        self.home.join("run/account").join(format!(
+            "{}.json",
+            encode(&Sha256::digest(setup.as_bytes()))
+        ))
+    }
+
+    fn cache_path(&self, scope: &Option<String>) -> PathBuf {
+        self.session_path(scope).with_extension("rentals.json")
+    }
+
+    fn cache(&self, scope: &Option<String>) -> std::sync::MutexGuard<'_, RentalCache> {
+        let mut cache = self.cache.lock().expect("account cache");
+        if !cache.loaded || &cache.scope != scope {
+            let known = std::fs::read(self.cache_path(scope))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            *cache = RentalCache {
+                scope: scope.clone(),
+                loaded: true,
+                known,
+                revision: cache.revision.wrapping_add(1),
+                ..Default::default()
+            };
+        }
+        cache
+    }
+
+    fn remember(&self, cache: &mut RentalCache, mut known: KnownAccount) {
+        known.epoch = (self.epoch)();
+        if known == cache.known {
+            return;
+        }
+        cache.known = known;
+        cache.revision = cache.revision.wrapping_add(1);
+        let file = self.cache_path(&cache.scope);
+        if let Ok(bytes) = serde_json::to_vec(&cache.known) {
+            let _ = kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
+                .and_then(|_| kuvo_store::files::write_atomic(&file, &bytes));
+        }
+        self.changed
+            .send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+    }
+
+    fn signed_out(&self, scope: &Option<String>) {
+        let mut cache = self.cache(scope);
+        self.remember(
+            &mut cache,
+            KnownAccount {
+                owner: self.owner().map(|key| encode(&key)),
+                epoch: None,
+                signed_in: Some(false),
+                rows: Some(vec![]),
+            },
+        );
+    }
+
+    fn valid(call: &Call) -> bool {
+        let Some(route) = kuvo_protocol::route(&call.method, &call.path) else {
+            return false;
+        };
+        if route.feature != FEATURE
+            || call.path.contains('?')
+            || call.path.contains('%')
+            || call.path.contains("..")
+            || !call
+                .path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_'))
+        {
+            return false;
+        }
+        if call.path.len() > 250
+            || call
+                .body
+                .as_ref()
+                .is_some_and(|body| body.to_string().len() > 4096)
+        {
+            return false;
+        }
+        match (route.body, &call.body) {
+            (Some(shape), value) => kuvo_protocol::check_shape(shape, value.as_ref()).is_ok(),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    async fn call(&self, call: Call) -> Answer {
+        if !Self::valid(&call) {
+            return Answer::error(400, "invalid_request", "That isn't an account request.");
+        }
+        if !self.enabled() {
+            return if call.path == "kuvo/account/me" {
+                Answer::me_signed_out()
+            } else {
+                Answer::unavailable()
+            };
+        }
+        let view = self.peers.view();
+        let owner = self.owner();
+        let scope = (self.setup)();
+        if owner == view.roster.here {
+            return self.local(call, scope).await;
+        }
+        let Some(owner) = owner else {
+            return Answer::unavailable();
+        };
+        if !view.relay_connected || !view.advertises(&owner, FEATURE) {
+            return Answer::unavailable();
+        }
+        let Some(host) = view.roster.member(&owner).and_then(|m| m.host()) else {
+            return Answer::unavailable();
+        };
+        let Some(relay) = &self.relay else {
+            return Answer::unavailable();
+        };
+        let Some(mut events) = relay.subscribe() else {
+            return Answer::unavailable();
+        };
+        let Some(id) = random_id() else {
+            return Answer::unavailable();
+        };
+        if relay
+            .sender
+            .mail(
+                host,
+                account_mail("accountCall", json!({"id":id,"setup":scope,"call":call})),
+            )
+            .await
+            .is_err()
+        {
+            return Answer::unavailable();
+        }
+        tokio::time::timeout(TIMEOUT + Duration::from_secs(3), async {
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                            && *key == owner
+                            && let Some(answer) = envelope.0.get("accountAnswer")
+                            && answer["id"] == id
+                            && answer["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
+                            && let Ok(answer) =
+                                serde_json::from_value::<Answer>(answer["answer"].clone())
+                        {
+                            return if (self.setup)() == scope && self.owner() == Some(owner) {
+                                answer
+                            } else {
+                                Answer::unavailable()
+                            };
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
+                    Err(_) => return Answer::unavailable(),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Answer::unavailable())
+    }
+
+    fn listen(&self) {
+        let Some(relay) = self.relay.clone() else {
+            return;
+        };
+        let Some(mut events) = relay.subscribe() else {
+            return;
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            // No retries of a payment or sign-in over the relay. A lost answer can be checked
+            // with the read routes; the same ID is never intentionally sent twice.
+            let mut jobs = tokio::task::JoinSet::new();
+            let mut recent: VecDeque<(ComputerKey, String, Instant)> = VecDeque::new();
+            loop {
+                while jobs.try_join_next().is_some() {}
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
+                    continue;
+                };
+                let now = kuvo_peers::setup_lists::system_clock();
+                if envelope
+                    .0
+                    .get("at")
+                    .and_then(Value::as_i64)
+                    .is_none_or(|at| now.abs_diff(at) > 120_000)
+                {
+                    continue;
+                }
+                if let Some(entry) = envelope.0.get("accountProbe") {
+                    if this.owner() != Some(*key)
+                        || entry["setup"]
+                            != (this.setup)().as_deref().map_or(Value::Null, Value::from)
+                    {
+                        continue;
+                    }
+                    let Some(host) = this
+                        .peers
+                        .view()
+                        .roster
+                        .member(key)
+                        .and_then(|member| member.host())
+                    else {
+                        continue;
+                    };
+                    // A verification already in flight can still save a session. Never
+                    // affirm that a computer holds none while its account operation is busy.
+                    let holding = match this.gate.try_lock() {
+                        Ok(_lock) => this.session_path(&(this.setup)()).exists(),
+                        Err(_) => true,
+                    };
+                    let _ = relay.sender.mail(host, account_mail("accountProbed", json!({"id":entry["id"], "setup":entry["setup"], "holding":holding}))).await;
+                    continue;
+                }
+                if let Some(entry) = envelope.0.get("accountTransfer") {
+                    let Some(scope) = (this.setup)() else {
+                        continue;
+                    };
+                    if entry["setup"] != scope || this.owner() != this.peers.view().roster.here {
+                        continue;
+                    }
+                    let Some(host) = this
+                        .peers
+                        .view()
+                        .roster
+                        .member(key)
+                        .and_then(|member| member.host())
+                    else {
+                        continue;
+                    };
+                    let Ok(session) = serde_json::from_value::<Session>(entry["session"].clone())
+                    else {
+                        continue;
+                    };
+                    let _lock = this.gate.lock().await;
+                    let file = this.session_path(&Some(scope.clone()));
+                    if (this.setup)().as_ref() != Some(&scope)
+                        || this.owner() != this.peers.view().roster.here
+                    {
+                        continue;
+                    }
+                    let saved = match std::fs::read(&file) {
+                        Ok(bytes) => {
+                            serde_json::from_slice::<Session>(&bytes).ok().as_ref()
+                                == Some(&session)
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            this.save_session(&file, &session)
+                        }
+                        Err(_) => false,
+                    };
+                    if saved {
+                        {
+                            let mut cache = this.cache(&Some(scope.clone()));
+                            let mut known = cache.known.clone();
+                            known.signed_in = Some(true);
+                            known.owner = this.owner().map(|key| encode(&key));
+                            this.remember(&mut cache, known);
+                        }
+                        this.changed
+                            .send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+                        let _ = relay
+                            .sender
+                            .mail(
+                                host,
+                                account_mail(
+                                    "accountTransferred",
+                                    json!({"setup":scope,"sessionId":session.session_id}),
+                                ),
+                            )
+                            .await;
+                    }
+                    continue;
+                }
+                let Some(entry) = envelope.0.get("accountCall") else {
+                    continue;
+                };
+                let Some(id) = entry["id"].as_str().filter(|id| id.len() == 32) else {
+                    continue;
+                };
+                let Some(scope) = (this.setup)() else {
+                    continue;
+                };
+                if entry["setup"] != scope
+                    || this.owner() != this.peers.view().roster.here
+                    || jobs.len() >= 16
+                {
+                    continue;
+                }
+                let Some(host) = this.peers.view().roster.member(key).and_then(|m| m.host()) else {
+                    continue;
+                };
+                let Ok(call) = serde_json::from_value::<Call>(entry["call"].clone()) else {
+                    continue;
+                };
+                if !Self::valid(&call) {
+                    continue;
+                }
+                recent.retain(|(_, _, seen)| seen.elapsed() < Duration::from_secs(120));
+                if recent
+                    .iter()
+                    .any(|(sender, previous, _)| sender == key && previous == id)
+                    || recent.len() >= 1024
+                {
+                    continue;
+                }
+                recent.push_back((*key, id.to_owned(), Instant::now()));
+                let (id, account, relay) = (id.to_owned(), this.clone(), relay.clone());
+                jobs.spawn(async move {
+                    let answer = account.local(call, Some(scope.clone())).await;
+                    let _ = relay
+                        .sender
+                        .mail(
+                            host,
+                            account_mail(
+                                "accountAnswer",
+                                json!({"id":id,"setup":scope,"answer":answer}),
+                            ),
+                        )
+                        .await;
+                });
+            }
+        });
+    }
+
+    // Move a saved session when an accepted change makes another computer its owner (including
+    // the original main gaining this feature). Keep the source until the destination durably
+    // accepts it. Never transfer to a computer outside the accepted setup.
+    fn follow_owner(&self) {
+        let Some(relay) = self.relay.clone() else {
+            return;
+        };
+        let this = self.clone();
+        let mut peers = this.peers.clone();
+        tokio::spawn(async move {
+            loop {
+                let scope = (this.setup)();
+                let pending = this.owner() != this.peers.view().roster.here
+                    && this.session_path(&scope).exists();
+                if let Some(scope_id) = scope.as_ref() {
+                    let view = peers.view();
+                    let destination = this
+                        .owner()
+                        .filter(|owner| Some(*owner) != view.roster.here);
+                    if let Some(owner) = destination
+                        && view.relay_connected
+                        && view.advertises(&owner, FEATURE)
+                        && let Some(host) =
+                            view.roster.member(&owner).and_then(|member| member.host())
+                        && let Ok(_lock) = this.gate.try_lock()
+                        && let Ok(bytes) = std::fs::read(this.session_path(&scope))
+                        && let Ok(session) = serde_json::from_slice::<Session>(&bytes)
+                        && let Some(mut events) = relay.subscribe()
+                        && relay
+                            .sender
+                            .mail(
+                                host,
+                                account_mail(
+                                    "accountTransfer",
+                                    json!({"setup":scope_id,"session":session}),
+                                ),
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        let ack = tokio::time::timeout(Duration::from_secs(3), async {
+                            while let Ok(event) = events.recv().await {
+                                if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                                    && *key == owner
+                                    && let Some(ack) = envelope.0.get("accountTransferred")
+                                    && ack["setup"] == *scope_id
+                                    && ack["sessionId"] == session.session_id
+                                {
+                                    return true;
+                                }
+                            }
+                            false
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if ack && this.owner() == Some(owner) && (this.setup)() == scope {
+                            let _ = std::fs::remove_file(this.session_path(&scope));
+                        }
+                    }
+                }
+                tokio::select! {
+                    changed = peers.changed() => if changed.is_err() { break },
+                    () = tokio::time::sleep(Duration::from_secs(5)), if pending => {},
+                }
+            }
+        });
+    }
+
+    fn save_session(&self, file: &Path, session: &Session) -> bool {
+        let Ok(bytes) = serde_json::to_vec(session) else {
+            return false;
+        };
+        kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
+            .and_then(|_| kuvo_store::files::write_atomic(file, &bytes))
+            .is_ok()
+    }
+
+    /// When becoming owner with no saved credential, first find out whether any of the
+    /// capable members still holds it. Refusing an uncertain change is preferable to
+    /// opening a second account; a holder moves its session as soon as the owner changes.
+    async fn confirm_no_session(&self, scope: &Option<String>) -> bool {
+        let owner = self.owner().map(|key| encode(&key));
+        {
+            let cache = self.cache(scope);
+            if cache.known.owner == owner
+                && cache.known.signed_in == Some(false)
+                && cache.known.epoch == (self.epoch)()
+                && self.peers.view().roster.main == self.peers.view().roster.here
+            {
+                return true;
+            }
+        }
+        let view = self.peers.view();
+        let candidates: Vec<_> = view
+            .roster
+            .members
+            .iter()
+            .filter(|member| !view.lacks(&member.key, FEATURE))
+            .collect();
+        if candidates.is_empty() {
+            return true;
+        }
+        let Some(relay) = &self.relay else {
+            return false;
+        };
+        let Some(mut events) = relay.subscribe() else {
+            return false;
+        };
+        let Some(id) = random_id() else {
+            return false;
+        };
+        let mut waiting = BTreeSet::new();
+        for candidate in candidates {
+            let Some(host) = candidate.host() else {
+                return false;
+            };
+            if relay
+                .sender
+                .mail(
+                    host,
+                    account_mail("accountProbe", json!({"id":id,"setup":scope})),
+                )
+                .await
+                .is_err()
+            {
+                return false;
+            }
+            waiting.insert(candidate.key);
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while let Ok(event) = events.recv().await {
+                if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                    && waiting.contains(key)
+                    && let Some(entry) = envelope.0.get("accountProbed")
+                    && entry["id"] == id
+                    && entry["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
+                {
+                    if entry["holding"] != false {
+                        return false;
+                    }
+                    waiting.remove(key);
+                    if waiting.is_empty() {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn local(&self, call: Call, scope: Option<String>) -> Answer {
+        let _lock = self.gate.lock().await;
+        if self.owner() != self.peers.view().roster.here || (self.setup)() != scope {
+            return Answer::unavailable();
+        }
+        let file = self.session_path(&scope);
+        let session: Option<Session> = match std::fs::read(&file) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(saved) => Some(saved),
+                Err(_) => return Answer::unavailable(),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Answer::unavailable(),
+        };
+        let path = call.path.strip_prefix("kuvo/account/").unwrap_or_default();
+        let anonymous_waitlist = path == "waitlist"
+            && call.method == "POST"
+            && session.is_none()
+            && call
+                .body
+                .as_ref()
+                .is_some_and(|body| body["email"].is_string());
+        let public =
+            matches!(path, "availability" | "signin/start" | "signin/verify") || anonymous_waitlist;
+        if session.is_none() && path != "availability" && !anonymous_waitlist {
+            // Leadership may have changed while its previous owner was away. Don't turn a
+            // known signed-in setup into separate accounts; wait for the owner to send it.
+            if !self.confirm_no_session(&scope).await
+                || (self.setup)() != scope
+                || self.owner() != self.peers.view().roster.here
+            {
+                return Answer::unavailable();
+            }
+            self.signed_out(&scope);
+            if !public {
+                return if path == "me" {
+                    Answer::me_signed_out()
+                } else {
+                    Answer::signed_out()
+                };
+            }
+        } else if session.is_some() && path.starts_with("signin/") {
+            return Answer::error(409, "already_signed_in", "This setup is already signed in.");
+        }
+        let Some(base) = &self.endpoint else {
+            return Answer::unavailable();
+        };
+        let Ok(url) = base.join(&format!("/v1/{path}")) else {
+            return Answer::unavailable();
+        };
+        let Ok(method) = reqwest::Method::from_bytes(call.method.as_bytes()) else {
+            return Answer::unavailable();
+        };
+        let Some(http) = &self.http else {
+            return Answer::unavailable();
+        };
+        let mut request = http.request(method, url);
+        if !public && let Some(session) = &session {
+            request = request.bearer_auth(&session.token);
+        }
+        if let Some(mut body) = call.body {
+            if path == "signin/start" {
+                let id = body
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("idempotencyKey"))
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .or_else(random_id);
+                let Some(id) = id else {
+                    return Answer::unavailable();
+                };
+                request = request.header("idempotency-key", id);
+            }
+            if path == "signin/verify" {
+                body["label"] = json!(self.peers.view().roster.name);
+            }
+            request = request.json(&body);
+        }
+        let Ok(mut response) = request.send().await else {
+            return Answer::unavailable();
+        };
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(part))
+                    if bytes.len() + part.len() <= kuvo_wire::mail::MAX_PLAINTEXT / 2 =>
+                {
+                    bytes.extend(part)
+                }
+                Ok(None) => break,
+                _ => return Answer::unavailable(),
+            }
+        }
+        let mut value: Value = if bytes.is_empty() && status == 204 {
+            json!({})
+        } else {
+            match serde_json::from_slice(&bytes) {
+                Ok(value) => value,
+                Err(_) => return Answer::unavailable(),
+            }
+        };
+        if (self.setup)() != scope {
+            return Answer::unavailable();
+        }
+        if status >= 400 {
+            let reason = value["error"].as_str().unwrap_or("account_unavailable");
+            if reason == "signed_out" && !public {
+                let _ = std::fs::remove_file(&file);
+                self.signed_out(&scope);
+                if path == "me" {
+                    return Answer::me_signed_out();
+                }
+            }
+            let mut answer = Answer::error(status, reason, account_message(reason));
+            // Only known nonsecret diagnostic fields may leave the service.
+            if let Some(seconds) = value["retryAfterSeconds"].as_u64() {
+                answer.value["retryAfterSeconds"] = json!(seconds);
+            }
+            if let Some(attempts) = value["attemptsLeft"].as_u64() {
+                answer.value["attemptsLeft"] = json!(attempts);
+            }
+            return answer;
+        }
+        if path == "signin/verify" {
+            let Some(token) = value
+                .as_object_mut()
+                .and_then(|fields| fields.remove("token"))
+                .and_then(|v| v.as_str().map(str::to_owned))
+            else {
+                return Answer::unavailable();
+            };
+            let Some(session_id) = value["sessionId"].as_str().map(str::to_owned) else {
+                return Answer::unavailable();
+            };
+            let saved = Session { token, session_id };
+            if kuvo_protocol::check_answer(
+                &call.method,
+                &call.path,
+                status,
+                "application/json",
+                &serde_json::to_vec(&value).unwrap_or_default(),
+            )
+            .is_err()
+            {
+                return Answer::unavailable();
+            }
+            if !self.save_session(&file, &saved) {
+                return Answer::unavailable();
+            }
+            let mut cache = self.cache(&scope);
+            self.remember(
+                &mut cache,
+                KnownAccount {
+                    owner: self.owner().map(|key| encode(&key)),
+                    epoch: None,
+                    signed_in: Some(true),
+                    rows: None,
+                },
+            );
+        }
+        if status == 204
+            && session
+                .as_ref()
+                .is_some_and(|s| path.strip_prefix("sessions/") == Some(&s.session_id))
+        {
+            let _ = std::fs::remove_file(&file);
+            self.signed_out(&scope);
+        }
+        // Hold status is a small stable contract, not the service's full checkout record.
+        if call.method == "GET" && path.starts_with("holds/") {
+            value = json!({"id":value["id"],"state":value["state"]});
+        }
+        if kuvo_protocol::check_answer(
+            &call.method,
+            &call.path,
+            status,
+            "application/json",
+            &serde_json::to_vec(&value).unwrap_or_default(),
+        )
+        .is_err()
+        {
+            return Answer::unavailable();
+        }
+        Answer { status, value }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.endpoint.is_some()
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    // Called on a read or by the open Computers stream's timer, never waiting for network.
+    // A failed refresh is not a sign-out. A cached list belongs only to its accepted setup.
+    pub fn rentals(&self) -> Option<Vec<Rental>> {
+        let scope = (self.setup)();
+        let mut cache = self.cache(&scope);
+        let rows = cache.known.rows.clone();
+        if !self.enabled()
+            || cache.fetching
+            || cache
+                .checked
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return rows;
+        }
+        cache.fetching = true;
+        let revision = cache.revision;
+        let account = self.clone();
+        tokio::spawn(async move {
+            let answer = account
+                .call(Call {
+                    method: "GET".into(),
+                    path: "kuvo/account/subscriptions".into(),
+                    body: None,
+                })
+                .await;
+            if (account.setup)() != scope {
+                let mut cache = account.cache.lock().expect("account cache");
+                if cache.scope == scope && cache.revision == revision {
+                    cache.fetching = false;
+                }
+                return;
+            }
+            let mut cache = account.cache(&scope);
+            cache.fetching = false;
+            cache.checked = Some(Instant::now());
+            if cache.revision != revision {
+                return;
+            }
+            let rows = if answer.status == 200 {
+                answer.value["subscriptions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|sub| {
+                        let mut rental = sub["sandbox"].as_object()?.clone();
+                        rental.insert("subscriptionId".into(), sub["id"].clone());
+                        rental.insert("renews".into(), sub["periodEnd"].clone());
+                        rental.insert("status".into(), sub["status"].clone());
+                        serde_json::from_value(Value::Object(rental)).ok()
+                    })
+                    .collect()
+            } else if answer.status == 401 && answer.value["reason"] == "signed_out" {
+                vec![]
+            } else {
+                return;
+            };
+            account.remember(
+                &mut cache,
+                KnownAccount {
+                    owner: account.owner().map(|key| encode(&key)),
+                    epoch: None,
+                    signed_in: Some(answer.status == 200),
+                    rows: Some(rows),
+                },
+            );
+        });
+        rows
+    }
+}
+
+fn account_mail(field: &str, value: Value) -> Envelope {
+    let mut fields = serde_json::Map::new();
+    fields.insert("at".into(), json!(kuvo_peers::setup_lists::system_clock()));
+    fields.insert(field.into(), value);
+    Envelope(fields)
+}
+
+fn account_message(reason: &str) -> &'static str {
+    match reason {
+        "signed_out" => "Sign in to Kuvo Account first.",
+        "sold_out" => "That plan is sold out. You can join the waitlist.",
+        "wrong_code" => "That code doesn't match. Try again.",
+        "code_expired" => "That code expired. Request a new one.",
+        "code_recently_sent" => "A code was just sent. Check your email.",
+        "invalid_email" => "Enter a valid email address.",
+        "human_check_failed" => "Please complete the check in your browser.",
+        "licence_active" => "You already have a work licence.",
+        "payments_unavailable" => "Payment isn't available right now. Try again later.",
+        "sandbox_limit" => "You’ve reached your sandbox limit.",
+        _ => "Kuvo Account couldn’t complete that request. Try again.",
+    }
+}
+
+fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
+    let account = account.clone();
+    registry.register::<R, _, _>(Access::Desktop, move |call| {
+        let account = account.clone();
+        async move {
+            let body = if R::ROUTE.body.is_some() {
+                serde_json::from_slice(&call.request.body).ok()
+            } else {
+                None
+            };
+            let scope = (account.setup)();
+            let answer = account
+                .call(Call {
+                    method: R::ROUTE.method.into(),
+                    path: call.request.path.clone(),
+                    body,
+                })
+                .await;
+            if (account.setup)() == scope
+                && answer.status < 400
+                && matches!(
+                    call.request.path.as_str(),
+                    "kuvo/account/me" | "kuvo/account/signin/verify"
+                )
+            {
+                if answer.value["account"].is_null() {
+                    account.signed_out(&scope);
+                } else {
+                    let mut cache = account.cache(&scope);
+                    let mut known = cache.known.clone();
+                    known.signed_in = Some(true);
+                    known.owner = account.owner().map(|key| encode(&key));
+                    account.remember(&mut cache, known);
+                }
+            }
+            if answer.status < 400 {
+                account.rentals();
+            }
+            Ok(RouteReply::forwarded(answer.reply()))
+        }
+    });
+}
+
+pub fn register(registry: &mut Registry, account: &Account) {
+    macro_rules! routes { ($($route:ident),+ $(,)?) => { $(route::<$route::Spec>(registry, account);)+ } }
+    routes!(
+        get_kuvo_account_availability,
+        post_kuvo_account_signin_start,
+        post_kuvo_account_signin_verify,
+        get_kuvo_account_me,
+        get_kuvo_account_sessions,
+        delete_kuvo_account_sessions_id,
+        post_kuvo_account_holds,
+        get_kuvo_account_holds_id,
+        delete_kuvo_account_holds_id,
+        get_kuvo_account_subscriptions,
+        post_kuvo_account_subscriptions_id_change,
+        post_kuvo_account_subscriptions_id_cancel,
+        post_kuvo_account_billing_portal,
+        get_kuvo_account_licence,
+        post_kuvo_account_licence_checkout,
+        post_kuvo_account_waitlist,
+        delete_kuvo_account_waitlist,
+    );
+}

@@ -70,6 +70,7 @@ impl Agent for Fixture {
                     id: "model".into(),
                     name: "Model".into(),
                     aliases: vec!["latest".into()],
+                    default_effort: None,
                     efforts: vec!["low".into()],
                     speeds: Vec::new(),
                     hidden: false,

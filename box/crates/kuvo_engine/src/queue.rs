@@ -293,10 +293,11 @@ impl QueueStore {
         }
         let result = state.clone();
         index.retain(|_, queue| queue.has_state());
+        let path = self.run.join("queues.json");
         if before.as_ref() == index.get(session) {
+            disk::seal(path).await?;
             return Ok(result);
         }
-        let path = self.run.join("queues.json");
         let store = self.clone();
         let line = |queue: &Queue| (queue.held.clone(), !queue.waiting.is_empty());
         let held_changed = before.as_ref().map(line) != Some(line(&result));
@@ -353,9 +354,19 @@ impl QueueStore {
 
     async fn verify_waiting(&self, queue: &Queue) -> io::Result<()> {
         for item in &queue.waiting {
-            self.waiting_prompt(&item.id).await?;
+            if self.waiting_prompt(&item.id).await?.is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Waiting message {} has no saved prompt", item.id)));
+            }
         }
         Ok(())
+    }
+
+    pub(crate) async fn seal_waiting(&self, id: &str) -> io::Result<()> {
+        if self.waiting_prompt(id).await?.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Waiting message has no saved prompt"));
+        }
+        disk::seal(self.waiting_file(id)?).await?;
+        disk::seal(self.run.join("queues.json")).await
     }
 
     async fn save_waiting(&self, prompt: &Prompt) -> io::Result<()> {
@@ -442,11 +453,7 @@ impl QueueStore {
             })
             .await?;
         if let Ok(path) = self.waiting_file(id) {
-            match tokio::fs::remove_file(path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            tokio::task::spawn_blocking(move || kuvo_store::files::remove_file_synced(&path)).await??;
         }
         Ok(state)
     }
@@ -2138,6 +2145,8 @@ async fn remove_reply(
             .map_err(save_failed)?;
         removal
     };
+    // A visible receipt may come from an earlier failed publication barrier.
+    disk::seal(file.clone()).await.map_err(save_failed)?;
     if !removal.complete {
         if matches!(removal.from, RemovalSource::Inbox) {
             let lease = match lease.take() {

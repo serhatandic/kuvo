@@ -58,7 +58,10 @@ pub(super) struct Account {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CachedModels {
     identity: Option<String>,
-    models: Models,
+    // None records a failed listing for this identity, so even Codex's native cache
+    // cannot revive the unconfirmed list after its app-server stops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Models>,
 }
 
 impl Account {
@@ -82,6 +85,12 @@ impl Account {
                 "kuvo.agent.account.changed",
                 serde_json::json!({ "integrationID": provider }),
             );
+        }
+    }
+
+    pub(super) fn thinking_changed(&self) {
+        if let Some((feed, _)) = self.told.get() {
+            feed.emit("model.updated", json!({"program":"codex"}));
         }
     }
 
@@ -352,15 +361,15 @@ impl Account {
         if !refresh
             && let Some(cached) = lock(&self.models).clone()
             && cached.identity == identity
+            && let Some(models) = cached.models
         {
-            return Ok(cached.models);
+            return Ok(models);
         }
         let _used = shared.using();
         if let Some(server) = shared.current().await
             && *lock(&server.signed_in_as) == identity
-            && let Ok(models) = self.refresh_models(shared, &server).await
         {
-            return Ok(models);
+            return self.refresh_models(shared, &server).await;
         }
         let kept = self.kept(shared, &identity).await;
         if kept.is_none()
@@ -389,7 +398,7 @@ impl Account {
             && let Ok(cached) = serde_json::from_slice::<CachedModels>(&bytes)
             && cached.identity == *identity
         {
-            return Some(cached.models);
+            return cached.models;
         }
         let file = shared.program.codex_home()?.join("models_cache.json");
         let bytes = tokio::fs::read(file).await.ok()?;
@@ -440,7 +449,21 @@ impl Account {
         let _listing = self.listing.lock().await;
         let generation = self.generation.load(Ordering::Relaxed);
         let identity = lock(&server.signed_in_as).clone();
-        let mut models = self.list(server).await?;
+        let mut models = match self.list(server).await {
+            Ok(models) => models,
+            Err(error) => {
+                // A failed current read invalidates the last confirmed list. Keep that fact
+                // for this sign-in even if the server stops before the next attempt.
+                if self.generation.load(Ordering::Relaxed) == generation {
+                    self.forget_models();
+                    let record = CachedModels { identity, models: None };
+                    let path = shared.program.catalog_file();
+                    let bytes = serde_json::to_vec(&record)?;
+                    let _ = tokio::task::spawn_blocking(move || kuvo_store::files::write_atomic(&path, &bytes)).await;
+                }
+                return Err(error);
+            }
+        };
         // A concurrently changed sign-in or stopped server cannot publish the old list.
         if server.closed() || *lock(&server.signed_in_as) != identity {
             return Err(account_changed());
@@ -448,12 +471,11 @@ impl Account {
         let changed = {
             let mut kept = lock(&self.models);
             if self.generation.load(Ordering::Relaxed) != generation {
-                return Ok(models);
+                return Err(account_changed());
             }
             let changed = kept.as_ref().is_none_or(|before| {
                 before.identity != identity
-                    || before.models.models != models.models
-                    || before.models.complete != models.complete
+                    || before.models.as_ref().is_none_or(|before| before.models != models.models || before.complete != models.complete)
             });
             let generation = if changed {
                 self.generation.fetch_add(1, Ordering::Relaxed) + 1
@@ -463,7 +485,7 @@ impl Account {
             models.generation = Some(format!("{}-{generation}", self.prefix));
             *kept = Some(CachedModels {
                 identity: identity.clone(),
-                models: models.clone(),
+                models: Some(models.clone()),
             });
             changed
         };
@@ -471,7 +493,7 @@ impl Account {
             let path = shared.program.catalog_file();
             let bytes = serde_json::to_vec(&CachedModels {
                 identity,
-                models: models.clone(),
+                models: Some(models.clone()),
             })?;
             let _ =
                 tokio::task::spawn_blocking(move || kuvo_store::files::write_atomic(&path, &bytes))
@@ -510,6 +532,7 @@ impl Account {
                         .flatten()
                         .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                         .collect(),
+                    default_effort: info["defaultReasoningEffort"].as_str().map(str::to_owned),
                     speeds: speeds(&info["serviceTiers"]),
                     hidden: info["hidden"] == true,
                     retiring: false,
@@ -628,6 +651,7 @@ fn native_models(cache: &Value) -> Option<Models> {
                     .flatten()
                     .filter_map(|level| level["effort"].as_str().map(str::to_owned))
                     .collect(),
+                default_effort: info["default_reasoning_level"].as_str().map(str::to_owned),
                 speeds: speeds(&info["service_tiers"]),
                 hidden: info["visibility"] == "hide",
                 retiring: false,
