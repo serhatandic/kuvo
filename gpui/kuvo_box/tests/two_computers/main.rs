@@ -537,18 +537,18 @@ fn a_server_added_to_b_from_the_app_on_a_signs_in_on_a_and_an_agent_on_b_uses_it
 #[test]
 fn bs_settings_are_searched_by_b_from_the_app_on_a() {
     let two = TwoComputers::start();
-    std::fs::create_dir_all(two.b.home.join("box")).unwrap();
-    // (The box's own settings file: a box that has started reads it rather than OpenCode's, #5211.)
-    std::fs::write(two.b.home.join("box/kuvo-settings-v1.json"), json!({ "agents": { "Reviewer": { "description": "Reviews changes on the second computer.", "mode": "subagent" } } }).to_string()).unwrap();
+    // Full Access is confirmed on A only. B still has the local default-mode
+    // explanation that Full Access must first be confirmed in a conversation.
+    let app = two.app();
+    app.allow_full_access().expect("confirm Full Access on A");
     let b = two.b_from_a();
     b.connect().expect("B's kuvo/info, from A");
-    let searched = until("B to find its agent", Duration::from_secs(30), || b.settings_search("reviews CHANGES").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "agents")));
+    let searched = until("B to find its default mode", Duration::from_secs(30), || b.settings_search("offered ONCE").ok().filter(|searched| searched.found.iter().flatten().any(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode"))));
     let found = searched.found.unwrap();
-    let agent = found.iter().find(|found| found.section == "agents").unwrap();
-    assert!(agent.line.as_deref().is_some_and(|line| line.ends_with("Reviews changes on the second computer.")), "{agent:?}");
-    assert!(agent.row.is_some(), "{agent:?}");
+    let mode = found.iter().find(|found| found.section == "permissions" && found.row.as_deref() == Some("default-mode")).unwrap();
+    assert!(mode.line.as_deref().is_some_and(|line| line.ends_with("Full Access is offered once you've confirmed it in one.")), "{mode:?}");
     // A's own box finds nothing of B's, and a section by its own words.
-    let here = two.app().settings_search("reviews changes").expect("A's search");
+    let here = app.settings_search("offered once").expect("A's search");
     assert_eq!(here.found, Some(Vec::new()));
     let mode = two.app().settings_search("full access").expect("A's search");
     assert!(mode.found.unwrap().iter().any(|found| found.section == "permissions" && found.row.is_none()));
