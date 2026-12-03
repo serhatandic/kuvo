@@ -481,6 +481,24 @@ fn same_sign_in(a: &Account, b: &Account) -> bool {
         a.provider == b.provider && a.sign_in == b.sign_in
     }
 }
+/// The same entitlement decision is used by Accounts and the scheduled reader.
+fn engine_subscription_ended(
+    account: &Account,
+    local: Option<&super::plan_facts::Facts>,
+    book: &Book,
+) -> bool {
+    if account.service != Provider::Opencode {
+        return local.is_some_and(|facts| facts.subscription_ended());
+    }
+    let peer = book.peers.iter()
+        // A peer's established subscription reading survives scope changes.
+        .filter(|(key, _)| book.roster.contains_key(*key))
+        .flat_map(|(_, peer)| &peer.accounts)
+        .filter(|other| same_account(account, &other.account()))
+        .map(|other| &other.facts);
+    super::plan_facts::latest_go_entitlement(local.into_iter().chain(peer))
+        .is_some_and(|entitlement| entitlement.ended)
+}
 type Tell = dyn Fn(Fact) -> bool + Send + Sync;
 #[derive(Clone)]
 pub struct Service {
@@ -502,6 +520,8 @@ pub struct Service {
     /// must not join an earlier round that sampled another account.
     explicit_sign_ins: Arc<Mutex<BTreeMap<String, String>>>,
     last_refresh: Arc<std::sync::atomic::AtomicU64>,
+    engine_successes: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
+    ended_list_checks: Arc<Mutex<BTreeMap<String, (String, u64)>>>,
     last_turn_save: Arc<std::sync::atomic::AtomicU64>,
     refresh_failed: Arc<std::sync::atomic::AtomicBool>,
     refresh_completed: Arc<std::sync::atomic::AtomicU64>,
@@ -594,6 +614,8 @@ impl Service {
             explicit_round: Arc::default(),
             explicit_sign_ins: Arc::default(),
             last_refresh: Arc::default(),
+            engine_successes: Arc::default(),
+            ended_list_checks: Arc::default(),
             last_turn_save: Arc::default(),
             refresh_failed: Arc::default(),
             refresh_completed: Arc::default(),
@@ -731,8 +753,8 @@ impl Service {
         };
         let state = self.state.lock().expect("limits lock");
         let book = self.peer_book.lock().expect("peer limits");
-        accounts
-            .into_iter()
+        let ended: BTreeSet<_> = accounts
+            .iter()
             .filter(|account| {
                 // A Console OAuth login may be perfectly valid without Go;
                 // losing that product must not mark the whole Console login ended.
@@ -746,23 +768,29 @@ impl Service {
                         entry.account.account.is_none() && entry.account.sign_in == account.sign_in
                     })
                     .map(|entry| &entry.facts);
-                if account.service != Provider::Opencode {
-                    return local.is_some_and(|facts| facts.subscription_ended());
-                }
-                let peer = book
-                    .peers
-                    .iter()
-                    // Same admitted peers as the rail; scope changes do not
-                    // erase an account's established subscription reading.
-                    .filter(|(key, _)| book.roster.contains_key(*key))
-                    .flat_map(|(_, peer)| &peer.accounts)
-                    .filter(|other| same_account(account, &other.account()))
-                    .map(|other| &other.facts);
-                super::plan_facts::latest_go_entitlement(local.into_iter().chain(peer))
-                    .is_some_and(|entitlement| entitlement.ended)
+                engine_subscription_ended(account, local, &book)
             })
-            .map(|account| account.provider)
-            .collect()
+            .map(|account| account.provider.clone())
+            .collect();
+        // Opening Accounts is demand for a fresh entitlement. Coalesce repeated
+        // catalog reads while the maker is unavailable or still says ended.
+        let at = now();
+        let mut checks = self.ended_list_checks.lock().expect("ended list checks");
+        checks.retain(|provider, _| ended.contains(provider));
+        let mut refresh = vec![];
+        for account in accounts.iter().filter(|a| ended.contains(&a.provider)) {
+            if checks.get(&account.provider).is_none_or(|(sign_in, checked)| {
+                *sign_in != account.sign_in
+                    || at.saturating_sub(*checked) >= super::readings::REFRESH_INTERVAL_MS
+            }) {
+                checks.insert(account.provider.clone(), (account.sign_in.clone(), at));
+                refresh.push(account.row(&self.key));
+            }
+        }
+        if !refresh.is_empty() {
+            let _ = self.local_refresh.send(refresh);
+        }
+        ended
     }
 
     pub fn answer(&self, now: u64) -> Value {

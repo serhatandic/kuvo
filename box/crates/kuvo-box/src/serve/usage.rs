@@ -424,6 +424,124 @@ pub(crate) async fn refresh_engine(
     }
 }
 
+/// Follow each actual OpenCode model step, not the session's selected model (which
+/// can change during a turn). Only credit a success to the same sign-in seen at
+/// the start and end of that step. A missed or interrupted event is not proof.
+pub(crate) fn follow_engine_turns(
+    service: Service,
+    home: std::path::PathBuf,
+    server: &kuvo_agents::opencode::Server,
+) -> tokio::task::JoinHandle<()> {
+    let mut events = server.events();
+    tokio::spawn(async move {
+        let mut turns = EngineTurns::default();
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    turns.hear(&service, &home, &event, limits::now()).await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    turns.started.clear();
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    })
+}
+
+#[derive(Default)]
+struct EngineTurns {
+    // At most one current model step per session.
+    started: std::collections::BTreeMap<String, (String, Account)>,
+}
+
+impl EngineTurns {
+    async fn hear(
+        &mut self,
+        service: &Service,
+        home: &std::path::Path,
+        event: &kuvo_agents::opencode::server::Event,
+        at: u64,
+    ) {
+        use kuvo_agents::opencode::server::Kind;
+        // Neither a replacement key nor a new server can inherit an in-flight step.
+        if matches!(event.kind, Kind::Reconnected | Kind::Exited)
+            || event.name.starts_with("credential.")
+            || matches!(
+                event.name.as_str(),
+                "integration.updated" | "provider.updated" | "global.disposed"
+            )
+        {
+            self.started.clear();
+            return;
+        }
+        let Some(session) = event.data["sessionID"].as_str() else {
+            return;
+        };
+        match event.kind {
+            Kind::StepStarted => {
+                let Some(message) = event.data["assistantMessageID"].as_str() else {
+                    self.started.remove(session);
+                    return;
+                };
+                // A duplicate start must not silently move the step to a new key.
+                if self
+                    .started
+                    .get(session)
+                    .is_some_and(|(id, _)| id == message)
+                {
+                    return;
+                }
+                self.started.remove(session);
+                if let Some(provider) = event.data["model"]["providerID"].as_str()
+                    && let Some(account) = engine_turn_account(home, provider).await
+                {
+                    self.started
+                        .insert(session.to_owned(), (message.to_owned(), account));
+                }
+            }
+            Kind::StepEnded => {
+                let Some((message, account)) = self.started.remove(session) else {
+                    return;
+                };
+                if event.data["assistantMessageID"].as_str() != Some(message.as_str())
+                    || !engine_turn_account(home, &account.provider)
+                        .await
+                        .is_some_and(|current| current.sign_in == account.sign_in)
+                {
+                    return;
+                }
+                let service = service.clone();
+                match tokio::task::spawn_blocking(move || service.observe_engine_success(&account, at))
+                    .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("Could not keep working provider sign-in: {error}"),
+                    Err(error) => eprintln!("Could not keep working provider sign-in: {error}"),
+                }
+            }
+            Kind::StepFailed | Kind::Succeeded | Kind::Failed | Kind::Interrupted => {
+                self.started.remove(session);
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn engine_turn_account(home: &std::path::Path, provider: &str) -> Option<Account> {
+    // Other providers have no plan reader. Don't touch their credentials on each step.
+    if !matches!(
+        provider,
+        "openai" | "xai" | "github-copilot" | "openrouter" | "zai" | "zai-coding-plan" | "opencode-go"
+    ) {
+        return None;
+    }
+    let credentials = engine_credentials(home.to_owned()).await.ok()??;
+    kuvo_services::usage::engine_readers::admitted_accounts(&credentials)?
+        .into_iter()
+        .find(|account| account.provider == provider)
+}
+
 pub struct Turns {
     queue: tokio::sync::mpsc::UnboundedSender<(String, PlanLimitReading, u64)>,
 }
@@ -678,5 +796,82 @@ impl kuvo_services::usage::resets::Port for ResetPort {
                 .await;
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod engine_turns_tests {
+    // Real engine credential admission, limits persistence and provider-row facts;
+    // the external engine's native step events and credential are stand-ins.
+    use super::*;
+    use kuvo_agents::opencode::server::{Event, Kind};
+    use kuvo_services::usage::plan_facts::{Facts, Problem, ProblemKind};
+
+    #[tokio::test]
+    async fn a_working_engine_step_clears_an_ended_plan_only_for_the_key_used() {
+        let home = tempfile::tempdir().unwrap();
+        let data = home.path().join("data/opencode");
+        std::fs::create_dir_all(&data).unwrap();
+        let credential = |key: &str| {
+            std::fs::write(
+                data.join("auth.json"),
+                json!({"opencode-go":{"type":"api","key":key}}).to_string(),
+            )
+            .unwrap();
+        };
+        credential("fixture-first");
+        let setup = kuvo_setup::SetupRuntime::prepare(home.path(), "Fixture".into(), false, None)
+            .await
+            .unwrap()
+            .start(None)
+            .unwrap();
+        let service = Service::new(
+            home.path().to_owned(),
+            kuvo_services::usage::settings::Service::new(home.path().to_owned(), setup.handle()),
+            Default::default(),
+            "Fixture".into(),
+            "fixture-local".into(),
+        );
+        let refused = |at| Facts {
+            checked: Some(at),
+            problem: Some(Problem::new(ProblemKind::Ended, "Subscription ended")),
+            ..Default::default()
+        };
+        let start = Event {
+            kind: Kind::StepStarted,
+            name: "session.step.started".into(),
+            data: json!({"sessionID":"ses_fixture","assistantMessageID":"msg_fixture",
+                "model":{"providerID":"opencode-go","id":"deepseek-v4.1-flash"}}),
+        };
+        let end = Event {
+            kind: Kind::StepEnded,
+            name: "session.step.ended".into(),
+            data: json!({"sessionID":"ses_fixture","assistantMessageID":"msg_fixture","finish":"stop"}),
+        };
+        let at = limits::now();
+        let first = engine_turn_account(home.path(), "opencode-go").await.unwrap();
+        service.confirm_engine_sign_ins(std::slice::from_ref(&first), at);
+        service.observe_facts(first, vec![], Some(refused(at)), at).unwrap();
+        let mut turns = EngineTurns::default();
+        turns.hear(&service, home.path(), &start, at + 1).await;
+
+        // The key is replaced while the first request is in flight. Even a successful
+        // first request must not clear the second credential's own refusal.
+        credential("fixture-second");
+        let second = engine_turn_account(home.path(), "opencode-go").await.unwrap();
+        service.confirm_engine_sign_ins(std::slice::from_ref(&second), at + 2);
+        service.observe_facts(second.clone(), vec![], Some(refused(at + 2)), at + 2).unwrap();
+        turns.hear(&service, home.path(), &end, at + 3).await;
+        assert_eq!(
+            service.ended_engine_subscriptions(home.path().to_owned()).await,
+            std::collections::BTreeSet::from(["opencode-go".to_owned()]),
+        );
+
+        turns.hear(&service, home.path(), &start, at + 4).await;
+        turns.hear(&service, home.path(), &end, at + 5).await;
+        assert!(service.ended_engine_subscriptions(home.path().to_owned()).await.is_empty());
+        // A quota request sampled before the working step may finish afterward.
+        service.observe_facts(second, vec![], Some(refused(at + 4)), at + 4).unwrap();
+        assert!(service.ended_engine_subscriptions(home.path().to_owned()).await.is_empty());
     }
 }

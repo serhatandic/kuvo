@@ -100,6 +100,85 @@ impl Service {
             }
         }
     }
+    /// A completed engine model step proves entitlement for the credential
+    /// that actually ran it, not a replacement or the selected model alone.
+    /// It proves no quota amounts or freshness of the meter itself.
+    pub fn observe_engine_success(&self, account: &Account, at: u64) -> std::io::Result<()> {
+        use super::super::plan_facts::{GoEntitlement, Facts};
+        if account.account.is_some() {
+            return Ok(());
+        }
+        let mut state = self.state.lock().expect("limits lock");
+        let mut successes = self.engine_successes.lock().expect("engine successes");
+        if successes.get(&account.provider).is_some_and(|(sign_in, old)| {
+            *sign_in == account.sign_in && *old >= at
+        }) {
+            return Ok(());
+        }
+        if state.entries.get(&account.provider).is_some_and(|entry| {
+            entry.account.sign_in != account.sign_in || entry.account.account.is_some()
+        }) {
+            return Ok(());
+        }
+        successes.insert(account.provider.clone(), (account.sign_in.clone(), at));
+        let old = state.entries.get(&account.provider);
+        let is_go = account.service == Provider::Opencode;
+        let local_ended = old.is_some_and(|entry| entry.facts.subscription_ended()
+            || is_go && entry.facts.go_entitlement().is_some_and(|e| e.ended));
+        let peer_ended = is_go && {
+            let book = self.peer_book.lock().expect("peer limits");
+            super::super::plan_facts::latest_go_entitlement(
+                book.peers.iter().filter(|(key, _)| book.roster.contains_key(*key))
+                    .flat_map(|(_, peer)| &peer.accounts)
+                    .filter(|other| same_account(account, &other.account()))
+                    .map(|other| &other.facts)
+            ).is_some_and(|e| e.ended && e.at <= at)
+        };
+        if !is_go && !local_ended {
+            return Ok(());
+        }
+        let mut entry = old.cloned().unwrap_or_else(|| Entry {
+            account: account.clone(),
+            facts: Facts::default(),
+            trails: BTreeMap::new(),
+            partial_missing: BTreeSet::new(),
+            window_order: vec![],
+            notices: vec![],
+            refusals: 0,
+            borrowed_until: None,
+        });
+        if entry.facts.subscription_ended() && entry.facts.checked.is_none_or(|checked| checked <= at) {
+            entry.facts.problem = None;
+            entry.facts.next = Some(at);
+        }
+        if is_go && entry.facts.go_entitlement().is_none_or(|e| e.at <= at) {
+            entry.facts.go_entitlement = Some(GoEntitlement { at, ended: false });
+        }
+        if self.cache_error.is_some() {
+            return Err(std::io::Error::other("Accepted limits cache is unavailable"));
+        }
+        // Keep the watermark live on every Go step, but do not write or
+        // announce an unchanged active state on each model response.
+        if old.is_some() && !local_ended && !peer_ended {
+            state.entries.insert(account.provider.clone(), entry);
+            return Ok(());
+        }
+        let before = state.clone();
+        if !state.order.contains(&account.provider) {
+            state.order.push(account.provider.clone());
+        }
+        state.entries.insert(account.provider.clone(), entry);
+        if let Err(error) = kuvo_store::files::write_secret(
+            &self.file, &serde_json::to_vec(&*state).map_err(std::io::Error::other)?,
+        ) {
+            *state = before;
+            return Err(error);
+        }
+        self.ended_list_checks.lock().expect("ended list checks").remove(&account.provider);
+        self.publish(&state, at);
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        Ok(())
+    }
     pub fn observe(&self, account: Account, windows: Vec<Window>, now: u64) -> std::io::Result<()> {
         self.observe_facts(account, windows, None, now)
     }
@@ -173,6 +252,19 @@ impl Service {
                 .entries
                 .get(&account.provider)
                 .is_some_and(|e| same_sign_in(&account, &e.account))
+        {
+            return Ok(());
+        }
+        // A maker refusal sampled before a successful model step cannot
+        // turn that same credential back into an ended subscription.
+        if account.account.is_none()
+            && facts.as_ref().is_some_and(|facts| facts.subscription_ended())
+            && self.engine_successes.lock().expect("engine successes")
+                .get(&account.provider).is_some_and(|(sign_in, at)| {
+                    *sign_in == account.sign_in
+                        && maker_started.or_else(|| facts.as_ref().and_then(|f| f.checked))
+                            .unwrap_or(now) <= *at
+                })
         {
             return Ok(());
         }
@@ -295,7 +387,9 @@ impl Service {
             if entry.account.service == Provider::Opencode && !only_resets {
                 // A transient failure does not revoke the last explicit subscription answer.
                 entry.facts.go_entitlement = entry.facts.go_entitlement();
-                facts.go_entitlement = facts.go_entitlement().or(entry.facts.go_entitlement);
+                facts.go_entitlement = super::super::plan_facts::latest_go_entitlement(
+                    [&facts, &entry.facts].into_iter(),
+                );
             }
             if only_resets {
                 entry.facts.extras.retain(|extra| match extra {
@@ -402,6 +496,11 @@ impl Service {
             }
         }
 
+        if !entry.facts.subscription_ended()
+            && !entry.facts.go_entitlement().is_some_and(|e| e.ended)
+        {
+            self.ended_list_checks.lock().expect("ended list checks").remove(&entry.account.provider);
+        }
         let mut facts = vec![];
         let row_id = entry.account.row(&self.key);
         let mut book = self.peer_book.lock().expect("peer limits");
