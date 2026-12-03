@@ -1704,9 +1704,16 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
   }
 });
 
-test("the line shows a reordered queue and Send Now interrupts the running step", { timeout: 60000 }, async t => {
+test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  const { here, record } = await busyOnAgents(t, "engine-reorder", id, { title: "Reorder" });
+  // The frozen reference used cancellation. The Rust resident waits for this
+  // prompt to end naturally before passing the selected message to Grok.
+  const reference = boxBinary().typescript;
+  const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
+  here.agents.script("Keep busy", [said("Working"), reference ? "hang" : { until: "busy-done" }, said("Finished naturally")]);
+  const record = await here.start().ready();
+  assert.equal((await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
+  await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
   const at = "kuvo/sessions/" + id;
   const call = (method, route, body) => request(record, method, route, body, desktop);
   for (const item of ["msg_A", "msg_B", "msg_C"]) assert.equal((await call("POST", at + "/send", { id: item, words: item, delivery: "queue" })).status, 200);
@@ -1733,8 +1740,13 @@ test("the line shows a reordered queue and Send Now interrupts the running step"
     assert.equal(now.status, 200, now.text);
     assert.equal(now.json.paused, false);
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
+    if (!reference) {
+      assert.deepEqual(here.agents.prompts(), [firstTold("Keep busy")]);
+      assert.equal(here.agents.sent("session/cancel").length, 0);
+      here.agents.go("busy-done");
+    }
     await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
-    assert.equal(here.agents.sent("session/cancel").length, 1);
+    assert.equal(here.agents.sent("session/cancel").length, reference ? 1 : 0);
     assert.equal(here.agents.prompts()[1], "msg_C");
     assert.equal((await call("POST", at + "/queue/msg_missing/now")).status, 404);
   } finally {

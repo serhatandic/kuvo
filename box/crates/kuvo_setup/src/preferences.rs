@@ -437,11 +437,9 @@ pub(crate) fn library(files: &Files, link: &Link) -> Result<Library, Error> {
     {
         return Ok(Library::merge(Library::entries(value), usize::MAX));
     }
-    let local = files
-        .read::<Value>(LIBRARY)
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+    let Some(local) = files.read::<Value>(LIBRARY)? else {
+        return Ok(Library::default());
+    };
     if let Some(version) = local
         .get("kuvo")
         .filter(|version| !matches!(version.as_f64(), Some(0.0 | 1.0)))
@@ -451,6 +449,13 @@ pub(crate) fn library(files: &Files, link: &Link) -> Result<Library, Error> {
             .filter(|number| number.fract() == 0.0 && number.abs() < (1u64 << 53) as f64)
             .map_or_else(|| "invalid".into(), |number| number.to_string());
         return Err(Error::PersonalityVersion(version));
+    }
+    if !local.is_object() || ["personalities", "removed"].iter().any(|key| {
+        local.get(*key).is_some_and(|rows| rows.as_array().is_none_or(|rows| {
+            rows.iter().any(|row| take(row).is_none())
+        }))
+    }) {
+        return Err(Error::Invalid("saved personality library"));
     }
     Ok(Library::merge(Library::entries(&local), LOCAL_REMOVALS))
 }

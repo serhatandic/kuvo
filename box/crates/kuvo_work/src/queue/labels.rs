@@ -5,7 +5,8 @@ pub(super) use restore::{ROUTE as RESTORE_ROUTE, Restores};
 use super::{
     migration,
     store::{
-        self, COLORS, Error, LABELS, QUEUE, Store, array, label_id, limit, plain_name, queue_files,
+        self, COLORS, Error, LABELS, QUEUE, Store, array, label_id, limit, plain_name,
+        queue_files_checked,
     },
 };
 use http::StatusCode;
@@ -16,10 +17,10 @@ use kuvo_server::{Access, Caller, Refusal, Registry, RouteReply};
 use kuvo_setup::{QueueLabel, QueueLabelLibrary, QueueSetup, SetupHandle};
 use kuvo_store::{
     format::Fields,
-    locks::{OnBusy, StaleLock},
+    locks::{OnBusy, OwnedLock, StaleLock},
 };
 use serde_json::{Value, json};
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) const EDIT_ROUTE: &str = "kuvo/work-queue/labels";
@@ -326,19 +327,47 @@ fn strip_as(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<
     strip_locked(store, removed, actor)
 }
 
-fn strip_locked(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
-    let now = jiff::Timestamp::now().as_millisecond();
-    for file in queue_files(&store.root.join("queues")) {
-        if !file
+type OwnerDocuments = Vec<(PathBuf, Fields)>;
+
+/// Read the whole authoritative queue before changing any row. A later unreadable
+/// owner is not permission to unlabel the earlier owners or retire the shared label.
+fn owner_documents(store: &Store) -> Result<OwnerDocuments, Error> {
+    let mut documents = Vec::new();
+    for file in queue_files_checked(&store.root.join("queues"))? {
+        let Some(owner) = file
             .file_stem()
             .and_then(|name| name.to_str())
-            .is_some_and(store::owner_id)
-        {
-            continue;
-        }
-        let Some(mut fields) = store::read(&file, QUEUE)? else {
+            .filter(|name| store::owner_id(name))
+        else {
             continue;
         };
+        if let Some(fields) = store::read_owner_fields(&file, owner)? {
+            documents.push((file, fields));
+        }
+    }
+    Ok(documents)
+}
+
+async fn prepare_strip(store: Store) -> Result<(OwnedLock, OwnerDocuments), Refusal> {
+    super::routes::blocking(move || {
+        let guard = store::exclusive(&store.root.join(".lock"), Duration::from_secs(3))?;
+        let documents = owner_documents(&store)?;
+        Ok((guard, documents))
+    })
+    .await
+}
+
+fn strip_locked(store: &Store, removed: &[String], actor: Option<&Value>) -> Result<(), Error> {
+    strip_documents(owner_documents(store)?, removed, actor)
+}
+
+fn strip_documents(
+    documents: OwnerDocuments,
+    removed: &[String],
+    actor: Option<&Value>,
+) -> Result<(), Error> {
+    let now = jiff::Timestamp::now().as_millisecond();
+    for (file, mut fields) in documents {
         let mut changed = false;
         for item in fields
             .get_mut("items")
@@ -468,6 +497,11 @@ async fn managed_value(
         tokio::task::spawn_blocking(move || changed_library(&fixture, selection, edit))
             .await
             .map_err(super::routes::internal)??;
+    let prepared = if removal {
+        Some(prepare_strip(store.clone()).await?)
+    } else {
+        None
+    };
     let receipt = if let Some(caller) = caller {
         setup
             .save_queue_labels(&caller, &selected, library.clone())
@@ -477,9 +511,13 @@ async fn managed_value(
             .save_queue_labels_on_this_computer(&selected, library.clone())
             .await?
     };
-    if removal {
+    if let Some((guard, documents)) = prepared {
         let gone = done.id.clone();
-        super::routes::blocking(move || strip(&store, &[gone])).await?;
+        super::routes::blocking(move || {
+            let _guard = guard;
+            strip_documents(documents, &[gone], None)
+        })
+        .await?;
     }
     let mut response = answer(library.labels, done, removal);
     let fields = response.as_object_mut().expect("Work Queue label reply");
@@ -663,24 +701,19 @@ pub(super) async fn tool(
             tokio::task::spawn_blocking(move || changed_library(&store_owned, expected, edit))
                 .await
                 .map_err(super::routes::internal)??;
-        let guard = if action == "remove" {
-            let path = store.root.join(".lock");
-            super::routes::blocking(move || {
-                Ok(Some(store::exclusive(&path, Duration::from_secs(3))?))
-            })
-            .await?
+        let prepared = if action == "remove" {
+            Some(prepare_strip(store.clone()).await?)
         } else {
             None
         };
         let save = setup
             .save_queue_labels_on_this_computer(&selected, library.clone())
             .await?;
-        if action == "remove" {
-            let store = store.clone();
+        if let Some((guard, documents)) = prepared {
             let removed = [changed.id.clone()];
             super::routes::blocking(move || {
                 let _guard = guard;
-                strip_locked(&store, &removed, Some(&who))
+                strip_documents(documents, &removed, Some(&who))
             })
             .await?;
         }

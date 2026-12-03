@@ -5,10 +5,17 @@ use std::path::Path;
 
 use serde_json::Value;
 
+pub(super) const PERSONALITIES_UNAVAILABLE: &str = "This computer couldn't read its saved personalities.";
+
+pub(super) fn custom_personality(id: Option<&Value>) -> bool {
+    id.and_then(Value::as_str).is_some_and(|id| id.starts_with("custom."))
+}
+
 /// This computer's setup, as far as its bots read it.
 pub trait Setup: Send + Sync + 'static {
     /// Your personalities as the library has them now (each its `id`, `name` and `description`).
-    fn personalities(&self) -> Vec<Value>;
+    /// None when the saved library could not be read.
+    fn personalities(&self) -> Option<Vec<Value>>;
     /// Your time zone, with its rules (TZif) where they came with it; none where you set none.
     fn time_zone(&self) -> Option<(String, Option<Vec<u8>>)>;
     /// This computer's id in its link, where it has one.
@@ -24,8 +31,8 @@ pub trait Setup: Send + Sync + 'static {
 pub struct NoSetup;
 
 impl Setup for NoSetup {
-    fn personalities(&self) -> Vec<Value> {
-        Vec::new()
+    fn personalities(&self) -> Option<Vec<Value>> {
+        Some(Vec::new())
     }
 
     fn time_zone(&self) -> Option<(String, Option<Vec<u8>>)> {

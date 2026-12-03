@@ -107,14 +107,20 @@ fn personalities_of(view: &View) -> Vec<Value> {
 /// Your personalities as they change (`SetupHandle::personality_changes`).
 pub struct PersonalityChanges {
     views: watch::Receiver<View>,
-    last: Vec<Value>,
+    last: Option<Vec<Value>>,
 }
 
 impl PersonalityChanges {
     /// Waits for your personalities to be other than they were; `false` once the setup stops.
     pub async fn changed(&mut self) -> bool {
         while self.views.changed().await.is_ok() {
-            let now = personalities_of(&self.views.borrow_and_update());
+            let view = self.views.borrow_and_update();
+            // An unreadable library is not an empty library, and must not
+            // trigger retelling all bots without their custom personalities.
+            if view.personalities.is_err() {
+                continue;
+            }
+            let now = Some(personalities_of(&view));
             if now != self.last {
                 self.last = now;
                 return true;
@@ -291,8 +297,9 @@ impl SetupHandle {
     }
 
     /// Your personalities as the library has them now (each its `id`, `name` and `description`).
-    pub fn personalities(&self) -> Vec<Value> {
-        personalities_of(&self.views.borrow())
+    pub fn personalities(&self) -> Option<Vec<Value>> {
+        let view = self.views.borrow();
+        view.personalities.as_ref().ok().map(|_| personalities_of(&view))
     }
 
     /// Hears each change to your personalities, made here or anywhere in the setup.
@@ -486,10 +493,16 @@ impl UsageSetup {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum PersonalityProblem {
+    Version(String),
+    Unreadable,
+}
+
 #[derive(Clone)]
 pub(crate) struct View {
     pub setup: Value,
-    pub personalities: Result<Value, String>,
+    pub personalities: Result<Value, PersonalityProblem>,
     pub clock: Value,
     zone: Option<(String, Option<Vec<u8>>)>,
     link_id: Option<String>,

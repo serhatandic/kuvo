@@ -7,7 +7,10 @@ use std::{
     collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU8, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,7 +24,8 @@ use crate::{
     session::{
         ActiveTurn, Answer, AskSink, Decision, Delivery, EventEnvelope, Field, FieldKind,
         FormOption, ModelRef, Outcome, PermissionAsk, Preflight, Prompt, QuestionAsk, Steer,
-        Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink, VendorState,
+        SteerReceipt, Thread, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, TurnSink,
+        VendorState,
     },
     subagent::{ChildTurn, Messages, Task},
 };
@@ -36,6 +40,7 @@ use super::{
 const INSTRUCTIONS: &str = "opencodeInstructions";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
+const COLD_RECEIPT_TRIES: u8 = 3;
 
 /// The model the agent picks itself: none is set for it.
 const DEFAULT_MODEL: &str = "default";
@@ -53,6 +58,9 @@ struct Inner {
     active: Mutex<Weak<Live>>,
     after: AfterTurn,
     carried: Arc<Carried>,
+    /// Cold recovery may need one native read. Don't repeatedly start an idle server
+    /// for a message whose outcome remains unknown.
+    read_receipt_attempts: AtomicU8,
 }
 
 /// What's done with the server after each turn that ran (its models kept, say).
@@ -81,6 +89,7 @@ impl Conversation {
             active: Mutex::new(Weak::new()),
             after,
             carried,
+            read_receipt_attempts: AtomicU8::new(0),
         }))
     }
 }
@@ -158,6 +167,41 @@ impl Thread for Conversation {
     fn takes_steers(&self) -> bool {
         true
     }
+
+    fn resolve_steer(&self, receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
+        Box::pin(async move {
+            if receipt.thread.is_empty() {
+                return Ok(None);
+            }
+            let used = match self.0.server.observe().await {
+                Some(used) => used,
+                None => {
+                    // Allow bounded retries of a failed cold start, but don't
+                    // restart an idle server repeatedly after a successful read.
+                    if self
+                        .0
+                        .read_receipt_attempts
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |attempts| {
+                            (attempts < COLD_RECEIPT_TRIES).then_some(attempts + 1)
+                        })
+                        .is_err()
+                    {
+                        return Ok(None);
+                    }
+                    let used = self.0.server.use_it().await?;
+                    self.0
+                        .read_receipt_attempts
+                        .store(COLD_RECEIPT_TRIES, Ordering::Relaxed);
+                    used
+                }
+            };
+            // OpenCode's durable inbox is checked before its transcript, since
+            // an admitted input can move from the former into the latter.
+            Ok(confirmed(&used.caller(), &self.0.directory, &receipt)
+                .await
+                .then_some(true))
+        })
+    }
 }
 
 impl Inner {
@@ -199,8 +243,6 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
-            session: self.session.clone(),
-            carried: self.carried.clone(),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
         let mut listener = Listener {
@@ -217,6 +259,8 @@ impl Inner {
             pending_children: HashMap::new(),
             delivered: HashSet::new(),
             sent: HashSet::new(),
+            submitting: HashSet::new(),
+            pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),
             turn: turn.clone(),
@@ -331,8 +375,6 @@ impl Inner {
             native: native.clone(),
             directory: self.directory.clone(),
             control,
-            session: self.session.clone(),
-            carried: self.carried.clone(),
         });
         *self.active.lock().await = Arc::downgrade(&turn);
         // (A message it took is in its rows.)
@@ -356,6 +398,8 @@ impl Inner {
             pending_children: HashMap::new(),
             delivered,
             sent: under.sent.iter().cloned().collect(),
+            submitting: HashSet::new(),
+            pending_success: false,
             first: under.first.clone(),
             asks: tokio::task::JoinSet::new(),
             turn: turn.clone(),
@@ -387,7 +431,9 @@ impl Inner {
                 event: TurnEvent::ReplayCaughtUp,
             })
             .await?;
-        if let Some(ended) = ended {
+        if let Some(ended) = ended
+            && (!matches!(ended, Ended::Succeeded) || !listener.defer_success().await)
+        {
             tokio::spawn(listener.finish(ended.outcome(None)));
             return Ok(turn);
         }
@@ -606,14 +652,13 @@ struct Live {
     native: String,
     directory: PathBuf,
     control: mpsc::UnboundedSender<Control>,
-    session: String,
-    carried: Arc<Carried>,
 }
 
 enum Control {
     /// Told to stop, and it didn't say it has.
     Stopped,
-    Sent(String),
+    Sent(String, oneshot::Sender<()>),
+    Submitted(String),
     StopChild(String, oneshot::Sender<io::Result<bool>>),
     Freeze {
         ready: oneshot::Sender<()>,
@@ -623,14 +668,22 @@ enum Control {
 }
 
 impl Live {
-    async fn send(&self, prompt: &Prompt) -> Result<(), server::Failure> {
+    fn receipt(&self, prompt: &Prompt) -> SteerReceipt {
+        SteerReceipt {
+            thread: self.native.clone(),
+            // Native input ID receipts prove acceptance, not a particular turn's refusal.
+            turn: String::new(),
+            message: prompt.id.clone(),
+        }
+    }
+
+    async fn submit(&self, prompt: &Prompt) -> Result<Value, server::Failure> {
         let mut body = json!({"id": prompt.id, "text": prompt.text, "delivery": "steer"});
         let files: Vec<Value> = prompt.files.iter().filter_map(file).collect();
         if !files.is_empty() {
             body["files"] = files.into();
         }
-        match self
-            .caller
+        self.caller
             .call(
                 Method::POST,
                 &format!("api/session/{}/prompt", self.native),
@@ -638,13 +691,42 @@ impl Live {
                 Some(&self.directory),
             )
             .await
-        {
+    }
+
+    async fn send(&self, prompt: &Prompt) -> Result<(), server::Failure> {
+        match self.submit(prompt).await {
             Ok(_) => Ok(()),
             // (Sent before, and kept: the same message, once.)
             Err(failure) if failure.status == Some(409) => Ok(()),
             Err(failure) => Err(failure),
         }
     }
+}
+
+/// OpenCode 2.2.6's exact native input receipt (durable inbox and projected message).
+/// Absence is never proof the POST did not arrive: return only positive evidence.
+async fn confirmed(caller: &server::Caller, directory: &Path, receipt: &SteerReceipt) -> bool {
+    let at = format!("api/session/{}", server::encode(&receipt.thread));
+    let matches = |row: &Value| row["id"] == receipt.message && row["type"] == "user";
+    if let Ok(inbox) = caller
+        .call(Method::GET, &format!("{at}/inbox"), None, Some(directory))
+        .await
+        && inbox["data"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| matches(row) && row["sessionID"] == receipt.thread)
+        })
+    {
+        return true;
+    }
+    caller
+        .call(
+            Method::GET,
+            &format!("{at}/message/{}", server::encode(&receipt.message)),
+            None,
+            Some(directory),
+        )
+        .await
+        .is_ok_and(|row| matches(&row["data"]))
 }
 
 /// A file as its prompt takes it: a picture inline, another by its path.
@@ -687,13 +769,36 @@ fn url_of(path: &std::path::Path) -> String {
 }
 
 impl ActiveTurn for Live {
+    fn steer_receipt(&self, prompt: &Prompt) -> Option<SteerReceipt> {
+        Some(self.receipt(prompt))
+    }
+
     fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
         Box::pin(async move {
-            let _ = self.control.send(Control::Sent(prompt.id.clone()));
-            self.carried.sent(&self.session, &prompt.id);
-            match self.send(&prompt).await {
-                Ok(()) => Ok(Steer::Accepted),
-                Err(failure) => Err(failure.into()),
+            // Register before posting so a terminal event cannot close the
+            // listener while a new submission is still on its way.
+            let (ready, registered) = oneshot::channel();
+            if self
+                .control
+                .send(Control::Sent(prompt.id.clone(), ready))
+                .is_err()
+                || registered.await.is_err()
+            {
+                return Ok(Steer::Declined);
+            }
+            let answer = self.submit(&prompt).await;
+            let _ = self.control.send(Control::Submitted(prompt.id.clone()));
+            match answer {
+                // This POST's exact native input receipt is a durable admission.
+                Ok(answer)
+                    if answer["data"]["id"] == prompt.id
+                        && answer["data"]["sessionID"] == self.native
+                        && answer["data"]["type"] == "user" =>
+                {
+                    Ok(Steer::Accepted)
+                }
+                // Neither a lost answer nor a conflict proves whether this ID was accepted.
+                _ => Ok(Steer::InDoubt(self.receipt(&prompt))),
             }
         })
     }
@@ -769,6 +874,8 @@ struct Listener {
     pending_children: HashMap<String, PendingChild>,
     delivered: HashSet<String>,
     sent: HashSet<String>,
+    submitting: HashSet<String>,
+    pending_success: bool,
     first: String,
     asks: tokio::task::JoinSet<()>,
     turn: Arc<Live>,
@@ -784,6 +891,8 @@ impl Listener {
         mut events: broadcast::Receiver<Arc<Event>>,
         mut controls: mpsc::UnboundedReceiver<Control>,
     ) {
+        let mut recheck = tokio::time::interval(Duration::from_secs(1));
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let outcome = loop {
             tokio::select! {
                 event = events.recv() => match event {
@@ -807,8 +916,24 @@ impl Listener {
                     }
                     Err(broadcast::error::RecvError::Closed) => break Outcome::AgentExited(None),
                 },
+                // Only while a success may have been followed by another
+                // native run: a delayed response or transient read can clear it.
+                _ = recheck.tick(),
+                    if self.pending_success && self.submitting.is_empty() => {
+                    if self.native_work_pending().await == Some(false) {
+                        break Outcome::Succeeded;
+                    }
+                },
                 control = controls.recv() => match control {
-                    Some(Control::Sent(id)) => { self.sent.insert(id); }
+                    Some(Control::Sent(id, ready)) => {
+                        self.carried.sent(&self.session, &id);
+                        self.sent.insert(id.clone());
+                        self.submitting.insert(id);
+                        let _ = ready.send(());
+                    }
+                    Some(Control::Submitted(id)) => {
+                        self.submitting.remove(&id);
+                    }
                     Some(Control::StopChild(id, reply)) => { let _ = reply.send(self.stop_child(&id).await); }
                     Some(Control::Freeze { ready, decided, done }) => {
                         let _ = ready.send(());
@@ -881,15 +1006,19 @@ impl Listener {
         if event.kind == Kind::InboxDelivered
             && let Some(id) = data["inboxID"].as_str()
         {
-            self.delivered.insert(id.to_owned());
+            if self.delivered.insert(id.to_owned()) {
+                // A new input was taken: its own terminal event will follow.
+                self.pending_success = false;
+            }
             return Ok(None);
         }
         if let Some(ended) = Ended::of(event.kind, data) {
-            // (A message sent as it ended starts it again: the turn goes on with it.)
-            let waiting = self.sent.iter().any(|id| !self.delivered.contains(id));
-            if waiting && matches!(ended, Ended::Succeeded) {
+            // A new input can have started another run just as this one ended.
+            // An anticipated POST is not itself evidence that any work remains.
+            if matches!(ended, Ended::Succeeded) && self.defer_success().await {
                 return Ok(None);
             }
+            self.pending_success = false;
             for event in self.projection.end(&ended) {
                 self.sink.event(envelope(event)).await?;
             }
@@ -904,6 +1033,9 @@ impl Listener {
             let call = data["id"].as_str().unwrap_or("");
             self.adopt_child(native, call, matches!(pending, PendingChild::NeedsReplay))
                 .await?;
+        }
+        if event.kind == Kind::StepStarted {
+            self.pending_success = false;
         }
         let mut told = self.projection.on(event.kind, data);
         for event in &mut told {
@@ -1064,8 +1196,44 @@ impl Listener {
         Ok(())
     }
 
-    /// After its feed dropped: whether the turn ended meanwhile, as its session says.
-    async fn settled(&mut self) -> Option<Outcome> {
+    async fn defer_success(&mut self) -> bool {
+        let waiting = self.sent.iter().any(|id| !self.delivered.contains(id));
+        if !self.submitting.is_empty() || waiting && self.native_work_pending().await != Some(false)
+        {
+            self.pending_success = true;
+            return true;
+        }
+        false
+    }
+
+    /// Native activity, not absence of an inbox delivery event, decides whether
+    /// there is any more work. Check the inbox before active runs because an
+    /// admitted input can move from the former into the latter.
+    async fn native_work_pending(&mut self) -> Option<bool> {
+        if self.sent.iter().any(|id| !self.delivered.contains(id)) {
+            let inbox = self
+                .turn
+                .caller
+                .call(
+                    Method::GET,
+                    &format!("api/session/{}/inbox", server::encode(&self.native)),
+                    None,
+                    Some(&self.turn.directory),
+                )
+                .await
+                .ok()?;
+            let rows = inbox["data"].as_array()?;
+            for row in rows {
+                let id = row["id"].as_str()?;
+                if self.sent.contains(id) && !self.delivered.contains(id) {
+                    return Some(true);
+                }
+            }
+        }
+        self.native_busy().await
+    }
+
+    async fn native_busy(&mut self) -> Option<bool> {
         let active = self
             .turn
             .caller
@@ -1077,9 +1245,14 @@ impl Listener {
             Value::Object(ids) => ids
                 .get(&self.native)
                 .is_some_and(|busy| busy.as_bool() != Some(false)),
-            _ => false,
+            _ => return None,
         };
-        if busy {
+        Some(busy)
+    }
+
+    /// After its feed dropped: whether the turn ended meanwhile, as its session says.
+    async fn settled(&mut self) -> Option<Outcome> {
+        if !self.submitting.is_empty() || self.native_busy().await != Some(false) {
             return None;
         }
         let info = self
@@ -1101,7 +1274,11 @@ impl Listener {
                 limit: None,
             }),
             Some("interrupted") => Outcome::Interrupted,
-            _ => Outcome::Succeeded,
+            _ if self.native_work_pending().await == Some(false) => Outcome::Succeeded,
+            _ => {
+                self.pending_success = true;
+                return None;
+            }
         })
     }
 
@@ -1496,8 +1673,6 @@ mod tests {
             native: native.clone(),
             directory: project,
             control,
-            session: id.into(),
-            carried: carried.clone(),
         });
         let mut reader = Listener {
             session: id.into(),
@@ -1513,6 +1688,8 @@ mod tests {
             pending_children: HashMap::new(),
             delivered: HashSet::new(),
             sent: HashSet::new(),
+            submitting: HashSet::new(),
+            pending_success: false,
             first: String::new(),
             asks: tokio::task::JoinSet::new(),
             turn: turn.clone(),

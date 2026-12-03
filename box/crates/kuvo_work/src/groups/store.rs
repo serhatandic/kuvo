@@ -34,6 +34,10 @@ pub struct Group {
     pub viewed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retracted: Option<BTreeMap<String, String>>,
+    /// The removed draft, keyed by its original message ID, travels with
+    /// the group so a retry after a move cannot cut a second time.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub undo_receipts: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<Meeting>,
     #[serde(flatten)]
@@ -153,6 +157,20 @@ pub struct ReviewReceipt {
     pub status: ReviewStatus,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingUndo {
+    message: String,
+    remaining: usize,
+    before: String,
+    after: String,
+}
+
+fn transcript_digest(messages: &[Message]) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(messages)?)))
+}
+
 fn false_value(value: &bool) -> bool {
     !*value
 }
@@ -176,6 +194,8 @@ pub struct Record {
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turning: Option<Turning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_undo: Option<PendingUndo>,
     #[serde(flatten)]
     pub other: BTreeMap<String, Value>,
 }
@@ -192,6 +212,7 @@ impl Record {
             talking: false,
             paused: false,
             turning: None,
+            pending_undo: None,
             other: BTreeMap::new(),
         }
     }
@@ -263,7 +284,7 @@ impl Store {
         if record.restore_review {
             record.status = Status::Held;
         }
-        let messages: Vec<Message> =
+        let mut messages: Vec<Message> =
             serde_json::from_slice(&fs::read(folder.join("messages.json"))?)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if messages
@@ -275,7 +296,42 @@ impl Store {
                 "The group transcript could not be read",
             ));
         }
+        // Other readers (peer recap etc.) also see the committed logical
+        // cut, but only the owner recovers the physical transcript.
+        if let Some(undo) = &record.pending_undo {
+            let digest = transcript_digest(&messages)?;
+            let before = digest == undo.before
+                && messages.get(undo.remaining).is_some_and(|message| message.id == undo.message)
+                && transcript_digest(&messages[..undo.remaining])? == undo.after;
+            let after = digest == undo.after && messages.len() == undo.remaining;
+            if !record.group.undo_receipts.contains_key(&undo.message) || !(before || after) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "The group's pending undo doesn't match its transcript."));
+            }
+            messages.truncate(undo.remaining);
+        }
         Ok(Some(Kept { record, messages }))
+    }
+
+    /// Opening or reloading an owning actor is the only read allowed to
+    /// finish the pending transcript publication.
+    pub fn read_owner(&self, id: &str) -> io::Result<Option<Kept>> {
+        let Some(mut kept) = self.read(id)? else { return Ok(None) };
+        files::seal_file(&self.folder(id)?.join("group.json"))?;
+        self.recover_undo(&mut kept)?;
+        Ok(Some(kept))
+    }
+
+    fn recover_undo(&self, kept: &mut Kept) -> io::Result<()> {
+        if kept.record.pending_undo.is_none() {
+            return Ok(());
+        }
+        files::seal_file(&self.folder(&kept.record.group.id)?.join("group.json"))?;
+        self.save_messages(&kept.record.group.id, &kept.messages)?;
+        let mut committed = kept.record.clone();
+        committed.pending_undo = None;
+        self.save_record(&committed)?;
+        kept.record = committed;
+        Ok(())
     }
 
     pub fn save_record(&self, record: &Record) -> io::Result<()> {
@@ -435,6 +491,13 @@ impl Store {
     /// Retract a message and everything said after it. The runner first stops its
     /// ongoing turn; only participants who heard a removed message need a reminder.
     pub fn undo(&self, kept: &mut Kept, id: &str) -> io::Result<Option<String>> {
+        self.recover_undo(kept)?;
+        if let Some(text) = kept.record.group.undo_receipts.get(id) {
+            if kept.messages.iter().any(|message| message.id == id) {
+                return Err(io::Error::other("The group still contains the retracted message; no newer messages were removed."));
+            }
+            return Ok(Some(text.clone()));
+        }
         let Some(cut) = kept.messages.iter().position(|message| message.id == id) else {
             return Ok(None);
         };
@@ -464,10 +527,19 @@ impl Store {
                 .or_insert_with(|| text.graphemes(true).take(120).collect());
         }
         group.retracted = (!retracted.is_empty()).then_some(retracted);
-        self.save_messages(&record.group.id, &kept.messages[..cut])?;
+        group.undo_receipts.insert(id.to_owned(), text.clone());
+        record.pending_undo = Some(PendingUndo {
+            message: id.to_owned(),
+            remaining: cut,
+            before: transcript_digest(&kept.messages)?,
+            after: transcript_digest(&kept.messages[..cut])?,
+        });
+        // Commit the recovery data before removing the transcript. A retry
+        // can finish this exact cut even when the removed message is gone.
         self.save_record(&record)?;
         kept.messages.truncate(cut);
         kept.record = record;
+        self.recover_undo(kept)?;
         Ok(Some(text))
     }
 
@@ -567,6 +639,67 @@ mod tests {
             .unwrap();
         assert!(path.join("grp_review/messages.json").is_file());
         assert!(store.read("grp_review").unwrap().is_none());
+    }
+
+    #[test]
+    fn interrupted_undo_keeps_the_retracted_words_and_heard_pointer() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let group = serde_json::from_value(json!({
+            "id":"grp_undo","name":"Chat","members":["bot_a"],
+            "seats":{},"heard":{"bot_a":"gm_b"},"created":"2026-10-22T08:00:00Z"
+        })).unwrap();
+        let messages = serde_json::from_value(json!([
+            {"id":"gm_a","text":"Keep","time":"2026-10-22T08:00:00Z","kind":"message"},
+            {"id":"gm_b","text":"Undo me","time":"2026-10-22T08:01:00Z","kind":"message"}
+        ])).unwrap();
+        let mut kept = Kept { record: Record::new(group), messages };
+        store.create(&kept).unwrap();
+        let transcript = home.path().join("groups/grp_undo/messages.json");
+        let original = fs::read(&transcript).unwrap();
+        // Interrupt publication after the intent was written but before the
+        // transcript could be replaced. The prior transcript survives a cut.
+        fs::remove_file(&transcript).unwrap();
+        fs::create_dir(&transcript).unwrap();
+        assert!(store.undo(&mut kept, "gm_b").is_err());
+        fs::remove_dir(&transcript).unwrap();
+        fs::write(&transcript, &original).unwrap();
+
+        let mut changed: Vec<Message> = serde_json::from_slice(&original).unwrap();
+        changed.push(serde_json::from_value(json!({
+            "id":"gm_new","text":"Newer","time":"2026-10-22T08:02:00Z","kind":"message"
+        })).unwrap());
+        store.save_messages("grp_undo", &changed).unwrap();
+        assert!(store.read_owner("grp_undo").is_err());
+        assert_eq!(serde_json::from_slice::<Vec<Message>>(&fs::read(&transcript).unwrap()).unwrap().len(), 3);
+        fs::write(&transcript, original).unwrap();
+
+        let store = Store::new(home.path());
+        let kept = store.read("grp_undo").unwrap().unwrap();
+        assert_eq!(kept.messages.len(), 1);
+        assert_eq!(kept.messages[0].text, "Keep");
+        assert_eq!(kept.record.group.heard["bot_a"], "gm_a");
+        assert_eq!(kept.record.group.retracted.as_ref().unwrap()["bot_a"], "Undo me");
+        // Next cut: transcript was published, but the pending marker wasn't
+        // retired yet. Its retry still returns the original draft.
+        store.save_messages("grp_undo", &kept.messages).unwrap();
+        let mut kept = Store::new(home.path()).read("grp_undo").unwrap().unwrap();
+        assert_eq!(store.undo(&mut kept, "gm_b").unwrap().as_deref(), Some("Undo me"));
+        // No retry cuts newer messages; the returned draft is the same.
+        kept.messages.push(serde_json::from_value(json!({
+            "id":"gm_c","text":"New","time":"2026-10-22T08:03:00Z","kind":"message"
+        })).unwrap());
+        store.save_messages("grp_undo", &kept.messages).unwrap();
+        let mut kept = store.read("grp_undo").unwrap().unwrap();
+        assert_eq!(store.undo(&mut kept, "gm_b").unwrap().as_deref(), Some("Undo me"));
+        assert_eq!(kept.messages.len(), 2);
+        assert_eq!(kept.messages[1].text, "New");
+        // An older release can have written a transcript that still contains
+        // the target but omitted the pending marker. Never acknowledge that cut.
+        store.save_messages("grp_undo", &changed).unwrap();
+        let mut kept = store.read("grp_undo").unwrap().unwrap();
+        assert!(store.undo(&mut kept, "gm_b").is_err());
+        assert_eq!(kept.messages.len(), 3);
     }
 
     #[test]

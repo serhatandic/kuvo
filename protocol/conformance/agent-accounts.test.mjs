@@ -1,10 +1,10 @@
 // Account mutations through each real resident binary, with isolated homes and
 // no vendor process. The Rust binary is built with agent-runtime-fixture.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, request, write } from "./adapter.mjs";
+import { boxBinary, readJSON, request, write } from "./adapter.mjs";
 import { withAgentFixture } from "./agent-fixture.mjs";
 
 const accounts = "kuvo/agents/api/kuvo/accounts";
@@ -52,3 +52,31 @@ test("agent accounts open a legacy index and keep the original account when anot
       }
     });
   });
+
+test("clearing Custom Auto limits refuses a malformed saved list", { skip: boxBinary().typescript }, t=>withAgentFixture(t,home=>{
+  write(path.join(home,"agents/auto.json"),JSON.stringify({lists:[{id:"auto",name:"Saved",entries:[{providerID:"codex-cli","modelID":"gpt"},null]}],limits:[]}));
+},async(listener,home)=>{
+  const file=path.join(home,"agents/auto.json"),kept=readFileSync(file,"utf8");
+  const reply=await request(listener,"DELETE","kuvo/agents/api/kuvo/auto/limits",undefined,headers);
+  assert.equal(reply.status,500,reply.text);
+  assert.equal(readFileSync(file,"utf8"),kept);
+}));
+
+test("adding a managed account refuses a malformed account index", { skip: boxBinary().typescript }, t=>withAgentFixture(t,()=>{},async(listener,home)=>{
+  const file=path.join(home,"agents/accounts.json"),kept=JSON.stringify([{formatVersion:1},{kind:"codex",id:"saved"},{kind:"codex"}]);
+  write(file,kept);
+  const reply=await request(listener,"POST","kuvo/agents/api/kuvo/accounts",{provider:"codex-cli",label:"Work"},headers);
+  assert.ok(reply.status>=400,reply.text);
+  assert.equal(readFileSync(file,"utf8"),kept);
+}));
+
+test("a damaged added-account index leaves default accounts available without editing the file",{skip:boxBinary().typescript},t=>withAgentFixture(t,home=>{
+  write(path.join(home,"agents/accounts.json"),'{"unreadable":true}');
+},async(listener,home)=>{
+  const listed=await request(listener,"GET","kuvo/agents/api/integration",undefined,headers);
+  assert.equal(listed.status,200,listed.text);
+  assert.ok(listed.json.data.some(row=>row.id==="codex-cli"||row.providerID==="codex-cli"),listed.text);
+  const denied=await request(listener,"POST",accounts,{provider:"codex-cli",label:"Another"},headers);
+  assert.ok(denied.status>=400,denied.text);
+  assert.equal(readFileSync(path.join(home,"agents/accounts.json"),"utf8"),'{"unreadable":true}');
+}));

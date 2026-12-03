@@ -60,11 +60,14 @@ impl Bots {
         described: &Map<String, Value>,
     ) -> std::io::Result<String> {
         let library = self.inner.setup.personalities();
+        if library.is_none() && super::setup::custom_personality(described.get("personality")) {
+            return Err(std::io::Error::other(super::setup::PERSONALITIES_UNAVAILABLE));
+        }
         let personality = described
             .get("personality")
             .and_then(Value::as_str)
             .and_then(|id| {
-                kit.personalities(&library)
+                kit.personalities(library.as_deref().unwrap_or_default())
                     .into_iter()
                     .find(|each| each.id == id)
             })
@@ -258,7 +261,7 @@ impl Bots {
         own_keys::forget_connected_keys(&here.folder, &self.config());
         let text = match self.told_now(&kit, &here, &here.described) {
             Ok(text) => text,
-            Err(error) => { eprintln!("Kuvo could not reconcile the bot's job: {error}"); return; }
+            Err(error) => { eprintln!("Kuvo could not reconcile the bot's instructions: {error}"); return; }
         };
         let stale = match reach::told_there(engine, &here.session).await {
             None => {

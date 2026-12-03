@@ -283,6 +283,10 @@ impl Bots {
         let Some(mut given) = given.as_object().cloned() else {
             return no(400, "That isn’t a change to a bot.");
         };
+        let library = self.inner.setup.personalities();
+        if library.is_none() && super::setup::custom_personality(given.get("personality").or_else(|| here.described.get("personality"))) {
+            return no(503, super::setup::PERSONALITIES_UNAVAILABLE);
+        }
         if here.described.contains_key("offlineJob") || ["job", "jobLine", "jobDetails"].iter().any(|field| given.contains_key(*field)) {
             super::job::reconcile_job(&here).map_err(|error| (503, error.to_string()))?;
             here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
@@ -305,11 +309,10 @@ impl Bots {
         }
         if given.contains_key("personality") {
             let wanted = &given["personality"];
-            let library = self.inner.setup.personalities();
             if wanted.is_null() {
                 changed.remove("personality");
             } else if kit
-                .personalities(&library)
+                .personalities(library.as_deref().unwrap_or_default())
                 .iter()
                 .any(|each| wanted.as_str() == Some(each.id.as_str()))
             {

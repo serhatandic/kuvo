@@ -79,3 +79,31 @@ test("a deletion interrupted after moving the folder still removes the bot conve
   await until(async()=>(await request(record,"GET",`kuvo/agents/api/session/${session}`,undefined,headers)).status===404,"Its conversation stayed.",20000);
   await until(()=>!fs.existsSync(intent),"The completed deletion was not retired.",20000);
 });
+
+test("an unreadable personality library leaves a custom bot's instructions and description intact",opts,async t=>{
+  const {here,id,session,folder}=await bot(t,"unreadable-personality",{personality:"custom.careful"});
+  fs.mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));
+  const library=path.join(here.home,"bots/personalities.json");
+  write(library,JSON.stringify({kuvo:1,personalities:[{id:"custom.careful",name:"Careful",description:"Checks twice before acting.",updated:1}],removed:[]}));
+  const first=here.start();await first.ready();
+  const agent=path.join(here.home,"agents/sessions",session,"agent.json");
+  const instructions=await until(()=>{
+    const text=fs.existsSync(agent)?readJSON(agent)?.kuvoInstructions?.["kuvo.bot"]:undefined;
+    return text?.includes("Checks twice before acting.")&&text;
+  },"The custom personality was not told to the bot.",20000);
+  await first.stop();
+  const broken='{"personalities":[null]}';
+  write(library,broken);
+  const record=await here.start().ready();
+  const ask=(method,route,body)=>request(record,method,route,body,headers);
+  const settled=await ask("POST",`kuvo/bots/${id}/arrived`,{});
+  assert.equal(settled.status,503,settled.text);
+  const edited=await ask("PATCH",`kuvo/bots/${id}`,{name:"Changed"});
+  assert.equal(edited.status,503,edited.text);
+  assert.equal(readJSON(path.join(folder,"bot.json")).name,"Scout");
+  assert.equal(readJSON(agent).kuvoInstructions["kuvo.bot"],instructions);
+  assert.equal((await ask("GET","kuvo/bots/templates")).status,503);
+  const added=await ask("POST","kuvo/bots",{request:"custom-personality",name:"New bot",personality:"custom.careful"});
+  assert.equal(added.status,503,added.text);
+  assert.equal(fs.readFileSync(library,"utf8"),broken);
+});
