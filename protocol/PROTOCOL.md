@@ -1171,3 +1171,11 @@ takes in has been taken in.
 
 **Layout 4 setups:** older standby proposals carry the full projection, leadership certificates may
 carry devices beside the roster, and a standby can be chosen before setup checkpoints exist. <!-- compat: layout.4 setup -->
+
+## Conversation outputs
+
+The setup Outputs route and its events stream report `total` (all matching rows) and
+`imageTotal` (matching pictures) before pagination. They do not change with `before`;
+`kind=picture` has equal totals. Follow `next` to retrieve more rows, without adding
+the counts across pages. Absent counts mean an exact total is not available (for
+example an away computer or an older computer with an incomplete page), not zero.

@@ -7,11 +7,13 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
+- Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
 
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.
+- Outputs counts every listed file, including pasted pictures and pictures from agents, even in conversations with hundreds of files.
 
 - Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
 - Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.
