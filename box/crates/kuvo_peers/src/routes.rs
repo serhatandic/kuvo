@@ -783,26 +783,36 @@ fn computers(
     let named = |row: &GetKuvoComputersStatus200ComputersItem| GetKuvoComputersAddStatus200TriesItemComputer {
         key: row.key.clone(), name: row.name.clone(),
     };
+    let behind_reason = |row: &GetKuvoComputersStatus200ComputersItem| -> Option<String> {
+        match &row.fleet_update {
+            Some(Progress::Behind(progress)) => Some(progress.reason.clone().unwrap_or_else(|| "Still on an older version.".into())),
+            Some(Progress::Cannot(progress)) => Some(progress.reason.clone()),
+            Some(Progress::Failed(progress)) => Some(progress.reason.clone()),
+            Some(Progress::Object(progress)) => {
+                use PostKuvoUpdateRetryStatus202ObjectState as State;
+                match progress.state {
+                    State::Ready => Some("Ready to switch.".into()),
+                    State::GettingReady if summary.is_some_and(|summary| summary.phase == Some(Phase::Switching)) => Some("Catching up to the new version.".into()),
+                    State::GettingReady => Some("Getting the update ready.".into()),
+                    State::Off if !matches!(&progress.current, Nullable::Value(version) if version == &progress.target)
+                        || progress.target_sha256.as_ref().is_some_and(|target| progress.current_sha256.as_ref() != Some(target)) => Some("Updates when it’s back.".into()),
+                    State::Off => None,
+                }
+            },
+            Some(Progress::Updating(_)) => Some("Switching to the new version.".into()),
+            Some(Progress::UpToDate(progress)) if progress.requires_update == Some(true) => Some("Needs the new version.".into()),
+            _ => None,
+        }
+    };
+    let behind_reasons: std::collections::BTreeMap<_, _> = rows.iter()
+        .filter_map(|row| Some((row.key.clone(), behind_reason(row)?))).collect();
     let setup_update = GetKuvoComputersStatus200SetupUpdate {
         state,
         version: summary.map(|summary| summary.target.clone()).or_else(|| view.local_running_version().map(str::to_owned)),
         away: rows.iter().filter(|row| row.reach == Reach::Away).map(named).collect(),
-        behind: rows.iter().filter(|row| match &row.fleet_update {
-            Some(Progress::Behind(_) | Progress::Cannot(_) | Progress::Failed(_)) => true,
-            Some(Progress::Object(progress)) => {
-                use PostKuvoUpdateRetryStatus202ObjectState as State;
-                match progress.state {
-                    State::Ready | State::GettingReady => true,
-                    State::Off => {
-                        !matches!(&progress.current, Nullable::Value(version) if version == &progress.target)
-                            || progress.target_sha256.as_ref().is_some_and(|target| progress.current_sha256.as_ref() != Some(target))
-                    },
-                }
-            },
-            Some(Progress::Updating(_)) => true,
-            Some(Progress::UpToDate(progress)) => progress.requires_update == Some(true),
-            None => false,
-        }).map(named).collect(),
+        behind: rows.iter().filter(|row| behind_reasons.contains_key(&row.key)).map(named).collect(),
+        reason: summary.and_then(|summary| summary.detail.clone()),
+        behind_reasons: Some(behind_reasons),
     };
     for rental in rentals.into_iter().flatten() {
         if rental.state == RentalState::Ended { continue; }

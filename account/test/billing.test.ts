@@ -253,10 +253,10 @@ describe("the lifecycle of a sandbox's plan", () => {
 
     // Monthly to yearly also waits for the renewal.
     const yearly = await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "yearly" } });
-    matches(yearly.json, { sandbox: { billing: "monthly", pendingBilling: "yearly" } });
+    matches(yearly.json, { billing: "yearly", sandbox: { plan: "starter", billing: "monthly", pendingPlan: "starter", pendingBilling: "yearly" } });
     clock.advance(30 * DAY);
     await deliver(creem().renew(subscriptionId));
-    matches(await sandboxOf(token, subscriptionId), { billing: "yearly", pendingBilling: null });
+    matches(await sandboxOf(token, subscriptionId), { plan: "starter", billing: "yearly", pendingPlan: null, pendingBilling: null });
     assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "yearly" } })).json.error, "same_plan");
   });
 

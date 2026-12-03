@@ -51,6 +51,17 @@ A subscription has `id`, `kind: sandbox / licence`, `status` (the billing subscr
 `{id,plan,billing,state,pendingPlan,pendingBilling,overCapacity,name?,computerKey?,region?,cpus?,
 memoryGb?,diskGb?}`. Pending plan/billing may be null. Lifecycle states are `starting`, `ready`,
 `failed`, `renewal_failed`, `paused`, `ended` (the real service's legacy `live` is also accepted).
+A sandbox upgrade to more units on the same billing period takes effect immediately and Creem
+charges the prorated difference. A smaller plan or any switch between monthly and yearly takes
+effect at the next renewal, with no charge or partial refund now. Until renewal, `sandbox.plan`
+and `sandbox.billing` are the effective plan and period, and `pendingPlan` and `pendingBilling`
+both identify the scheduled target (even if only the billing period changes). Subscription-level
+`billing` may already describe that target. At renewal both pending fields become null as the
+sandbox's effective plan changes. The service is the authority; the box forwards its fields on
+the change response and subscription reads. The owner and requesting computer update any known
+Computers rental from the accepted change immediately, including if the next list read fails;
+other computers get the scheduled fields on their next successful subscription refresh.
+
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
 name in the subscription list. A previously bought separate licence ends when Pro or Max is actually
 paid, not when checkout is opened. The payment service must make that transition; the client never
@@ -71,7 +82,7 @@ cancels the existing licence itself.
 | computers[].working, atWork | count of active work and openable rows (id = session id, title, project, bot display name if applicable, optional botId for the bot's own conversation, agent display name, since in ms when first observed at work, waiting=true if its computer is away). The last known work may be shown as Waiting when away even when its active count is zero. |
 | computers[].actions | existing computer actions; for a rental, cancellation goes to the subscription route instead of the generic Remove. |
 | mainComputer | key of the accepted main computer, optional before setup |
-| setupUpdate | single setup-wide state (up-to-date / ready / updating / needs-attention / unknown), optional version, away[] and behind[] {key,name}. For older clients the raw fleetUpdate and per-row version/update fields remain; the new Computers screen must not display per-computer versions. |
+| setupUpdate | single setup-wide state (up-to-date / ready / updating / needs-attention / unknown), optional version, away[] and behind[] {key,name}. Rust also supplies optional reason (the current setup explanation, if shown), and behindReasons (computer key to reason, including catch-up once another computer has switched). For older clients the raw fleetUpdate and per-row version/update fields remain; the new Computers screen must not display per-computer versions. |
 | offerSandbox | whether the account is known to have no rental and work is waiting on an away computer; false when that is not known. |
 
 The account service's stable sandbox id is separate from the enrolled computer's key. A paid

@@ -7,6 +7,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 ## Unreleased
 
 - Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+- Update All prioritizes the release already being prepared, and Computers describes why a computer is behind or catching up. Sandbox changes say which plan and billing period take effect at renewal.
 
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.

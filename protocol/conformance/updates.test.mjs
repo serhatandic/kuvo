@@ -2235,16 +2235,19 @@ test("the computers list shows a retryable failure for the signed fleet target",
   const failed = path.join(here.home, "run/fleet-cannot.json");
   await until(() => fs.existsSync(failed), "the updater must record its failure");
   const { reason } = readJSON(failed);
-  const progress = await until(async () => {
+  const { progress, setupUpdate, key } = await until(async () => {
     const answer = await request(resident, "GET", "kuvo/computers");
-    const update = answer.json?.computers?.find(row => row.here)?.fleetUpdate;
-    return answer.status === 200 && update?.state === "cannot" && update;
+    const row = answer.json?.computers?.find(row => row.here);
+    return answer.status === 200 && row?.fleetUpdate?.state === "cannot" &&
+      { progress: row.fleetUpdate, setupUpdate: answer.json.setupUpdate, key: row.key };
   }, "the computer row must include the retryable failure");
   assert.deepEqual(progress, {
     current: installed, target: version, targetSha256: hash, state: "cannot",
     reason, fixable: true, canRetry: true,
     line: { words: `beta.1 · ${reason}`, tone: "warning", short: "Can’t update", brief: "Can’t update" },
   });
+  assert.equal(setupUpdate.state, "needs-attention");
+  assert.deepEqual(setupUpdate.behindReasons, { [key]: reason });
 });
 
 test("an invalid signed pack offers Try Again, which downloads it again", { timeout: 30000 }, async t => {
@@ -3509,7 +3512,7 @@ Buffer.from = function (value, encoding, ...args) {
       const resident = readJSON(path.join(peer.home, "run/serve.json"));
       const answer = await request(resident, "GET", "kuvo/computers");
       const rows = Object.fromEntries(answer.json.computers.map(row => [row.name, row.fleetUpdate]));
-      return { rows, summary: answer.json.fleetUpdate };
+      return { rows, summary: answer.json.fleetUpdate, setupUpdate: answer.json.setupUpdate };
     } catch { return { rows: {} }; }
   };
   const startOnline = () => {
@@ -3669,11 +3672,11 @@ Buffer.from = function (value, encoding, ...args) {
     assert.equal(active(away), initial(away));
     t.diagnostic(`first preparation in ${Math.round(performance.now() - began)} ms`);
     if (checkRows) {
-      const { pair: [preparing, ready], summary } = await until(async () => {
-        const { rows, summary } = await computers(main);
+      const { pair: [preparing, ready], summary, setupUpdate } = await until(async () => {
+        const { rows, summary, setupUpdate } = await computers(main);
         const pair = [rows.Studio, rows.Lab].sort((a, b) => (a?.state ?? "").localeCompare(b?.state ?? ""));
         return pair[0]?.state === "getting-ready" && pair[1]?.state === "ready"
-          && rows.Away?.state === "off" && { pair, summary };
+          && rows.Away?.state === "off" && { pair, summary, setupUpdate };
       }, "the computers list must show one ready computer and one still preparing");
       for (const row of [preparing, ready]) {
         assert.deepEqual([row.current, row.target, row.targetSha256, row.canRetry],
@@ -3698,6 +3701,19 @@ Buffer.from = function (value, encoding, ...args) {
       const retained = path.join(prepared.home, selected, "..");
       assert.deepEqual(readJSON(path.join(retained, "boxes.json")), signedTarget());
       assert.equal(digest(fs.readFileSync(path.join(retained, "pack"))), hash);
+      if (shellKeepers) {
+        const requested = await request(readJSON(path.join(member.home, "run/serve.json")), "POST", "kuvo/update", {now:true});
+        assert.equal(requested.status, 202, requested.text);
+        assert.match(requested.json.message, /update all your computers/i);
+        const onMain = await request(readJSON(path.join(main.home, "run/serve.json")), "POST", "kuvo/update", {now:true});
+        assert.equal(onMain.status, 202, onMain.text);
+        assert.match(onMain.json.message, /update all your computers/i);
+        await until(() => !fs.existsSync(path.join(member.home, "run/fleet-check.json")), "the main accepts the member's update request");
+        assert.equal(active(main), initial(main), "Update All must not bypass the preparation barrier");
+      }
+      assert.equal(setupUpdate.state, "updating");
+      assert.equal(setupUpdate.reason, summary.detail);
+      assert.equal(setupUpdate.behindReasons[setupUpdate.behind.find(row => row.name === "Away").key], "Updates when it’s back.");
     }
 
     await reply("turn before release switch");
@@ -3938,6 +3954,11 @@ Buffer.from = function (value, encoding, ...args) {
       }, "ordinary mail must make both computers connected without refreshing the old version facts", 150000);
       assert.equal(active(away), initial(away));
       assert.equal(fs.existsSync(path.join(away.home, "run/fleet-ready.json")), false);
+      await until(async () => {
+        const { setupUpdate } = await computers(main);
+        const behind = setupUpdate?.behind.find(row => row.name === "Away");
+        return behind && setupUpdate.behindReasons[behind.key] === "Catching up to the new version.";
+      }, "the setup says that the connected older computer is catching up");
       staleFacts.dropping = false;
       await until(() => {
         const said = readJSON(staleFacts.kept)[staleFacts.ownerKey]?.computer;
