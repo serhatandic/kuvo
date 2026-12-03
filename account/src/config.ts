@@ -1,6 +1,7 @@
 // The service's settings, read once from the environment at start and checked: a missing or weak
 // value stops the service from starting, with every problem listed.
 
+import type { OpenPanelConfig } from "./analytics.ts";
 import { PRODUCTS, productKey, type Product } from "./plans.ts";
 
 export type Env = Record<string, string | undefined>;
@@ -53,6 +54,8 @@ export interface Config {
   /** The website itself: links in mail, and the page an unsubscribe link lands on. */
   websiteUrl: URL;
   thresholds: Thresholds;
+  /** Optional, write-only client on our private OpenPanel network. */
+  openPanel: OpenPanelConfig | null;
 }
 
 export class ConfigError extends Error {}
@@ -154,6 +157,20 @@ export function parseConfig(env: Env): Config {
     }
   }
 
+  let openPanel: OpenPanelConfig | null = null;
+  if (env.OPENPANEL_TRACK_URL || env.OPENPANEL_CLIENT_ID || env.OPENPANEL_CLIENT_SECRET) {
+    const clientId = required("OPENPANEL_CLIENT_ID");
+    const clientSecret = required("OPENPANEL_CLIENT_SECRET");
+    try {
+      const trackUrl = new URL(required("OPENPANEL_TRACK_URL"));
+      if (!["http:", "https:"].includes(trackUrl.protocol) || trackUrl.username || trackUrl.password ||
+          trackUrl.search || trackUrl.hash) throw new Error();
+      openPanel = { trackUrl, clientId, clientSecret };
+    } catch {
+      problems.push("OPENPANEL_TRACK_URL must be an HTTP(S) track endpoint without credentials, query or fragment");
+    }
+  }
+
   const port = whole("PORT", 8791);
   if (problems.length > 0 || !publicBaseUrl || !successUrl || !websiteUrl) throw new ConfigError(problems.join("; "));
   return {
@@ -179,6 +196,7 @@ export function parseConfig(env: Env): Config {
     websiteOrigins,
     websiteUrl,
     thresholds,
+    openPanel,
   };
 }
 

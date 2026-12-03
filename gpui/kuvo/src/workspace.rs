@@ -409,6 +409,9 @@ pub struct Workspace {
     /// The area open, the other areas' sidebars (kept while hidden), and the accounts' rings.
     area: Area,
     areas: Vec<(Area, Entity<AreaView>)>,
+    /// The setup's account, as the box holds it (#5112): Plans, Settings › Account, the sidebar's
+    /// quiet offer.
+    account: Entity<crate::plans::Account>,
     rings: Entity<Rings>,
     /// What the Help menu and What's New show, as the box says (`kuvo/help`), once it's said;
     /// whether that's being asked now; the Help menu, when it's open; What's New's sheet, when
@@ -508,6 +511,10 @@ impl Workspace {
         let permissions = cx.new(|cx| crate::permissions::HeadsUp::new(client.clone(), live, window, cx));
         let moves = cx.new(|cx| crate::moves::MovesView::new(client.clone(), live, cx));
         let areas = areas::views(&client, live, cx);
+        let account = cx.new(|_| crate::plans::Account::new(client.clone(), live));
+        for (_, view) in &areas {
+            view.update(cx, |view, cx| view.set_account(account.clone(), cx));
+        }
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
             bots.update(cx, |bots, cx| bots.set_moves(moves.clone(), cx));
         }
@@ -619,6 +626,7 @@ impl Workspace {
                     }
                     this.show_area(Area::Computers, window, cx);
                 }
+                Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
         // The Bots list as it's read again (a bot's conversation may be another session by then).
@@ -716,6 +724,7 @@ impl Workspace {
             session_with_bot_strip: false,
             area: Area::Sessions,
             areas,
+            account,
             insights,
             library,
             marketplace,
@@ -946,6 +955,8 @@ impl Workspace {
                 self.permissions.update(cx, |permissions, cx| permissions.read(cx));
                 // Keep the frequently opened Insights page ready before the user visits it.
                 self.insights.update(cx, |view, cx| view.read_again(cx));
+                // The setup's account, where the box holds it: the sidebar's offer says its price.
+                self.account.update(cx, |account, cx| account.refresh(cx));
                 let kind = self.info.as_ref().map(|info| info.kind.clone()).unwrap_or_default();
                 for (_, view) in self.areas.clone() {
                     view.update(cx, |view, cx| {
@@ -3742,10 +3753,14 @@ impl Workspace {
     /// What the box said of your computers: kept, and handed to the Computers area.
     fn take_computers(&mut self, read: kuvo_box::Result<kuvo_box::areas::Computers>, cx: &mut Context<Self>) {
         let reachability = Reachability::of(&read);
-        // Machines still joining, beside them in the Computers area (kept while a read fails).
+        // Machines still joining, beside them in the Computers area (kept while a read fails), and
+        // what the box said with them: the setup's one update, its main, the quiet offer.
         let read = read.map(|said| {
             if let Some(view) = self.area_view(Area::Computers).cloned() {
-                view.update(cx, |view, cx| view.set_joining(said.joining, cx));
+                view.update(cx, |view, cx| {
+                    view.set_joining(said.joining, cx);
+                    view.set_said(said.setup_update, said.main_computer, said.offer_sandbox, cx);
+                });
             }
             said.computers
         });
@@ -4180,7 +4195,8 @@ impl Workspace {
             let Some(view) = self.area_view(self.area) else { return (None, None) };
             let title = view.read(cx).title(cx);
             let area = self.area.name();
-            let beside = (title.as_ref() != area).then(|| SharedString::from(area));
+            // (Computers names its place once: Computers, Plans or Add a Computer, no crumb.)
+            let beside = (title.as_ref() != area && self.area != Area::Computers).then(|| SharedString::from(area));
             return (Some(title), beside);
         }
         match self.opened() {
@@ -4193,6 +4209,19 @@ impl Workspace {
             }
             None => (None, None),
         }
+    }
+
+    /// A place in Computers: Plans (`plans`, `plans:<subscription>`) or a computer's page.
+    pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.area_view(Area::Computers).cloned() {
+            view.update(cx, |view, cx| view.select(Some(key.to_owned()), cx));
+        }
+        self.show_area(Area::Computers, window, cx);
+    }
+
+    /// The setup's account, as the box holds it.
+    pub fn account(&self) -> &Entity<crate::plans::Account> {
+        &self.account
     }
 
     /// Whether `session` is marked archived in the box's list.
@@ -5154,6 +5183,15 @@ impl Render for Workspace {
             };
             view.update(cx, |view, cx| view.set_sidebar_mode(mode, cx));
         }
+        // The quiet sandbox offer at the sidebar's foot, while nothing's rented (#5112): not in
+        // Computers or Settings, which list your sandboxes and plans already.
+        let any_sandbox = matches!(&self.computers, Reading::Ready(computers) if computers.iter().any(|computer| computer.sandbox.is_some()));
+        let offer = (!compact && !matches!(sidebar_area, Area::Computers | Area::Settings) && !in_library && !in_market && crate::plans::card::offered(self.account.read(cx), any_sandbox)).then(|| {
+            let workspace = cx.entity().downgrade();
+            crate::plans::card::card(self.account.read(cx), move |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
+            }, cx)
+        });
         let sidebar = width.map(|width| {
             let content = match area_view {
                 _ if in_library => library.update(cx, |view, cx| view.sidebar(cx)),
@@ -5171,7 +5209,10 @@ impl Render for Workspace {
                 .bg(c.sidebar)
                 .border_r_1()
                 .border_color(c.border)
-                .child(content)
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().w_full().child(content))
+                .children(offer)
                 .child(self.sidebar_handle(width, cx))
         });
         let docks = self.panel_docks(viewport, cx);

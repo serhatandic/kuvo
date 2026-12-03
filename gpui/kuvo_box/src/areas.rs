@@ -244,9 +244,18 @@ pub struct Computer {
     #[serde(default)]
     pub key: String,
     pub name: String,
-    /// `mac` or `machine`.
+    /// `mac` or `machine` (0.7's split, for older boxes only: draw `system_type`).
     #[serde(default)]
     pub kind: String,
+    /// `mac`, `linux`, `windows` or `unknown`: its icon. None from a box before it said.
+    #[serde(default, rename = "systemType")]
+    pub system_type: Option<String>,
+    /// When it was last heard from (Unix ms), where it's away.
+    #[serde(default, rename = "lastSeen", deserialize_with = "millis")]
+    pub last_seen: Option<i64>,
+    /// A rented sandbox: its plan, state and renewal. None on your own computers.
+    #[serde(default, deserialize_with = "readable_one")]
+    pub sandbox: Option<crate::plans::Rental>,
     /// The box that answered.
     #[serde(default)]
     pub here: bool,
@@ -558,12 +567,31 @@ struct Tried {
     tried: AddTry,
 }
 
-/// A session at work on a computer: its id there, and its title.
+/// A session at work on a computer: its id there, its title, and as the box says them, its
+/// project, the bot it's for, the agent, since when (ms), and whether it waits for its computer.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct AtWork {
     pub id: String,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub bot: Option<String>,
+    #[serde(default, rename = "botId")]
+    pub bot_id: Option<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default, deserialize_with = "millis")]
+    pub since: Option<i64>,
+    #[serde(default)]
+    pub waiting: bool,
+}
+
+/// A moment in Unix ms, whole or not; none where it isn't a number.
+fn millis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Option<i64>, D::Error> {
+    let value: Option<serde_json::Value> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(value.and_then(|value| value.as_f64()).filter(|ms| ms.is_finite()).map(|ms| ms as i64))
 }
 
 impl Computer {
@@ -723,6 +751,37 @@ pub struct Computers {
     /// Machines the box is bringing in that aren't among `computers` yet.
     #[serde(default, deserialize_with = "readable")]
     pub joining: Vec<Computer>,
+    /// The main computer's key.
+    #[serde(default, rename = "mainComputer")]
+    pub main_computer: Option<String>,
+    /// The setup's one update state, said once for all your computers.
+    #[serde(default, rename = "setupUpdate", deserialize_with = "readable_one")]
+    pub setup_update: Option<SetupUpdate>,
+    /// Whether a quiet sandbox offer applies (no sandbox, and work waits on an away computer).
+    #[serde(default, rename = "offerSandbox")]
+    pub offer_sandbox: bool,
+}
+
+/// The setup's one update (`setupUpdate`): its state, the version, and the computers away or
+/// behind, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct SetupUpdate {
+    /// `up-to-date`, `ready`, `updating`, `needs-attention` or `unknown`.
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub away: Vec<NamedComputer>,
+    #[serde(default)]
+    pub behind: Vec<NamedComputer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct NamedComputer {
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 // MARK: Plan limits

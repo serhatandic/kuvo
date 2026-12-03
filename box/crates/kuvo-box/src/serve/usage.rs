@@ -148,7 +148,8 @@ pub async fn refresh(
         }
         let started = limits::now();
         let read_now = explicit
-            || provider.kind == AgentKind::Codex
+            || (provider.kind == AgentKind::Codex
+                || provider.kind == AgentKind::Claude && selected.is_none())
                 && service.needs_native_refresh(&provider.to_string(), started);
         match entry.agent.read_plan_limits(read_now).await {
             Ok(Some(reading)) => {

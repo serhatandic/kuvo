@@ -34,6 +34,8 @@ const fn listed(id: &'static str, title: &'static str, icon: IconName, group: &'
 /// with what's the same on all your computers drawn among them (`layout::SHARED`). Adding one:
 /// `docs/your-settings-pages.md`.
 pub const YOURS: &[Listed] = &[
+    // (Drawn by `crate::plans::account`, from the setup's account as the box holds it.)
+    listed("account", "Account", IconName::User, "", "kuvo account sign in sign out email sandbox sandboxes plan plans rent work licence license billing invoices payment"),
     listed("general", "General", IconName::Settings, "", "open files editor code text side panel start browser history terminal time zone clock wake-ups"),
     listed("appearance", "Appearance", IconName::Sun, "", "theme light dark system auto colours colors text size font bigger smaller larger zoom"),
     listed("notifications", "Notifications", IconName::Bell, "", "sound badge dock finished waits asks alerts in app bell in front"),
