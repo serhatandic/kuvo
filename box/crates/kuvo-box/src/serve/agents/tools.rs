@@ -7,13 +7,23 @@
 use http::Method;
 use kuvo_agents::{
     runtime::Runtime,
+    opencode::{Server, server::WeakServer},
     tool_relay::{EngineApi, SettingsServers, ToolPlaces, ToolRelay, ToolSource},
 };
 use kuvo_engine::Engine;
 use serde_json::Value;
-use std::{future::Future, io, path::Path, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, io, path::Path, pin::Pin, sync::{Arc, OnceLock}, time::Duration};
 
-pub(in crate::serve) struct EnginePort(pub Engine);
+pub(in crate::serve) struct EnginePort {
+    legacy: Engine,
+    opencode: OnceLock<WeakServer>,
+}
+
+impl EnginePort {
+    pub(in crate::serve) fn attach(&self, server: &Server) {
+        let _ = self.opencode.set(server.downgrade());
+    }
+}
 
 impl EngineApi for EnginePort {
     fn call<'a>(
@@ -23,7 +33,16 @@ impl EngineApi for EnginePort {
         body: Option<Value>,
         wait: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
-        Box::pin(async move { self.0.call_running(method, path, body.as_ref(), wait).await })
+        Box::pin(async move {
+            if let Some(bound) = self.opencode.get() {
+                let server = bound.upgrade().ok_or("OpenCode isn't running.")?;
+                let used = server.use_running().await.ok_or("OpenCode isn't running.")?;
+                return tokio::time::timeout(wait, used.call(method, path, body.as_ref(), None)).await
+                    .map_err(|_| "OpenCode didn't answer in time.".to_owned())?
+                    .map_err(|error| error.message);
+            }
+            self.legacy.call_running(method, path, body.as_ref(), wait).await
+        })
     }
 }
 
@@ -39,6 +58,7 @@ pub(in crate::serve) async fn relay(
 ) -> io::Result<(
     ToolRelay,
     Option<Arc<kuvo_services::browser::tools::ToolServer>>,
+    Arc<EnginePort>,
 )> {
     let places = Arc::new(ToolPlaces::default());
     places.set_program_settings(std::env::var("OPENCODE_CONFIG_CONTENT").ok().as_deref());
@@ -47,12 +67,11 @@ pub(in crate::serve) async fn relay(
     let native = places
         .tools("engine")
         .is_none_or(|program| released_browser(&program.command, &program.args));
-    let host = Arc::new(SettingsServers::new(
-        home.to_owned(),
-        Arc::new(EnginePort(engine.clone())),
-    ));
+    let engine_port = Arc::new(EnginePort { legacy: engine, opencode: OnceLock::new() });
+    let host = Arc::new(SettingsServers::new(home.to_owned(), engine_port.clone()));
     let relay = ToolRelay::with_host(Some(home.join("run/agents/relay.json")), places, host)?;
     relay.set_forwarder(std::env::current_exe().ok());
+    relay.watch_tool_catalog(home.join("box/marketplace/mcp-tools-v1.json"));
     let native = if native {
         let server = Arc::new(kuvo_services::browser::tools::ToolServer::new(
             home.to_owned(),
@@ -66,7 +85,7 @@ pub(in crate::serve) async fn relay(
     } else {
         None
     };
-    Ok((relay, native))
+    Ok((relay, native, engine_port))
 }
 
 /// Whether the engine's settings start Kuvo Code's released browser program: named as an

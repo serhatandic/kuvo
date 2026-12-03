@@ -245,6 +245,8 @@ fn permission(
         "WebSearch" => ("websearch".into(), text(&input["query"])),
         name => (super::tools::kuvo_tool(name, input).0, "*".into()),
     };
+    let unclassified = action.starts_with("kuvo-browser_integration_") && action != "kuvo-browser_integration_list";
+    let action = crate::tool_relay::integration_action(&action, input).unwrap_or(action);
     PermissionAsk {
         id,
         tool_call_id,
@@ -254,7 +256,7 @@ fn permission(
         message,
         metadata,
         already_weighed: false,
-        unclassified: false,
+        unclassified,
     }
 }
 

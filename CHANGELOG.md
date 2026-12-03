@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Integrations you connect work at once in conversations already running.
+
 - When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
 
 - Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.

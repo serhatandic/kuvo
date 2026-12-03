@@ -21,21 +21,40 @@ pub async fn read_blocks(
     location: ConfigLocation,
     project_layers: Vec<PathBuf>,
 ) -> io::Result<Vec<Rule>> {
+    read_rules(home, location, project_layers, "tool.use").await
+}
+
+/// MCP server rules remain about the original server, even when its tools
+/// share Kuvo's integration relay.
+pub(crate) async fn read_mcp_rules(
+    home: &Path,
+    location: ConfigLocation,
+    project_layers: Vec<PathBuf>,
+) -> io::Result<Vec<Rule>> {
+    read_rules(home, location, project_layers, "mcp.use").await
+}
+
+async fn read_rules(
+    home: &Path,
+    location: ConfigLocation,
+    project_layers: Vec<PathBuf>,
+    kind: &'static str,
+) -> io::Result<Vec<Rule>> {
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
         let mut rules = Vec::new();
         let settings =
             kuvo_store::settings::value(&home, matches!(location, ConfigLocation::Desktop))?;
-        append_rules(&settings, &mut rules);
+        append_rules(&settings, &mut rules, kind);
         for file in project_layers {
-            read(&file, &mut rules)?;
+            read(&file, &mut rules, kind)?;
         }
         Ok(rules)
     })
     .await?
 }
 
-fn read(path: &Path, rules: &mut Vec<Rule>) -> io::Result<bool> {
+fn read(path: &Path, rules: &mut Vec<Rule>, kind: &str) -> io::Result<bool> {
     let Some(bytes) = files::read(path)? else {
         return Ok(false);
     };
@@ -45,22 +64,26 @@ fn read(path: &Path, rules: &mut Vec<Rule>) -> io::Result<bool> {
             format!("Reading Blocks in {}: {error}", path.display()),
         )
     })?;
-    append_rules(&info, rules);
+    append_rules(&info, rules, kind);
     Ok(true)
 }
 
-fn append_rules(info: &Value, rules: &mut Vec<Rule>) {
+fn append_rules(info: &Value, rules: &mut Vec<Rule>, kind: &str) {
     rules.extend(
         info["policies"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|policy| {
-                if policy["action"] != "tool.use" {
+                if policy["action"] != kind {
                     return None;
                 }
                 let value = policy["resource"].as_str()?;
-                let (action, resource) = value.split_once(':').unwrap_or((value, "*"));
+                let (action, resource) = if kind == "tool.use" {
+                    value.split_once(':').unwrap_or((value, "*"))
+                } else {
+                    (kind, value)
+                };
                 let resource = if resource.is_empty() { "*" } else { resource };
                 let effect = match policy["effect"].as_str()? {
                     "allow" => Effect::Allow,

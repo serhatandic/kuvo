@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
 };
 
@@ -43,6 +43,7 @@ fn relay_program_probe() {
                 Some(answer(session))
             }
             ("holds", Some("initialize")) => Some(json!({"jsonrpc":"2.0","id":message["id"],"result":{}})),
+            ("events", Some("initialize")) => Some(json!({"jsonrpc":"2.0","id":message["id"],"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":true}}}})),
             ("server", Some("initialize")) => Some(json!({"jsonrpc":"2.0","id":message["id"],"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}})),
             ("server", Some("tools/call")) => Some(answer(json!(format!(
                 "{} {} {}",
@@ -142,6 +143,51 @@ async fn call_with(
 
 fn said(answer: &Value) -> &str {
     answer["result"]["content"][0]["text"].as_str().unwrap_or_default()
+}
+
+// The actual MCP forwarder and relay stay connected. The upstream tools
+// program is a stand-in; an atomic rewrite models a connected integration.
+#[tokio::test]
+async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let catalog = scratch.path().join("marketplace.json");
+    std::fs::write(&catalog, b"{}").unwrap();
+    let relay = ToolRelay::new(None, program("events", None)).unwrap();
+    relay.watch_tool_catalog(catalog.clone());
+    let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let (mut send, input) = tokio::io::duplex(1 << 16);
+    let (output, recv) = tokio::io::duplex(1 << 16);
+    let forwarding = tokio::spawn(kuvo_agents::tool_forwarder::forward(
+        kuvo_agents::tool_forwarder::Relay {
+            url: tools.url.clone(),
+            key: tools.authorization,
+            timeout: tools.timeout,
+        },
+        BufReader::new(input),
+        output,
+    ));
+    let mut replies = BufReader::new(recv).lines();
+    async fn next(replies: &mut tokio::io::Lines<BufReader<tokio::io::DuplexStream>>) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(10), replies.next_line()).await
+            .expect("the running agent heard no notification").unwrap().unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    }
+    send.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n").await.unwrap();
+    assert_eq!(next(&mut replies).await["result"]["capabilities"]["tools"]["listChanged"], true);
+    send.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await.unwrap();
+    let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+    // A connection's first event also closes the initialize/list/event-stream race.
+    assert_eq!(next(&mut replies).await, notice);
+    let unauthorized = reqwest::Client::builder().no_proxy().build().unwrap()
+        .get(&tools.url).header("Accept", "text/event-stream").send().await.unwrap();
+    assert_eq!(unauthorized.status().as_u16(), 401);
+    kuvo_store::files::write_atomic(&catalog, b"{\"marketplace-example\":{}}").unwrap();
+    assert_eq!(next(&mut replies).await, notice);
+    kuvo_store::files::write_atomic(&catalog, b"{}").unwrap();
+    assert_eq!(next(&mut replies).await, notice);
+    drop(send);
+    forwarding.await.unwrap().unwrap();
+    relay.shutdown().await;
 }
 
 // toolrelay.test.ts: "an agent that outlived its bridge (held through an

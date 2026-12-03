@@ -150,6 +150,7 @@ fn recheck(
         .marketplace_dir
         .join("mcp-projection-v1.json")
         .exists()
+        || svc.installations.marketplace_dir.join("mcp-tools-v1.json").exists()
         || svc
             .installations
             .marketplace_dir
