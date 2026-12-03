@@ -879,7 +879,7 @@ impl Render for SettingsView {
         if self.side() == Side::Computer && self.computer_key().is_none() && self.home.gate().is_held() {
             return div().id("settings-page").debug_selector(|| "settings-held".into()).size_full().bg(c.sidebar);
         }
-        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some()) {
+        if std::mem::take(&mut self.focus_confirm) && (self.confirm.is_some() || self.folder_picker.is_some() || self.why_skipped) {
             window.focus(&self.confirm_focus, cx);
         }
         if self.theme != cx.theme().id {

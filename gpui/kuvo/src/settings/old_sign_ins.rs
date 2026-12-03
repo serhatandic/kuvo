@@ -103,13 +103,22 @@ impl SettingsView {
             self.old_sign_ins = None;
             return;
         }
-        self.run("old-sign-ins", |client| client.sign_ins_import(), |this, read, cx| this.take_old_sign_ins(read, cx), cx);
+        self.run("old-sign-ins", |client| client.sign_ins_import(), |this, read, cx| this.take_old_sign_ins(read, false, cx), cx);
     }
 
-    fn take_old_sign_ins(&mut self, read: kuvo_box::Result<Option<SignIns>>, cx: &mut Context<Self>) {
-        // (One that can't be read isn't offered: an older box, or not this Mac's.)
-        let said = read.ok().flatten();
+    fn take_old_sign_ins(&mut self, read: kuvo_box::Result<Option<SignIns>>, started: bool, cx: &mut Context<Self>) {
         let was_running = self.old_sign_ins.as_ref().is_some_and(|said| said.state == ImportState::Asking);
+        let said = match read {
+            Ok(said) => said,
+            // A start refused says why; a read that failed keeps what was known (a run is read
+            // again). One never read isn't offered: an older box, or not this Mac's.
+            Err(error) => {
+                if started {
+                    self.problem = Some(kuvo_box::accounts::said(&error));
+                }
+                self.old_sign_ins.clone()
+            }
+        };
         let running = said.as_ref().is_some_and(|said| said.state == ImportState::Asking);
         self.old_sign_ins = said;
         // Done: the vault is read again, with what came over.
@@ -141,7 +150,7 @@ impl SettingsView {
                 }
             }
             OldSignIns::Start { asked: true } => {
-                self.run("old-sign-ins-start", |client| client.start_sign_ins_import(), |this, read, cx| this.take_old_sign_ins(read, cx), cx);
+                self.run("old-sign-ins-start", |client| client.start_sign_ins_import(), |this, read, cx| this.take_old_sign_ins(read, true, cx), cx);
             }
             OldSignIns::Dismiss => {
                 self.old_sign_ins = None;
@@ -152,7 +161,10 @@ impl SettingsView {
                     }
                 }, cx);
             }
-            OldSignIns::Why => self.why_skipped = true,
+            OldSignIns::Why => {
+                self.why_skipped = true;
+                self.focus_confirm = true;
+            }
         }
         cx.notify();
     }

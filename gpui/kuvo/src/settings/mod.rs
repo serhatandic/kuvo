@@ -711,6 +711,7 @@ impl SettingsView {
         self.added_sign_in = None;
         self.sign_in_closed = None;
         self.form = None;
+        self.why_skipped = false;
         self.form_events = None;
         self.codes.clear();
     }
@@ -806,6 +807,7 @@ impl SettingsView {
             self.confirm = None;
             self.rename_account = None;
             // (A form open for the page left goes with it, and what was typed in it.)
+            self.why_skipped = false;
             self.form = None;
             self.form_events = None;
             self.folder_picker = None;
@@ -1024,7 +1026,6 @@ impl SettingsView {
         }
     }
 
-    /// The line under a row on the page open, as drawn.
     /// A list's search, typed (for shots): it shows what it finds.
     pub fn filter_list(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
         self.list_filters.insert(key.to_owned(), text.to_owned());
@@ -1038,6 +1039,7 @@ impl SettingsView {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.title.clone())
     }
 
+    /// The line under a row on the page open, as drawn.
     pub fn row_detail(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.detail.clone())
     }

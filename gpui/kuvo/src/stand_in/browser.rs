@@ -72,7 +72,13 @@ impl Browser {
             let Ok(command) = serde_json::from_str::<Value>(line) else { continue };
             if let (Some(id), Some(socket)) = (command.get("id").cloned(), &self.socket) {
                 let result = if command["method"] == "Kuvo.pages" { self.pages.clone() } else { json!({}) };
-                let refused = self.refuses_prompts.clone().filter(|_| command["method"].as_str().is_some_and(|method| method.starts_with("Kuvo.password")));
+                let prompt = command["method"].as_str().is_some_and(|method| method.starts_with("Kuvo.password"));
+                // (A prompt answered is closed before the answer's reply, as the box does it.)
+                if prompt {
+                    let params = &command["params"];
+                    let _ = socket.send_blocking(fact("Kuvo.passwordPromptClosed", &json!({ "targetId": params["targetId"], "id": params["promptId"] })));
+                }
+                let refused = self.refuses_prompts.clone().filter(|_| prompt);
                 let answer = match refused {
                     Some(why) => json!({ "id": id, "error": { "message": why } }),
                     None => json!({ "id": id, "result": result }),

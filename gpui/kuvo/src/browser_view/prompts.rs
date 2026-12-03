@@ -18,7 +18,8 @@ pub(crate) struct Shown {
     pub only_here: bool,
     /// The answer sent (its id), until the box replies.
     pub sending: Option<u64>,
-    /// The box's refusal of the last answer, in its words.
+    /// The box's refusal of the last answer, in its words: the prompt is spent then (the box
+    /// takes an answer once), so only Close is left beside it.
     pub refused: Option<String>,
 }
 
@@ -30,8 +31,16 @@ impl BrowserView {
         self.prompts.push(Shown { prompt, only_here: false, sending: None, refused: None });
     }
 
+    /// The box closed a prompt. One whose answer is on its way stays until that answer comes (the
+    /// box closes it before it replies), and one that says a refusal stays until it's read.
     pub(crate) fn prompt_closed(&mut self, target_id: &str, id: &str) {
-        self.prompts.retain(|shown| !(shown.prompt.target_id == target_id && shown.prompt.id == id));
+        self.prompts.retain(|shown| !(shown.prompt.target_id == target_id && shown.prompt.id == id) || shown.sending.is_some() || shown.refused.is_some());
+    }
+
+    /// Close, under a refusal: it goes, nothing sent.
+    pub fn close_prompt(&mut self, prompt: &str, cx: &mut Context<Self>) {
+        self.prompts.retain(|shown| shown.prompt.id != prompt);
+        cx.notify();
     }
 
     /// The box answered one of the prompts' answers: done, it goes; refused, it says why.
@@ -62,7 +71,7 @@ impl BrowserView {
     fn answer_prompt(&mut self, id: &str, command: impl FnOnce(&PasswordPrompt, bool) -> Command, cx: &mut Context<Self>) {
         let Some(connection) = self.connection.as_ref() else { return };
         let Some(shown) = self.prompts.iter_mut().find(|shown| shown.prompt.id == id) else { return };
-        if shown.sending.is_some() {
+        if shown.sending.is_some() || shown.refused.is_some() {
             return;
         }
         let command = command(&shown.prompt, shown.only_here);
@@ -156,6 +165,14 @@ fn bubble(shown: &Shown, cx: &mut Context<BrowserView>) -> impl IntoElement {
         .border_1()
         .border_color(c.border)
         .shadow(theme.elevated_shadow());
+    // Refused: the box's words, and Close (the box takes an answer once).
+    if let Some(why) = shown.refused.clone() {
+        let title = if matches!(shown.prompt.asks, PromptAsks::Save { .. }) { "Save this password?" } else { "Use a saved password?" };
+        return card
+            .child(heading(title, shown.prompt.site.clone(), cx))
+            .child(kuvo_ui::Notice::said("browser-password-refused", kuvo_ui::Tone::Error, why))
+            .child(div().flex().justify_end().child(Button::new("browser-password-close", "Close").size(ButtonSize::Small).on_click(cx.listener(move |this, _, _, cx| this.close_prompt(&id, cx)))));
+    }
     let card = match &shown.prompt.asks {
         PromptAsks::Save { username, computer } => {
             let line = match username {
@@ -220,5 +237,5 @@ fn bubble(shown: &Shown, cx: &mut Context<BrowserView>) -> impl IntoElement {
                 )
         }
     };
-    card.when_some(shown.refused.clone(), |card, why| card.child(kuvo_ui::Notice::said("browser-password-refused", kuvo_ui::Tone::Error, why)))
+    card
 }
