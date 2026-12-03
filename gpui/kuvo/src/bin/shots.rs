@@ -769,6 +769,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell1202_updating) },
     // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
     // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -1907,6 +1908,42 @@ fn bell5344_update_named(w: &mut Workspace, _window: &mut Window, cx: &mut Conte
           "data": { "notice": "claude-available-2.4.2", "pending": "1", "service": "claude", "provider": "claude-code", "update": "available", "action": "update", "version": "2.4.2", "computerID": "key_devbox", "computerName": "devbox" } } },
     ] })).expect("told");
     notifier.update(cx, |notifier, cx| notifier.take_notices("key_devbox", told, cx));
+    w.toggle_notifications(cx);
+}
+
+/// Agents' updates on three computers as a box that keeps the bell lists them (#5382).
+fn bell5382_rows() -> Vec<serde_json::Value> {
+    let row = |id: &str, at: f64, title: &str, body: &str, service: &str, provider: &str, (key, name): (&str, &str)| serde_json::json!({ "id": id, "at": at, "computer": { "id": key, "name": name }, "notice": {
+        "title": title, "body": body, "subtitle": name, "category": "update", "thread": format!("update:{service}"),
+        "data": { "notice": id, "pending": "1", "service": service, "provider": provider, "update": "available", "action": "update", "computerID": key, "computerName": name } } });
+    let (devbox, studio, here) = (("key_devbox", "devbox"), ("key_studio", "studio"), ("here", "This Mac"));
+    vec![
+        row("ntc_1", 1.0, "Grok 1.0.97 is available", "You have 1.0.77.", "grok", "grok-cli", studio),
+        row("ntc_2", 2.0, "Codex 0.172.0 is available", "You have 0.169.0.", "codex", "codex-cli", devbox),
+        row("ntc_3", 3.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", devbox),
+        row("ntc_4", 4.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code", studio),
+        row("ntc_5", 5.0, "Codex 0.172.0 is available", "You have 0.171.0.", "codex", "codex-cli", here),
+        row("ntc_6", 6.0, "Claude Code 2.1.333 is available", "You have 2.1.330.", "claude", "claude-code", here),
+    ]
+}
+
+/// The bell a box keeps, opened (#5382): every computer's update with its Update, the rows lined
+/// up under the heading, and Clear All.
+fn bell5382_kept(w: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
+    use kuvo::notifications::{Effects, Notifier, Shared};
+    let client = w.client().clone();
+    let notifier = cx.new(|cx| {
+        let mut notifier = Notifier::new(Effects::none(), cx);
+        let reach = client.clone();
+        notifier.reach_with(move |_| Some(reach.clone()));
+        notifier
+    });
+    cx.set_global(Shared(notifier.clone()));
+    let told = serde_json::from_value::<kuvo_box::notices::SetupTold>(serde_json::json!({
+        "origins": [{ "computer": { "id": "here", "name": "This Mac" }, "telling": true, "away": false }],
+        "notices": bell5382_rows(),
+    })).expect("told");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(told, Some(client), cx));
     w.toggle_notifications(cx);
 }
 
@@ -3899,6 +3936,9 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug.ends_with("no-messages") {
                     stand_in.set_facts("ses_sub", |facts| facts["messages"] = serde_json::json!({ "via": "none", "note": "Claude Code's Explore agents can't take messages." }));
                 }
+            }
+            if screen.slug == "bell5382-kept" {
+                stand_in.keep_bell(bell5382_rows());
             }
             if screen.slug == "sidebar-show-more" {
                 for _ in 0..40 {
