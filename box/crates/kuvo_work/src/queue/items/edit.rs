@@ -299,6 +299,9 @@ impl Writer {
             let body = row["body"].as_str().unwrap_or_default().to_owned();
             row["body"] = self.refs.mentions.without_pictures(body, &urls).into();
         }
+        if fields.get("status").is_some() {
+            row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
+        }
         if status_changed {
             row["status"] = new_status.into();
             if status::closed(new_status) {
@@ -475,11 +478,6 @@ impl Writer {
                 moved["top"] = true.into();
             }
             append_event(&mut row, moved);
-            if status_changed && new_status == "in-review" && who["session"].is_string()
-                && fields["_kuvoLifecycle"] == "ended"
-            {
-                row["reviewedAutomatically"] = json!({"at":now,"session":who["session"]});
-            }
         }
         row["updated"] = stamp;
         if destination != item.owner {
