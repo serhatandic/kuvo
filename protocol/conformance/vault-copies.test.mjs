@@ -99,7 +99,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
   await until(async () => (await primary("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
     entry.item === shared.id && entry.how === "ask" && entry.computer === b.key), "project grant was not kept by main", 30000);
   assert.ok((await b.ask("GET", VAULT + "/grants", undefined, header)).json.grants.some(entry =>
-    entry.item === shared.id && entry.how === "ask" && entry.computer === b.key));
+    entry.item === shared.id && entry.how === "ask" && entry.computer === b.key && entry.who.computerName === "devbox"));
 
   await until(async () => await same(primary, shared.id, secret("shared")), "main did not keep forwarded shared value", 30000);
   assert.ok(await same(b.ask, shared.id, secret("shared")));
@@ -107,6 +107,16 @@ test("joined computers keep independent sealed copies, local-only items stay put
   const privateRow = (await listed(primary)).find(item => item.id === privateItem.id);
   assert.equal(privateRow.onlyOnComputer, b.key);
   assert.equal(privateRow.availableHere, false);
+  assert.equal(privateRow.onlyOnComputerName, "devbox");
+  assert.equal(privateRow.onlyOnComputerAway, false);
+  const page = (await primary("GET","kuvo/settings/vault",undefined,header)).json;
+  const pageRows = page.groups.flatMap(g=>g.rows.flatMap(r=>r.items??[r]));
+  const localRow = pageRows.find(r=>r.id===`item-${privateItem.id}`);
+  assert.match(localRow.line,/devbox holds this item/);
+  assert.ok(localRow.actions.every(a=>a.can?.why.includes("devbox")));
+  const projectRow = pageRows.find(r=>r.id===`item-${shared.id}`).actions.find(a=>a.id==="who").form.fields.find(f=>f.id.startsWith("remote-project-"));
+  assert.match(projectRow.line,/fixture-project · devbox/);
+  assert.match(projectRow.can.why,/devbox/);
   assert.equal((await primary("GET", `${VAULT}/items/${privateItem.id}/values`, undefined, header)).status, 404);
   assert.equal(fs.existsSync(itemPath(main, privateItem.id)), false);
   assert.ok(fs.existsSync(itemPath(b.other, privateItem.id)));

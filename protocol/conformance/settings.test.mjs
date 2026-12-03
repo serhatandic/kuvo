@@ -2244,7 +2244,12 @@ test("Vault before there's one says where its first item is added, then lists it
   assert.deepEqual([listed.title,listed.group,listed.icon],["Vault","Agents & Tools","shield"]);
   let shown=await v.page();
   let items=row(shown,"items");
-  assert.deepEqual([items.kind,items.items,items.empty],["list",[],"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."]);
+  if (boxBinary().typescript) {
+    assert.deepEqual([items.kind,items.items,items.empty],["list",[],"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."]);
+  } else {
+    assert.deepEqual([items.title,items.items],["Website Sign-ins",[]]);
+    assert.deepEqual([row(shown,"ssh-keys").title,row(shown,"ssh-keys").items],["SSH Keys",[]]);
+  }
   if(boxBinary().typescript) assert.equal(items.add.can.why,`There’s no vault on ${vaultHere} yet. This app can’t make one: it doesn’t keep the key that unlocks a vault after its computer restarts.`);
   else assert.ok(items.add.can === undefined || items.add.can === true);
   assert.equal(row(shown,"pause"),undefined);
@@ -2255,10 +2260,18 @@ test("Vault before there's one says where its first item is added, then lists it
   await v.add({kind:"note",name:"Contact",values:{text:"a note to read"},readable:true});
   shown=await v.page();
   items=row(shown,"items");
-  assert.deepEqual(items.items.map(i=>[i.title,i.line,i.badge?.words??null]),[
-    ["App Store","API Key · issuer_id, value",null],["Contact","Note · Bots may read it",null],["GitHub","Sign-in · octo · github.com","On its own"]]);
-  assert.deepEqual(items.items[2].actions.map(a=>a.title),["Edit…","Who Can Use It…","Delete…"]);
-  assert.match(shown.groups.find(g=>g.id==="items").note,/encrypted, with a key only the Kuvo that made it keeps/);
+  if (boxBinary().typescript) {
+    assert.deepEqual(items.items.map(i=>[i.title,i.line,i.badge?.words??null]),[
+      ["App Store","API Key · issuer_id, value",null],["Contact","Note · Bots may read it",null],["GitHub","Sign-in · octo · github.com","On its own"]]);
+    assert.deepEqual(items.items[2].actions.map(a=>a.title),["Edit…","Who Can Use It…","Delete…"]);
+    assert.match(shown.groups.find(g=>g.id==="items").note,/encrypted, with a key only the Kuvo that made it keeps/);
+  } else {
+    assert.deepEqual(items.items.map(i=>i.title),["GitHub"]);
+    assert.match(items.items[0].line,/My bots/);
+    assert.match(items.items[0].line,/Scout/);
+    assert.deepEqual(row(shown,"other-items").items.map(i=>i.title),["App Store","Contact"]);
+    assert.match(shown.notes.at(-1).words,/each computer’s own safe store/);
+  }
   const pause=row(shown,"pause");
   assert.deepEqual([pause.kind,pause.value,pause.can],["switch",false,true]);
   for (const secret of ["key-value-1","issuer-1","a note to read"]) assert.ok(!JSON.stringify(shown).includes(secret));
@@ -2271,7 +2284,7 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   const v=await vaultBox(t,"Vault Add");
   await v.github();
   const items=row(await v.page(),"items");
-  assert.deepEqual(action(items,"add").form.fields.map(f=>[f.id,f.kind,f.shown?.is??null]),[
+  if (boxBinary().typescript) assert.deepEqual(action(items,"add").form.fields.map(f=>[f.id,f.kind,f.shown?.is??null]),[
     ["kind","choice",null],["name","text",null],["site","text",["login"]],["username","text",["login"]],["password","secret",["login"]],["signInOnly","switch",["login"]],
     ["hosts","text",["key"]],["value","secret",["key"]],["more","pairs",["key"]],["file","file",["file"]],["text","secret",["note"]],["readable","switch",["note"]]]);
   const open=opened(items,"add");
@@ -2295,6 +2308,20 @@ test("Vault Add Item checks without the values themselves, refuses in the same w
   assert.deepEqual([linear.kind,linear.sites,linear.username,linear.fields,linear.signInOnly],["login",["linear.app"],"me",["password"],true]);
   assert.deepEqual((await v.ask("POST",`kuvo/vault/items/${linear.id}/same`,{values:{password:VAULT_SECRET}})).json,{same:true});
   assert.ok(!JSON.stringify(await v.activity()).includes(VAULT_SECRET));
+  if (!boxBinary().typescript) {
+    const keys=row(await v.page(),"ssh-keys");
+    const added=await v.act(keys,"add",{...opened(keys,"add"),name:"Generated SSH",keySource:"generate",onlyHere:true});
+    assert.equal(added.status,200,added.text);
+    const key=(await v.items()).find(i=>i.name==="Generated SSH");
+    assert.ok(key.sshPublicKey);
+    assert.equal(key.sshKeyType,"Ed25519");
+    const keyRow=item(added.json,`item-${key.id}`);
+    assert.match(keyRow.line,/Ed25519/);
+    assert.match(keyRow.line,/SHA256:/);
+    assert.match(keyRow.line,/My bots/);
+    assert.equal(opened(keyRow,"edit").onlyHere,true);
+    return;
+  }
   const more=await v.act(row(await v.page(),"items"),"add",{...open,kind:"key",name:"Store Key",hosts:"api.example.com",value:"the-key-value",more:[{key:"Issuer ID",value:"issuer-value"}]});
   assert.equal(more.status,200,more.text);
   const key=(await v.items()).find(i=>i.name==="Store Key");
@@ -2316,7 +2343,7 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
   let r=item(await v.page(),`item-${github.id}`);
   const password=action(r,"edit").form.fields.find(f=>f.id==="password");
   assert.deepEqual(password,{id:"password",title:"Password",kind:"secret",placeholder:"Unchanged",shows:{route:`kuvo/vault/items/${github.id}/values`,field:"password"}});
-  assert.deepEqual(action(r,"edit").form.fields.map(f=>f.id),["name","site","username","password","signInOnly"]);
+  assert.deepEqual(action(r,"edit").form.fields.map(f=>f.id),["name","site","username","password","signInOnly",...(!boxBinary().typescript?["onlyHere"]:[])]);
   const shown=await v.ask("GET",password.shows.route);
   assert.equal(shown.json.values.password,VAULT_SECRET);
   const count=JSON.stringify(await v.activity()).length;
@@ -2360,7 +2387,7 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   const why="This needs Touch ID or your Mac’s password. Update Kuvo to do it here.";
   let r=item(await v.page(),`item-${github.id}`);
   let who=action(r,"who").form;
-  assert.deepEqual(who.fields.map(f=>[f.id,f.value,f.choices.map(c=>c.id),f.can?.why??null]),[
+  assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.value,f.choices.map(c=>c.id),f.can?.why??null]),[
     ["bot-bot_scout","ask",["ask","no"],null],["everyone","no",["no"],why],["add-bot","none",["none","bot_ranger"],why]]);
   assert.equal(who.note,"Only on github.com. Agents never see the password: Kuvo fills it in.");
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).json.message,why);
@@ -2372,17 +2399,28 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   v.client=CONFIRMS;
   r=item(await v.page(),`item-${github.id}`);
   who=action(r,"who").form;
-  assert.deepEqual(who.fields.map(f=>[f.id,f.title,f.can??null,f.choices.map(c=>[c.id,c.verified??false])]),[
+  assert.deepEqual(who.fields.filter(f=>f.kind==="choice"&&f.id!=="bots").map(f=>[f.id,f.title,f.can??null,f.choices.map(c=>[c.id,c.verified??false])]),[
     ["everyone","Every agent",null,[["own",true],["ask",true],["no",false]]],
     ["add-bot","Let a Bot Use It",null,[["none",false],["bot_ranger",true],["bot_scout",true]]]]);
-  assert.deepEqual(who.fields[1].choices.map(c=>c.title),["No One Else","Ranger","Scout"]);
+  assert.deepEqual(who.fields.find(f=>f.id==="add-bot").choices.map(c=>c.title),["No One Else","Ranger","Scout"]);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"add-bot":"bot_scout"})).status,200);
   r=item(await v.page(),`item-${github.id}`);
-  assert.deepEqual(r.badge,{words:"Asks",tone:"quiet"});
+  if (boxBinary().typescript) assert.deepEqual(r.badge,{words:"Asks",tone:"quiet"});
+  else assert.match(r.line,/Scout \(asks each time\)/);
   assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"own"})).status,200);
   assert.deepEqual((await grants()).map(g=>[g.who,g.how]),[[{bot:"bot_scout"},"own"]]);
   r=item(await v.page(),`item-${github.id}`);
   assert.equal((await v.act(r,"who",{everyone:"always"})).status,400);
+  if (!boxBinary().typescript) {
+    r=item(await v.page(),`item-${github.id}`);
+    assert.equal(opened(r,"who").paused,false);
+    let paused=await v.act(r,"who",{...opened(r,"who"),paused:true});
+    assert.equal(paused.status,200,paused.text);
+    r=item(paused.json,`item-${github.id}`);
+    assert.equal(r.badge.words,"Paused");
+    assert.equal(opened(r,"who").paused,true);
+    assert.equal((await v.act(r,"who",{...opened(r,"who"),paused:false})).status,200);
+  }
 });
 
 test("Vault Pause stops every agent's use and lets a paused bot go on; the page follows without a value", async t => {
