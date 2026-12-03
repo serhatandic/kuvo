@@ -51,6 +51,17 @@ also where OpenCode's models and sign-ins are read.
 | Sign-in | Its own integration routes on the same server, started for a sign-in |
 | Sessions | Its own session per conversation; older ones read from its database |
 
+Native Send Now first saves the session and input IDs with Kuvo's waiting
+message. OpenCode 2.2.6's [HTTP contract](https://github.com/anomalyco/opencode/blob/v2.2.6/packages/protocol/openapi.json)
+returns a durable input receipt from `POST …/prompt`. If the response is lost,
+Kuvo checks `GET …/inbox` and then `GET …/message/<id>` in that order: a
+durably admitted input can move between them. Only an exact native user
+input confirms delivery. An absent ID, ambiguous conflict or unreadable
+response does not prove refusal, so it remains unconfirmed for Resend;
+it is not sent again automatically. The three restart cases in
+`agents-opencode-rewind.test.mjs` cut the handoff before the reply, with
+the native input in the durable inbox, in native history, or absent.
+
 ## 2. The app's `api/…` routes
 
 The app picks a conversation's prefix from the box's answer to `kuvo/sessions/:id/location`

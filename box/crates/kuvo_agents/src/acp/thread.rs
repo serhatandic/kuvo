@@ -209,7 +209,7 @@ impl Thread for Conversation {
         Box::pin(self.send(Command::DiscardOwn))
     }
 
-    /// ACP has no way into a prompt under way: the resident cancels and resumes.
+    /// ACP v1 has no accepted mid-prompt submission: wait for the prompt's own end.
     fn takes_steers(&self) -> bool {
         false
     }
