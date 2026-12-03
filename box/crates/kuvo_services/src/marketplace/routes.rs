@@ -36,7 +36,7 @@ use super::{
         Installations, InstallationsStore, InstalledApp, InstalledSkill, RemovedManaged, RemovedSkill,
         SaveOutcome, removal_for, skill_revision, valid_installed_app, valid_installed_skill,
     },
-    skill_sources::{BuiltinOffer, BuiltinSkill, FolderSkill, archived_skill, engine_skill_offers, stored_skills, project_skills, importable_skill, owned_skill_path, plain_store_root},
+    skill_sources::{BuiltinOffer, BuiltinSkill, FolderSkill, archived_skill, engine_skill_offers, stored_skills, importable_skill, owned_skill_path, plain_store_root},
 };
 
 #[path = "custom.rs"]
@@ -48,6 +48,9 @@ pub(super) mod duplicates;
 #[cfg(test)]
 #[path = "fleet_tests.rs"]
 mod fleet_tests;
+
+#[path = "skill_editor.rs"]
+pub mod skill_editor;
 
 const ROOT: &str = "kuvo/marketplace";
 const YOUR_SKILLS: &str = "Your skills";
@@ -109,6 +112,7 @@ pub struct MarketplaceService {
     pub config: ConfigPaths,
     pub peers: Arc<dyn MarketplacePeers>,
     previews: Mutex<HashMap<String, PreviewEntry>>,
+    pub editor: Arc<skill_editor::Editor>,
     fleet_flows: fleet::FleetFlows,
     /// This computer's bots, for Add Agent: given once its box has them.
     agent_bots: std::sync::OnceLock<Arc<dyn AgentBots>>,
@@ -126,7 +130,7 @@ impl MarketplaceService {
         Self {
             home: home.to_owned(), account_home: account_home.to_owned(), is_mac, computer_name,
             bots_dir: bots_dir_for(home), catalog, installations, connections, skills, skill_library,
-            config, peers, previews: Mutex::new(HashMap::new()), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
+            config, peers, previews: Mutex::new(HashMap::new()), editor: Arc::new(skill_editor::Editor::new(home)), fleet_flows: Default::default(), agent_bots: std::sync::OnceLock::new(), tool_relay: std::sync::OnceLock::new(),
         }
     }
 
@@ -280,8 +284,7 @@ impl MarketplaceService {
 
     async fn discover_skills(&self) -> (Vec<BuiltinOffer>, Vec<FolderSkill>) {
         let builtins = engine_skill_offers(&self.skills.engine).await;
-        let mut folders = stored_skills(&self.home, &self.skills.skills_dir, None);
-        folders.extend(project_skills(&self.home, &self.account_home).await);
+        let folders = stored_skills(&self.home, &self.skills.skills_dir, None);
         (builtins, folders)
     }
 
@@ -465,6 +468,35 @@ impl MarketplaceService {
                 state.apps.push(app);
                 Ok(state)
             }
+            "adopt-skill" => {
+                let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400,"Invalid old skill."))?;
+                if !valid_installed_skill(&skill) || skill.origin != "created" { return Err(no(422,"This old skill cannot be shared.")); }
+                if let Some(old) = state.skills.iter().find(|s| s.name == skill.name) {
+                    if skill_editor::package_digest(&old.files) == skill_editor::package_digest(&skill.files) && old.source == skill.source {
+                        return Err((200,json!({"installed":true})));
+                    }
+                    return Err(no(409,"Different skills use the same name. Neither copy was changed."));
+                }
+                if removal_for(&state,&skill.name).is_some() { return Err(no(409,"This skill has been deleted elsewhere. Restore it first.")); }
+                if self.files_on_this_box(&skill.name) && !self.skills.matching_legacy(&crate::skills::store::SkillPackage {name:skill.name.clone(),files:skill.files.clone(),source:None}) {
+                    return Err(no(409,"Different skills use the same name on the main computer. Neither copy was changed."));
+                }
+                state.skills.push(skill);
+                Ok(state)
+            }
+            "edit-skill" => {
+                let skill: InstalledSkill = serde_json::from_value(body["skill"].clone()).map_err(|_| no(400, "Invalid skill."))?;
+                if !valid_installed_skill(&skill) { return Err(no(422, "The skill’s files are invalid or too large.")); }
+                let original = opt(body, "original");
+                let old = original.and_then(|id| state.skills.iter().find(|s| s.name == id));
+                if original.is_some() && (old.is_none() || old.map(skill_revision).as_deref() != opt(body, "was")) { return Err(no(409, "The skill changed elsewhere. Read it again before saving.")); }
+                if old.is_some_and(|s| s.source.is_some() || s.origin == "catalog") { return Err(no(409, "This skill cannot be edited.")); }
+                if original != Some(skill.name.as_str()) && state.skills.iter().any(|s| s.name == skill.name) || self.files_on_this_box(&skill.name) { return Err(no(409, "There’s a skill with that name already.")); }
+                state.skills.retain(|s| Some(s.name.as_str()) != original);
+                if let Some(rems) = &mut state.removed_skills { rems.retain(|r| r.name != skill.name); }
+                state.skills.push(skill);
+                Ok(state)
+            }
             "save-skill" => {
                 let skill: InstalledSkill = serde_json::from_value(body.get("skill").cloned().unwrap_or(Value::Null)).map_err(|_| no(404, MISSING))?;
                 if !valid_installed_skill(&skill) { return Err(no(404, MISSING)); }
@@ -559,7 +591,7 @@ impl MarketplaceService {
     }
 
     async fn save(&self, item: &str, body: Value, places: &[PathBuf]) -> (u16, Value) {
-        let new = item == "save-skill" && body["was"].is_null();
+        let new = matches!(item, "save-skill" | "edit-skill") && body["was"].is_null();
         let saved = self.save_where_kept(item, body, places).await;
         if new && saved.0 == 200 {
             kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
@@ -583,11 +615,12 @@ impl MarketplaceService {
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
             let changes_app = matches!(item, "save-app" | "replace-app" | "remove-app");
-            if p.supports_app_snapshot && changes_app {
+            let wants_snapshot = changes_app || matches!(item, "edit-skill" | "adopt-skill");
+            if p.supports_app_snapshot && wants_snapshot {
                 body["wantSnapshot"] = json!(true);
             }
             let mut result = self.peers.forward(&p.key, PeerAct { method: "POST".into(), item: item.into(), body }).await;
-            if result.0 == 200 && changes_app {
+            if result.0 == 200 && wants_snapshot {
                 let snapshot = result.1.as_object_mut().and_then(|v| v.remove("installationSnapshot"));
                 let accepted = match snapshot {
                     Some(snapshot) => self.installations.accept_snapshot(snapshot).await.is_ok(),
@@ -599,7 +632,8 @@ impl MarketplaceService {
                         return no(409, &format!("{} couldn’t confirm the removal. Check Marketplace again before retrying.", p.name));
                     }
                 }
-                if accepted || item == "remove-app" {
+                if accepted && matches!(item,"edit-skill"|"adopt-skill") { self.reconcile(None,&[]); }
+                if changes_app && (accepted || item == "remove-app") {
                     self.connections.project_apps(None);
                     self.connections.clean_removed_connections();
                 }
@@ -622,6 +656,9 @@ impl MarketplaceService {
     }
 
     pub async fn marketplace_for_peer(&self, act: PeerAct) -> (u16, Value) {
+        if act.method == "GET" && act.item == "skill-name-check" {
+            return self.local_skill_name(&act.body).await;
+        }
         if act.method == "GET" && act.item == "installation-snapshot" {
             return match self.installations.snapshot(act.body["sequence"].as_u64()).await {
                 Ok(value) => (200, value),
@@ -640,10 +677,10 @@ impl MarketplaceService {
         if act.method == "POST" && matches!(act.item.as_str(), "check-local" | "add-local" | "remove-local") {
             return self.local_action(&act.item, &act.body);
         }
-        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "save-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
+        if act.method == "POST" && matches!(act.item.as_str(), "save-app" | "replace-app" | "save-skill" | "edit-skill" | "adopt-skill" | "remove-app" | "remove-skill" | "remove-skill-everywhere" | "restore-skill" | "agent-skills") {
             if self.installations.setup_state().is_none_or(|s| !s.main_here) { return no(409, "Marketplace changes are waiting for the main computer."); }
             let mut result = self.shared_mutation(&act.item, &act.body).await;
-            if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "remove-app")
+            if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "remove-app" | "edit-skill" | "adopt-skill")
                 && let Ok(snapshot) = self.installations.snapshot(None).await
                 && !snapshot.is_null()
             {
@@ -769,6 +806,9 @@ impl MarketplaceService {
     }
 
     async fn skill_get(&self, id: &str) -> (u16, Value) {
+        if self.files_on_this_box(id) && owned_skill_path(&self.home,&self.skills.skills_dir,&self.skills.skills_dir.join(id)) && !self.skills.skill_sources().contains_key(id) {
+            if let Err(answer) = self.adopt_legacy_skill(id).await { return answer; }
+        }
         let state = match self.read_state() { Ok(s) => s, Err(e) => return e };
         let skill = state.skills.iter().find(|x| x.name == id);
         let listed = self.catalog.catalog().skills.into_iter().find(|x| x.id == id);
@@ -827,21 +867,9 @@ impl MarketplaceService {
             for f in &mut skill.files { if f.path == "SKILL.md" { *f = edit.files[0].clone(); } }
             return self.save("save-skill", json!({ "skill": skill, "was": body.get("was") }), &[]).await;
         }
-        if removal_for(&state, id).is_some() { return no(404, MISSING); }
-        let (_, folders) = self.discover_skills().await;
-        let Some(f) = folders.into_iter().find(|x| x.id == id && x.folder == self.skills.skills_dir.join(id)) else { return no(404, MISSING); };
-        let _guard = match self.skills.mutation_lock() { Ok(g) => g, Err(e) => return no(409, &e.to_string()) };
-        if !owned_skill_path(&self.home, &self.skills.skills_dir, &f.folder) { return no(409, "Kuvo’s skills folder points outside its own directory."); }
-        // As Settings has it: one from GitHub is as it came, not edited.
         if self.skills.skill_sources().contains_key(id) { return no(409, &format!("{id} came from GitHub, so it isn’t edited here.")); }
-        if opt(body, "was") != Some(folder_rev(&f.folder, &f.text).as_str()) { return no(409, "The installed skill changed. Read it again first."); }
-        let (Some(desc), Some(instr)) = (opt(body, "description").filter(|d| !d.trim().is_empty()), opt(body, "instructions")) else {
-            return no(400, "Give the skill a description and instructions.");
-        };
-        let file = f.folder.join("SKILL.md");
-        if kuvo_store::files::text_of(&file).as_deref() != Some(f.text.as_str()) { return no(409, "It changed since you read it."); }
-        let doc = skill_document(skill_about(&f.text).name.as_deref().unwrap_or(id), desc, instr, &f.text);
-        match kuvo_store::files::write_atomic(&file, doc.as_bytes()) { Ok(()) => (200, json!({})), Err(e) => no(502, &e.to_string()) }
+        if self.files_on_this_box(id) { return no(409,"Open the skill again to bring it into your setup’s skill library before editing."); }
+        no(404,MISSING)
     }
 
     async fn skill_enabled(&self, id: &str, on: bool) -> (u16, Value) {
@@ -1099,6 +1127,9 @@ macro_rules! reg {
 }
 
 pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
+    reg!(routes, svc, get_kuvo_marketplace_skill_editor::Spec, |s, q, _b| s.editor_read(q.get("skill").map(String::as_str), q.get("after").map(String::as_str)).await);
+    reg!(routes, svc, post_kuvo_marketplace_skill_editor::Spec, |s, _q, b| s.editor_action(&b).await);
+    reg!(routes, svc, get_kuvo_marketplace_skill_name::Spec, |s, q, _b| s.check_skill_name(q.get("name").map(String::as_str).unwrap_or(""), q.get("skill").map(String::as_str)).await);
     reg!(routes, svc, get_kuvo_marketplace::Spec, |s, q, _b| s.catalog_view(&q).await);
     reg!(routes, svc, post_kuvo_marketplace_refresh::Spec, |s, _q, _b| match s.catalog.refresh().await {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),

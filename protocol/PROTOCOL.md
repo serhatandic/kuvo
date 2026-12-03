@@ -1073,6 +1073,9 @@ What a client must know that the routes don't say.
   `{folder}` (an absolute path to a named skill folder in another coding agent's skills on that
   computer). It copies the skill into Kuvo's store, refuses a name clash (409), and never changes
   the origin. The installed copy follows the ordinary Marketplace skill sharing rules.
+  With `marketplace.skills.editor`, the writing computer keeps drafts, checks editor versions, and
+  submits only explicit Save against the read shared revision. Read again with `after` to receive
+  streaming draft snapshots. See [the editor contract](../docs/architecture/skills.md#the-editor-rust-box-marketplaceskillseditor).
   See [integration sign-in routes](../docs/architecture/marketplace-sign-in.md).
 
 ## The browser

@@ -57,8 +57,8 @@ pub async fn global_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf
     roots
 }
 
-// Project skills are listed for reference, as in the original Marketplace.
-// Never treat the user's home (or a parent of it) as a project skill source.
+// Project skill roots are considered only for an explicit import. Never
+// treat the user’s home (or a parent of it) as a project skill source.
 fn project_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
     let mut bases = Vec::new();
     if let Ok(projects) = crate::git::projects::read_projects(home) {
@@ -85,7 +85,8 @@ fn project_skill_roots(home: &Path, account_home: &Path) -> Vec<PathBuf> {
 /// a synced folder which is a link. Imports use the package reader; they do not
 /// move or edit the original folder.
 pub async fn importable_skill(home: &Path, account_home: &Path, folder: &Path) -> Option<PathBuf> {
-    let roots = global_skill_roots(home, account_home).await;
+    let mut roots = global_skill_roots(home, account_home).await;
+    roots.extend(project_skill_roots(home,account_home));
     let valid = roots.iter().any(|root| folder.strip_prefix(root).is_ok_and(|rel| {
         !rel.as_os_str().is_empty() && rel.components().all(|part| matches!(part, std::path::Component::Normal(_)))
     }));
@@ -182,16 +183,6 @@ pub fn stored_skills(home: &Path, skills: &Path, only: Option<&HashSet<String>>)
     if !plain_store_root(home, skills) { return Vec::new(); }
     scan_skills(&[skills.to_owned()], only)
         .into_iter().filter(|skill| owned_skill_path(home, skills, &skill.folder)).collect()
-}
-
-pub async fn project_skills(home: &Path, account_home: &Path) -> Vec<FolderSkill> {
-    // Compare roots before visiting any files; an alias to a global agent root
-    // must not turn it into a project skill.
-    let roots = project_skill_roots(home, account_home);
-    if roots.is_empty() { return Vec::new(); }
-    let external: Vec<_> = global_skill_roots(home, account_home).await.into_iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
-    let roots: Vec<_> = roots.into_iter().filter(|root| !external.iter().any(|p| root.starts_with(p))).collect();
-    scan_skills(&roots, None)
 }
 
 pub fn archived_skill(trash_dir: &Path, id: &str) -> Option<ArchivedSkill> {

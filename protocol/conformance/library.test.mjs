@@ -834,7 +834,7 @@ test("Add to Kuvo reads from the current added-agent account layout", { skip: bo
   assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
 });
 
-test("Marketplace keeps project skills visible without changing their files", { skip: boxBinary().typescript && "The reference allowed removing external folders." }, async t => {
+test("Marketplace neither lists nor changes another tool’s project skills", { skip: boxBinary().typescript && "The reference allowed removing external folders." }, async t => {
   const { computer } = await bench(t);
   const box = await computer("ProjectSkill");
   const account = box.env.HOME ?? box.env.USERPROFILE;
@@ -849,15 +849,17 @@ test("Marketplace keeps project skills visible without changing their files", { 
   const ready = await box.start().ready();
   const ask = (method, route, body) => request(ready,method,route,body,{"x-kuvo-from":"app"});
   const card = (await ask("GET","kuvo/marketplace")).json.areas[2].items.find(s=>s.id==="project-test");
-  assert.ok(card);
-  assert.deepEqual(card.actions,[]);
+  assert.equal(card,undefined);
   const route = "kuvo/marketplace/skills/project-test";
   const detail = await ask("GET",route);
-  assert.equal(detail.status,200,detail.text);
-  assert.deepEqual(detail.json.actions,[]);
-  assert.equal((await ask("DELETE",route,{was:detail.json.revision})).status,409);
+  assert.equal(detail.status,404,detail.text);
+  assert.equal((await ask("DELETE",route)).status,404);
   assert.equal((await ask("POST",route+"/enabled",{on:false})).status,404);
   assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
+  const imported=await ask("POST","kuvo/marketplace/skills/add-to-kuvo",{folder});
+  assert.equal(imported.status,200,imported.text);
+  assert.equal(readFileSync(path.join(folder,"SKILL.md"),"utf8"),text);
+  assert.equal(readFileSync(path.join(box.home,"config/opencode/skills/project-test/SKILL.md"),"utf8"),text);
 });
 
 test("Marketplace's Restore never brings a skill back beside another tool's skill of its name", { skip: boxBinary().typescript && "The reference asks only a running OpenCode, which this bench doesn't run." }, async t => {

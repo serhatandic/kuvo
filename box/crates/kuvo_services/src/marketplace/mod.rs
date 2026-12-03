@@ -21,7 +21,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo"];
+pub const FEATURES: &[&str] = &["marketplace", "marketplace.skills.remove", "marketplace.integrations", "marketplace.sign-in-all", "marketplace.app-snapshot", "marketplace.skills.add-to-kuvo", "marketplace.skills.editor"];
 
 pub struct ResidentMarketplace {
     pub service: Arc<routes::MarketplaceService>,
@@ -120,6 +120,7 @@ impl ResidentMarketplace {
     }
 
     pub async fn stop(self) {
+        self.service.editor.stop_all();
         self.projection.abort();
         if let Some(relay) = self.relay {
             relay.stop().await;

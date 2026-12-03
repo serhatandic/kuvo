@@ -695,6 +695,11 @@ pub async fn run(
     )
     .await;
     resident_marketplace.service.give_tool_relay(tools.clone());
+    if let (Some(native), Some(agents)) = (browser_tools.as_ref(), engine.agent_source()) {
+        let editor = resident_marketplace.service.editor.clone();
+        editor.set_agents(agents);
+        native.set_skill_editor(editor);
+    }
     let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone());
     wakes.register(&mut routes);
     // (A machine names itself on its asks; a Mac's own aren't named.)
@@ -1273,6 +1278,7 @@ pub async fn run(
     browser_downloads.abort();
     let _ = browser_downloads.await;
     browser_install.stop().await;
+    resident_marketplace.service.editor.stop_all();
     if let Some(agents) = agent_shutdown {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),

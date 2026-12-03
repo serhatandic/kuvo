@@ -104,6 +104,7 @@ const areas = new Map([
   ["artifact-durability", "./artifact-durability.test.mjs"],
   ["crash-durability", "./crash-durability.test.mjs"],
   ["skill-durability", "./skill-durability.test.mjs"],
+  ["skill-editor", "./skill-editor.test.mjs"],
   ["letter-durability", "./letter-durability.test.mjs"],
   ["bot-durability", "./bot-durability.test.mjs"],
   ["bots-held", "./bots-held.test.mjs"],
