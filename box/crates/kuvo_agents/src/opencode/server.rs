@@ -11,7 +11,7 @@ use std::{
     fs, io,
     net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as Plain},
+    sync::{Arc, Mutex as Plain, Weak},
     time::Duration,
 };
 
@@ -201,6 +201,15 @@ impl From<Failure> for io::Error {
 /// The one server, shared by every OpenCode conversation, sign-in and refresh here.
 #[derive(Clone)]
 pub struct Server(Arc<Inner>);
+
+/// A callback to the server from its tool relay must not keep that relay alive in a cycle.
+pub struct WeakServer(Weak<Inner>);
+
+impl WeakServer {
+    pub fn upgrade(&self) -> Option<Server> {
+        self.0.upgrade().map(Server)
+    }
+}
 
 struct Inner {
     folder: PathBuf,
@@ -411,6 +420,10 @@ impl Use {
 }
 
 impl Server {
+    pub fn downgrade(&self) -> WeakServer {
+        WeakServer(Arc::downgrade(&self.0))
+    }
+
     /// `root`: the box's home, where the program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
         let client = reqwest::Client::builder()

@@ -189,3 +189,59 @@ fn the_legacy_worktree_directory_string_survives_as_given() {
         br#"{"worktree":"/legacy/worktree","branch_prefix":"kept/"}"#
     );
 }
+
+#[test]
+fn an_mcp_server_added_in_opencode_stays_when_kuvos_projection_changes() {
+    use kuvo_store::settings::project_opencode;
+    let home = tempfile::tempdir().unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    let kuvo_server = json!({"type":"local","command":["kuvo-sample"]});
+    assert!(matches!(paths.change_settings(&json!([{"path":["mcp","servers","kuvo-sample"],"value":kuvo_server}])), SettingsChanged::Ok(_)));
+    project_opencode(home.path()).unwrap();
+    let native = home.path().join("config/opencode/opencode.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&native).unwrap()).unwrap();
+    let own = json!({"type":"local","command":["native-sample"]});
+    config["mcp"]["servers"]["native-sample"] = own.clone();
+    fs::write(&native, serde_json::to_vec(&config).unwrap()).unwrap();
+    assert!(matches!(paths.change_settings(&json!([{"path":["mcp","servers","kuvo-sample"],"value":null}])), SettingsChanged::Ok(_)));
+    project_opencode(home.path()).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(native).unwrap()).unwrap();
+    assert_eq!(config["mcp"]["servers"], json!({"native-sample":own}));
+}
+
+#[test]
+fn old_marketplace_projections_with_resolved_file_references_are_retired_exactly() {
+    use kuvo_store::settings::{FILE, project_opencode, retire_opencode_marketplace};
+    let home = tempfile::tempdir().unwrap();
+    let paths = ConfigPaths::for_home(home.path(), true);
+    let recorded = json!({"type":"remote","url":"https://mcp.invalid","headers":{"Authorization":"Bearer {file:token.txt}"}});
+    assert!(matches!(paths.change_settings(&json!([
+        {"path":["mcp","servers","marketplace-owned"],"value":recorded},
+        {"path":["mcp","servers","marketplace-edited"],"value":recorded},
+    ])), SettingsChanged::Ok(_)));
+    project_opencode(home.path()).unwrap();
+    let own = home.path().join("config/opencode/opencode.json");
+    let mut projected: serde_json::Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+    assert_eq!(projected["mcp"]["servers"]["marketplace-owned"]["headers"]["Authorization"],
+        format!("Bearer {{file:{}}}", home.path().join("box/token.txt").display()));
+    projected["mcp"]["servers"]["marketplace-edited"]["url"] = json!("https://another.invalid");
+    fs::write(&own, serde_json::to_vec(&projected).unwrap()).unwrap();
+    let entries = serde_json::Map::from_iter([
+        ("marketplace-owned".into(), recorded.clone()),
+        ("marketplace-edited".into(), recorded),
+    ]);
+    let canonical = fs::read(home.path().join(FILE)).unwrap();
+    retire_opencode_marketplace(home.path(), &entries, &serde_json::Map::new()).unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&fs::read(&own).unwrap()).unwrap();
+    assert!(after["mcp"]["servers"].get("marketplace-owned").is_none());
+    assert_eq!(after["mcp"]["servers"]["marketplace-edited"], projected["mcp"]["servers"]["marketplace-edited"]);
+    assert_eq!(fs::read(home.path().join(FILE)).unwrap(), canonical);
+    assert!(matches!(paths.change_settings(&json!([
+        {"path":["mcp","servers","marketplace-owned"],"value":null},
+        {"path":["mcp","servers","marketplace-edited"],"value":null},
+    ])), SettingsChanged::Ok(_)));
+    project_opencode(home.path()).unwrap();
+    let next: serde_json::Value = serde_json::from_slice(&fs::read(own).unwrap()).unwrap();
+    assert!(next["mcp"]["servers"].get("marketplace-owned").is_none());
+    assert_eq!(next["mcp"]["servers"]["marketplace-edited"], projected["mcp"]["servers"]["marketplace-edited"]);
+}

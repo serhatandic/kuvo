@@ -1899,6 +1899,22 @@ describe("Codex in the session's modes, and MCP asks", { skip }, () => {
     await box.codex.idles(id);
   });
 
+  test("Ask First still asks about an integration call on Kuvo's shared MCP server", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+    const { id } = await box.begin([
+      mcpAsk("integration-named", "kuvo-browser", "integration_docs__write_page"),
+      mcpAsk("integration-generic", "kuvo-browser", "integration_call"),
+    ], { ask: true });
+    const named = await until(async () => (await box.codex.permissions(id))[0], "No card for the integration's named tool.");
+    assertMatch(named, { action: "marketplace-docs_write_page" });
+    await box.codex.replyPermission(id, named.id, "reject");
+    assertMatch((await box.codex.answeredFor("integration-named")).result, { action: "decline" });
+    const generic = await until(async () => (await box.codex.permissions(id)).find(card => card.id !== named.id), "No card for the generic integration call.");
+    assertMatch(generic, { action: "kuvo-browser_integration_call" });
+    await box.codex.replyPermission(id, generic.id, "reject");
+    assertMatch((await box.codex.answeredFor("integration-generic")).result, { action: "decline" });
+    await box.codex.idles(id);
+  });
+
   test("what an MCP server asks is its form, and the answers go back typed as it asked", { timeout: 60000 }, async () => {
     const { id } = await box.begin([{ ask: ["mcpServer/elicitation/request", { itemId: "fm1", serverName: "tickets", message: "Which ticket?", mode: "form",
       requestedSchema: { type: "object", required: ["number"], properties: { number: { type: "integer", title: "Number" }, urgent: { type: "boolean", title: "Urgent" } } } }] }]);

@@ -10,6 +10,7 @@
 //! same address with the same key. The next resident keeps the keys of
 //! conversations that still have live holders, and prunes only with a complete inventory.
 
+mod integrations;
 mod places;
 mod servers;
 mod settings_servers;
@@ -19,6 +20,7 @@ pub use places::ToolPlaces;
 pub(crate) use places::TOOL_SERVER_NAME;
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
 pub use settings_servers::{EngineApi, SettingsServers};
+pub(crate) use integrations::permission_action as integration_action;
 
 use futures_util::{StreamExt, future::join_all};
 use http::{HeaderValue, Method, Request, Response, StatusCode, header, request::Parts};
@@ -52,7 +54,7 @@ use std::{
 };
 use tokio::{
     net::TcpListener,
-    sync::{OnceCell, mpsc, oneshot},
+    sync::{OnceCell, mpsc, oneshot, watch},
     task::JoinHandle,
     time::Instant,
 };
@@ -210,6 +212,7 @@ struct Inner {
     listening: OnceCell<(u16, JoinHandle<()>)>,
     stop: CancellationToken,
     idle_changed: Arc<tokio::sync::Notify>,
+    tools_changed: watch::Sender<()>,
     client: reqwest::Client,
     host: Arc<dyn ServerHost>,
 }
@@ -231,6 +234,7 @@ struct State {
     forwarder: Option<PathBuf>,
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
+    integrations: integrations::IntegrationSessions,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -289,6 +293,7 @@ impl ToolRelay {
             listening: OnceCell::new(),
             stop: CancellationToken::new(),
             idle_changed: Arc::default(),
+            tools_changed: watch::channel(()).0,
             client,
             host,
         })))
@@ -313,6 +318,67 @@ impl ToolRelay {
 
     pub fn set_native(&self, native: Arc<dyn NativeTools>) {
         self.state().native = Some(native);
+    }
+
+    /// Watch the resident's private projection of connected integrations.
+    /// The projection changes atomically, including when a sign-in is refused.
+    pub fn watch_tool_catalog(&self, path: PathBuf) {
+        let relay = Arc::downgrade(&self.0);
+        let stop = self.0.stop.clone();
+        let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+        files.set_files(vec![path.clone()]);
+        let mut previous = std::fs::read(&path).ok();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = files.changed() => {}
+                }
+                let current = tokio::fs::read(&path).await.ok();
+                if current != previous {
+                    previous = current;
+                    let Some(inner) = relay.upgrade() else { return };
+                    let relay = ToolRelay(inner);
+                    let catalog = previous.as_ref().and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok()).unwrap_or_default();
+                    relay.state().integrations.retain_current(&catalog);
+                    relay.0.tools_changed.send_replace(());
+                }
+            }
+        });
+    }
+
+    /// Notify MCP connections that the available tool list has changed.
+    pub fn tools_changed(&self) {
+        self.state().integrations.clear();
+        self.0.tools_changed.send_replace(());
+    }
+
+    fn tool_events(&self) -> Response<Body> {
+        let receiver = self.0.tools_changed.subscribe();
+        let stop = self.0.stop.clone();
+        // Include a first notification to cover changes between initialize/list and
+        // connecting to the event stream, including a resident update.
+        let stream = futures_util::stream::unfold(
+            (receiver, stop, true),
+            |(mut receiver, stop, first)| async move {
+                if !first {
+                    tokio::select! {
+                        () = stop.cancelled() => return None,
+                        changed = receiver.changed() => changed.ok()?,
+                    }
+                }
+                let data = Bytes::from_static(
+                    b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+                );
+                Some((Ok::<_, io::Error>(Frame::data(data)), (receiver, stop, false)))
+            },
+        );
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(BoxBody::new(StreamBody::new(stream)))
+            .expect("valid MCP event stream")
     }
 
     fn native(&self) -> Option<Arc<dyn NativeTools>> {
@@ -546,6 +612,7 @@ impl ToolRelay {
             if let Some(key) = state.keys.remove(session) {
                 state.sessions.remove(&key);
             }
+            state.integrations.forget(session);
             let mut stopping = state.servers.forget(session);
             stopping.extend(state.programs.remove(session));
             self.keep_changed(&state);
@@ -565,6 +632,7 @@ impl ToolRelay {
         self.0.stop.cancel();
         let programs = {
             let mut state = self.state();
+            state.integrations.clear();
             let mut all = std::mem::take(&mut state.programs).into_values().collect::<Vec<_>>();
             all.extend(state.servers.stop_all());
             all
@@ -683,6 +751,9 @@ impl ToolRelay {
         let Some(session) = key.and_then(|key| self.state().sessions.get(key).cloned()) else {
             return text(StatusCode::UNAUTHORIZED, "Not allowed.");
         };
+        if request.method() == Method::GET && request.uri().path() == "/mcp" {
+            return self.tool_events();
+        }
         let target = match request.uri().path().strip_prefix("/mcp/") {
             Some(named) => match percent_encoding::percent_decode_str(named).decode_utf8() {
                 Ok(name) => Target::Server(name.into_owned()),
@@ -782,7 +853,26 @@ impl ToolRelay {
                     }
                     let _guard = NativeCall { relay: relay.clone(), key, cancel: cancel.clone() };
                     let caller = if session == ENGINE_SESSION { message["params"]["_meta"]["ai.opencode/sessionID"].as_str().filter(|id| id.strip_prefix("ses_").is_some_and(|rest| (1..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric()))).map(str::to_owned) } else { Some(session.to_owned()) };
-                    let answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress);
+                    let answer = async {
+                        // A fresh integration catalog is independent of the
+                        // native tool server's own definitions.
+                        let integrated = relay.integration_request(session, caller.as_deref(), &message).await;
+                        if message["method"] == "tools/call" && let Some(result) = integrated.as_ref() {
+                            return json!({"jsonrpc":"2.0","id":id,"result":result});
+                        }
+                        let initializing = message["method"] == "initialize";
+                        let mut answer = native.request(caller.as_deref(), session != ENGINE_SESSION, message, cancel.clone(), progress).await;
+                        if initializing && answer["result"].is_object() {
+                            answer["result"]["capabilities"]["tools"]["listChanged"] = json!(true);
+                            let note = answer["result"]["instructions"].as_str().unwrap_or_default();
+                            answer["result"]["instructions"] = json!(format!("{note}\nKuvo integrations can change during this conversation. Use the named integration tools when present; if a service's tools are missing, use integration_list and integration_call to discover and call currently connected integrations, without restarting."));
+                        }
+                        if let Some(integrated) = integrated
+                            && let (Some(tools), Some(extra)) = (answer["result"]["tools"].as_array_mut(), integrated["tools"].as_array()) {
+                            tools.extend(extra.iter().cloned());
+                        }
+                        answer
+                    };
                     tokio::pin!(answer);
                     tokio::select! {
                         result = &mut answer => (!cancel.is_cancelled()).then_some(result),
