@@ -92,7 +92,7 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     assert_eq!(reply["setup"]["computers"][0]["name"], "Mini");
     assert_eq!(
         reply["paths"][0]["steps"],
-        json!(["Sidebar", "Computers", "Add a Machine…"])
+        json!(["Sidebar", "Computers", "Add a Computer…"])
     );
     assert!(
         reply["setup"]["accountsOnAgentComputer"].is_null(),

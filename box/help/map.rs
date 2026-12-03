@@ -370,7 +370,6 @@ impl Navigation {
                 "Sidebar".into(),
                 self.area("Computers"),
                 "{computer}".into(),
-                "Manage".into(),
             ];
         }
         if source == "box/crates/kuvo_agents/src/account_rows.rs" {
@@ -488,14 +487,10 @@ impl Navigation {
             _ => vec!["Kuvo".into()],
         };
         let extra: &[&str] = match (file, function) {
-            ("computers.rs", "page_items" | "row") => &["{computer}"],
-            ("computers_manage.rs", "lead_sheet") => {
-                &["{computer}", "Role in this setup", "Change main computer"]
-            }
-            ("computers_manage.rs", "remove_sheet" | "remove_last_sheet") => {
-                &["{computer}", "Manage", "Remove from setup"]
-            }
-            ("computers_manage.rs", "role_items") => &["{computer}", "Role in this setup"],
+            ("computers.rs", "page_items" | "row" | "quiet_actions") => &["{computer}"],
+            ("computers_manage.rs", "lead_sheet") => &["{computer}", "Make Main"],
+            ("computers_manage.rs", "remove_sheet") => &["{computer}", "Unlink…"],
+            ("computers_manage.rs", "remove_last_sheet") => &["{computer}", "Wipe…"],
             ("computers_manage.rs", "head") => &["{computer}"],
             ("computers.rs", "add_form" | "add_page" | "add_items") => &["Add a Computer…"],
             ("computers.rs", _) if section == Some("add") => &["Add a Computer…"],
@@ -608,14 +603,29 @@ impl Scanner<'_> {
         if self.source.ends_with("/settings/new_sessions.rs") {
             keywords.push("new sessions start default".into());
         }
-        if self.source.ends_with("/kuvo_peers/src/manage.rs") && self.function == "actions" {
-            keywords.push("remove from setup".into());
+        // These tiles are the tools under Open on the New tab page, rather than
+        // the already-open tool's tab name.
+        if self.source.ends_with("/panel/new_tab.rs") && self.function == "tiles" {
+            keywords.push("open".into());
+        }
+        if self.source.ends_with("/kuvo_peers/src/manage.rs")
+            && self.function == "actions"
+            && matches!(label.as_str(), "Unlink…" | "Remove…")
+        {
+            keywords.push("remove computer from setup".into());
         }
         // Some labels are platform-specific facts supplied at runtime rather than cfg branches.
         if label == "Show in Finder" || label == "Open System Settings" {
             platforms.retain(|s| *s == "mac");
         }
-        self.emit_at(self.path(), label, kind, span, &platforms, keywords);
+        let path = self.path();
+        if self.source.ends_with("/computers_manage.rs") && self.function == "remove_sheet" {
+            // Older setup formats offer Remove… rather than Unlink… for the same sheet.
+            let mut legacy = path.clone();
+            *legacy.last_mut().expect("remove sheet parent") = "Remove…".into();
+            self.emit_at(legacy, label.clone(), kind, span, &platforms, keywords.clone());
+        }
+        self.emit_at(path, label, kind, span, &platforms, keywords);
     }
 
     fn choices(&mut self, expr: &Expr, kind: &str) {
@@ -766,6 +776,10 @@ impl Scanner<'_> {
                     }
                 }
                 if self.source.ends_with("/kuvo_peers/src/manage.rs") && key.value() == "label" {
+                    // Nested confirmation labels are not page controls.
+                    if self.function == "actions" && id.is_none() {
+                        continue;
+                    }
                     if matches!(id.as_deref(), Some("rename" | "remove")) {
                         label.push('…');
                     }
@@ -1091,38 +1105,6 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         }
         visit::visit_expr_method_call(self, call);
     }
-    fn visit_expr_tuple(&mut self, node: &'ast syn::ExprTuple) {
-        // Computers' actions are assembled into row tuples before drawing the controls.
-        if self.source.ends_with("/computers_manage.rs")
-            && self.function == "role_items"
-            && let Some(Expr::Struct(choice)) = node.elems.iter().nth(1)
-            && choice
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "Lead")
-            && let Some(label) = node.elems.first().and_then(lit)
-        {
-            self.emit(label, "button", node.span());
-        }
-        if self.source.ends_with("/computers.rs")
-            && self.function == "page_items"
-            && matches!(node.elems.first(), Some(Expr::MethodCall(call)) if call.method == "row")
-            && let Some(label) = node.elems.iter().nth(1).and_then(lit)
-        {
-            let mut path = self.path();
-            path.push("Manage".into());
-            self.emit_at(
-                path,
-                label,
-                "control",
-                node.span(),
-                &self.platforms.clone(),
-                Vec::new(),
-            );
-        }
-        visit::visit_expr_tuple(self, node);
-    }
     fn visit_local(&mut self, node: &'ast syn::Local) {
         // The remove button's exact label is conditional on the setup format
         // in the computer's route. The view adds the ellipsis for its sheet.
@@ -1311,6 +1293,7 @@ fn validate(root: &Path, map: &Value) {
     )
     .expect("help questions JSON");
     let entries = map["entries"].as_array().expect("help map entries");
+    let mut failures = Vec::new();
     for fixture in questions.as_array().expect("questions array") {
         let expected: BTreeSet<_> = fixture["platforms"]
             .as_array()
@@ -1324,10 +1307,12 @@ fn validate(root: &Path, map: &Value) {
             .flat_map(|e| e["platforms"].as_array().expect("entry platforms"))
             .map(|p| p.as_str().expect("platform name"))
             .collect();
-        assert_eq!(
-            actual, expected,
-            "Help path went stale for {}: expected {} on {:?}",
-            fixture["question"], fixture["path"], expected
-        );
+        if actual != expected {
+            failures.push(format!(
+                "Help path went stale for {}: expected {} on {:?}, found {:?}",
+                fixture["question"], fixture["path"], expected, actual
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
