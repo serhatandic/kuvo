@@ -118,7 +118,7 @@ pub fn plain_store_root(home: &Path, skills: &Path) -> bool {
             .chain(std::iter::once(anchor))
             .all(|path| match fs::symlink_metadata(path) {
                 Ok(meta) => real_directory(&meta),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
                 _ => false,
             })
     })
