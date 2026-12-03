@@ -821,7 +821,7 @@ impl Render for BotsView {
             let page = self.new_page(&templates, cx);
             let sheet = self.sheet().cloned().map(|sheet| {
                 let content = self.sheet_content(sheet, cx);
-                crate::overlay::sheet("bots-sheet", content, cx)
+                crate::overlay::sheet("bots-sheet", content, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_editor(cx)), cx)
             });
             return div()
                 .id("bots-page")
@@ -863,7 +863,7 @@ impl Render for BotsView {
         });
         let sheet = self.sheet().cloned().map(|sheet| {
             let content = self.sheet_content(sheet, cx);
-            crate::overlay::sheet("bots-sheet", content, cx)
+            crate::overlay::sheet("bots-sheet", content, crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_editor(cx)), cx)
         });
         div()
             .id("bots-page")

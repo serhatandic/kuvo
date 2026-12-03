@@ -553,6 +553,6 @@ impl Render for CreateProject {
                         ),
                     ),
             );
-        crate::overlay::sheet("create-project-backdrop", div().id("create-project-motion").occlude().child(card).animate_in(Direction::FromTop, true), cx)
+        crate::overlay::sheet("create-project-backdrop", div().id("create-project-motion").occlude().child(card).animate_in(Direction::FromTop, true), crate::overlay::closing(cx, |_: &mut Self, _, cx| cx.emit(CreateProjectEvent::Cancelled)), cx)
     }
 }

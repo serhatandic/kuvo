@@ -345,7 +345,7 @@ impl Workspace {
             cx,
         );
         // (Its card takes its own presses, so only the dimming around it dismisses: #5475.)
-        Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), cx))
+        Some(crate::overlay::sheet("remove-project-sheet", gpui::div().id("remove-project-card").occlude().child(card), crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_remove_project(cx)), cx))
     }
 }
 

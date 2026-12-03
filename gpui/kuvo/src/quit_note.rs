@@ -46,7 +46,7 @@ pub fn note_seen(cx: &mut App) {
 /// Cancel (Escape) and Quit (Return).
 pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + Clone + 'static, quit: impl Fn(&mut Window, &mut App) + Clone + 'static, cx: &App) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let (on_cancel, on_quit) = (cancel.clone(), quit.clone());
+    let (on_cancel, on_quit, on_backdrop) = (cancel.clone(), quit.clone(), cancel.clone());
     let keys = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| match event.keystroke.key.as_str() {
         "escape" => cancel(window, cx),
         "enter" => quit(window, cx),
@@ -110,6 +110,7 @@ pub fn card(focus: &gpui::FocusHandle, cancel: impl Fn(&mut Window, &mut App) + 
                         .child(Button::new("quit-note-quit", "Quit").primary().on_click(move |_, window, cx| on_quit(window, cx))),
                 )
                 .animate_in(Direction::FromTop, true),
+        on_backdrop,
         cx,
     )
 }

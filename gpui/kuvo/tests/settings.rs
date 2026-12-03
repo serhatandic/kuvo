@@ -1416,7 +1416,8 @@ fn usage_notices_change_as_one_part_from_the_version_read(cx: &mut TestAppContex
 }
 
 /// #5509: sessions archive by themselves after N days without activity, or once their PR is merged,
-/// both off until chosen, each sent on its own to the box's usage settings.
+/// both off until chosen, each sent on its own to the box's usage settings. They're among the
+/// settings of sessions (Your settings › Agents), not on the Usage tab where their route is.
 #[gpui::test]
 fn auto_archive_is_two_rows_off_by_default_each_sent_alone(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -1424,6 +1425,9 @@ fn auto_archive_is_two_rows_off_by_default_each_sent_alone(cx: &mut TestAppConte
     cx.simulate_resize(size(px(1280.), px(2400.)));
     cx.run_until_parked();
     section(&workspace, cx, "Usage");
+    assert!(shown(cx, "notice-close-switch") && !shown(cx, "auto-archive-days") && !shown(cx, "auto-archive-merged-switch"), "not on Usage");
+    side(&workspace, cx, Side::Yours);
+    click(cx, "setting-agents");
     assert!(shown(cx, "auto-archive-days") && shown(cx, "auto-archive-merged-switch"));
     assert!(shown(cx, "auto-archive-days-menu"), "a menu of the days, showing Off");
     click(cx, "auto-archive-days-menu");

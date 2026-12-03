@@ -2251,7 +2251,10 @@ impl Render for ComputersView {
                 }),
                 cx,
             );
-            sheet(card, cx)
+            sheet(card, crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            }), cx)
         });
         let loading = self.items.iter().all(|item| matches!(item, Item::Title { .. } | Item::Top | Item::End | Item::Note { busy: true, .. }))
             .then(|| self.items.iter().find_map(|item| match item { Item::Note { words, busy: true, .. } => Some(words.clone()), _ => None })).flatten();
