@@ -288,10 +288,22 @@ pub struct FinishedTool {
 impl FinishedTool {
     /// The call from `event`, where it's one that finished well.
     pub fn of(event: &TurnEvent) -> Option<Self> {
-        let TurnEvent::Tool { id, name, state: ToolState::Completed { input, content }, metadata } = event else {
+        let TurnEvent::Tool {
+            id,
+            name,
+            state: ToolState::Completed { input, content },
+            metadata,
+        } = event
+        else {
             return None;
         };
-        Some(Self { id: id.clone(), name: name.clone(), input: input.clone(), content: content.clone(), metadata: metadata.clone() })
+        Some(Self {
+            id: id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+            content: content.clone(),
+            metadata: metadata.clone(),
+        })
     }
 }
 
@@ -397,6 +409,8 @@ pub enum DirectPlanStatus {
     Ready,
     NoPlan,
     Failed,
+    TimedOut,
+    Changed,
 }
 
 /// Facts available from a direct account read, not a turn notification.
@@ -412,12 +426,12 @@ pub struct DirectPlanReading {
     pub only_resets: bool,
 }
 impl DirectPlanReading {
-    pub fn failed(sign_in: String) -> Self {
+    pub fn failed(sign_in: String, status: DirectPlanStatus) -> Self {
         let mut reading = Self::windows(PlanLimitReading {
             windows: vec![],
             sign_in: Some(sign_in),
         });
-        reading.status = DirectPlanStatus::Failed;
+        reading.status = status;
         reading
     }
 
