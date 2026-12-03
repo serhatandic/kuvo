@@ -336,8 +336,8 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
             }
         })
         .collect::<Vec<_>>();
-    let choose = |who: Who, title: String, line: Option<&str>| {
-        let now = how_of(&grants, &who, known.computer_key.as_deref());
+    let choose = |who: Who, title: String, line: Option<&str>, current: Option<&str>| {
+        let now = current.unwrap_or_else(|| how_of(&grants, &who, known.computer_key.as_deref()));
         let choices = [
             ("own", "On Its Own"),
             ("ask", "Asks Each Time"),
@@ -372,6 +372,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
                 },
                 bot.name.clone(),
                 None,
+                None,
             )
         })
         .collect::<Vec<_>>();
@@ -382,19 +383,20 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
             Who::Project { project: (*project).clone() },
             std::path::Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| (*project).clone()),
             Some(&line),
+            Some(if grant.how == How::Own {"own"}else{"ask"}),
         );
-        field["value"] = json!(if grant.how == How::Own {"own"}else{"ask"});
         if grant.computer.is_some() && grant.computer != known.computer_key {
             field["id"] = json!(format!("remote-project-{}-{project}", grant.computer.as_deref().unwrap_or_default()));
             field["can"] = json!({"why":computer.map(|name|format!("Change this permission on {name}.")).unwrap_or_else(||"Change this permission on its computer.".into())});
         }
         fields.push(field);
     }
-    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Applies to every bot unless a separate rule requires it to ask.")));
+    fields.push(choose(Who::Bots { bots: true }, "My bots".into(), Some("Applies to every bot unless a separate rule requires it to ask."), None));
     fields.push(choose(
         Who::Everyone { everyone: true },
         "Every agent".into(),
         Some("Applies even when a bot or project has no separate rule."),
+        None,
     ));
     let others = known
         .bots
