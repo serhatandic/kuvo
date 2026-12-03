@@ -51,6 +51,7 @@ pub mod parts;
 pub mod paths;
 pub mod permissions;
 pub mod pictures;
+pub mod plans;
 pub mod place;
 pub mod printed;
 pub mod pty;

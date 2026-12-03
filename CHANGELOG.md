@@ -16,15 +16,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
 - In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
 - With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
+- Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
+
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
+- Claude usage uses the account’s own plan and current limits, including model-specific weekly limits.
+- OpenCode Go shares readings for the same confirmed sign-in across computers and distinguishes saved keys from subscriptions.
 
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.
 - Outputs counts every listed file, including pasted pictures and pictures from agents, even in conversations with hundreds of files.
+- Computers is one quiet list: each computer's name, what's at work there and whether it can be reached, with Kuvo's update said once at the top. A computer that's behind or away says so plainly, and what's at work on it opens from its page.
+- Rent a sandbox or get a work licence from Plans: pick one, sign in with a code sent by email, and pay in your browser. Sandboxes show among your computers with their plan, and Settings › Account shows your plan, renewal and invoices.
 
 - Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
 - Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.
