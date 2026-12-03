@@ -22,6 +22,7 @@ use syn::{
 const APP: &str = "gpui/kuvo/src";
 const SETTINGS: &str = "box/crates/kuvo_services/src/settings";
 const SYSTEMS: &[&str] = &["mac", "linux", "windows"];
+const ACCOUNT_FACTS: &str = "box/crates/kuvo_work/src/queue/github/account_facts.rs";
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
     for file in fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display())) {
@@ -253,6 +254,26 @@ impl Navigation {
                     .unwrap_or_else(|| panic!("Help parent {id} moved or disappeared")),
             );
         }
+        let account_facts = parse(root, ACCOUNT_FACTS);
+        let sign_in =
+            account_facts
+                .items
+                .iter()
+                .find_map(|item| {
+                    if let Item::Const(c) = item
+                        && c.ident == "SIGN_IN_WORDS"
+                        && let Expr::Struct(words) = &*c.expr
+                    {
+                        return words.fields.iter().find_map(|field| {
+                    if matches!(&field.member, syn::Member::Named(member) if member == "first") {
+                        lit(&field.expr)
+                    } else { None }
+                });
+                    }
+                    None
+                })
+                .expect("Help sign-in button moved or disappeared");
+        nav.parent_labels.insert("Sign In".into(), sign_in);
         // The current box advertises marketplace.integrations. That client branch
         // uses section_label's literal; the enum's "Apps" is the legacy label.
         let market = parse(root, &format!("{APP}/marketplace.rs"));
@@ -354,7 +375,12 @@ impl Navigation {
         }
         if source == "box/crates/kuvo_agents/src/account_rows.rs" {
             let mut path = self.settings("accounts", false);
-            path.extend(["{account}".into(), "Sign in".into()]);
+            path.extend(["{account}".into(), self.parent_labels["Sign In"].clone()]);
+            return path;
+        }
+        if source == ACCOUNT_FACTS {
+            let mut path = self.settings("accounts", false);
+            path.push("{account}".into());
             return path;
         }
         if source == "box/crates/kuvo_setup/src/preferences.rs" {
@@ -496,7 +522,7 @@ impl Navigation {
             ("panel/process.rs", _) => &["Process"],
             ("browser_view/element.rs" | "browser_view/mod.rs", _) => &["Browser"],
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
-            ("settings/sign_in.rs", _) => &["Sign in"],
+            ("settings/sign_in.rs", _) => &["{account}", "Sign In"],
             ("marketplace.rs", "app_sheet") => &["Apps", "{app}"],
             ("marketplace.rs", "agent_sheet") => &["Agents", "{agent}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Skills", "{skill}"],
@@ -858,6 +884,24 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         self.function(node.sig.ident.to_string(), &node.attrs, &node.block);
     }
     fn visit_expr_if(&mut self, node: &'ast syn::ExprIf) {
+        // Only Sparkle's release build can supply app update controls. The other
+        // platforms draw the same settings page but don't have a desktop updater.
+        let updater_gate = self.source.ends_with("/settings/rows.rs")
+            && self.function == "updates"
+            && matches!(&*node.cond, Expr::MethodCall(call) if call.method == "updates")
+            || self.source.ends_with("/app_menu.rs")
+                && matches!(self.function.as_str(), "menus_for" | "title_bar_items")
+                && matches!(&*node.cond, Expr::Path(path) if path.path.is_ident("updates"));
+        if updater_gate {
+            let old = self.platforms.clone();
+            self.platforms.retain(|system| *system == "mac");
+            self.visit_block(&node.then_branch);
+            self.platforms = old;
+            if let Some((_, other)) = &node.else_branch {
+                self.visit_expr(other);
+            }
+            return;
+        }
         if self.source.ends_with("/marketplace.rs")
             && self.function == "section_label"
             && let Some(syn::Stmt::Expr(e, _)) = node.then_branch.stmts.last()
@@ -1108,7 +1152,10 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_expr_struct(&mut self, node: &'ast syn::ExprStruct) {
         for field in &node.fields {
             if let syn::Member::Named(name) = &field.member
-                && matches!(name.to_string().as_str(), "label" | "title")
+                && (matches!(name.to_string().as_str(), "label" | "title")
+                    || self.source == ACCOUNT_FACTS
+                        && node.path.is_ident("Words")
+                        && matches!(name.to_string().as_str(), "first" | "again" | "another"))
                 && let Some(label) = lit(&field.expr)
             {
                 self.emit(label, "control", field.expr.span());
@@ -1117,6 +1164,24 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
         visit::visit_expr_struct(self, node);
     }
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if self.source == ACCOUNT_FACTS
+            && self.function == "state"
+            && node.path.is_ident("format")
+            && let Ok(text) = syn::parse2::<syn::LitStr>(node.tokens.clone())
+            && text.value().starts_with("Sign In to ")
+        {
+            // Sheet title template. The account name is selected, never guessed.
+            let mut path = self.path();
+            path.push(self.nav.parent_labels["Sign In"].clone());
+            self.emit_at(
+                path,
+                text.value(),
+                "heading",
+                text.span(),
+                &self.platforms.clone(),
+                Vec::new(),
+            );
+        }
         let view = self.source.starts_with(SETTINGS)
             || self.source.ends_with("/marketplace/routes.rs")
                 && matches!(
@@ -1157,6 +1222,7 @@ pub fn generate(root: &Path, version: &str) -> Value {
             "box/crates/kuvo_engine/src/sessions.rs",
             "box/crates/kuvo_peers/src/manage.rs",
             "box/crates/kuvo_agents/src/account_rows.rs",
+            ACCOUNT_FACTS,
             "box/crates/kuvo_setup/src/preferences.rs",
             "box/crates/kuvo_setup/src/actor/instructions.rs",
         ]
