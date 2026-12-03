@@ -89,3 +89,33 @@ folder paths on different computers aren't the same grant. The receiving
 computer identifies the project grant's computer. Existing integration
 connection credentials remain computer-local (they are not vault-list
 items to replicate).
+
+## Agent browser sign-ins and their ask cards
+
+`vault.browser-fill` identifies a computer whose own browser can fill a
+website sign-in. Agents name an item (or let the browser pick an allowed
+one) in `browser_sign_in`; the resident verifies the live call and current
+site, retrieves the value internally and fills the nominated fields. Raw
+`POST kuvo/vault/fill` is a compatibility endpoint for the authenticated
+local browser only, not an agent API. A request from another site is
+refused and recorded. A user decision made while the page changes cannot
+cause the password to be filled into the new page.
+
+`vault.browser-asks` adds the live card flow to `GET kuvo/asks` and its
+events stream. A sign-in card's `savedItems` is a list of `{id, name,
+username?, changed}` with suitable locally available sign-ins; no values.
+The old `saved` field is retained for earlier computers. Use
+`POST kuvo/asks/:id` with `{answer:"signIn", savedId, savedChanged}` for an
+explicit choice. A changed or deleted choice is refused; refresh the card.
+For credentials typed into a sign-in card use the existing `username`
+and `password` fields. When `offersToSave` is true, an affirmative
+`save: true` makes a website sign-in through the vault; optional
+`saveName` names it, `saveOnlyHere: true` restricts its copies. Do not
+send `save: true` without the user's consent. Never-save sites and the
+browser's offer-to-save setting apply to this actual origin. The route's
+response contains no values; its answer goes only to the waiting browser.
+
+A card can disappear while the user answers. A claimed answer is not
+delivered to a different or closed browser. If the user explicitly saved
+a sign-in but the page closed during that durable change, the sign-in
+stays saved and the response says the browser is no longer waiting.

@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -19,6 +20,8 @@ pub(super) struct Identity {
     pub bot: Option<Bot>,
     pub seat: bool,
     pub group: Option<String>,
+    pub holder: Option<String>,
+    pub ambiguous: bool,
 }
 
 pub(super) struct Bot {
@@ -32,6 +35,7 @@ pub(super) struct Reader {
     http: reqwest::Client,
     home: PathBuf,
     bots: PathBuf,
+    engine: Arc<OnceLock<kuvo_engine::Engine>>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +109,42 @@ impl Reader {
             home: home.into(),
             http,
             bots: bots.into(),
+            engine: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
+        let _ = self.engine.set(engine);
+    }
+
+    pub async fn native_running(&self, id: &str) -> bool {
+        let Some(engine) = self.engine.get() else {
+            return false;
+        };
+        engine.running_sessions().contains(id)
+    }
+
+    /// For an OpenCode shared process, only the native engine's active
+    /// conversation roots can identify its caller. Never infer it from cwd.
+    pub async fn running_native_roots(&self) -> Vec<String> {
+        let Some(engine) = self.engine.get() else {
+            return Vec::new();
+        };
+        let Some(source) = engine.agent_source() else {
+            return Vec::new();
+        };
+        let mut roots = std::collections::BTreeSet::new();
+        for id in engine.running_sessions().iter() {
+            if let Ok(Some(header)) = source.session(id).await
+                && source.is_engine_tool_session(&Value::Object(header))
+            {
+                let caller = self.caller(id).await;
+                if !caller.root.is_empty() {
+                    roots.insert(caller.root);
+                }
+            }
+        }
+        roots.into_iter().collect()
     }
 
     async fn targets(&self) -> Vec<Target> {
@@ -152,6 +191,12 @@ impl Reader {
     }
 
     async fn session(&self, targets: &[Target], id: &str) -> Option<Session> {
+        if let Some(engine) = self.engine.get()
+            && let Ok(value) = engine.work_engine().session_data(id).await
+            && let Ok(session) = serde_json::from_value::<Session>(value)
+        {
+            return Some(session);
+        }
         let id = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
         let route = format!("api/session/{id}");
         for target in targets {
@@ -238,6 +283,8 @@ impl Reader {
             bot,
             seat: is_seat || unsure,
             group,
+            holder: None,
+            ambiguous: false,
         }
     }
 
@@ -263,6 +310,28 @@ impl Reader {
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {
         if !session_id(id) {
             return None;
+        }
+        if let Some(engine) = self.engine.get()
+            && let Some(source) = engine.agent_source()
+        {
+            match source.session(id).await {
+                Ok(Some(_)) => {
+                    // Known native sessions never fall through to a retained
+                    // legacy transcript if current proof is absent or ambiguous.
+                    for name in tools {
+                        let call = match args {
+                            Some(args) => engine.active_tool(id, name, args).await,
+                            None => engine.active_tool_named(id, name).await,
+                        };
+                        if let Some(call) = call.and_then(|active| active.call) {
+                            return Some(format!("{id}\0{}\0{}", call.0, call.1));
+                        }
+                    }
+                    return None;
+                }
+                Err(_) => return None,
+                Ok(None) => {}
+            }
         }
         let route = format!("api/session/{id}/message?limit=6&order=desc");
         for target in self.targets().await {
@@ -421,5 +490,11 @@ fn json_equal(a: &Value, b: &Value) -> bool {
         }
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
         _ => a == b,
+    }
+}
+
+impl super::Resident {
+    pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
+        self.broker.reader.attach_engine(engine);
     }
 }

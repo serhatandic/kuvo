@@ -462,17 +462,42 @@ test("a closed gate still fills a pre-approved sign-in once for its running brow
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).status, 200);
   assert.deepEqual((await ask("GET", vault + "/tools")).json, { tools: [] });
-  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, 404);
+  assert.equal((await ask("POST", vault + "/fill", { session: session.id, purpose: "field", item: item.id })).status, boxBinary().typescript ? 404 : 403);
   const input = { session: session.id, origin: "https://example.test", purpose: "sign-in" };
   calling(box, session, "browser_sign_in", {}, "call_fill");
-  const filled = await ask("POST", vault + "/fill", input);
+  if (!boxBinary().typescript) {
+    const direct = await ask("POST", vault + "/fill", input);
+    assert.equal(direct.status, 403);
+    assert.ok(!direct.text.includes(secret));
+  }
+  const browser = boxBinary().typescript ? undefined : header;
+  const filled = await ask("POST", vault + "/fill", input, browser);
   assert.equal(filled.status, 200);
   assert.ok(filled.json?.values?.password === secret, "matching tool call gave the browser its secret");
-  const replay = await ask("POST", vault + "/fill", input);
+  const replay = await ask("POST", vault + "/fill", input, browser);
   assert.equal(replay.status, 403);
   assert.ok(!replay.text.includes(secret), "replay reveals nothing");
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!proc.log().includes(secret) && !proc.log().includes(key), "resident log hides secret material");
+});
+
+test("a named sign-in is refused for a different site, even with a grant", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const secret = value();
+  const { ask, item } = await create(box, secret);
+  const session = sessionOf({ id: "ses_wrong_site", title: "Sign in", directory: box.home });
+  box.engine.sessions.push(session);
+  assert.equal((await ask("POST", vault + "/grants", {item:item.id, who:{everyone:true}, how:"own"}, header)).status, 200);
+  calling(box, session, "browser_sign_in", {item:item.id}, "call_wrong_site");
+  const denied = await ask("POST", vault + "/fill", {session:session.id,origin:"https://another.test",purpose:"sign-in",item:item.id}, header);
+  assert.equal(denied.status, 403);
+  assert.match(denied.json.message, /isn't one of its sites/);
+  assert.ok(!denied.text.includes(secret));
+  const activity = await ask("GET", vault + "/activity", undefined, header);
+  assert.ok(activity.json.entries.some(entry => entry.what === "refused" && entry.how === "wrong site" && entry.site === "another.test"));
 });
 
 const helperScenario = {
