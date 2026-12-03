@@ -1366,3 +1366,54 @@ fn activity_fills_its_picture_row_when_the_mixed_page_has_no_pictures(cx: &mut T
     click(cx, "activity-outputs-tab-images");
     assert!(shown(cx, "activity-output-pic_4"));
 }
+
+/// #5505: Outputs says how many there are in all, as its box counts them (not the page it read, which
+/// stops at 200), and the last of its pictures says how many more there are; View all follows its
+/// pages. An older box that gives no count gets no number, never the page's length.
+#[gpui::test]
+fn outputs_say_how_many_there_are_in_all_and_how_many_more_pictures(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.enable_output_kind_filter();
+    for i in 0..300 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("doc_{i}"), "name": format!("doc-{i}.md"),
+            "path": format!("/tmp/doc-{i}.md"), "kind": "document", "type": "text/markdown", "latest": {"n":1}
+        }), b"notes");
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for i in 0..9 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("pic_{i}"), "name": format!("pic-{i}.png"),
+            "path": format!("/tmp/pic-{i}.png"), "kind": "image", "type": "image/png", "latest": {"n":1}
+        }), png.get_ref());
+    }
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-outputs-count-309"), "the true total, not the 200 of a page");
+    let strip = bounds(cx, "activity-media-strip").expect("its pictures");
+    let tiles = (0..9).filter(|i| bounds(cx, &format!("activity-output-pic_{i}")).is_some_and(|tile| tile.right() <= strip.right() + px(0.5))).count();
+    assert!(tiles >= 3, "{tiles}");
+    assert!(shown(cx, &format!("activity-pictures-more-{}", 9 - tiles)), "the rest of the nine, on the last of the {tiles}");
+    // It opens all of them, and the next page is followed from there.
+    click(cx, &format!("activity-output-pic_{}", tiles - 1));
+    assert!(shown(cx, "activity-all-outputs") && shown(cx, "activity-outputs-tab-images"), "the last tile opens View all");
+}
+
+#[gpui::test]
+fn an_older_box_with_no_count_says_no_number_and_no_more(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([10, 122, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for i in 0..9 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("pic_{i}"), "name": format!("pic-{i}.png"),
+            "path": format!("/tmp/pic-{i}.png"), "kind": "image", "type": "image/png", "latest": {"n":1}
+        }), png.get_ref());
+    }
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-media-strip"));
+    assert!(!(0..400).any(|n| shown(cx, &format!("activity-outputs-count-{n}"))), "no number the box didn't say");
+    assert!(!(0..20).any(|n| shown(cx, &format!("activity-pictures-more-{n}"))), "no more it didn't count");
+}
