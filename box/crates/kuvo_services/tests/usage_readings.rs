@@ -33,6 +33,13 @@ fn a_go_rolling_read_reanchors_even_if_this_computer_missed_the_idle_window() {
         resets_at: Some(START + 300 * MIN), ..first };
     assert_eq!(trail.observe(next.clone(), &toggles()), Some(vec![]));
     assert_eq!(trail.current, next);
+    let reset = next.resets_at.unwrap();
+    let nearing = Window { used: 0.89, read: START + 2 * MIN, ..next };
+    assert_eq!(trail.observe(nearing.clone(), &toggles()), Some(vec![]));
+    let crossing = Window { used: 0.91, read: START + 3 * MIN,
+        resets_at: Some(reset - 1_000), ..nearing };
+    assert!(trail.observe(crossing, &toggles()).unwrap().contains(&Milestone::UnderTenPercent));
+    assert_eq!(trail.current.resets_at, Some(reset));
 }
 
 #[test]

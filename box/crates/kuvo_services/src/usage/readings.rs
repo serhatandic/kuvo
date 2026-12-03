@@ -92,10 +92,13 @@ impl Window {
             && self.resets_at.is_none()
             && self.used == 0.0
     }
-    fn go_session_reanchored(&self, next: &Self) -> bool {
+    fn go_session_pair(&self, next: &Self) -> bool {
         self.id == "rolling" && next.id == "rolling"
             && self.minutes == Some(300) && next.minutes == Some(300)
             && self.source == Source::Usage && next.source == Source::Usage
+    }
+    fn go_session_reanchored(&self, next: &Self) -> bool {
+        self.go_session_pair(next)
             && self.resets_at != next.resets_at
             && (self.resets_at.is_some() || self.go_session_idle())
             && (next.resets_at.is_some() || next.go_session_idle())
@@ -306,6 +309,14 @@ impl Trail {
             return None;
         }
         next.used = next.used.clamp(0.0, 1.0);
+        // Go rounds its rolling reset to seconds. Preserve the warning and
+        // pace history for that same instant, in either direction.
+        if old.go_session_pair(&next)
+            && old.resets_at.zip(next.resets_at)
+                .is_some_and(|(before, after)| before.abs_diff(after) <= 2_000)
+        {
+            next.resets_at = old.resets_at;
+        }
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
