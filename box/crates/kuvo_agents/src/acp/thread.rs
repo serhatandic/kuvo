@@ -598,7 +598,7 @@ impl Actor {
         Mode {
             approve_all: input.permissions == PermissionMode::ApproveAll,
             read_only: false,
-            custom: Default::default(),
+            ..Mode::default()
         }
     }
 
@@ -857,6 +857,11 @@ impl Actor {
         mode.custom = tokio::task::spawn_blocking(move || flavour.custom_subagents(&custom))
             .await?
             .unwrap_or_default();
+        let skills =
+            crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref()).await?;
+        let flavour = self.shared.flavour.clone();
+        (mode.skills, mode.skills_key) =
+            tokio::task::spawn_blocking(move || flavour.skills(&skills)).await??;
         let model = input.model.id.clone();
         let previous = self.native.clone();
         if let Err(error) = self
