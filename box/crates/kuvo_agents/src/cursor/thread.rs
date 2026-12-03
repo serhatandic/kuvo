@@ -479,11 +479,8 @@ impl Actor {
         let approving = permissions == PermissionMode::ApproveAll;
         let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
         let agents = sink.custom_subagents().await?.cursor();
-        let selection = self.shared.effort_selection(&model);
-        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
         if !agents.is_empty() {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
-            options["agents"] = Value::Object(agents);
         }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
@@ -509,6 +506,24 @@ impl Actor {
         drop(resolved_bun);
         if cancel.is_cancelled() {
             return Err(stopped());
+        }
+
+        let selection = {
+            let _guard = tokio::select! {
+                guard = self.shared.catalog_refresh.lock() => guard,
+                _ = cancel.cancelled() => return Err(stopped()),
+            };
+            let rpc = &self.worker.as_ref().expect("worker").rpc;
+            let raw = tokio::select! {
+                res = rpc.request("inspect", Some(self.shared.catalog_params(&api_key, &credential)), Some(super::SIDECAR_TIMEOUT)) => res.map_err(io::Error::from),
+                _ = cancel.cancelled() => return Err(stopped()),
+            };
+            let cat = self.shared.catalog_result(&credential, raw)?;
+            self.shared.validated_selection(&cat, &model)?
+        };
+        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        if !agents.is_empty() {
+            options["agents"] = Value::Object(agents);
         }
 
         let previous = self
@@ -552,7 +567,6 @@ impl Actor {
         let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
         match w.rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
             Ok(_) => {
-                self.shared.warm_on_rpc(w.rpc.clone(), api_key, credential);
                 self.live = Some(LiveTurn {
                     run,
                     request_id: None,
@@ -607,7 +621,7 @@ impl Actor {
                 .map(PathBuf::from),
         );
         let meta: Metadata = serde_json::from_value(json!({
-            "provider": self.shared.provider, "kind": "cursor", "session": self.session_id, "sdk": CURSOR_SDK, "cursorAdapter": 1, "turns": {}
+            "provider": self.shared.provider, "kind": "cursor", "session": self.session_id, "sdk": CURSOR_SDK, "cursorAdapter": super::CURSOR_ADAPTER, "turns": {}
         })).unwrap_or_default();
         let start = Start {
             command,

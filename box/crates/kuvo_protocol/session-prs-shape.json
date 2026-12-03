@@ -1,0 +1,11 @@
+{
+  "pull": {
+    "baseBranch?": "string",
+    "reviewer?": "string",
+    "approvalCount?": "number"
+  },
+  "checks": {
+    "failedNames?": {"list": "string"},
+    "pendingNames?": {"list": "string"}
+  }
+}

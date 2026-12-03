@@ -12,7 +12,7 @@ use crate::{
 use std::collections::BTreeMap;
 use url::Url;
 
-pub(super) fn local_id(id: &str) -> Option<(&str, &str)> {
+pub(in crate::marketplace) fn local_id(id: &str) -> Option<(&str, &str)> {
     let (computer, server) = id.strip_prefix("local:")?.split_once(':')?;
     (!computer.is_empty() && removable_local_name(server)).then_some((computer, server))
 }
@@ -242,6 +242,18 @@ impl MarketplaceService {
         if status == 200 && new_flow {
             value["kind"] = json!("web");
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
+                // Older clients expect a local OAuth attempt whose callback and status they
+                // send back here. Never silently start here for another selected computer.
+                if let Some(key) = opt(body, "computer") {
+                    let selected = self.peers.computers(&self.computer_name).into_iter().find(|c| c.key == key);
+                    if !selected.as_ref().is_some_and(|c| c.here) {
+                        value["signInError"] = json!(match selected {
+                            Some(c) => format!("The integration was added. Sign in on {} using the per-computer sign-in flow.", c.name),
+                            None => "The integration was added, but the selected computer is no longer in your setup.".into(),
+                        });
+                        return (status, value);
+                    }
+                }
                 // Start only against the record the main actually kept, never the proposal.
                 match self.require_app(&id) {
                     Ok(kept) if kept.url == app.url && kept.auth == app.auth => {

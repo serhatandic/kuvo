@@ -10,7 +10,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::PathBuf,
-    sync::{Arc, Mutex as Plain},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,7 +29,6 @@ use crate::{
     hold::{Controller, Directory, HoldKind, Record, TurnNote},
     program_updates::store,
     roster::{Agent, Factory},
-    rpc::Rpc,
     runtime::{AdapterCall, Adoption},
     runtime_packages::{Installer, Package, RuntimePackages},
     session::{ModelRef, SessionContext, Thread},
@@ -42,6 +41,7 @@ use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 
 const EFFORT_PARAMS: [&str; 3] = ["effort", "reasoning", "reasoning_effort"];
 const SIDECAR_TIMEOUT: Duration = Duration::from_secs(15);
+const CURSOR_ADAPTER: u64 = 2;
 
 #[derive(Clone)]
 pub struct CursorFactory {
@@ -77,8 +77,7 @@ impl Factory for CursorFactory {
             account_folder: home.unwrap_or_else(|| self.home.root().join("agents/cursor")),
             relay: self.relay.clone(),
             feed: self.feed.clone(),
-            efforts: Plain::default(),
-            warming: Plain::default(),
+            catalog_refresh: Mutex::default(),
         });
         Ok(Arc::new(Cursor {
             shared,
@@ -87,18 +86,22 @@ impl Factory for CursorFactory {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 struct CachedCatalog {
     credential: String,
+    #[serde(default)]
+    version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     email: Option<String>,
     models: Vec<CachedModel>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 struct CachedModel {
     id: String,
     name: String,
+    #[serde(default)]
+    aliases: Vec<String>,
     #[serde(default)]
     efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,8 +126,7 @@ pub(crate) struct Shared {
     pub managed: bool,
     pub relay: Option<ToolRelay>,
     pub feed: Option<crate::feed::Feed>,
-    efforts: Plain<HashMap<String, String>>,
-    warming: Plain<HashSet<String>>,
+    catalog_refresh: Mutex<()>,
 }
 
 impl Shared {
@@ -176,28 +178,16 @@ impl Shared {
         if cat.credential != credential {
             return None;
         }
-        self.remember_efforts(&cat);
         Some(cat)
     }
 
     fn write_catalog(&self, cat: &CachedCatalog) {
-        self.remember_efforts(cat);
         let path = self.catalog_file();
         if let Some(parent) = path.parent() {
             let _ = files::private_folder(parent);
         }
         if let Ok(bytes) = serde_json::to_vec(cat) {
             let _ = files::write_atomic(&path, &bytes);
-        }
-    }
-
-    fn remember_efforts(&self, cat: &CachedCatalog) {
-        if let Ok(mut efforts) = self.efforts.lock() {
-            for m in &cat.models {
-                if let Some(p) = &m.effort_param {
-                    efforts.insert(m.id.clone(), p.clone());
-                }
-            }
         }
     }
 
@@ -228,19 +218,6 @@ impl Shared {
         Ok((resolved_bun, dir))
     }
 
-    pub fn effort_selection(&self, model: &ModelRef) -> Value {
-        let Some(variant) = model.variant.as_deref().filter(|v| !v.is_empty()) else {
-            return json!({ "id": model.id });
-        };
-        let param = self
-            .efforts
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&model.id).cloned())
-            .unwrap_or_else(|| "effort".into());
-        json!({ "id": model.id, "params": [{ "id": param, "value": variant }] })
-    }
-
     fn save_and_cache(
         &self,
         creds: &Value,
@@ -265,6 +242,7 @@ impl Shared {
             } else if email.is_some() {
                 self.write_catalog(&CachedCatalog {
                     credential: fp,
+                    version: 1,
                     email,
                     models: Vec::new(),
                 });
@@ -284,44 +262,108 @@ impl Shared {
         }
     }
 
-    /// Warm the account email and model catalog through the session's already-running worker
-    /// instead of starting a separate Bun process.
-    pub fn warm_on_rpc(self: &Arc<Self>, rpc: Rpc, api_key: String, credential: String) {
-        if self.read_catalog(&credential).is_some() {
-            return;
-        }
+    /// Cache only a successfully read model list, never a placeholder.
+    fn accept_catalog(&self, credential: &str, raw: &Value) -> io::Result<CachedCatalog> {
+        let list = raw["models"].as_array().ok_or_else(|| {
+            io::Error::other("Cursor could not list its models. Refresh models and try again.")
+        })?;
+        let cat = build_cached_catalog(
+            credential,
+            raw["userEmail"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| self.read_catalog(credential).and_then(|c| c.email)),
+            list,
+        );
         if !self
-            .warming
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(credential.clone())
+            .api_key()
+            .is_some_and(|(_, current)| current == credential)
         {
-            return;
+            return Err(io::Error::other(
+                "Your Cursor account changed while its models were being listed. Try again.",
+            ));
         }
-        let shared = self.clone();
-        tokio::spawn(async move {
-            if let Ok(raw) = rpc
-                .request(
-                    "inspect",
-                    Some(json!({ "apiKey": api_key })),
-                    Some(SIDECAR_TIMEOUT),
-                )
-                .await
-            {
-                let email = raw["userEmail"].as_str().map(str::to_owned);
-                let list = raw["models"].as_array().cloned().unwrap_or_default();
-                if email.is_some() || !list.is_empty() {
-                    shared.write_catalog(&build_cached_catalog(&credential, email, &list));
-                    shared.notify("integration.updated");
-                    shared.notify("model.updated");
-                }
-            }
-            shared
-                .warming
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&credential);
-        });
+        if self.read_catalog(credential).as_ref() != Some(&cat) {
+            self.write_catalog(&cat);
+            self.notify("integration.updated");
+            self.notify("model.updated");
+        }
+        Ok(cat)
+    }
+
+    fn catalog_params(&self, key: &str, credential: &str) -> Value {
+        json!({
+            "apiKey": key,
+            "catalogOnly": true,
+            "includeIdentity": self.read_catalog(credential).and_then(|c| c.email).is_none(),
+        })
+    }
+
+    fn catalog_result(
+        &self,
+        credential: &str,
+        raw: io::Result<Value>,
+    ) -> io::Result<CachedCatalog> {
+        let result = raw.and_then(|raw| self.accept_catalog(credential, &raw));
+        if result.is_err()
+            && self
+                .api_key()
+                .is_some_and(|(_, current)| current == credential)
+            && let Some(mut cached) = self.read_catalog(credential)
+            && !cached.models.is_empty()
+        {
+            // Don't claim the stale list is complete on the next non-refresh read.
+            cached.models.clear();
+            self.write_catalog(&cached);
+            self.notify("model.updated");
+        }
+        result
+    }
+
+    async fn catalog(&self, refresh: bool) -> io::Result<Models> {
+        let _guard = self.catalog_refresh.lock().await;
+        let Some((key, credential)) = self.api_key() else {
+            return Ok(Models::default());
+        };
+        if !refresh
+            && let Some(cat) = self.read_catalog(&credential)
+            && cat.version == 1
+            && !cat.models.is_empty()
+        {
+            return Ok(to_models(&cat));
+        }
+        let raw = async {
+            let (bun, dir) = self.ensure_runtime().await?;
+            worker::call_oneshot(
+                bun.executable().to_owned(),
+                dir,
+                self.environment(),
+                "inspect",
+                self.catalog_params(&key, &credential),
+                SIDECAR_TIMEOUT,
+            )
+            .await?
+            .map_err(|e| io::Error::other(e.message))
+        }
+        .await;
+        Ok(to_models(&self.catalog_result(&credential, raw)?))
+    }
+
+    fn validated_selection(&self, cat: &CachedCatalog, model: &ModelRef) -> io::Result<Value> {
+        let found = cat
+            .models
+            .iter()
+            .find(|m| m.id == model.id)
+            .or_else(|| cat.models.iter().find(|m| m.aliases.contains(&model.id)));
+        let selected = found.ok_or_else(|| io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Cursor no longer offers {} for this account. Choose one of its available models.", model.id),
+        ))?;
+        let mut selection = json!({ "id": selected.id });
+        if let Some(variant) = model.variant.as_deref().filter(|v| !v.is_empty()) {
+            selection["params"] = json!([{ "id": selected.effort_param.as_deref().unwrap_or("effort"), "value": variant }]);
+        }
+        Ok(selection)
     }
 }
 
@@ -400,20 +442,8 @@ impl Agent for Cursor {
         })
     }
 
-    fn models(&self, _refresh: bool) -> AdapterCall<'_, Models> {
-        Box::pin(async move {
-            let Some((_, cred)) = self.shared.api_key() else {
-                return Ok(Models::default());
-            };
-            let shared = self.shared.clone();
-            let cached = tokio::task::spawn_blocking(move || shared.read_catalog(&cred))
-                .await
-                .map_err(io::Error::other)?;
-            Ok(cached
-                .as_ref()
-                .map(to_models)
-                .unwrap_or_else(provisional_models))
-        })
+    fn models(&self, refresh: bool) -> AdapterCall<'_, Models> {
+        Box::pin(self.shared.catalog(refresh))
     }
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
@@ -602,8 +632,9 @@ impl Adoption for Cursor {
                 ));
             }
             // The predecessor uses the same sidecar line protocol; finish
-            // its current turn, then let a new worker load this release's SDK.
+            // its current turn, then let a new worker load this release's sidecar and SDK.
             let outdated = record.meta.get("sdk").and_then(Value::as_str) != Some(CURSOR_SDK)
+                || record.meta.get("cursorAdapter").and_then(Value::as_u64) != Some(CURSOR_ADAPTER)
                 || store::is_outdated_executable(self.shared.home.root(), "bun", &record.program);
             t.held.insert(
                 session.into(),
@@ -673,37 +704,63 @@ fn build_cached_catalog(credential: &str, email: Option<String>, list: &[Value])
             .unwrap_or_default();
         models.push(CachedModel {
             id: id.to_owned(),
-            name: if id == "default" {
-                "Auto".into()
-            } else {
-                info["displayName"].as_str().unwrap_or(id).to_owned()
-            },
+            name: info["displayName"].as_str().unwrap_or(id).to_owned(),
+            aliases: info["aliases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             efforts,
             effort_param: effort.and_then(|e| e["id"].as_str().map(str::to_owned)),
             default_effort: effort.and_then(|e| {
-                let value = e.get("defaultValue").filter(|value| !value.is_null())
-                    .or_else(|| e["values"].as_array()?.iter().find(|value| value["default"] == true)?.get("value"))?;
-                value.as_str().map(str::to_owned).or_else(|| value.as_i64().map(|n| n.to_string()))
+                let value = e
+                    .get("defaultValue")
+                    .filter(|value| !value.is_null())
+                    .or_else(|| {
+                        e["values"]
+                            .as_array()?
+                            .iter()
+                            .find(|value| value["default"] == true)?
+                            .get("value")
+                    })?;
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| value.as_i64().map(|n| n.to_string()))
             }),
         });
     }
-    if let Some(pos) = models.iter().position(|m| m.id == "default")
-        && pos > 0
-    {
-        let default = models.remove(pos);
-        models.insert(0, default);
+    // Auto is a real SDK model (or alias), not an omitted local model.
+    if let Some(pos) = models.iter().position(|m| m.id == "auto").or_else(|| {
+        models.iter().position(|m| {
+            m.name.eq_ignore_ascii_case("Auto") || m.aliases.iter().any(|a| a == "auto")
+        })
+    }) {
+        let mut auto = models.remove(pos);
+        auto.name = "Auto".into();
+        for alias in ["auto", "default"] {
+            if auto.id != alias
+                && !models
+                    .iter()
+                    .any(|m| m.id == alias || m.aliases.iter().any(|a| a == alias))
+                && !auto.aliases.iter().any(|a| a == alias)
+            {
+                auto.aliases.push(alias.into());
+            }
+        }
+        models.insert(0, auto);
     }
     CachedCatalog {
         credential: credential.to_owned(),
+        version: 1,
         email,
         models,
     }
 }
 
 fn to_models(cat: &CachedCatalog) -> Models {
-    if cat.models.is_empty() {
-        return provisional_models();
-    }
     Models {
         generation: None,
         complete: true,
@@ -713,25 +770,13 @@ fn to_models(cat: &CachedCatalog) -> Models {
             .map(|m| Model {
                 id: m.id.clone(),
                 name: m.name.clone(),
+                aliases: m.aliases.clone(),
                 efforts: m.efforts.clone(),
                 default_effort: m.default_effort.clone(),
                 context: Some(0),
                 ..Model::default()
             })
             .collect(),
-    }
-}
-
-fn provisional_models() -> Models {
-    Models {
-        generation: None,
-        complete: false,
-        models: vec![Model {
-            id: "default".into(),
-            name: "Cursor (its default model)".into(),
-            provisional: true,
-            ..Model::default()
-        }],
     }
 }
 
@@ -750,7 +795,7 @@ mod tests {
     fn builds_catalog_with_default_first_and_effort_parameters() {
         let raw = vec![
             json!({ "id": "composer-2", "displayName": "Composer 2", "parameters": [{ "id": "reasoning_effort", "values": [{ "value": "low" }, { "value": "high" }] }] }),
-            json!({ "id": "default", "displayName": "Default" }),
+            json!({ "id": "default", "displayName": "Auto" }),
             json!({ "id": "composer-2", "displayName": "Duplicate" }),
         ];
         let cat = build_cached_catalog("fp1", Some("user@example.com".into()), &raw);

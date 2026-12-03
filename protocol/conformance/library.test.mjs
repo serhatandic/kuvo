@@ -570,6 +570,8 @@ test("merged Library and Outputs views include away peers' kept copies and pendi
     // Another computer's outputs are asked of it, never copied (#5206): Lab, away, lists none,
     // and is named, since the conversation it delegated to is on it.
     assert.deepEqual(outFrame.d.artifacts, []);
+    assert.equal(outFrame.d.total, undefined, "an away computer makes the exact total unknown");
+    assert.equal(outFrame.d.imageTotal, undefined);
     const lab = outFrame.d.computers.find(c => c.id === member.key);
     assert.deepEqual(lab, { id: member.key, name: member.name, state: "away", message: `${member.name} didn’t answer, so its outputs aren’t included.` });
   }
@@ -879,6 +881,8 @@ test("recent pictures are not buried by newer documents on either computer", {ti
     return res.json?.artifacts?.some(row => row.name === "document-609.md") && res.json;
   }, "The other computer's documents never arrived.");
   assert.equal(mixed.artifacts.length, 200);
+  assert.equal(mixed.total,605);
+  assert.equal(mixed.imageTotal,5);
   assert.ok(mixed.next);
   assert.ok(mixed.artifacts.every(row=>row.kind==="document"));
   assert.deepEqual((await ask("GET", route+"&limit=2")).json, mixed, "no kind retains the usual 200-row page");
@@ -888,10 +892,15 @@ test("recent pictures are not buried by newer documents on either computer", {ti
   assert.equal(pics.status,200,pics.text);
   assert.deepEqual(pics.json.artifacts.map(row=>row.name), [4,3,2,1,0].map(i=>`picture-${i}.png`));
   assert.equal(pics.json.next,null);
+  assert.equal(pics.json.total,5);
+  assert.equal(pics.json.imageTotal,5);
   const watch = Buffer.from(JSON.stringify({pictures:"kuvo/setup/outputs/events?session=ses_pictures&kind=picture"})).toString("base64url");
   const line = await ask("GET", `kuvo/line?once=1&watch=${watch}`);
   assert.equal(line.status,200,line.text);
-  assert.deepEqual(line.text.trim().split("\n").map(s=>JSON.parse(s)).find(f=>f.t==="pictures").d.artifacts, pics.json.artifacts);
+  const followed = line.text.trim().split("\n").map(s=>JSON.parse(s)).find(f=>f.t==="pictures").d;
+  assert.deepEqual(followed.artifacts, pics.json.artifacts);
+  assert.equal(followed.total,5);
+  assert.equal(followed.imageTotal,5);
   const limited = await ask("GET", route+"&kind=picture&limit=2");
   assert.deepEqual(limited.json.artifacts.map(row=>row.name), ["picture-4.png","picture-3.png"]);
   const next = await ask("GET", route+"&kind=picture&limit=2&before="+encodeURIComponent(limited.json.next));
@@ -915,15 +924,78 @@ test("recent pictures include matching rows from an older computer's page", {
       v:{n:1,at,by:{kind:"agent",session:"ses_pictures"},via:["write"],status:"added",edits:1,size:5,hash:null,kept:false}};
   };
   seedArtifacts(a.home,[seed(a,"new.png","image",1)]);
-  seedArtifacts(b.home,[seed(b,"old.png","image",2),seed(b,"notes.md","document",3)]);
+  seedArtifacts(b.home,[seed(b,"old.png","image",2),
+    ...Array.from({length:250},(_,i)=>seed(b,`notes-${i}.md`,"document",i+3))]);
   const ask = a.connect(await a.start().ready());
   const old = b.connect(await b.start().ready());
   if ((await old("GET","kuvo/info")).json.features.includes("outputs.kind")) return t.skip("The previous executable already supports the kind filter.");
   await until(()=>relay.has(Buffer.from(main.address,"base64url")) && relay.has(Buffer.from(member.address,"base64url")),"Both computers never connected.");
   const route = "kuvo/setup/outputs?session=ses_pictures";
-  await until(async () => (await ask("GET",route)).json?.artifacts?.length === 3,"The older page never arrived.");
+  await until(async () => (await ask("GET",route)).json?.artifacts?.some(row=>row.name==="notes-249.md"),"The older page never arrived.");
   const pics = await ask("GET",route+"&kind=picture");
   assert.equal(pics.status,200,pics.text);
   assert.deepEqual(pics.json.artifacts.map(row=>row.name),["old.png","new.png"]);
   assert.equal(pics.json.next,null);
+  assert.equal(pics.json.total,2);
+  assert.equal(pics.json.imageTotal,2);
+});
+
+test("conversation outputs count and page past hundreds of pasted pictures", {timeout:60000, skip:boxBinary().typescript}, async t => {
+  const {computer} = await bench(t,{agents:true});
+  const box = await computer("Long outputs");
+  box.agents.seed("ses_long",{directory:box.home});
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=","base64");
+  const folder = path.join(box.home, "attachments", "ses_long");
+  for (let i=0; i<305; i++) {
+    const dir = path.join(folder, "paste-"+i);
+    mkdirSync(dir, {recursive:true});
+    writeFileSync(path.join(dir,"picture.png"), Buffer.concat([png,Buffer.from(String(i))]));
+  }
+  const file = path.join(realpathSync(box.home),"agent.png");
+  const at = "2026-11-20T00:00:00.000Z";
+  seedArtifacts(box.home,[{a:{id:artId(file),path:file,name:"agent.png",kind:"image",type:"image/png",
+    where:{bots:[],sessions:["ses_long"],groups:[]},pinned:null,gone:null,updated:at},
+    v:{n:1,at,by:{kind:"agent",session:"ses_long"},via:["write"],status:"added",edits:1,size:5,hash:null,kept:false}}]);
+  const record = await box.start().ready();
+  const ask = box.connect(record);
+  const route = "kuvo/setup/outputs?session=ses_long&kind=picture";
+  const seen = new Set();
+  let next;
+  do {
+    const reply = await ask("GET",route+(next?"&before="+encodeURIComponent(next):""));
+    assert.equal(reply.status,200,reply.text);
+    assert.equal(reply.json.total,306);
+    assert.equal(reply.json.imageTotal,306);
+    for (const row of reply.json.artifacts) {
+      assert.ok(!seen.has(row.id));
+      seen.add(row.id);
+    }
+    next = reply.json.next;
+  } while(next);
+  assert.equal(seen.size,306);
+  const original = path.join(folder,"paste-0","picture.png");
+  const bytes = await ask("GET", "kuvo/artifacts/"+artId(original)+"/versions/1");
+  assert.equal(bytes.status,200);
+  assert.deepEqual(bytes.bytes,readFileSync(original));
+  const watch = Buffer.from(JSON.stringify({pictures:route.replace("outputs?", "outputs/events?")})).toString("base64url");
+  const line = await openLine(record,"?watch="+watch,"kuvo/line",{"x-kuvo-from":"app"},35000);
+  t.after(()=>line.close());
+  const frames = line.frames();
+  const waitFor = async total => {
+    for (;;) {
+      const {value,done} = await frames.next();
+      assert.ok(!done,"Outputs follow stopped early");
+      if (value?.t==="pictures" && value.d?.imageTotal===total) {
+        assert.equal(value.d.total,total);
+        return value.d;
+      }
+    }
+  };
+  await waitFor(306);
+  // A nested attachment appears while the view is open, without a tool write.
+  const added = path.join(folder,"paste-new","new.png");
+  mkdirSync(path.dirname(added),{recursive:true});
+  writeFileSync(added,png);
+  const refreshed = await waitFor(307);
+  assert.ok(refreshed.artifacts.some(row=>row.path===added));
 });

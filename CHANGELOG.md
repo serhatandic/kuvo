@@ -14,11 +14,21 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
 - In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
 - With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
+- Session pull request information includes the target branch, names of failing and running checks, and review details.
+
+- Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
+
 - Integrations you connect work at once in conversations already running.
+- A renewed subscription shows as active again without reconnecting.
+- Outputs counts every listed file, including pasted pictures and pictures from agents, even in conversations with hundreds of files.
+
+- Cursor now lists the models your account can use, including Auto when Cursor offers it. Older default selections use Auto when available; otherwise Kuvo asks you to choose another model.
+- Computers that miss an update announcement refresh it automatically, even when their connection already shows as healthy.
 - Each Browser tab in the side panel now opens its own page, keeps it when you switch tabs, and closes only that page when you close the tab.
 - The New tab field in the side panel opens a web address or web search in its own Browser tab.
 - Kuvo writes far less to disk while agents work.
 
+- Kuvo's browser names itself as regular Chrome, so sites ask you to prove you're human less often.
 - Activity shows the model provider on sessions from older computers as soon as their rows appear.
 
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.

@@ -109,22 +109,29 @@ pub fn register_refresh<F, Fut, V, Checked>(
         loop {
             let next = {
                 let state = deadlines.state.lock().expect("limits lock");
+                let book = deadlines.peer_book.lock().expect("peer limits");
                 let read = state
                     .entries
                     .values()
                     .flat_map(|entry| {
-                        entry.trails.values().filter_map(|trail| {
-                            trail
-                                .check_at()
-                                .map(|at| (entry.account.provider.clone(), at))
-                        })
+                        let ended = engine_subscription_ended(&entry.account, Some(&entry.facts), &book);
+                        let last = attempted.get(&entry.account.provider).copied();
+                        entry.trails.values().filter_map(|trail| trail.check_at())
+                            .filter(move |at| last.is_none_or(|last| *at > last))
+                            .chain((entry.account.account.is_none() && ended).then(|| {
+                                // A read that couldn't admit credentials or return a batch
+                                // leaves facts.next unchanged. Keep trying, not in a busy loop.
+                                let every = super::super::readings::REFRESH_INTERVAL_MS;
+                                entry.facts.next.unwrap_or_else(|| {
+                                    entry.facts.checked.unwrap_or(0).saturating_add(every)
+                                }).max(last.map_or(0, |at| at.saturating_add(every)))
+                            }))
+                            .map(|at| (entry.account.provider.clone(), at))
                     })
-                    .filter(|(provider, at)| attempted.get(provider).is_none_or(|last| at > last))
                     .min_by_key(|(_, at)| *at)
                     .map(|(provider, at)| (Some(provider), at));
                 // A reset or the end of an observation's lifetime withdraws its ring,
                 // whether or not the maker can be asked again yet.
-                let book = deadlines.peer_book.lock().expect("peer limits");
                 let reset = state
                     .entries
                     .values()
@@ -174,7 +181,7 @@ pub fn register_refresh<F, Fut, V, Checked>(
                     _=timer_fires::sleep(Timer::UsageResetDeadline, std::time::Duration::from_millis(at.saturating_sub(now())))=>{
                         if let Some(provider) = provider {
                             if start_read(&deadlines,deadline_reader.clone(),true,false,Some(provider.clone()),false) {
-                                attempted.insert(provider,at);
+                                attempted.insert(provider, now().max(at));
                             } else if changes.changed().await.is_err(){return;}
                         } else {
                             // Timer and wall clocks can disagree by a tick. Never

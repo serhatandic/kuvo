@@ -1235,6 +1235,124 @@ async fn a_starting_computer_does_not_announce_its_kept_conversations() {
     }).await.unwrap();
 }
 
+// A member can hear ordinary mail from its main without hearing a newer
+// directory. The real resident independently asks for its stale version facts.
+#[tokio::test]
+async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
+    use kuvo_peers::{directory::{Member, Roster}, setup_lists::ResidentPeers};
+    use kuvo_wire::keys::encode;
+    use std::sync::Arc;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let home = tempfile::tempdir().unwrap();
+        let here = public(RUST_KEY);
+        let peer = public(PEER_KEY);
+        let id = encode(&peer);
+        let kept = home.path().join("run/peer-agents.json");
+        let old = 1_000_000;
+        let now = 1_700_000;
+        kuvo_store::files::write_atomic(&kept, &serde_json::to_vec(&json!({
+            (&id): {"at":old,"heard":old,"receivedAt":old,"list":[],"computer":{"kuvo":"0.8.0-beta.57"}}
+        })).unwrap()).unwrap();
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(here), main: Some(peer), name: "Member".into(),
+            members: vec![Member { id: None, key: peer, address: Some(PEER_ADDRESS), name: "Main".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, false, Arc::new(move || now)).await.unwrap();
+        let mut reader = resident.reader();
+        let deliver = |mail: serde_json::Value| frames::relay_send(&PEER_ADDRESS,
+            &Envelope(mail.as_object().unwrap().clone()).seal(&PEER_KEY, &here).unwrap());
+        wire.send(deliver(json!({"at":now,"activity":{"at":now,"part":0,"total":1,"rows":[]}}))).await;
+        loop {
+            let view = reader.view();
+            if view.announcement(&id).is_some_and(|said| said.heard == Some(now)) {
+                let said = view.announcement(&id).unwrap();
+                assert_eq!(said.at, old);
+                assert_eq!(view.peer_updates(&peer, now).1.kuvo.as_deref(), Some("0.8.0-beta.57"));
+                break;
+            }
+            reader.changed().await.unwrap();
+        }
+        loop {
+            let (kind, _, body) = wire.frame().await;
+            if kind != Kind::Mail { continue; }
+            let mail = Envelope::open(&body, &PEER_KEY, &here).unwrap();
+            if mail.0.get("ask") == Some(&json!("agents")) && !mail.0.contains_key("agents") {
+                break;
+            }
+        }
+        wire.send(deliver(json!({"at":now,"agents":{"at":now,"list":[],"computer":{"kuvo":"0.8.0-beta.58"}}}))).await;
+        loop {
+            if reader.view().peer_updates(&peer, now).1.kuvo.as_deref() == Some("0.8.0-beta.58") {
+                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+                assert_eq!(saved[&id]["receivedAt"], now);
+                break;
+            }
+            reader.changed().await.unwrap();
+        }
+    }).await.expect("stale release facts must be requested even while reach is healthy");
+}
+
+// The real directory publisher sends a signed release's facts even when the
+// conversation directory would not fit in an authenticated relay message.
+#[tokio::test]
+async fn a_large_directory_does_not_hide_the_release_announcement() {
+    use kuvo_peers::{
+        directory::{Member, Roster, UpdateFacts},
+        lists::Local,
+        setup_lists::{ResidentPeers, UpdatePublication},
+    };
+    use std::sync::Arc;
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let (relay, mut wire, _) = TestRelay::welcome(|_| {}).await;
+        let resident = ResidentPeers::start(home.path(), Roster {
+            here: Some(public(RUST_KEY)), main: Some(public(RUST_KEY)), name: "Main".into(),
+            members: vec![Member { id: None, key: public(PEER_KEY), address: Some(PEER_ADDRESS), name: "Member".into(), kind: ComputerKind::Machine }],
+        }, Some(relay), None, false, Arc::new(|| 1_000_000)).await.unwrap();
+        let row = |title: &str, at| json!({"facts":{"kind":"chat","directory":"/scratch","title":title,"created":1,"updated":at},"place":"bridge"});
+        let mut list = json!({"epoch":"e","seq":2,"sessions":{
+            "ses_short":row("Short title", 2),
+            "ses_large":row(&"long".repeat(25_000), 1)
+        },"projects":{},"gone":{},"needsYou":[]});
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list.clone()).unwrap()))).await;
+        // The update worker has already verified this envelope. This test is
+        // for the publisher's lossless delivery of those opaque signed facts.
+        let manifest = "signed release envelope".repeat(300);
+        resident.announce_update(Arc::new(UpdatePublication {
+            facts: UpdateFacts {
+                kuvo: Some("0.8.0".into()), installed_sha256: Some("1".repeat(64)),
+                release_target: Some("aarch64-apple-darwin".into()),
+                running_manifest: Some(manifest.clone()), ..Default::default()
+            }, ..Default::default()
+        })).await;
+        loop {
+            let said = wire.mailed("agents").await;
+            if said["computer"]["kuvo"] != "0.8.0" { continue; }
+            assert_eq!(said["computer"]["runningManifest"], manifest);
+            assert_eq!(said["computer"]["installedSha256"], "1".repeat(64));
+            let sessions = said["list"].as_array().unwrap().iter()
+                .map(|row| row["session"].as_str().unwrap()).collect::<Vec<_>>();
+            assert_eq!(sessions, ["ses_short"]);
+            assert_eq!(said["owns"].as_str().unwrap().len(), 12);
+            break;
+        }
+        list["sessions"]["ses_short"]["facts"]["asked"] = json!(3);
+        list["needsYou"] = json!([{"session":"ses_short","asks":{"kind":"question","summary":"long".repeat(25_000)}}]);
+        resident.local(Local::load_with_list(&run, Some(serde_json::from_value(list).unwrap()))).await;
+        loop {
+            let said = wire.mailed("agents").await;
+            if said["computer"]["waiting"] != 1 { continue; }
+            assert_eq!(said["computer"]["runningManifest"], manifest);
+            assert_eq!(said["computer"]["asking"][0]["id"], "ses_short");
+            assert!(said["computer"]["asking"][0]["asks"].is_null());
+            break;
+        }
+    }).await.expect("a large directory must not suppress the release");
+}
+
 #[tokio::test]
 async fn owner_submission_recovery_is_advertised_when_attached() {
     use kuvo_peers::{

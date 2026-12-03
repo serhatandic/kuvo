@@ -31,6 +31,8 @@ struct ComputerConnection {
     connection: Connection,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     skipped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -161,6 +163,7 @@ impl MarketplaceService {
                 name: c.name.clone(),
                 connection: self.computer_connection(app, c).await,
                 skipped: false,
+                problem: None,
             }
         }))
         .await
@@ -341,6 +344,7 @@ impl MarketplaceService {
                 continue;
             }
             if row.connection.state == ConnectionState::WaitingForIntegration {
+                row.problem = None;
                 row.connection = if let Some(c) = computers.iter().find(|c| c.key == row.key) {
                     self.computer_connection(app, c).await
                 } else {
@@ -363,17 +367,29 @@ impl MarketplaceService {
             let sign_in = if app.auth == "oauth" {
                 let (status, value) = self.on_computer(computer, "start", app, json!({})).await;
                 if status != 200 {
-                    row.connection.state = match status {
-                        423 => ConnectionState::Locked,
-                        409 => ConnectionState::WaitingForIntegration,
-                        _ => ConnectionState::Unavailable,
-                    };
+                    row.problem = value["message"].as_str().map(str::to_owned);
+                    if status == 409 {
+                        // Conflicts can also mean a damaged vault or another local
+                        // failure. Only await replication if the target confirms it.
+                        let actual = self.computer_connection(app, computer).await;
+                        if matches!(actual.state, ConnectionState::WaitingForIntegration | ConnectionState::Connected) {
+                            if actual.state == ConnectionState::Connected {
+                                row.problem = None;
+                            }
+                            row.connection = actual;
+                        } else {
+                            row.connection.state = ConnectionState::Unavailable;
+                        }
+                    } else {
+                        row.connection.state = if status == 423 { ConnectionState::Locked } else { ConnectionState::Unavailable };
+                    }
                     continue;
                 }
                 Some(value)
             } else {
                 None
             };
+            row.problem = None;
             flow.current = Some(Current {
                 computer: row.key.clone(),
                 sign_in,
