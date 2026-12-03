@@ -3,6 +3,7 @@ agents.edit-resend
 agents.undo.status
 bots.import
 bots.make.job
+browser.panel-tabs
 file.preview
 help.setup-seen
 marketplace.app-snapshot

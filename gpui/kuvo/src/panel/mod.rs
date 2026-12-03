@@ -19,7 +19,7 @@ pub mod side_chat;
 pub mod subagents;
 pub mod tabs;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -131,6 +131,11 @@ enum View {
     Branches(Entity<BranchesView>),
 }
 
+enum BrowserPage {
+    Personal(Option<String>),
+    Agent(String),
+}
+
 /// One conversation's side of the panel: its tabs, its folder, and their views.
 struct Conversation {
     strip: Strip,
@@ -146,6 +151,9 @@ struct Conversation {
     files: Option<Entity<FilesView>>,
     views: HashMap<u64, View>,
     subscriptions: Vec<Subscription>,
+    browser_discovered: bool,
+    browser_discovering: bool,
+    closed_during_discovery: HashSet<String>,
 }
 
 pub struct SidePanel {
@@ -176,7 +184,8 @@ impl EventEmitter<PanelEvent> for SidePanel {}
 
 impl SidePanel {
     pub fn new(client: BoxClient, live: bool, cx: &mut Context<Self>) -> SidePanel {
-        let search = cx.new(|cx| TextField::new(cx).bare().placeholder("Search files"));
+        let words = if client.advertises(kuvo_box::browser_view::PANEL_TABS) { "Search the web or type an address" } else { "Search files" };
+        let search = cx.new(|cx| TextField::new(cx).bare().placeholder(words));
         let watch = cx.subscribe(&search, |this: &mut SidePanel, _, event, cx| this.searched(event, cx));
         let mut panel = SidePanel {
             client,
@@ -203,7 +212,7 @@ impl SidePanel {
     fn conversation(&mut self, _cx: &mut Context<Self>) -> &mut Conversation {
         if !self.conversations.contains_key(&self.key) {
             let strip = Strip::new(&mut self.next);
-            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new() });
+            self.conversations.insert(self.key.clone(), Conversation { strip, bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new() });
         }
         self.conversations.get_mut(&self.key).expect("made above")
     }
@@ -216,7 +225,7 @@ impl SidePanel {
         }
         let start = crate::yours::now(cx).panel.starts_with;
         let next = &mut self.next;
-        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new() });
+        let conversation = self.conversations.entry(self.key.clone()).or_insert_with(|| Conversation { strip: Strip::new(next), bot: false, started: false, place: None, client: None, files: None, views: HashMap::new(), subscriptions: Vec::new(), browser_discovered: false, browser_discovering: false, closed_during_discovery: HashSet::new() });
         if std::mem::replace(&mut conversation.started, true) || !conversation.strip.is_fresh() {
             return;
         }
@@ -229,6 +238,72 @@ impl SidePanel {
             crate::yours::PanelStart::Branches => Kind::Branches,
         };
         conversation.strip.open(kind, &mut self.next);
+    }
+
+    // Personal tabs live on the computer. The discovery socket doesn't start
+    // Chrome just because the panel was opened on a conversation.
+    fn discover_browser_tabs(&mut self, cx: &mut Context<Self>) {
+        if !self.shown { return; }
+        let key = self.key.clone();
+        let group = key.clone().unwrap_or_default();
+        let client = self.current().and_then(|c| c.client.clone()).unwrap_or_else(|| self.client.clone());
+        if !client.advertises(kuvo_box::browser_view::PANEL_TABS) { return; }
+        let conversation = self.conversation(cx);
+        if conversation.browser_discovered || conversation.browser_discovering { return; }
+        conversation.browser_discovering = true;
+        let live = self.live;
+        cx.spawn(async move |this, cx| {
+            let opening = client.clone();
+            let opened = if live {
+                cx.background_executor().spawn(async move { opening.open_panel_tabs(&group) }).await
+            } else {
+                opening.open_panel_tabs(&group)
+            };
+            let targets = match opened {
+                Ok(socket) => {
+                    let mut targets = None;
+                    while let Some(messages) = socket.next().await {
+                        if let Some(found) = messages.into_iter().find_map(|message| match message {
+                            kuvo_box::browser_view::ViewMessage::PanelTabs(targets) => Some(targets),
+                            _ => None,
+                        }) {
+                            targets = Some(found);
+                            break;
+                        }
+                    }
+                    socket.close();
+                    targets
+                }
+                Err(_) => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(conversation) = this.conversations.get_mut(&key) else { return };
+                let current = conversation.client.as_ref().unwrap_or(&this.client);
+                if !current.same_connection(&client) { return; }
+                conversation.browser_discovering = false;
+                conversation.browser_discovered = targets.is_some();
+                let targets = targets.unwrap_or_default();
+                let active = conversation.strip.active().id;
+                let fresh = conversation.strip.is_fresh();
+                for target in targets {
+                    if conversation.closed_during_discovery.contains(&target)
+                        || conversation.views.values().any(|view| matches!(view, View::Browser(view) if view.read(cx).panel_id() == Some(target.as_str()))) {
+                        continue;
+                    }
+                    let id = if fresh {
+                        conversation.strip.open(Kind::Browser(0), &mut this.next)
+                    } else {
+                        conversation.strip.append(Kind::Browser(0), &mut this.next)
+                    };
+                    Self::make_browser_view(conversation, id, key.clone(), client.clone(), this.live, BrowserPage::Personal(Some(target)), cx);
+                }
+                conversation.closed_during_discovery.clear();
+                if !fresh { conversation.strip.select(active); }
+                if this.key == key {
+                    this.after_move(cx);
+                }
+            });
+        }).detach();
     }
 
     /// Marks the conversation in view's panel as asked for: what you open is what it starts on.
@@ -301,13 +376,15 @@ impl SidePanel {
     /// The conversation in view, and its folder (none: a session with no folder, or none open),
     /// on whichever of your computers it is: its tabs use `client`, that computer's box (none:
     /// this window's own); `bot`: a bot's own conversation.
-    pub(crate) fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, cx: &mut Context<Self>) {
+    pub fn set_conversation_on(&mut self, key: Option<String>, place: Option<Place>, client: Option<BoxClient>, bot: bool, cx: &mut Context<Self>) {
         let same_client = |conversation: Option<&Conversation>| match (conversation.and_then(|conversation| conversation.client.as_ref()), client.as_ref()) {
             (None, None) => true,
             (Some(was), Some(now)) => was.same_connection(now),
             _ => false,
         };
         if self.key == key && self.place() == place.as_ref() && same_client(self.current()) {
+            self.update_search_placeholder(cx);
+            self.discover_browser_tabs(cx);
             return;
         }
         if !same_client(self.conversations.get(&key)) {
@@ -316,6 +393,11 @@ impl SidePanel {
                 conversation.views.clear();
                 conversation.files = None;
                 conversation.subscriptions.clear();
+                conversation.browser_discovered = false;
+                conversation.browser_discovering = false;
+                conversation.closed_during_discovery.clear();
+                let browser_ids: Vec<_> = conversation.strip.tabs().iter().filter(|tab| matches!(tab.kind, Kind::Browser(_))).map(|tab| tab.id).collect();
+                for id in browser_ids { conversation.strip.close(id, &mut self.next); }
             }
         }
         self.key = key;
@@ -325,7 +407,7 @@ impl SidePanel {
                 let read = cx.background_executor().spawn(async move { client.connect().is_ok() });
                 cx.spawn(async move |this, cx| {
                     if read.await {
-                        this.update(cx, |_, cx| cx.notify()).ok();
+                        this.update(cx, |this, cx| { this.update_search_placeholder(cx); this.discover_browser_tabs(cx); cx.notify(); }).ok();
                     }
                 })
                 .detach();
@@ -335,15 +417,12 @@ impl SidePanel {
         }
         self.conversation(cx).client = client;
         self.conversation(cx).bot = bot;
-        // (Pages open once the browser's live view is in the panel: until then, files only.)
-        let words = "Search files";
         self.conversation(cx).place = place;
-        self.search.update(cx, |field, cx| {
-            field.set_placeholder(words);
-            field.set_text("", cx);
-        });
+        self.update_search_placeholder(cx);
+        self.search.update(cx, |field, cx| field.set_text("", cx));
         self.found = None;
         self.start(cx);
+        self.discover_browser_tabs(cx);
         self.reveal_active();
         self.tell(cx);
         cx.notify();
@@ -355,7 +434,9 @@ impl SidePanel {
             return;
         }
         self.shown = shown;
+        self.update_search_placeholder(cx);
         self.start(cx);
+        self.discover_browser_tabs(cx);
         self.tell(cx);
         cx.notify();
     }
@@ -375,7 +456,12 @@ impl SidePanel {
         let was = conversation.strip.active().id;
         conversation.strip.replace_active(kind, next);
         if conversation.strip.active().id != was {
-            conversation.views.remove(&was);
+            if let Some(View::Browser(view)) = conversation.views.remove(&was) {
+                if conversation.browser_discovering && let Some(id) = view.read(cx).panel_id() {
+                    conversation.closed_during_discovery.insert(id.to_owned());
+                }
+                view.update(cx, |view, cx| view.close_tab(cx));
+            }
         }
         self.after_move(cx);
     }
@@ -475,7 +561,12 @@ impl SidePanel {
         let next = &mut self.next;
         let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
         if conversation.strip.close(id, next).is_some() {
-            conversation.views.remove(&id);
+            if let Some(View::Browser(view)) = conversation.views.remove(&id) {
+                if conversation.browser_discovering && let Some(id) = view.read(cx).panel_id() {
+                    conversation.closed_during_discovery.insert(id.to_owned());
+                }
+                view.update(cx, |view, cx| view.close_tab(cx));
+            }
             if !conversation.strip.tabs().iter().any(|tab| matches!(tab.kind, Kind::Files | Kind::File(_))) {
                 conversation.files = None;
             }
@@ -498,6 +589,7 @@ impl SidePanel {
         self.tell(cx);
         // The New tab page takes the keyboard as it shows (once drawn).
         self.focus_search = self.current().is_some_and(|conversation| conversation.strip.active().kind == Kind::New);
+        if self.focus_search { self.update_search_placeholder(cx); }
         cx.notify();
     }
 
@@ -545,11 +637,7 @@ impl SidePanel {
                 conversation.views.insert(tab.id, View::Subagents(view));
             }
             Kind::Browser(_) if !conversation.views.contains_key(&tab.id) => {
-                let view = cx.new(|cx| crate::browser_view::BrowserView::new(client, live, cx));
-                conversation.subscriptions.push(cx.subscribe(&view, |_, _, event: &crate::browser_view::BrowserEvent, cx| match event {
-                    crate::browser_view::BrowserEvent::Changed => cx.notify(),
-                }));
-                conversation.views.insert(tab.id, View::Browser(view));
+                Self::make_browser_view(conversation, tab.id, key, client, live, BrowserPage::Personal(None), cx);
             }
             Kind::Terminal(_) if !conversation.views.contains_key(&tab.id) => {
                 let directory = conversation.place.as_ref().map(|place| place.directory.clone());
@@ -601,6 +689,50 @@ impl SidePanel {
         }
     }
 
+    // Bind each browser view to its own page before it can be selected. Agent pages
+    // selected from the existing page chooser get a non-owning view of their own.
+    fn make_browser_view(conversation: &mut Conversation, id: u64, key: Option<String>, client: BoxClient, live: bool, page: BrowserPage, cx: &mut Context<Self>) {
+        use crate::browser_view::{BrowserEvent, BrowserView};
+        let group = key.clone().unwrap_or_default();
+        let managed = client.advertises(kuvo_box::browser_view::PANEL_TABS);
+        let view = cx.new(|cx| match page {
+            BrowserPage::Agent(target) => BrowserView::new_agent_page(client, live, group, target, cx),
+            BrowserPage::Personal(tab) if managed => BrowserView::new_panel(client, live, group, tab, cx),
+            BrowserPage::Personal(_) => BrowserView::new(client, live, cx),
+        });
+        view.update(cx, |view, cx| view.set_shown(false, cx));
+        conversation.subscriptions.push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &BrowserEvent, cx| {
+            match event {
+                BrowserEvent::Changed => cx.notify(),
+                BrowserEvent::SelectPanelTab(id) if this.key == key => this.show_browser_page(BrowserPage::Personal(Some(id.clone())), cx),
+                BrowserEvent::SelectAgentTab(target) if this.key == key => this.show_browser_page(BrowserPage::Agent(target.clone()), cx),
+                _ => {}
+            }
+        }));
+        conversation.views.insert(id, View::Browser(view));
+    }
+
+    fn show_browser_page(&mut self, page: BrowserPage, cx: &mut Context<Self>) {
+        let client = self.current().and_then(|c| c.client.clone()).unwrap_or_else(|| self.client.clone());
+        let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
+        let known = conversation.views.iter().find_map(|(id, view)| {
+            let View::Browser(view) = view else { return None };
+            let view = view.read(cx);
+            match &page {
+                BrowserPage::Personal(Some(tab)) if view.panel_id() == Some(tab.as_str()) => Some(*id),
+                BrowserPage::Agent(target) if view.agent_target() == Some(target.as_str()) => Some(*id),
+                _ => None,
+            }
+        });
+        if let Some(id) = known {
+            conversation.strip.select(id);
+        } else {
+            let id = conversation.strip.open(Kind::Browser(0), &mut self.next);
+            Self::make_browser_view(conversation, id, self.key.clone(), client, self.live, page, cx);
+        }
+        self.after_move(cx);
+    }
+
     /// Hands each view its conversation's folder, and whether it's the one on screen.
     fn tell(&mut self, cx: &mut Context<Self>) {
         self.ensure_view(cx);
@@ -629,10 +761,41 @@ impl SidePanel {
         }
     }
 
-    /// The New tab page's search: the folder's files the box finds for it, and the page it reads
-    /// as; Enter opens the first.
+    fn web_search_available(&self) -> bool {
+        self.current().and_then(|conversation| conversation.client.as_ref()).unwrap_or(&self.client)
+            .advertises(kuvo_box::browser_view::PANEL_TABS)
+    }
+
+    fn update_search_placeholder(&mut self, cx: &mut Context<Self>) {
+        let web = self.web_search_available();
+        if web { self.found = None; }
+        self.search.update(cx, |field, cx| {
+            let words = if web { "Search the web or type an address" } else { "Search files" };
+            if field.placeholder_text() != words {
+                field.set_placeholder(words);
+                cx.notify();
+            }
+        });
+    }
+
+    /// A new tab's field sends an address or search to its new personal browser tab.
+    /// Older computers without personal browser tabs keep their previous file search.
     fn searched(&mut self, event: &kuvo_ui::text_field::TextFieldEvent, cx: &mut Context<Self>) {
         use kuvo_ui::text_field::TextFieldEvent;
+        if self.web_search_available() {
+            match event {
+                TextFieldEvent::Submit(input) if !input.trim().is_empty() && self.active().is_some_and(|tab| tab.kind == Kind::New) => {
+                    self.replace_active(Kind::Browser(0), cx);
+                    if let Some(view) = self.browser() {
+                        view.update(cx, |view, cx| view.open_address(input.trim().to_owned(), cx));
+                    }
+                    self.search.update(cx, |field, cx| field.set_text("", cx));
+                }
+                TextFieldEvent::Cancel => self.search.update(cx, |field, cx| field.set_text("", cx)),
+                _ => {}
+            }
+            return;
+        }
         match event {
             TextFieldEvent::Changed => self.find(cx),
             TextFieldEvent::Submit(_) => {

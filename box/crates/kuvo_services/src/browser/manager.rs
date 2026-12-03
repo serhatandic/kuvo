@@ -73,6 +73,11 @@ struct Claim {
     session: String,
     used: Instant,
 }
+#[derive(Clone)]
+struct PanelTab {
+    group: String,
+    id: String,
+}
 #[derive(Default)]
 struct Tabs {
     targets: Vec<Target>,
@@ -82,6 +87,9 @@ struct Tabs {
     frame_sessions: HashMap<String, String>,
     passkeys: HashMap<String, String>,
     claims: HashMap<String, Claim>,
+    // Personal panel pages, by target and conversation (empty for the landing panel).
+    panel_tabs: HashMap<String, PanelTab>,
+    closed_panel_tabs: HashSet<String>,
     snapshots: HashMap<String, String>,
     held: HashMap<String, String>,
     seen: HashSet<String>,
@@ -111,6 +119,7 @@ struct Living {
     tabs: AsyncMutex<Tabs>,
     last_pages: AsyncMutex<Option<Value>>,
     turn: Arc<Semaphore>,
+    panel_gate: AsyncMutex<()>,
     resize_gate: AsyncMutex<()>,
     changed: Notify,
     events: broadcast::Sender<Value>,
@@ -284,6 +293,7 @@ impl Living {
             tabs: AsyncMutex::default(),
             last_pages: AsyncMutex::default(),
             turn: Arc::new(Semaphore::new(1)),
+            panel_gate: AsyncMutex::new(()),
             resize_gate: AsyncMutex::new(()),
             changed: Notify::new(),
             events,
@@ -345,10 +355,12 @@ impl Living {
         let _ = self.events.send(json!({"method":method,"params":params}));
     }
     async fn refresh_targets(&self) -> io::Result<Vec<Target>> {
+        // Serialize the enumeration and application with target events and other
+        // refreshes; an earlier snapshot must not overwrite a newly created tab.
+        let mut state = self.tabs.lock().await;
         let answer = self.pipe.call("Target.getTargets", json!({}), None).await?;
         let targets: Vec<Target> =
             serde_json::from_value(answer["targetInfos"].clone()).map_err(io::Error::other)?;
-        let mut state = self.tabs.lock().await;
         let mut targets: Vec<_> = targets
             .into_iter()
             .filter(|t| t.kind == "page" && !state.closing.contains(&t.target_id))
@@ -369,9 +381,25 @@ impl Living {
         let open: HashSet<_> = targets.iter().map(|t| t.target_id.as_str()).collect();
         state.attached.retain(|key, _| open.contains(key.as_str()));
         state.claims.retain(|key, _| open.contains(key.as_str()));
+        // Target.getTargets may predate a concurrent panel creation. Ownership
+        // ends only on an actual target destruction or a successful close.
         state.held.retain(|key, _| open.contains(key.as_str()));
         if state.active.as_deref().is_none_or(|id| !open.contains(id)) {
             state.active = targets.last().map(|t| t.target_id.clone());
+        }
+        for target in &targets {
+            if !state.panel_tabs.contains_key(&target.target_id)
+                && let Some(parent) = target
+                    .opener_id
+                    .as_ref()
+                    .and_then(|id| state.panel_tabs.get(id))
+            {
+                let tab = PanelTab {
+                    group: parent.group.clone(),
+                    id: view::id(),
+                };
+                state.panel_tabs.insert(target.target_id.clone(), tab);
+            }
         }
         state.targets = targets.clone();
         Ok(targets)
@@ -440,7 +468,7 @@ impl Living {
         }
         Ok(p)
     }
-    async fn create(&self, session: Option<&str>) -> io::Result<Page> {
+    async fn create_target(&self) -> io::Result<String> {
         let created = self
             .pipe
             .call(
@@ -449,11 +477,15 @@ impl Living {
                 None,
             )
             .await?;
-        let id = created["targetId"]
+        created["targetId"]
             .as_str()
-            .ok_or_else(|| io::Error::other("Couldn't open a tab."))?;
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("Couldn't open a tab."))
+    }
+    async fn create(&self, session: Option<&str>) -> io::Result<Page> {
+        let id = self.create_target().await?;
         self.refresh_targets().await?;
-        self.use_page(id, session).await
+        self.use_page(&id, session).await
     }
     async fn close_page(&self, id: &str) -> io::Result<()> {
         self.tabs.lock().await.closing.insert(id.to_owned());
@@ -469,6 +501,7 @@ impl Living {
         tabs.targets.retain(|t| t.target_id != id);
         tabs.attached.remove(id);
         tabs.claims.remove(id);
+        tabs.panel_tabs.remove(id);
         if tabs.active.as_deref() == Some(id) {
             tabs.active = tabs.targets.last().map(|t| t.target_id.clone());
         }
@@ -482,6 +515,7 @@ impl Living {
         access: &Access,
         permit: &mut Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> io::Result<Page> {
+        let panel_gate = self.panel_gate.lock().await;
         let targets = self.refresh_targets().await?;
         let state = self.tabs.lock().await;
         let own = session.and_then(|session| {
@@ -493,13 +527,25 @@ impl Living {
                 .map(|(id, _)| id.clone())
         });
         let chosen = own
-            .or_else(|| state.active.clone())
-            .or_else(|| targets.last().map(|t| t.target_id.clone()));
+            .or_else(|| {
+                state
+                    .active
+                    .clone()
+                    .filter(|id| !state.panel_tabs.contains_key(id))
+            })
+            .or_else(|| {
+                targets
+                    .iter()
+                    .rev()
+                    .find(|t| !state.panel_tabs.contains_key(&t.target_id))
+                    .map(|t| t.target_id.clone())
+            });
         let chosen = chosen.filter(|id| {
-            targets
-                .iter()
-                .find(|t| t.target_id == *id)
-                .is_some_and(|t| access.outside(&t.url).is_none())
+            !state.panel_tabs.contains_key(id)
+                && targets
+                    .iter()
+                    .find(|t| t.target_id == *id)
+                    .is_some_and(|t| access.outside(&t.url).is_none())
                 && session.is_none_or(|session| {
                     state.claims.get(id).is_none_or(|claim| {
                         claim.session == session || claim.used.elapsed() > Duration::from_secs(90)
@@ -507,6 +553,7 @@ impl Living {
                 })
         });
         drop(state);
+        drop(panel_gate);
         if let Some(id) = chosen {
             let until = Instant::now() + Duration::from_secs(600);
             loop {
@@ -541,6 +588,7 @@ impl Living {
             let id=&target.target_id;
             let (back,forward)=state.history.get(id).copied().unwrap_or_default();
             let mut seen=json!({"targetId":id,"url":target.url,"title":target.title,"opener":target.opener_id,"session":state.claims.get(id).map(|c|&c.session),"loading":state.loading.contains(id),"canGoBack":back,"canGoForward":forward,"working":state.working.contains_key(id),"held":state.held.contains_key(id)});
+            if let Some(panel)=state.panel_tabs.get(id){seen["panel"]=json!(panel.group);seen["panelTab"]=json!(panel.id);}
             if let Some(dialog)=state.dialogs.get(id){seen["dialog"]=dialog.clone();}seen
         }).collect();
         json!({"active":state.active,"pages":pages})
@@ -646,6 +694,17 @@ impl Living {
                         if tabs.active.is_none() {
                             tabs.active = Some(target.target_id.clone());
                         }
+                        if let Some(parent) = target
+                            .opener_id
+                            .as_ref()
+                            .and_then(|id| tabs.panel_tabs.get(id))
+                        {
+                            let tab = PanelTab {
+                                group: parent.group.clone(),
+                                id: view::id(),
+                            };
+                            tabs.panel_tabs.insert(target.target_id.clone(), tab);
+                        }
                         tabs.targets.push(target);
                     }
                     drop(tabs);
@@ -662,6 +721,7 @@ impl Living {
                     tabs.targets.retain(|t| t.target_id != id);
                     tabs.closing.remove(id);
                     tabs.claims.remove(id);
+                    tabs.panel_tabs.remove(id);
                     tabs.seen.remove(id);
                     tabs.held.remove(id);
                     tabs.hold_macs.remove(id);
@@ -1042,7 +1102,18 @@ impl Living {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         let _ = files::remove_file_synced(&file);
-        for (i, entry) in kept.into_iter().take(8).enumerate() {
+        let mut ordinary = 0;
+        for (i, entry) in kept
+            .into_iter()
+            .filter(|entry| {
+                entry["panelTab"].is_string() || {
+                    ordinary += 1;
+                    ordinary <= 8
+                }
+            })
+            .enumerate()
+        {
+            let panel = entry["panel"].as_str().zip(entry["panelTab"].as_str());
             let Some(url) = entry
                 .as_str()
                 .or_else(|| entry["url"].as_str())
@@ -1050,7 +1121,9 @@ impl Living {
                     url.starts_with("http:")
                         || url.starts_with("https:")
                         || url.starts_with("file:")
+                        || (url.starts_with("about:") && panel.is_some())
                 })
+                .or_else(|| panel.map(|_| "about:blank"))
             else {
                 continue;
             };
@@ -1065,6 +1138,15 @@ impl Living {
                 self.create(session).await
             };
             if let Ok(page) = opening {
+                if let Some((group, id)) = panel {
+                    self.tabs.lock().await.panel_tabs.insert(
+                        page.target.clone(),
+                        PanelTab {
+                            group: group.into(),
+                            id: id.into(),
+                        },
+                    );
+                }
                 let _ = self
                     .pipe
                     .call("Page.navigate", json!({"url":url}), Some(&page.session))
@@ -1122,8 +1204,25 @@ impl Living {
         }
     }
     async fn stop(&self) {
+        // A panel create/close can finish after its viewer has disconnected.
+        let _gate = self.panel_gate.lock().await;
         let state = self.tabs.lock().await;
-        let pages:Vec<_>=state.targets.iter().filter(|t|t.url.starts_with("http:")||t.url.starts_with("https:")||t.url.starts_with("file:")).take(8).map(|t|json!({"url":t.url,"session":state.claims.get(&t.target_id).map(|c|&c.session)})).collect();
+        let mut ordinary = 0;
+        let pages: Vec<_> = state.targets.iter().filter_map(|target| {
+            let panel = state.panel_tabs.get(&target.target_id);
+            if panel.is_none() {
+                if ordinary >= 8 || !["http:", "https:", "file:"].iter().any(|prefix| target.url.starts_with(prefix)) {
+                    return None;
+                }
+                ordinary += 1;
+            }
+            let mut page = json!({"url":target.url,"session":state.claims.get(&target.target_id).map(|c|&c.session)});
+            if let Some(panel) = panel {
+                page["panel"] = json!(panel.group);
+                page["panelTab"] = json!(panel.id);
+            }
+            Some(page)
+        }).collect();
         drop(state);
         let _ = files::write_secret(
             &self.home.join("run/pages.json"),
@@ -1297,6 +1396,7 @@ enum Command {
 #[derive(Clone)]
 pub struct Browser {
     installer: Installer,
+    home: PathBuf,
     commands: mpsc::UnboundedSender<Command>,
     asks: BrowserAsks,
     events: broadcast::Sender<Value>,
@@ -1318,6 +1418,7 @@ impl BrowserTask {
         let stop = CancellationToken::new();
         let browser = Browser {
             installer: installer.clone(),
+            home: home.clone(),
             commands,
             asks,
             events,
@@ -1369,6 +1470,22 @@ impl Browser {
         let (reply, answer) = oneshot::channel();
         self.commands.send(Command::Existing(reply)).ok()?;
         answer.await.ok().flatten()
+    }
+    async fn existing_panel(&self, panel: &str) -> io::Result<Option<Lease>> {
+        if let Some(lease) = self.existing().await {
+            return Ok(Some(lease));
+        }
+        let saved: Vec<Value> = files::text_of(&self.home.join("run/pages.json"))
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if saved
+            .iter()
+            .any(|page| page["panel"].as_str() == Some(panel))
+        {
+            return self.acquire().await.map(Some);
+        }
+        // A different request may have restored the saved tabs in the meantime.
+        Ok(self.existing().await)
     }
     async fn acquire(&self) -> io::Result<Lease> {
         self.acquire_with_progress(None).await

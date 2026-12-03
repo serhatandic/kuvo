@@ -13,6 +13,10 @@ pub fn message() -> String {
     format!("msg_{}", ascending())
 }
 
+pub fn browser_tab() -> String {
+    format!("tab_{}", ascending())
+}
+
 fn ascending() -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_millis() as u64).unwrap_or(0);
     let counter = {
