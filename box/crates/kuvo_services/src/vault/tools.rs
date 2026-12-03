@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Error, How, Item, Kind, Result,
-    activity::Action,
+    activity::{Action, Entry},
     asks::{AskKind, Decision},
     broker::Where,
     fill::{AGENTS_LATER, NOT_CALLING, text},
@@ -243,14 +243,15 @@ impl Resident {
             let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
             let once = who.is_none();
             if let Some(who) = who {
-                local.vault.set_grant(&item.id, who, Some(How::Own), millis())?;
+                let now = millis();
+                let entry = Entry::agent(Action::Granted, Some(&item), caller,
+                    &Where::default(), Some("own"), given.by.as_deref(), now)?;
+                local.vault.set_grant(&item.id, who, Some(How::Own), now, vec![entry])?;
             } else {
+                local.note_agent(Action::Allowed, Some(&item), caller,
+                    &Where::default(), Some("once"), given.by.as_deref())?;
                 self.broker.allow_once(caller, &item.id);
             }
-            local.note_agent(
-                if once { Action::Allowed } else { Action::Granted }, Some(&item), caller,
-                &Where::default(), Some(if once { "once" } else { "own" }), given.by.as_deref(),
-            )?;
             Ok(Answer::spoken(gave_item(&item, once)))
         })
     }

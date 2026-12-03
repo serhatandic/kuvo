@@ -108,6 +108,24 @@ test("a machine vault keeps its secret through a restart and only clients can co
   assert.ok(!next.log().includes(secret) && !next.log().includes(key), "restart log hides secret material");
 });
 
+test("a damaged vault activity journal refuses a mutation before changing its item", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const { ask, item } = await create(box, value());
+  const journal = path.join(box.home, "box/vault/activity.jsonl");
+  const edited = vault + "/items/" + item.id;
+  const prior = fs.readFileSync(journal);
+  fs.appendFileSync(journal, "{not a valid activity row}\n");
+  assert.equal((await ask("PATCH", edited, { name: "Changed" }, header)).status, 409);
+  fs.writeFileSync(journal, prior);
+  assert.equal((await ask("GET", vault, undefined, header)).json.items[0].name, item.name);
+  assert.equal((await ask("PATCH", edited, { name: "Changed" }, header)).status, 200);
+  const activity = await ask("GET", vault + "/activity", undefined, header);
+  assert.equal(activity.json.entries.filter(entry => entry.what === "changed").length, 1);
+});
+
 test("a grant put back from an earlier generation and a deleted pause file count for nothing", async t => {
   const { computer } = await bench(t);
   const box = await computer("Vault");

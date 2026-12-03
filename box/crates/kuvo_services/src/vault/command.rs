@@ -18,7 +18,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     Error, Hidden, Item, Kind, Result, Secret,
-    activity::Action,
+    activity::{Action, Entry},
     broker::{UseDenied, Where},
     fill::text,
     helper::millis,
@@ -160,15 +160,9 @@ impl Resident {
                 environment.insert(wanted.variable.clone().into(), env_value);
             }
             for (item, how) in &allowed {
-                local.vault.note_used(&item.id, millis())?;
-                local.note_agent(
-                    Action::Used,
-                    Some(item),
-                    caller,
-                    &place,
-                    Some(how.as_str()),
-                    None,
-                )?;
+                let now = millis();
+                let entry = Entry::agent(Action::Used, Some(item), caller, &place, Some(how.as_str()), None, now)?;
+                local.vault.note_used(&item.id, now, entry)?;
             }
             let mut spawn = shell(environment, folder, command)?;
             spawn.stdout = Stdio::Pipe;

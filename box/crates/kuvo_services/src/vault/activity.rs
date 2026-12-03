@@ -16,7 +16,7 @@ pub(super) struct Activity {
     pruned: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
     id: String,
@@ -50,7 +50,7 @@ pub(super) struct Entry {
     why: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Action {
     Used,
@@ -88,25 +88,47 @@ impl Activity {
 
     pub fn note(&mut self, entry: Entry) -> Result<()> {
         let _writer = Writer::acquire(&self.home)?;
-        self.append(&entry)
-            .map_err(|error| Error::disk("Couldn't keep the vault's activity.", error))?;
+        self.note_locked(&entry)
+    }
+
+    /// The same writer lock covers the mutation's redo record and its activity.
+    /// A retry after an interrupted append seals the existing entry, rather
+    /// than giving one mutation two activity rows.
+    pub(super) fn note_locked(&mut self, entry: &Entry) -> Result<()> {
+        let lines = self.read()?;
+        let already = lines.iter().find(|saved| saved.id == entry.id);
+        if let Some(saved) = already {
+            if saved != entry {
+                return Err(Error::refused(409, "The vault's kept activity conflicts with its transaction."));
+            }
+            kuvo_store::files::seal_file(&self.file)
+                .map_err(|error| Error::disk("Couldn't seal the vault's activity.", error))?;
+        } else {
+            self.append(entry)
+                .map_err(|error| Error::disk("Couldn't keep the vault's activity.", error))?;
+        }
         if entry.at.saturating_sub(self.pruned) > DAY {
-            self.pruned = entry.at;
-            if let Ok(lines) = self.read() {
+            let all = || lines.iter().chain(already.is_none().then_some(entry));
+            if all().any(|saved| entry.at.saturating_sub(saved.at) >= RETENTION) {
                 let mut kept = Vec::new();
-                let mut pruned = false;
-                for saved in lines {
-                    if entry.at.saturating_sub(saved.at) >= RETENTION {
-                        pruned = true;
-                    } else {
-                        write_entry(&mut kept, &saved).expect("vault entries serialize");
-                    }
+                for saved in all().filter(|saved| entry.at.saturating_sub(saved.at) < RETENTION) {
+                    write_entry(&mut kept, saved).expect("vault entries serialize");
                 }
-                if pruned {
-                    kuvo_store::files::write_secret(&self.file, &kept).map_err(|error| {
-                        Error::disk("Couldn't prune the vault's activity.", error)
-                    })?;
-                }
+                kuvo_store::files::write_secret(&self.file, &kept).map_err(|error| {
+                    Error::disk("Couldn't prune the vault's activity.", error)
+                })?;
+            }
+            self.pruned = entry.at;
+        }
+        Ok(())
+    }
+
+    /// Refuse malformed complete rows before publishing any mutation intent.
+    pub(super) fn check(&self, pending: &[Entry]) -> Result<()> {
+        let lines = self.read()?;
+        for entry in pending {
+            if lines.iter().any(|saved| saved.id == entry.id && saved != entry) {
+                return Err(Error::refused(409, "The vault's kept activity conflicts with its transaction."));
             }
         }
         Ok(())
