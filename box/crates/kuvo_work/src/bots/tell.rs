@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::{
     Bots,
     here::BotHere,
-    job::job_of,
+    job::{committed_job, project_saved_job, settle_job},
     kit::{JobText, Kit},
     own_keys, reach,
 };
@@ -39,10 +39,9 @@ pub fn note_told(folder: &Path, changes: &[(&str, &str)]) {
         told.insert((*key).into(), json!(value));
     }
     let file = folder.join(TOLD_FILE);
-    let new = folder.join(format!("{TOLD_FILE}.new"));
     let text = serde_json::to_string(&Value::Object(told)).expect("JSON");
-    if std::fs::write(&new, text).is_ok() {
-        let _ = std::fs::rename(&new, &file);
+    if let Err(error) = kuvo_store::files::write_atomic_through(&file, text.as_bytes(), folder) {
+        eprintln!("Kuvo could not keep what the bot was told: {error}");
     }
 }
 
@@ -59,7 +58,7 @@ impl Bots {
         kit: &Kit,
         here: &BotHere,
         described: &Map<String, Value>,
-    ) -> String {
+    ) -> std::io::Result<String> {
         let library = self.inner.setup.personalities();
         let personality = described
             .get("personality")
@@ -70,13 +69,13 @@ impl Bots {
                     .find(|each| each.id == id)
             })
             .map(|each| each.instruction);
-        let job = job_of(here, true);
+        let job = committed_job(here)?;
         let name = described
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let project = described.get("project").and_then(Value::as_str);
-        kit.instructions_for(
+        Ok(kit.instructions_for(
             name,
             &here.folder.display().to_string(),
             personality.as_deref(),
@@ -85,7 +84,7 @@ impl Bots {
                 line: job.line,
                 section: job.details,
             }),
-        ) + &own_keys::keys_gone_note(&here.folder, &self.config(), &self.inner.computer)
+        ) + &own_keys::keys_gone_note(&here.folder, &self.config(), &self.inner.computer))
     }
 
     /// Tells a bot's conversation `text`, and notes it. Whether it got there.
@@ -225,6 +224,13 @@ impl Bots {
     /// folder, and its memory file made. One bot at a time.
     pub(super) async fn freshen(&self, engine: &BotEngine, here: &BotHere) {
         let _one = self.one_at_a_time(&here.session).await;
+        let claim = self.inner.run.join("bots-deleting").join(format!("{}.lock", here.id));
+        let Ok(_ownership) = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::ZERO) else {
+            return;
+        };
+        if !matches!(self.inner.run.join("bots-deleting").join(format!("{}.json", here.id)).try_exists(), Ok(false)) {
+            return;
+        }
         let Some(here) = BotHere::read(&self.inner.bots, &here.id).filter(|here| !here.moving())
         else {
             return;
@@ -239,9 +245,21 @@ impl Bots {
         let Some(kit) = kit else {
             return;
         };
+        if here.described.contains_key("offlineJob") && let Err(error) = project_saved_job(&here.folder) {
+            eprintln!("Kuvo could not reconcile the bot's job: {error}");
+            return;
+        }
+        let Some(here) = BotHere::read(&self.inner.bots, &here.id) else { return };
+        if let Err(error) = super::edit::project_edited(&here) {
+            eprintln!("Kuvo could not reconcile bot edit times: {error}");
+            return;
+        }
         let told = told_of(&here.folder);
         own_keys::forget_connected_keys(&here.folder, &self.config());
-        let text = self.told_now(&kit, &here, &here.described);
+        let text = match self.told_now(&kit, &here, &here.described) {
+            Ok(text) => text,
+            Err(error) => { eprintln!("Kuvo could not reconcile the bot's job: {error}"); return; }
+        };
         let stale = match reach::told_there(engine, &here.session).await {
             None => {
                 told.get("session").and_then(Value::as_str) != Some(&here.session)
@@ -249,8 +267,12 @@ impl Bots {
             }
             Some(there) => there.as_deref() != Some(text.as_str()),
         };
-        if stale {
-            Self::tell_bot(engine, &here, &here.session, &text).await;
+        let pending = here.described.get("jobPending") == Some(&Value::Bool(true));
+        let took = if stale || pending {
+            Self::tell_bot(engine, &here, &here.session, &text).await
+        } else { true };
+        if pending && took && let Err(error) = settle_job(&here) {
+            eprintln!("Kuvo could not retire the bot's job update: {error}");
         }
         let folder = here.folder.display().to_string();
         if told.get("rules").and_then(Value::as_str) != Some(&folder)
@@ -286,13 +308,19 @@ impl Bots {
         let gone = || (404, "That bot isn’t there any more.".to_owned());
         let here = BotHere::read(&self.inner.bots, id).ok_or_else(gone)?;
         let _one = self.one_at_a_time(&here.session).await;
+        let here = BotHere::read(&self.inner.bots, id).filter(|current| current.session == here.session).ok_or_else(gone)?;
         let kit = self.kit();
         self.settle_folder(&here, kit.as_ref());
         self.changed();
         let kit = kit.ok_or_else(|| (409, super::kit::NO_KIT.to_owned()))?;
         let down = || (503, super::AGENTS_DOWN.to_owned());
         let engine = self.inner.engine.bot_engine().ok_or_else(down)?;
-        let text = self.told_now(&kit, &here, &here.described);
+        if here.described.contains_key("offlineJob") {
+            project_saved_job(&here.folder).map_err(|error| (503, error.to_string()))?;
+        }
+        let here = BotHere::read(&self.inner.bots, id).ok_or_else(gone)?;
+        super::edit::project_edited(&here).map_err(|error| (503, error.to_string()))?;
+        let text = self.told_now(&kit, &here, &here.described).map_err(|error| (503, error.to_string()))?;
         let there = reach::told_there(&engine, &here.session).await;
         let already = there
             .as_ref()
@@ -303,7 +331,11 @@ impl Bots {
                 &[("session", &here.session), ("instructions", &digest(&text))],
             );
         }
-        let told = already || Self::tell_bot(&engine, &here, &here.session, &text).await;
+        let pending = here.described.get("jobPending") == Some(&Value::Bool(true));
+        let told = (already && !pending) || Self::tell_bot(&engine, &here, &here.session, &text).await;
+        if told && here.described.get("jobPending") == Some(&Value::Bool(true)) {
+            settle_job(&here).map_err(|error| (503, error.to_string()))?;
+        }
         let ruled = self.repair_rules(&engine, &here, &here.session).await;
         if ruled {
             note_told(

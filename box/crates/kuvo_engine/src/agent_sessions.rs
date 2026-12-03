@@ -336,6 +336,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    /// Confirm the conversation is absent, including any pending storage barrier.
+    fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.session(id).await?.is_none()) })
+    }
+
     /// Retire the local conversation after a move, preserving its native conversation for
     /// the move's rollback window. The move's own journal expires those files later.
     fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {

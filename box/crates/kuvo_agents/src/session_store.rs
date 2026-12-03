@@ -794,6 +794,19 @@ impl SessionStore {
             .flatten()
     }
 
+    /// A retry must seal the removal even if the session directory is already absent.
+    pub async fn confirm_absent(&self, id: &str) -> io::Result<bool> {
+        let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
+        tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&folder) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                kuvo_store::files::seal_state(&folder)?;
+                Ok(true)
+            }
+            Err(error) => Err(error),
+        }).await?
+    }
+
     pub async fn delete(&self, id: &str) -> io::Result<bool> {
         self.delete_with_native(id, async {}).await
     }

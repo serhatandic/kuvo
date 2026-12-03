@@ -1,14 +1,15 @@
 //! A bot here changed or deleted, as Edit Bot and Delete Bot… do: in its description, and in its
 //! conversation, which is told as a bot is told.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, io, path::{Path, PathBuf}};
+use serde::{Deserialize, Serialize};
 
 use serde_json::{Map, Value, json};
 
 use super::{
     AGENTS_DOWN, Bots,
     here::{BotHere, MOVING, change_description, plain_name_of},
-    job::{given_job, given_job_fields, job_of, stamp, write_job},
+    job::{given_job, given_job_fields, job_checked, set_job, settle_job, stamp},
     kit::NO_KIT,
     list::limits_from,
     make::{bot_look, bot_model},
@@ -32,6 +33,27 @@ const EDITED_FIELDS: &[&str] = &[
 /// How long a field's time is kept.
 const EDITED_KEPT: i64 = 30 * 86_400_000;
 const GONE: &str = "That bot isn’t there any more.";
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteIntent {
+    id: String,
+    session: String,
+    /// The existing trash layout: the batch name, not an arbitrary path.
+    trash: String,
+    retired: bool,
+    groups: bool,
+    conversation: bool,
+}
+
+impl DeleteIntent {
+    fn valid(&self, id: &str) -> bool {
+        self.id == id && super::here::bot_id(id)
+            && (self.session.is_empty() || (self.session.starts_with("ses_") && self.session.len() > 4 && crate::wakes::folder::folder_name(&self.session)))
+            && !self.trash.is_empty() && self.trash.len() <= 80
+            && self.trash.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }
+}
 
 type Answer = Result<Value, (u16, String)>;
 
@@ -117,7 +139,7 @@ fn keep_allowed(
 async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
-        match std::fs::rename(from, to) {
+        match kuvo_store::files::replace_synced(from, to) {
             Err(error)
                 if cfg!(windows)
                     && error.kind() == std::io::ErrorKind::PermissionDenied
@@ -131,47 +153,81 @@ async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `fields` of a bot (in `folder`) changed now, or as of when each was given (`at`, never later
-/// than now), each unless it was changed later already.
-fn note_edited(folder: &Path, fields: &[&str], at: Option<&Map<String, Value>>) {
-    if fields.is_empty() {
-        return;
-    }
+/// Read the timestamps from the committed description, or the older ledger.
+pub(super) fn times_of(folder: &Path, description: &Map<String, Value>) -> std::io::Result<Map<String, Value>> {
+    let legacy = kuvo_store::files::read(&folder.join("edited.json"))?;
+    let canonical = description.get("edited");
+    let mut times = Map::new();
     let now = jiff::Timestamp::now().as_millisecond();
-    let Ok(_lock) = kuvo_store::locks::OwnedLock::acquire(
-        &folder.join(".edited.lock"),
-        std::time::Duration::from_secs(10),
-    ) else {
-        return;
+    let mut merge = |stored: &Value| -> io::Result<()> {
+        let fields = stored.as_object().ok_or(io::ErrorKind::InvalidData)?;
+        for (field, at) in fields {
+            let at = at.as_f64().ok_or(io::ErrorKind::InvalidData)?;
+            if (now as f64) - at < EDITED_KEPT as f64 {
+                let at = at.min(now as f64) as i64;
+                let was = times.get(field).and_then(Value::as_i64).unwrap_or(0);
+                times.insert(field.clone(), json!(was.max(at)));
+            }
+        }
+        Ok(())
     };
-    let file = folder.join("edited.json");
-    let mut times = edited_times(folder);
+    if let Some(canonical) = canonical {
+        merge(canonical)?;
+    }
+    if let Some(bytes) = legacy {
+        // Older computers update only this ledger. A valid, newer legacy
+        // timestamp must still fence off an older held edit.
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) if value.as_object().is_some_and(|fields| fields.values().all(Value::is_number)) => merge(&value)?,
+            _ if canonical.is_some() => {},
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+    Ok(times)
+}
+
+pub(super) fn edited_times(folder: &Path) -> std::io::Result<Map<String, Value>> {
+    let bytes = kuvo_store::files::read(&folder.join("bot.json"))?.ok_or(std::io::ErrorKind::NotFound)?;
+    times_of(folder, &serde_json::from_slice(&bytes)?)
+}
+
+pub(super) fn project_edited(here: &BotHere) -> io::Result<()> {
+    if !here.described.contains_key("edited") { return Ok(()) }
+    let mut projection = None;
+    change_description(&here.folder, |now| {
+        let Some(mut now) = now else { return Err(io::ErrorKind::NotFound.into()) };
+        let times = Value::Object(times_of(&here.folder, &now)?);
+        projection = Some(times.clone());
+        if now.get("edited") == Some(&times) { return Ok(None) }
+        now.insert("edited".into(), times);
+        Ok(Some(now))
+    }, true)?;
+    let file = here.folder.join("edited.json");
+    let bytes = serde_json::to_vec(&projection.expect("projected timestamps"))?;
+    if kuvo_store::files::read(&file).is_ok_and(|saved| saved.as_ref() == Some(&bytes)) {
+        return kuvo_store::files::sync_file_through(&file, &here.folder);
+    }
+    kuvo_store::files::write_atomic_through(&file, &bytes, &here.folder)
+}
+
+pub(super) fn note_edited(times: &mut Map<String, Value>, fields: &[&str], at: Option<&Map<String, Value>>) {
+    let now = jiff::Timestamp::now().as_millisecond();
     for field in fields {
         let was = times.get(*field).and_then(Value::as_f64).unwrap_or(0.0);
-        let given = at
-            .and_then(|at| at.get(*field))
-            .and_then(Value::as_f64)
+        let given = at.and_then(|at| at.get(*field)).and_then(Value::as_f64)
             .map_or(now as f64, |given| given.min(now as f64));
         times.insert((*field).into(), json!((was.max(given)) as i64));
     }
-    let text = serde_json::to_string(&Value::Object(times)).expect("JSON");
-    let _ = kuvo_store::files::write_secret(&file, text.as_bytes());
 }
 
-/// When each field of a bot (in `folder`) was last changed, as `edited.json` keeps them lately.
-pub(super) fn edited_times(folder: &Path) -> Map<String, Value> {
-    let now = jiff::Timestamp::now().as_millisecond();
-    kuvo_store::files::text_of(&folder.join("edited.json"))
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(field, at)| {
-            let at = at.as_f64()?;
-            ((now as f64) - at < EDITED_KEPT as f64)
-                .then(|| (field, json!(at.min(now as f64) as i64)))
-        })
-        .collect()
+fn last_edited(times: &Map<String, Value>, field: &str) -> i64 {
+    let at = |field: &str| times.get(field).and_then(Value::as_i64).unwrap_or(0);
+    match field {
+        "effort" => at("model").max(at("effort")),
+        "jobLine" | "jobDetails" => at("job").max(at(field)),
+        "job" => at("job").max(at("jobLine")).max(at("jobDetails")),
+        _ => at(field),
+    }
 }
 
 /// A change made as of when each field was given (`times`, by this clock), where only a submitting
@@ -205,10 +261,15 @@ impl Bots {
         };
         // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
         let _one = self.one_at_a_time(&session).await;
+        // Hold the same admission claim as deletion and a move's pause
+        // publication while reconciling and editing the bot.
+        let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
+        let _ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
+            .map_err(|error| (503, error.to_string()))?;
         let Some(mut here) = BotHere::read(&self.inner.bots, id) else {
             return no(404, GONE);
         };
-        if here.moving() {
+        if here.moving() || self.delete_intent(id).map_err(|error| (503, error.to_string()))?.is_some() {
             return no(409, MOVING);
         }
         let Some(kit) = self.kit() else {
@@ -217,6 +278,11 @@ impl Bots {
         let Some(mut given) = given.as_object().cloned() else {
             return no(400, "That isn’t a change to a bot.");
         };
+        if here.described.contains_key("offlineJob") || ["job", "jobLine", "jobDetails"].iter().any(|field| given.contains_key(*field)) {
+            super::job::reconcile_job(&here).map_err(|error| (503, error.to_string()))?;
+            here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+            project_edited(&here).map_err(|error| (503, error.to_string()))?;
+        }
         let described = here.described.clone();
         let mut changed = described.clone();
         if given.contains_key("name") {
@@ -345,7 +411,12 @@ impl Bots {
                 changed.insert("work".into(), Value::Object(work));
             }
         }
+        let job_snapshot = if job.is_some() || job_line.is_some() || job_details.is_some() {
+            Some(super::job::committed_job(&here).map_err(|error| (503, format!("The bot's job couldn't be read: {error}")))?)
+        } else { None };
+        let saved_here = here.clone();
         let folder = here.folder.clone();
+        let fields: Vec<&str> = EDITED_FIELDS.iter().copied().filter(|field| given.contains_key(*field)).collect();
         let save = |changed: &Map<String, Value>| {
             let mut saved = None;
             change_description(
@@ -354,17 +425,35 @@ impl Bots {
                     if !allowed() {
                         return Err(std::io::Error::other(CONFIRMING));
                     }
-                    let next = keep_allowed(
-                        onto(now.clone(), &described, changed),
-                        now.as_ref(),
-                        names_allowed,
-                    );
+                    let current = now.as_ref().ok_or(std::io::ErrorKind::NotFound)?;
+                    if let Some(snapshot) = &job_snapshot {
+                        let mut current_here = saved_here.clone();
+                        current_here.described = current.clone();
+                        if job_checked(&current_here)? != *snapshot {
+                            return Err(io::Error::other("The bot's job changed meanwhile. Try again."));
+                        }
+                    }
+                    let mut times = times_of(&folder, current)?;
+                    if let Some(as_of) = as_of
+                        && fields.iter().any(|field| as_of.times.get(*field).and_then(Value::as_i64)
+                            .is_some_and(|at| at <= last_edited(&times, field)))
+                    {
+                        return Err(std::io::Error::other("The bot was changed meanwhile. Try again."));
+                    }
+                    note_edited(&mut times, &fields, as_of.map(|as_of| as_of.times));
+                    let mut next = keep_allowed(onto(now.clone(), &described, changed), now.as_ref(), names_allowed);
+                    next.insert("edited".into(), Value::Object(times));
                     saved = Some(next.clone());
                     Ok(Some(next))
                 },
                 false,
             )
-            .map(|()| saved.expect("saved"))
+            .and_then(|()| {
+                let saved = saved.expect("saved");
+                kuvo_store::files::write_atomic_through(&folder.join("edited.json"),
+                    &serde_json::to_vec(&saved["edited"])?, &folder)?;
+                Ok(saved)
+            })
         };
         // Only its work's settings changed: its description kept, nothing to tell it.
         if limits_changed && given.keys().all(|key| key == "work") {
@@ -373,7 +462,6 @@ impl Bots {
             }
             self.changed();
             crate::work::Records::new(&self.inner.run).note_changed(id);
-            note_edited(&here.folder, &["work"], as_of.map(|as_of| as_of.times));
             return Ok(json!({ "bot": self.listed_one(id) }));
         }
         let Some(engine) = self.inner.engine.bot_engine() else {
@@ -386,7 +474,7 @@ impl Bots {
             .settle_session(&engine, &here.session)
             .await;
         let renamed = changed.get("name") != described.get("name");
-        let was = job_of(&here, authorize.is_none());
+        let was = job_snapshot.clone().unwrap_or_default();
         if job_line.is_some() || job_details.is_some() {
             let mut whole = job.clone().unwrap_or_else(|| was.clone());
             if let Some(line) = job_line {
@@ -397,9 +485,9 @@ impl Bots {
             }
             job = Some(whole);
         }
-        let new_job = job
-            .as_ref()
-            .is_some_and(|job| job.line != was.line || job.details != was.details);
+        // Even an identical repeated edit may be finishing a previous commit
+        // whose projection or conversation update was interrupted.
+        let new_job = job.is_some() || described.get("jobPending") == Some(&Value::Bool(true));
         let personality_changed = changed.get("personality") != described.get("personality");
         let retold = renamed || personality_changed || new_job;
         let switched = !same_model(changed.get("model"), described.get("model"));
@@ -414,12 +502,9 @@ impl Bots {
             if !allowed() {
                 return no(503, CONFIRMING);
             }
-            if new_job {
-                let job = job.as_ref().expect("a new job");
-                if let Err(error) = write_job(&here, job) {
-                    return no(503, format!("The bot couldn’t be changed: {error}"));
-                }
-                changed.insert("job".into(), json!(job.line));
+            if let Some(job) = job.as_ref() {
+                set_job(&mut changed, job);
+                changed.insert("jobPending".into(), json!(true));
             }
             match save(&changed) {
                 Ok(saved) => here.described = saved,
@@ -435,20 +520,30 @@ impl Bots {
                 engine.select_model(&here.session, model).await;
             }
             if retold {
-                let text = self.told_now(&kit, &here, &changed);
-                Self::tell_bot(&engine, &here, &here.session, &text).await;
+                if new_job {
+                    super::job::project_saved_job(&here.folder).map_err(|error| (503, error.to_string()))?;
+                    here = BotHere::read(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+                }
+                let text = self.told_now(&kit, &here, &here.described).map_err(|error| (503, error.to_string()))?;
+                let already = reach::told_there(&engine, &here.session).await
+                    .is_some_and(|there| there.as_deref() == Some(text.as_str()));
+                if (new_job || !already) && !Self::tell_bot(&engine, &here, &here.session, &text).await {
+                    return no(503, "The job was kept, but its conversation couldn't be updated yet. Try again.");
+                }
+                if new_job {
+                    settle_job(&here).map_err(|error| (503, error.to_string()))?;
+                }
             }
             self.changed();
             if limits_changed {
                 crate::work::Records::new(&self.inner.run).note_changed(id);
             }
         }
-        let fields: Vec<&str> = EDITED_FIELDS
-            .iter()
-            .copied()
-            .filter(|field| given.contains_key(*field))
-            .collect();
-        note_edited(&here.folder, &fields, as_of.map(|as_of| as_of.times));
+        if !(retold || switched || looks || limits_changed) && !fields.is_empty() {
+            if let Err(error) = save(&changed) {
+                return no(503, format!("The bot couldn’t be changed: {error}"));
+            }
+        }
         Ok(json!({ "bot": self.listed_one(id) }))
     }
 
@@ -500,61 +595,120 @@ impl Bots {
         Ok(Some(effort))
     }
 
-    /// `DELETE kuvo/bots/<id>`: a bot here goes, its folder (its memory, wake-ups and what it
-    /// made) to Kuvo Code's trash here, then its conversation. One whose making never finished
-    /// goes the same way, with the conversation its folder names.
+    fn intent_file(&self, id: &str) -> PathBuf {
+        self.inner.run.join("bots-deleting").join(format!("{id}.json"))
+    }
+
+    fn delete_intent(&self, id: &str) -> io::Result<Option<DeleteIntent>> {
+        if !super::here::bot_id(id) { return Err(io::ErrorKind::InvalidInput.into()) }
+        let file = self.intent_file(id);
+        let Some(bytes) = kuvo_store::files::read(&file)? else { return Ok(None) };
+        let intent: DeleteIntent = serde_json::from_slice(&bytes)?;
+        if !intent.valid(id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid bot deletion intent"));
+        }
+        kuvo_store::files::sync_file_through(&file, &self.inner.home)?;
+        Ok(Some(intent))
+    }
+
+    fn keep_delete(&self, intent: &DeleteIntent) -> io::Result<()> {
+        if !intent.valid(&intent.id) { return Err(io::ErrorKind::InvalidData.into()) }
+        kuvo_store::files::write_atomic_through(&self.intent_file(&intent.id),
+            &serde_json::to_vec(intent)?, &self.inner.home)
+    }
+
+    /// DELETE: the deletion obligation is committed before moving anything
+    /// or touching the conversation. An interrupted deletion resumes from it.
     pub(super) async fn delete(&self, id: &str) -> Answer {
-        let Some(session) = BotHere::read_any(&self.inner.bots, id).map(|here| here.session) else {
-            return no(404, GONE);
-        };
-        // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
-        let _one = self.one_at_a_time(&session).await;
-        let Some(here) = BotHere::read_any(&self.inner.bots, id) else {
-            return no(404, GONE);
-        };
-        if here.moving() {
-            return no(409, MOVING);
-        }
-        let trash = (|| {
-            if !self.inner.is_mac {
-                self.note_deleted(id)?;
+        let saved = self.delete_intent(id).map_err(|error| (503, error.to_string()))?;
+        let session = saved.as_ref().map(|intent| intent.session.clone())
+            .or_else(|| BotHere::read_any(&self.inner.bots, id).map(|here| here.session))
+            .ok_or_else(|| (404, GONE.to_owned()))?;
+        let _one = self.one_at_a_time(if session.is_empty() { id } else { &session }).await;
+        // The mover uses the same lock to publish its paused marker. Either
+        // the move owns the bot, or deletion does, never both.
+        let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));
+        let ownership = kuvo_store::locks::OwnedLock::acquire(&claim, std::time::Duration::from_secs(10))
+            .map_err(|error| (503, error.to_string()))?;
+        let intent = match self.delete_intent(id).map_err(|error| (503, error.to_string()))? {
+            Some(intent) if intent.retired && self.inner.bots.join(id).try_exists().map_err(|error| (503, error.to_string()))? => {
+                kuvo_store::files::remove_file_synced(&self.intent_file(id)).map_err(|error| (503, error.to_string()))?;
+                return no(409, "The bot was restored. Try deleting it again.");
             }
-            let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
-            let trash = self
-                .inner
-                .home
-                .join("trash")
-                .join(format!("{when}-{}", std::process::id()));
-            std::fs::create_dir_all(&trash)?;
-            Ok::<_, std::io::Error>(trash.join(id))
-        })();
-        let moved = match trash {
-            Ok(trashed) => match move_folder(&here.folder, &trashed).await {
-                // (On Windows its coding agent's process keeps the folder it works in for as
-                // long as its conversation is open: that goes first, as it would go next.)
-                Err(error)
-                    if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            Some(intent) => intent,
+            None => {
+                let here = BotHere::read_any(&self.inner.bots, id).ok_or_else(|| (404, GONE.to_owned()))?;
+                if here.moving() { return no(409, MOVING); }
+                if here.session != session { return no(409, "The bot changed meanwhile."); }
+                let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();
+                let base = format!("{when}-{}", std::process::id());
+                let mut trash = base.clone();
+                let mut number = 0;
+                while self.inner.home.join("trash").join(&trash).join(id).try_exists()
+                    .map_err(|error| (503, error.to_string()))?
                 {
-                    let engine = self.inner.engine.work_engine();
-                    engine.delete_agent_session(&here.session).await;
-                    move_folder(&here.folder, &trashed).await
+                    number += 1;
+                    trash = format!("{base}-{number}");
                 }
-                moved => moved,
-            },
-            Err(error) => Err(error),
+                let intent = DeleteIntent {
+                    id: id.into(), session: here.session.clone(), trash, retired: false, groups: true,
+                    conversation: !here.session.is_empty(),
+                };
+                self.keep_delete(&intent).map_err(|error| (503, error.to_string()))?;
+                intent
+            }
         };
-        if let Err(error) = moved {
-            return no(503, format!("The bot couldn’t be deleted: {error}"));
-        }
-        // All it has elsewhere, noted as left before any of it is tried: a box that stops meanwhile
-        // finishes it as it starts again.
-        let conversation = !here.session.is_empty();
-        let mut left = json!({"id": id, "session": here.session, "groups": true, "conversation": conversation});
-        self.note_left(id, Some(&left));
-        let still = self.leave_behind(&mut left).await;
-        self.note_left(id, still.then_some(&left));
+        drop(ownership);
+        self.finish_delete(intent).await.map_err(|error| (503, format!("The bot couldn't be deleted: {error}")))?;
         self.changed();
         Ok(json!({}))
+    }
+
+    async fn finish_delete(&self, mut intent: DeleteIntent) -> io::Result<()> {
+        let files = &self.inner;
+        let source = files.bots.join(&intent.id);
+        let destination = files.home.join("trash").join(&intent.trash).join(&intent.id);
+        if !intent.retired {
+            if source.try_exists()? {
+                let here = BotHere::read_any(&files.bots, &intent.id)
+                    .ok_or_else(|| io::Error::other("The bot can't be read"))?;
+                if here.session != intent.session || here.moving() || destination.try_exists()? {
+                    return Err(io::Error::other("The bot's saved deletion no longer matches its folder"));
+                }
+                if !files.is_mac { self.note_deleted(&intent.id)?; }
+                let trash = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
+                kuvo_store::files::create_private_dirs(trash)?;
+                kuvo_store::files::sync_folder_through(trash, &files.home)?;
+                let moved = move_folder(&source, &destination).await;
+                if cfg!(windows) && moved.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+                    && source.try_exists()?
+                {
+                    // The held process is closed only after the durable deletion
+                    // claim, so a restart can complete the directory move.
+                    if !intent.session.is_empty() {
+                        self.inner.engine.work_engine().delete_agent_session(&intent.session).await;
+                    }
+                    move_folder(&source, &destination).await?;
+                } else { moved?; }
+            } else if !destination.try_exists()? {
+                return Err(io::Error::other("The bot and its intended trash folder are both missing"));
+            }
+            kuvo_store::files::sync_folder_through(destination.parent().unwrap(), &files.home)?;
+            kuvo_store::files::sync_folder_through(&files.bots, &files.home)?;
+            intent.retired = true;
+            self.keep_delete(&intent)?;
+        }
+        if source.try_exists()? {
+            // A later restore or move brought it back. Its conversation now belongs to it.
+            return kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id));
+        }
+        let mut left = json!({"id": intent.id, "session": intent.session,
+            "groups": intent.groups, "conversation": intent.conversation});
+        let still = self.leave_behind(&mut left).await;
+        intent.groups = left["groups"] == true;
+        intent.conversation = left["conversation"] == true;
+        if still { self.keep_delete(&intent) }
+        else { kuvo_store::files::remove_file_synced(&self.intent_file(&intent.id)) }
     }
 
     /// A deleted bot's conversation and group memberships are gone as far as they can be now.
@@ -578,60 +732,72 @@ impl Bots {
         self.inner.run.join("bots-left.json")
     }
 
-    fn bots_left(&self) -> Vec<Value> {
-        let kept: Value = kuvo_store::files::text_of(&self.left_file())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        kept["left"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|each| {
-                each["id"].as_str().is_some_and(super::here::bot_id) && each["session"].is_string()
-            })
-            .cloned()
-            .collect()
+    fn bots_left(&self) -> io::Result<Vec<Value>> {
+        let Some(bytes) = kuvo_store::files::read(&self.left_file())? else { return Ok(Vec::new()) };
+        let kept: Value = serde_json::from_slice(&bytes)?;
+        let rows = kept["left"].as_array().ok_or(io::ErrorKind::InvalidData)?;
+        if rows.iter().any(|each| !each["id"].as_str().is_some_and(super::here::bot_id)
+            || !each["session"].is_string()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(rows.clone())
     }
 
-    fn note_left(&self, id: &str, left: Option<&Value>) {
-        let mut bots: Vec<Value> = self
-            .bots_left()
-            .into_iter()
-            .filter(|each| each["id"] != id)
-            .collect();
+    fn note_left(&self, id: &str, left: Option<&Value>) -> io::Result<()> {
+        let _lock = kuvo_store::locks::OwnedLock::acquire(&self.inner.run.join(".bots-left.lock"), std::time::Duration::from_secs(10))?;
+        let mut bots: Vec<Value> = self.bots_left()?.into_iter().filter(|each| each["id"] != id).collect();
         bots.extend(left.cloned());
         let file = self.left_file();
-        let _ = (|| {
-            std::fs::create_dir_all(&self.inner.run)?;
-            if bots.is_empty() {
-                return match std::fs::remove_file(&file) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                };
-            }
-            let new = file.with_extension("json.new");
-            std::fs::write(
-                &new,
-                serde_json::to_string(&json!({ "left": bots })).expect("JSON"),
-            )?;
-            std::fs::rename(&new, &file)
-        })();
+        if bots.is_empty() { return kuvo_store::files::remove_file_synced(&file) }
+        kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec(&json!({"left":bots}))?, &self.inner.home)
     }
 
-    /// What deleted bots left behind, gone where it can be now: as the box starts.
+    /// Complete durable intents, then the prior version's cleanup records.
     pub async fn finish_deletes(&self) {
-        for mut left in self.bots_left() {
+        let folder = self.inner.run.join("bots-deleting");
+        match kuvo_store::files::list_checked(&folder) {
+            Ok(names) => for name in names {
+                let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json"))
+                    .filter(|id| super::here::bot_id(id)) else { continue };
+                let result = match self.delete_intent(id) {
+                    Ok(Some(intent)) => {
+                        let _one = self.one_at_a_time(if intent.session.is_empty() { id } else { &intent.session }).await;
+                        match self.delete_intent(id) {
+                            Ok(Some(current)) => self.finish_delete(current).await,
+                            Ok(None) => Ok(()),
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Ok(None) => Ok(()),
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    eprintln!("Kuvo could not finish deleting {id}: {error}");
+                }
+            },
+            Err(error) => eprintln!("Kuvo could not read bot deletion intents: {error}"),
+        }
+        let left = match self.bots_left() {
+            Ok(left) => left,
+            Err(error) => { eprintln!("Kuvo could not read older bot cleanup: {error}"); return; }
+        };
+        for mut left in left {
             let id = left["id"].as_str().unwrap_or_default().to_owned();
-            // (Here again, a move brought it back: its conversation and chats are its own.)
-            if BotHere::read(&self.inner.bots, &id).is_some() {
-                self.note_left(&id, None);
+            let exists = match self.inner.bots.join(&id).try_exists() {
+                Ok(exists) => exists,
+                Err(error) => { eprintln!("Kuvo could not read bot {id}: {error}"); continue; }
+            };
+            if exists {
+                if let Err(error) = self.note_left(&id, None) {
+                    eprintln!("Kuvo could not retire a bot cleanup: {error}");
+                }
                 continue;
             }
             let before = left.clone();
             let still = self.leave_behind(&mut left).await;
             let after = still.then_some(left);
-            if after.as_ref() != Some(&before) {
-                self.note_left(&id, after.as_ref());
+            if after.as_ref() != Some(&before) && let Err(error) = self.note_left(&id, after.as_ref()) {
+                eprintln!("Kuvo could not keep a bot cleanup: {error}");
             }
         }
     }
@@ -639,25 +805,16 @@ impl Bots {
     // COMPAT(beta.1 deleted-bots): `bots/deleted.json`, for a Mac of 0.8.0-beta.1 or earlier.
     fn note_deleted(&self, id: &str) -> std::io::Result<()> {
         let file = self.inner.bots.join("deleted.json");
-        let kept: Value = kuvo_store::files::text_of(&file)
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let _lock = kuvo_store::locks::OwnedLock::acquire(&self.inner.bots.join(".deleted.lock"), std::time::Duration::from_secs(10))?;
+        let kept: Value = match kuvo_store::files::read(&file)? {
+            Some(bytes) => serde_json::from_slice(&bytes)?,
+            None => json!({"deleted":[]}),
+        };
+        let rows = kept["deleted"].as_array().ok_or(io::ErrorKind::InvalidData)?;
+        if rows.iter().any(|row| !row.is_string()) { return Err(io::ErrorKind::InvalidData.into()); }
         let mut deleted = vec![json!(id)];
-        deleted.extend(
-            kept["deleted"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|each| each.is_string() && *each != id)
-                .cloned(),
-        );
+        deleted.extend(rows.iter().filter(|each| *each != id).cloned());
         deleted.truncate(500);
-        std::fs::create_dir_all(&self.inner.bots)?;
-        let new = file.with_extension("json.new");
-        std::fs::write(
-            &new,
-            serde_json::to_string(&json!({ "deleted": deleted })).expect("JSON"),
-        )?;
-        std::fs::rename(&new, &file)
+        kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec(&json!({"deleted":deleted}))?, &self.inner.home)
     }
 }

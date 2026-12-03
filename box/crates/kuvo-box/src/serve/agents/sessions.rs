@@ -628,6 +628,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(self.remove(id, false))
     }
 
+    fn confirm_deleted<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(self.store.confirm_absent(id))
+    }
+
     fn retire_moved<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.remove(id, true))
     }

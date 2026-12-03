@@ -340,9 +340,9 @@ impl BotEngine {
                     return false;
                 }
                 self.engine.deleted_attachments(session).await;
-                true
+                source.confirm_deleted(session).await.unwrap_or(false)
             }
-            Ok(None) => true,
+            Ok(None) => source.confirm_deleted(session).await.unwrap_or(false),
             Err(_) => false,
         }
     }

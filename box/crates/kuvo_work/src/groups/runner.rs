@@ -641,10 +641,11 @@ impl Runner {
                 Ok(json!({"text":text}))
             }
             Request::ForgetBot(bot) => {
+                self.active()?;
                 if !self.kept.record.group.members.contains(&bot) {
+                    self.store.save_record(&self.kept.record).map_err(unavailable)?;
                     return Ok(json!({}));
                 }
-                self.active()?;
                 let mut record = self.kept.record.clone();
                 record.group.members.retain(|id| id != &bot);
                 let seat = record.group.seats.remove(&bot);
