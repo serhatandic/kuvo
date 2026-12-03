@@ -1,0 +1,7 @@
+{
+  "id": "kuvo-export",
+  "title": "Export bots to Kuvo",
+  "category": "Work",
+  "summary": "Prepare an approved, secret-free export of bot instructions, memories and skills.",
+  "version": "1.0.0"
+}
