@@ -2796,11 +2796,6 @@ impl ActivityCard {
             });
 
             let mut list = div().flex().flex_col()
-                .children(((!bars.background_fresh && (!bars.background.commands.is_empty() || !bars.background.subagents.is_empty()))
-                    || (!bars.work_fresh && bars.work.is_some())).then(|| {
-                    div().debug_selector(|| "activity-last-known".into()).px(space::S2).pb(space::S1_5)
-                        .text_ui(TypeSize::Caption).text_color(c.text_muted).child("Last known activity")
-                }))
                 .children(empty_note);
 
             // (Hairlines between sections, in the stronger border: the plain one doesn't show on

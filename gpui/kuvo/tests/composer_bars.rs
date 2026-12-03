@@ -749,6 +749,23 @@ fn activity_more_images_and_docs_filter_to_their_kind_and_images_open_stage_view
     assert!(!shown(cx, "picture-viewer"));
 }
 
+/// #5510: the Activity panel never headlines "Last known activity", live or when a read of what
+/// runs fails (the box away for a moment): its sections stay as they were, with no line over them.
+#[gpui::test]
+fn the_activity_panel_has_no_last_known_activity_line(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "rail-bots");
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(!shown(cx, "activity-last-known"), "live");
+    stand_in.set_down(true);
+    let bars = workspace.read_with(cx, |workspace, cx| workspace.bot_chat().unwrap().1.read(cx).bars().clone());
+    bars.update(cx, |bars, cx| bars.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "activity-last-known"), "with its box away");
+}
+
 #[gpui::test]
 fn activity_wakes_renders_distinct_wakeups_and_watches_subgroups(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
