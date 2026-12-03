@@ -1552,11 +1552,13 @@ fn escape_closes_the_sign_in_and_the_confirm(cx: &mut TestAppContext) {
     click(cx, "account-anthropic-sign-in");
     assert!(shown(cx, "sign-in"));
     // The sidebar waits under the dimming, which covers the whole window: a section clicked there
-    // isn't opened.
+    // isn't opened. (The press dismisses the sheet, as Escape does, and goes no further: #5475.)
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds(cx, "settings-sheet").map(|dim| (dim.origin, dim.size)), Some((gpui::Point::default(), window)));
     click(cx, "setting-appearance");
-    assert!(shown(cx, "sign-in") && !shown(cx, "row-theme"));
+    assert!(!shown(cx, "sign-in") && !shown(cx, "row-theme"));
+    click(cx, "account-anthropic-sign-in");
+    assert!(shown(cx, "sign-in"));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(!shown(cx, "sign-in"));
