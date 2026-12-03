@@ -15,19 +15,31 @@ Sort (6.1c): of the 128 entries open after 6.1b, 86 are now covered (A), 6 are r
 
 ### `settings-agents.test.ts`
 
+The legacy cases below still run against TypeScript. Kuvo's Agents page now uses
+the setup's custom subagent library (#995), not OpenCode's modes or built-ins.
+The Rust variants keep the same create, edit, permission, switch and stale-form
+scenarios; they assert absence of built-in/reset/mode controls instead of
+changing them. New binary scenarios additionally prove a cold two-role import,
+restart with the old file changed, a late member import without resurrecting a
+deleted role, member edits reaching the main's live Settings stream, and a
+legacy Plan bot running normally without rewriting either saved record.
+The shared library's edits use the setup owner's signed revision, rather than
+the local configuration receipt file; mixed local/shared writes must be sent
+separately so neither can be partly applied.
+
 | Case (source line) | Coverage / gap |
 |---|---|
-| 83: the page lists the built-in agents, then yours, each with how it's used and what it offers | Covered — settings: Agents lists the built-in agents, then yours…. |
-| 105: with its engine down, the agents are still listed from the settings, and the page says what it can't know | Covered — settings: …keeps listing them with the engine down (no cached models offered). |
-| 115: an agent is turned off and on through the engine's settings, and one turned off stops being where new sessions start | Covered — settings: Agents turns one off and on…. |
+| 83: the page lists the built-in agents, then yours, each with how it's used and what it offers | C — built-ins and mode choices intentionally gone; the Rust variant asserts only custom subagents. |
+| 105: with its engine down, the agents are still listed from the settings, and the page says what it can't know | Covered — the cold import and restart scenario, without starting OpenCode; kept models can still be offered. |
+| 115: an agent is turned off and on through the engine's settings, and one turned off stops being where new sessions start | Covered — switch updates the shared subagent; C for starting mode, which is no longer offered. |
 | 132: New Agent's form is checked as it's typed, refused with the same words, and makes an agent the engine reads | Covered — settings: Agents New Agent checks as it's typed…. |
-| 186: Edit… saves what's changed, keeps what it doesn't show, writes nothing for what's built in, and is stale once the agent changed | Covered — settings: Agents Edit saves what changed…. |
+| 186: Edit… saves what's changed, keeps what it doesn't show, writes nothing for what's built in, and is stale once the agent changed | Covered — settings: Agents Edit saves what changed; C for editing built-ins. |
 | 213: permissions kept in an order the form can't show are left exactly as they are, and said so | Covered — settings: Agents leaves permissions in an order its form can't show…. |
 | 231: what the form can't show is kept: a model written as an object, and one of yours that's only turned off | Covered — settings: Agents leaves … a model written as an object, and one only turned off. |
 | 242: a name the settings can't keep an agent by is refused | Covered — settings: Agents New Agent … (names the settings can't keep). |
-| 253: Reset to Built-In and Delete take the agent's settings out, and a deleted one stops being where sessions start | Covered — settings: Agents Reset and Delete…. |
+| 253: Reset to Built-In and Delete take the agent's settings out, and a deleted one stops being where sessions start | Covered — custom Delete, including no resurrection after migration; C for Reset and starting modes. |
 | 265: Claude Code's agents on this computer are offered, and one imported comes over as a subagent | Covered — settings: Agents offers Claude Code's agents…. |
-| 280: a settings file whose agents aren't an object is left alone, and the page says so | Covered — settings: Agents Reset and Delete…; agents that aren't an object are left alone. |
+| 280: a settings file whose agents aren't an object is left alone, and the page says so | C — malformed source is refused while importing; after import the old file is not the library. The version-one store rejects malformed entries. |
 
 ### `settings-change-shape.test.ts`
 
