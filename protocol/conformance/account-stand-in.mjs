@@ -50,6 +50,7 @@ export async function accountStandIn(t) {
       if (!sub) return reply(404,{error:"not_found"});
       if (action==="change") {
         const order = ["starter","pro","max"];
+        sub.billing = body.billing;
         const upgrade = body.billing === sub.sandbox.billing && order.indexOf(body.plan) > order.indexOf(sub.sandbox.plan);
         if (upgrade) {
           Object.assign(sub.sandbox,body,{pendingPlan:null,pendingBilling:null});
@@ -78,6 +79,11 @@ export async function accountStandIn(t) {
       if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
     },
     ready(computerKey){Object.assign(subscriptions.find(s=>s.sandbox).sandbox,{state:"ready",computerKey});},
+    renew(){
+      const sub = subscriptions.find(s=>s.sandbox);
+      Object.assign(sub.sandbox, {plan:sub.sandbox.pendingPlan,billing:sub.sandbox.pendingBilling,pendingPlan:null,pendingBilling:null});
+      sub.periodEnd = "2028-01-01T00:00:00Z";
+    },
     renewalFailed(){const sub=subscriptions.find(s=>s.sandbox);sub.status="past_due";sub.sandbox.state="renewal_failed";},
     decline(id){holds.get(id).state="declined";},
     pause(){const sub=subscriptions.find(s=>s.sandbox);sub.status="paused";sub.sandbox.state="paused";},
