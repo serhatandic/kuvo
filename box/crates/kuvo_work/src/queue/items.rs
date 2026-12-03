@@ -31,7 +31,7 @@ use super::{
     refs::{Reference, References},
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
     status::{self, PRIORITIES, STATUSES},
-    store::{self, Error, Item, QUEUE, Store, limit, owner_id, plain_name, queue_files},
+    store::{self, Error, Item, QUEUE, Store, limit, owner_id, plain_name, queue_files_checked},
     told, view,
 };
 use fences::{Compaction, Fence};
@@ -1163,7 +1163,10 @@ impl Writer {
         let mut owners = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut repeated = std::collections::HashSet::new();
-        for file in queue_files(&self.store.root.join("queues")) {
+        for file in queue_files_checked(&self.store.root.join("queues"))
+            .map_err(Error::from)
+            .map_err(storage_refusal)?
+        {
             if let Some(owner) = file
                 .file_stem()
                 .and_then(|name| name.to_str())
@@ -1218,35 +1221,20 @@ impl Writer {
         Ok((owners, items))
     }
 
-    fn read_owner(&self, owner: &str, now: i64) -> Result<Document, Refusal> {
+    fn read_owner(&self, owner: &str, _now: i64) -> Result<Document, Refusal> {
         let path = self.store.root.join("queues").join(format!("{owner}.json"));
-        match QUEUE.read(&path) {
-            Ok(None) => Ok(Document {
-                owner: owner.into(),
-                path,
-                items: Vec::new(),
-            }),
-            Ok(Some(record)) => {
-                if let Some(items) = record.fields.get("items").and_then(Value::as_array) {
-                    return Ok(Document {
-                        owner: owner.into(),
-                        path,
-                        items: items.clone(),
-                    });
-                }
-                Err(aside(&path, owner, now))
-            }
-            Err(kuvo_store::format::Error::Unreadable { source, .. }) => {
-                if source.downcast_ref::<io::Error>().is_some() {
-                    Err(bad(format!(
-                        "{owner}'s Work Queue file can't be read just now, so nothing was changed: try again."
-                    )))
-                } else {
-                    Err(aside(&path, owner, now))
-                }
-            }
-            Err(error) => Err(storage_refusal(error.into())),
-        }
+        let items = match store::read_owner_fields(&path, owner).map_err(storage_refusal)? {
+            None => Vec::new(),
+            Some(mut fields) => match fields.remove("items") {
+                Some(Value::Array(items)) => items,
+                _ => unreachable!("validated owner document"),
+            },
+        };
+        Ok(Document {
+            owner: owner.into(),
+            path,
+            items,
+        })
     }
 
     fn receipt(&self, all: &[Item], id: &str) -> Result<Option<Value>, Refusal> {
@@ -1385,23 +1373,6 @@ fn lock_queue(root: &Path) -> Result<OwnedLock, Error> {
         &root.join(".lock"),
         Duration::from_secs(3),
     )?)
-}
-
-fn aside(path: &Path, owner: &str, now: i64) -> Refusal {
-    let folder = path.parent().expect("queue folder").join("aside");
-    let aside = folder.join(format!("{owner}-{now}.json"));
-    let kept = files::create_private_dirs(&folder).and_then(|()| fs::rename(path, &aside));
-    if kept.is_ok() {
-        bad(format!(
-            "{owner}'s Work Queue file can't be read, so nothing was changed. It's kept at {} for you to look at; try again to carry on with an empty queue for {owner}.",
-            aside.display()
-        ))
-    } else {
-        bad(format!(
-            "{owner}'s Work Queue file can't be read, so nothing was changed, and it couldn't be moved aside: look at {}.",
-            path.display()
-        ))
-    }
 }
 
 fn nonce<'a>(headers: &'a HeaderMap, body: &'a Value) -> Result<&'a str, Refusal> {

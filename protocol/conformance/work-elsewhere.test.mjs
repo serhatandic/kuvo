@@ -49,9 +49,13 @@ async function joined(t, seed) {
   const labBox = lab.start();
   const labCall = lab.connect(await labBox.ready());
   const tool = async (name, args = {}) => {
-    const answer = await main("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" });
-    assert.equal(answer.status, 200, answer.text);
-    return answer.json;
+    try {
+      const answer = await main("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" });
+      assert.equal(answer.status, 200, answer.text);
+      return answer.json;
+    } catch (error) {
+      throw new Error(`Tool ${name} ${JSON.stringify(args)} failed. Lab: ${labBox.log()}`, {cause:error});
+    }
   };
   return { studio, lab, labBox, labCall, main, tool, studioKey, relay };
 }
@@ -199,7 +203,9 @@ test("a lead on another computer starts a session here as if it lived here, then
   assert.equal(made.metadata.kuvo.lead.key, studioKey);
   assert.match(made.metadata.kuvo.call, /^cal_/);
   const told = await until(() => lab.agents.prompts().find(text => text.includes("Fix the sign-in.")), "Its task never reached it.", 20000, 100);
-  assert.match(told, /^\[Message from [^\]]+ on Studio · ses_lead\]/);
+  // The conversation may first receive its Work Queue instructions. Its
+  // own letter header, not that preface, names the remote lead.
+  assert.match(told, /^\[Message from [^\]]+ on Studio · ses_lead\]/m);
   assert.match(told, /Fix the sign-in\.$/);
   // Its models, read from here.
   const models = await tool("list_models", { computer: "Lab" });
@@ -300,19 +306,26 @@ test("a letter from another computer honors now and explicitly queued delivery",
     lab.agents.seed("ses_docs", { title: "Docs", directory: path.join(lab.home, "..", "app") });
     lab.agents.script("Check now.", [{ until: "letter-done" }]);
   });
-  await begin(lab, labCall, "ses_docs", "Being busy", ["hang"]);
+  await begin(lab, labCall, "ses_docs", "Being busy", [{ until: "busy-done" }]);
   await until(async () => (await tool("list_agents")).text.includes("address: ses_docs"), "Lab did not announce Docs", 60000, 250);
   const sent = await tool("send_message", { to: "ses_docs", text: "Check now." });
   assert.equal(sent.isError, false, sent.text);
-  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")), () => "The letter did not Send Now: " + JSON.stringify({ prompts: lab.agents.prompts(), cancellations: lab.agents.sent("session/cancel") }), 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 1);
+  await until(async () => {
+    const pending = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
+    return pending.json?.items?.some(item => JSON.stringify(item).includes("Check now."));
+  }, "The letter never entered the waiting line", 60000, 250);
+  assert.equal(lab.agents.sent("session/cancel").length, 0);
+  assert.equal(lab.agents.prompts().some(text => text.endsWith("Check now.")), false);
+  lab.agents.go("busy-done");
+  await until(() => lab.agents.prompts().some(text => text.endsWith("Check now.")), () => "The letter did not go after the native turn finished: " + JSON.stringify({ prompts: lab.agents.prompts(), cancellations: lab.agents.sent("session/cancel") }), 60000, 250);
+  assert.equal(lab.agents.sent("session/cancel").length, 0);
   const queued = await tool("send_message", { to: "ses_docs", text: "After this turn.", delivery: "queue" });
   assert.equal(queued.isError, false, queued.text);
   await until(async () => {
     const queue = await labCall("GET", "kuvo/sessions/ses_docs/queue?items=1", undefined, { "x-kuvo-from": "app" });
     return queue.json?.items?.some(item => JSON.stringify(item).includes("After this turn."));
   }, "The queued letter did not arrive", 60000, 250);
-  assert.equal(lab.agents.sent("session/cancel").length, 1);
+  assert.equal(lab.agents.sent("session/cancel").length, 0);
   lab.agents.go("letter-done");
   await until(() => lab.agents.prompts().some(text => text.endsWith("After this turn.")), "The queued letter never reached Docs.");
 });

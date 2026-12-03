@@ -887,7 +887,7 @@ impl Service {
             let mut handed = !cancelled.load(Ordering::SeqCst);
             if handed {
                 let native = live.turn.steer_receipt(&prompt, control.number).await;
-                let unconfirmed = native.is_none();
+                let unconfirmed = native.as_ref().is_none_or(|receipt| receipt.turn.is_empty());
                 let saved = SavedReceipt {
                     provider: control.model.provider.clone(),
                     receipt: native.unwrap_or_else(|| crate::session::SteerReceipt {
@@ -1222,7 +1222,7 @@ impl Service {
             };
             let delivered = if recorded {
                 Some(true)
-            } else if saved.unconfirmed {
+            } else if saved.receipt.thread.is_empty() {
                 None
             } else {
                 match self.thread(session, &saved.provider).await {
@@ -1234,7 +1234,11 @@ impl Service {
                     Err(_) => None,
                 }
             };
-            let Some(delivered) = delivered else { continue };
+            // Positive-only receipts cannot establish a refusal, hence can never
+            // automatically release a message for another attempt.
+            let Some(delivered) = delivered.filter(|taken| *taken || !saved.unconfirmed) else {
+                continue;
+            };
             if delivered {
                 // (Written now, or before a crash cut it short: it leaves the line either way.)
                 let row = if recorded {
@@ -1448,14 +1452,6 @@ impl Service {
         {
             let live = live.clone();
             self.steer_now(state, session, live, input);
-        } else if now
-            && matches!(
-                conversation.doing,
-                Doing::Running(_) | Doing::Starting { .. }
-            )
-        {
-            conversation.step_waiting = true;
-            self.resume_next(state, session).await;
         } else if matches!(conversation.doing, Doing::Stopping(_)) {
             // Steered while its turn stops: it goes once that turn has ended.
             conversation.step_waiting = true;
@@ -1627,8 +1623,9 @@ impl Service {
         }
     }
 
-    /// An agent without native mid-turn steering can receive a waiting steer
-    /// at a tool/step boundary by the same interrupt-and-resume as Send Now.
+    /// If a different native attempt can take steers, deliver at its boundary.
+    /// Without that protocol support, nothing interrupts a running turn:
+    /// the waiting input starts after the turn's own completion.
     pub(super) async fn step_boundary(&self, state: &mut State, session: &str, turn: &str) {
         if state.closing {
             return;
@@ -1650,26 +1647,6 @@ impl Service {
         if live.turn.control().thread.takes_steers() {
             let live = live.clone();
             self.steer_waiting(state, session, live).await;
-            return;
-        }
-        let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else {
-            return;
-        };
-        if !line.iter().any(|input| input.can_steer_now()
-            && input.delivery == Delivery::Steer && !input.held
-            && input.steer_receipt.is_none() && input.start_state.is_none() && !held.contains(&input.id))
-        {
-            state.conversation(session).step_waiting = false;
-            return;
-        }
-        self.resume_next(state, session).await;
-    }
-
-    async fn resume_next(&self, state: &mut State, session: &str) {
-        if let Stopping::Turn(turn) = self.interrupt(state, session, true).await {
-            tokio::spawn(async move {
-                let _ = turn.interrupt().await;
-            });
         }
     }
 

@@ -155,7 +155,7 @@ impl Letters {
             let outstanding = [
                 ("outbox/sending", &["json", "failed"][..]),
                 ("outbox/answers-owed", &["json"][..]),
-                ("replies", &["json", "gaveup"][..]),
+                ("replies", &["json", "gaveup", "answer-stage", "forwarding"][..]),
             ]
             .iter()
             .any(|(folder, extensions)| {
@@ -300,6 +300,10 @@ impl Letters {
             eprintln!("Remembering moved conversations: {error}");
         }
         self.resume_answers()?;
+        // A staged answer may be the only remaining work in the outbox.
+        if run.join("replies").try_exists()? {
+            self.outbox()?.finish_answers().map_err(io::Error::other)?;
+        }
         self.recover_replies(&view, now)?;
         let Some(outbox) = self.open_outbox()? else {
             return Ok(());
@@ -480,9 +484,9 @@ impl Letters {
             Err(error) => return Err(error),
         };
         for entry in entries {
-            let path = entry?.path();
+            let mut path = entry?.path();
             let extension = path.extension().and_then(|ext| ext.to_str());
-            if !matches!(extension, Some("json" | "gaveup")) {
+            if !matches!(extension, Some("json" | "gaveup" | "forwarding")) {
                 continue;
             }
             let Some(id) = path
@@ -496,12 +500,22 @@ impl Letters {
                 self.give_up(&id, &path)?;
                 continue;
             }
-            if tool_alive(&self.reader.run, &id, now) {
+            let forwarding = extension == Some("forwarding");
+            // A tool can resume after its heartbeat went stale. Claim the
+            // answer under the same lock it uses before reading the reply.
+            let claim = path.with_extension("consume.lock");
+            let _claim = match kuvo_store::locks::try_file_lock(&claim) {
+                Ok(lock) => lock,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            };
+            if !forwarding && tool_alive(&self.reader.run, &id, now) {
                 continue;
             }
             let Some(bytes) = files::read(&path)? else {
                 continue;
             };
+            files::seal_file(&path)?;
             let Ok(reply) = serde_json::from_slice::<ToolReply>(&bytes) else {
                 continue;
             };
@@ -522,8 +536,18 @@ impl Letters {
                     &encode(&Sha256::digest(format!("{} left answer", id.as_str())))[..22]
                 ))
                 .map_err(io::Error::other)?;
+                // Once claimed for fallback, a waking tool cannot consume the
+                // same answer even if enqueue's durability barrier fails.
+                if !forwarding {
+                    let claimed = path.with_extension("forwarding");
+                    if claimed.try_exists()? {
+                        return Err(io::Error::other("Conflicting answer copy"));
+                    }
+                    files::replace_synced(&path, &claimed)?;
+                    path = claimed;
+                }
                 // This stable ID survives a restart between enqueuing the note
-                // and removing the tool's copy of its answer.
+                // and retiring the claimed answer.
                 self.leave_answer(
                     &delivery,
                     Letter {
@@ -672,7 +696,7 @@ impl Letters {
         }
         if let Some(answered) = &letter.answers
             && (self
-                .accept_answer(view, key, &letter, answered, now)
+                .accept_answer(view, key, &letter, answered, &id, now)
                 .await?
                 || letter.read.is_some())
         {
@@ -1120,6 +1144,7 @@ impl Letters {
         key: ComputerKey,
         letter: &Letter,
         answered: &Id,
+        incoming: &Id,
         now: u64,
     ) -> io::Result<bool> {
         let run = self.reader.run.clone();
@@ -1146,7 +1171,7 @@ impl Letters {
         let sender = sender.or_else(|| local_name.map(|(from, name)| (from, Cow::Owned(name))));
         // The awaited letter may be the only record left after a restart.
         self.outbox()?
-            .answer(&key, answered, now, |sent| {
+            .answer(&key, answered, incoming, now, |sent| {
                 if sent.read.is_some() {
                     if !tool_alive(&run, answered, now) {
                         return None;

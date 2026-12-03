@@ -11,6 +11,7 @@ const saved = file + ".sessions";
 const prior = fs.existsSync(saved) ? JSON.parse(fs.readFileSync(saved, "utf8")) : {sessions: [], sequence: 0};
 const sessions = new Map(prior.sessions);
 const streams = new Set();
+const pendingSteers = new Map();
 let streamReady;
 const connected = new Promise(resolve => { streamReady = resolve; });
 let sequence = prior.sequence;
@@ -34,7 +35,8 @@ const server = http.createServer(async (req, res) => {
     streams.add(res); streamReady(); res.on("close", () => streams.delete(res)); return;
   }
   if (at === "/api/model") return reply(200, {data: []});
-  if (at === "/api/session/active") return reply(200, {data: {}});
+  if (at === "/api/session/active") return reply(200, {data: Object.fromEntries(
+    [...sessions].filter(([, s]) => s.active).map(([id]) => [id, true]))});
   if (at === "/api/session") {
     if (req.method === "GET") return reply(200, {data: [...sessions.values()].map(s => s.info)});
     const id = body.id ?? `ses_fresh${++sequence}`;
@@ -55,6 +57,10 @@ const server = http.createServer(async (req, res) => {
     return found ? reply(200, {data: found}) : reply(404, {message: "Message not found"});
   }
   if (op === "message") return reply(200, {data: messages});
+  if (op === "inbox") {
+    if (fs.existsSync(file + ".steer-loss")) heard({kind: "receipt-read", session: id});
+    return reply(200, {data: sessions.get(id).inbox ?? []});
+  }
   if (op === "revert/stage") {
     if (!messages.some(row => row.id === body.messageID)) return reply(404, {message: "Message not found"});
     info.revert = {messageID: body.messageID};
@@ -77,11 +83,37 @@ const server = http.createServer(async (req, res) => {
     }
     return reply(204);
   }
+  if (op === "fixture-finish" && pendingSteers.has(id)) {
+    // Let the original turn complete naturally while the refused steer's
+    // HTTP response is still out. It has neither inbox entry nor message.
+    const record = sessions.get(id);
+    const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+    record.active = false;
+    keep();
+    publish("session.text.ended", {...data, text: "Finished naturally."});
+    publish("session.step.ended", data);
+    publish("session.execution.succeeded", {sessionID: id});
+    pendingSteers.get(id).destroy();
+    pendingSteers.delete(id);
+    return reply(200, {});
+  }
   if (op === "prompt") {
     await connected;
     // Snapshot before the submitted prompt. The assertion uses this context,
     // not the portable history attached to the newly submitted prompt.
     heard({kind: "prompt", session: id, id: body.id, text: body.text, context: [...messages]});
+    const mode = fs.existsSync(file + ".steer-loss") ? fs.readFileSync(file + ".steer-loss", "utf8") : "";
+    const record = sessions.get(id);
+    if (mode && body.id === "msg_steer") {
+      if (mode === "inbox") record.inbox = [{ id: body.id, type: "user", sessionID: id, delivery: "steer" }];
+      else if (mode === "message") messages.push({ id: body.id, type: "user", text: body.text });
+      // No HTTP answer and no native event: the resident must inspect the native receipt
+      // after it stops and starts again, not send another prompt.
+      keep();
+      heard({kind: "handoff-cut", mode});
+      if (mode === "live-absent") pendingSteers.set(id, res);
+      return;
+    }
     messages.push({id: body.id, type: "user", text: body.text});
     const answer = `asst_${++sequence}`;
     messages.push({id: answer, type: "assistant", nativeToolResult: `native result for ${body.id}`});
@@ -90,6 +122,12 @@ const server = http.createServer(async (req, res) => {
     reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
+    if (mode) {
+      record.active = true;
+      keep();
+      publish("session.text.ended", {...data, text: "Working."});
+      return;
+    }
     publish("session.text.ended", {...data, text: "Answered."});
     publish("session.step.ended", data);
     publish("session.execution.succeeded", {sessionID: id});
