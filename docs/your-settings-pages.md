@@ -31,3 +31,24 @@ of those here. All paths are in `gpui/kuvo/src`.
    (`../scripts/cargo-locked.sh run -p kuvo --features shots --bin shots -- settings-yours-<id>`),
    light and dark.
 7. **Changelog**: a line under Unreleased.
+
+
+## Automatic session archiving
+
+The setup-wide preferences use the existing
+`GET/PUT kuvo/agents/api/kuvo/usage/settings` contract (independently versioned
+units in `data.settings`, with revisions in `data.versions`). Send only the
+changed unit; as with other usage settings, PUT goes to the main computer.
+Missing units mean off, including for older computers.
+
+| Field | Values | Default |
+| --- | --- | --- |
+| `autoArchiveDays` | `null` (Off), 7, 14, 30, 90 | `null` |
+| `autoArchiveMerged` | Boolean | `false` |
+
+Each computer sweeps only its own sessions. Age uses the last activity;
+only a merged PR (not a closed PR) qualifies. Pinned, working, waiting for
+an answer, and queued conversations are left alone, including conversations
+with a running descendant (including another computer’s reported helper work) or an unfinished turn from before a restart. Auto-archive uses the
+ordinary archive and restore actions. After restoring, the same activity or
+merged PR cannot trigger another archive.

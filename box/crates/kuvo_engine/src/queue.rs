@@ -261,6 +261,13 @@ impl QueueStore {
         Ok(self.index().await?.remove(session).unwrap_or_default())
     }
 
+    /// Hold the queue's writer permit through an automatic archive, including the
+    /// early arrival reservations made by Stop before it takes the session turn.
+    pub(crate) async fn archive_guard(&self, session: &str) -> io::Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        let permit = self.edits.clone().acquire_owned().await.expect("queue edits stay open");
+        Ok((!self.get(session).await?.pending_archive()).then_some(permit))
+    }
+
     pub(crate) async fn display_deadline(&self, home: &Path, session: &str) -> Option<u64> {
         self.get(session).await.ok()?.display_deadline(home)
     }
@@ -569,6 +576,12 @@ impl Queue {
         format!(
             "That conversation has a paused queue. Your message waits for the conversation to resume. {returns}"
         )
+    }
+
+    pub(crate) fn pending_archive(&self) -> bool {
+        !self.held.is_empty() || !self.waiting.is_empty()
+            || self.arriving.values().any(|until| *until > disk::now())
+            || !self.inbox_moved.is_empty() || !self.handoffs.is_empty()
     }
 
     fn shown_in_overview(&self) -> bool {
