@@ -614,7 +614,9 @@ test("Marketplace migrations remove old owned MCP projections, not independent s
   const old=path.join(box.home,"box/marketplace/mcp-projection-v1.json");
   const native=path.join(box.home,"config/opencode/opencode.json");
   const removed={type:"remote",url:"https://docs.example.com/mcp",oauth:false,codemode:false,headers:{"X-Doc-Key":"{file:fixture.txt}"}};
-  const edited={type:"local",command:["fixture-tool"]};
+  // Use a normalized local server: startup's existing integration upgrade
+  // adds codemode:false to command servers written before that field existed.
+  const edited={type:"local",command:["fixture-tool"],codemode:false};
   const servers={"marketplace-docs-mcp":removed,"marketplace-edited":edited};
   for (const file of [config,native]) {
     mkdirSync(path.dirname(file),{recursive:true});
