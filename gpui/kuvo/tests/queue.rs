@@ -1365,6 +1365,29 @@ fn a_narrow_windows_row_shows_less_and_keeps_its_title(cx: &mut TestAppContext) 
     assert!(bounds(cx, "queue-chip-canceled").expect("its last chip").right() <= px(640.));
 }
 
+/// #5493: the pill that's on scrolls into view when it's off-screen, as when it's chosen from
+/// elsewhere rather than clicked (and Open again when the pills are cleared).
+#[gpui::test]
+fn the_pill_that_is_on_scrolls_into_view_when_chosen_from_elsewhere(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    cx.simulate_resize(size(px(640.), px(1800.)));
+    cx.run_until_parked();
+    let inside = |cx: &mut VisualTestContext, id: &str| {
+        let (row, pill) = (bounds(cx, "queue-chips").expect("the pills"), bounds(cx, id).unwrap_or_else(|| panic!("{id}")));
+        pill.left() >= row.left() && pill.right() <= row.right() + px(0.5)
+    };
+    assert!(inside(cx, "queue-chip-open") && !inside(cx, "queue-chip-canceled"), "the last pill starts out of sight");
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::PickStatus("canceled".into()), cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert!(inside(cx, "queue-chip-canceled"), "the pill chosen is in view");
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::OpenOnly, cx));
+    cx.run_until_parked();
+    cx.run_until_parked();
+    assert!(inside(cx, "queue-chip-open"), "Open is back in view when the pills are cleared");
+}
+
 /// The status pills scrolled sideways as far as they go, as the wheel or a trackpad does.
 fn scroll_chips_to_the_end(cx: &mut VisualTestContext) {
     scroll_chips(cx, -2000.);
