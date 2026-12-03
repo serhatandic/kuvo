@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     changes::changes,
-    kinds::{Kind, is_prose, is_text},
+    kinds::{Kind, is_prose, is_text, matches_output_kind},
     policy::NoCopy,
     store::{
         Artifact, ArtifactHeader, ArtifactStore, PinBy, Scope, StoreError, Summary, Version,
@@ -43,7 +43,7 @@ use super::{
     },
 };
 
-pub const FEATURES: &[&str] = &["artifacts", "line.merged-outputs", OUTPUTS_PAGES_FEATURE];
+pub const FEATURES: &[&str] = &["artifacts", "line.merged-outputs", OUTPUTS_PAGES_FEATURE, OUTPUTS_KIND_FEATURE];
 
 pub(crate) static ANY_SHAPE: Shape = Shape::Primitive(Primitive::Any);
 
@@ -72,6 +72,7 @@ any_get_route!(GetArtifactsTimelineEvents, "kuvo/artifacts/timeline/events", "ar
 
 /// The feature of a computer that answers for its own outputs, a page at a time.
 pub const OUTPUTS_PAGES_FEATURE: &str = "outputs.pages";
+pub const OUTPUTS_KIND_FEATURE: &str = "outputs.kind";
 /// How many outputs a page lists.
 pub const OUTPUTS_PAGE: usize = 200;
 
@@ -111,6 +112,8 @@ pub struct OutputsAsk {
     pub sessions: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<OutputOrder>,
     /// The id it is known by to the computer asking: its rows are ordered by it.
@@ -618,11 +621,11 @@ fn row_of(s: Summary) -> PeerOutputRow {
 }
 
 /// Where a row stands in the setup's outputs: pinned first, then the latest changed, then by
-/// its row id (`<computer>:<artifact>`) and computer.
+/// its row id (`<computer>:<artifact>`) and computer. With a kind filter, ignore pinning.
 pub type OutputOrder = (i64, f64, String, String);
 
-fn order_of(row: &PeerOutputRow, computer: &str) -> OutputOrder {
-    (i64::from(row.pinned), row.updated.unwrap_or(0.0), format!("{computer}:{}", row.id), computer.to_owned())
+fn order_of(row: &PeerOutputRow, computer: &str, kind: Option<Kind>) -> OutputOrder {
+    (i64::from(kind.is_none() && row.pinned), row.updated.unwrap_or(0.0), format!("{computer}:{}", row.id), computer.to_owned())
 }
 
 /// Whether every one of `words` is in its path, in any case.
@@ -645,9 +648,9 @@ pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> Ou
         Some((before.0, super::store::stamp(at)))
     });
     let (mut rows, mut more) = (Vec::new(), false);
-    store.ordered_outputs(ask.sessions.as_deref(), &words, from.as_ref().map(|(pinned, at)| (*pinned, at.as_str())), |summary| {
+    store.ordered_outputs(ask.sessions.as_deref(), &words, ask.kind, from.as_ref().map(|(pinned, at)| (*pinned, at.as_str())), |summary| {
         let row = row_of(summary);
-        let after = ask.before.as_ref().is_none_or(|before| compare_output_order(&order_of(&row, &ask.computer), before).is_gt());
+        let after = ask.before.as_ref().is_none_or(|before| compare_output_order(&order_of(&row, &ask.computer, ask.kind), before).is_gt());
         if !after || !has_words(&row, &words) { return true; }
         if rows.len() == limit {
             more = true;
@@ -665,8 +668,8 @@ pub fn page_of_rows(rows: Vec<PeerOutputRow>, ask: &OutputsAsk, limit: usize) ->
     let words = words_of(ask.words.as_deref());
     let mut rows: Vec<(OutputOrder, PeerOutputRow)> = rows.into_iter()
         .filter(|row| ask.sessions.as_ref().is_none_or(|sessions| row.sessions.iter().any(|s| sessions.contains(s))))
-        .filter(|row| has_words(row, &words))
-        .map(|row| (order_of(&row, &ask.computer), row))
+        .filter(|row| ask.kind.is_none_or(|kind| matches_output_kind(kind, row.kind, &row.name)) && has_words(row, &words))
+        .map(|row| (order_of(&row, &ask.computer, ask.kind), row))
         .filter(|(order, _)| ask.before.as_ref().is_none_or(|before| compare_output_order(order, before).is_gt()))
         .collect();
     rows.sort_by(|(a, _), (b, _)| compare_output_order(a, b));
@@ -692,6 +695,8 @@ fn compare_output_order(a: &OutputOrder, b: &OutputOrder) -> std::cmp::Ordering 
 struct ShownOutputs {
     session: Option<String>,
     words: Option<String>,
+    kind: Option<Kind>,
+    limit: usize,
     before: Option<OutputOrder>,
 }
 
@@ -704,7 +709,14 @@ fn shown_outputs(query: &BTreeMap<String, String>) -> Result<ShownOutputs, Refus
     if session.is_some_and(|s| !valid(s)) || session.is_none() && words.is_none() {
         return Err(Refusal::new(StatusCode::BAD_REQUEST, "Choose a conversation."));
     }
+    let kind = match query.get("kind") {
+        Some(kind) if kind == "picture" => Some(Kind::Image),
+        Some(kind) => Some(Kind::parse(kind).ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Choose an output kind."))?),
+        None => None,
+    };
     Ok(ShownOutputs {
+        kind,
+        limit: if kind.is_some() { parse_limit(query).min(OUTPUTS_PAGE) } else { OUTPUTS_PAGE },
         session: session.cloned(),
         words,
         before: parse_outputs_before(query.get("before").map(String::as_str)),
@@ -730,7 +742,7 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
         sessions
     });
     let (local_id, local_name) = peers.map_or_else(|| ("here".to_owned(), "this computer".to_owned()), OutputsPeers::local);
-    let ask = OutputsAsk { sessions, words: shown.words.clone(), before: shown.before.clone(), computer: local_id.clone() };
+    let ask = OutputsAsk { sessions, words: shown.words.clone(), kind: shown.kind, before: shown.before.clone(), computer: local_id.clone() };
     let here = match handle {
         ArtifactHandle::Ready(store) if store.ensure_history().is_ok() => {
             // (Off the runtime's threads: a search reads the whole record.)
@@ -750,7 +762,7 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
         for row in &page.artifacts {
             let mut computer = json!({ "id": id, "name": name });
             if here { computer["here"] = json!(true); }
-            let ord = order_of(row, id);
+            let ord = order_of(row, id, shown.kind);
             rows.push((ord.clone(), json!({
                 "id": ord.2, "artifactId": row.id, "path": row.path, "name": row.name,
                 "kind": row.kind, "type": row.mime, "gone": row.gone, "updated": row.updated,
@@ -780,8 +792,8 @@ async fn build_setup_outputs(handle: &ArtifactHandle, peers: Option<&dyn Outputs
     rows.sort_by(|(a, _), (b, _)| compare_output_order(a, b));
     // (Each computer gave its first page: past the first `OUTPUTS_PAGE` of them all, the next
     // page asks each again from the last row shown.)
-    let has_more = more || rows.len() > OUTPUTS_PAGE;
-    rows.truncate(OUTPUTS_PAGE);
+    let has_more = more || rows.len() > shown.limit;
+    rows.truncate(shown.limit);
     let next = has_more.then(|| {
         rows.last().map(|(ord, _)| URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!([ord.0, ord.1, ord.2, ord.3])).unwrap()))
     }).flatten();

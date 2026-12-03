@@ -12,6 +12,7 @@ pub mod policy;
 pub mod projects;
 mod read_rule;
 pub mod records;
+pub mod reset_asks;
 pub mod sent;
 pub mod settings;
 pub mod starts;
@@ -80,6 +81,7 @@ pub struct Work {
     pub notices: crate::notices::Notices,
     limits: Option<kuvo_services::usage::limits::Service>,
     resets: Option<kuvo_services::usage::resets::Resets>,
+    reset_asks: reset_asks::ResetAsks,
     names: kuvo_services::git::ProjectNames,
 }
 
@@ -101,6 +103,7 @@ impl Work {
             notices: crate::notices::Notices::new(home),
             limits: None,
             resets: None,
+            reset_asks: reset_asks::ResetAsks::default(),
             names: kuvo_services::git::ProjectNames::default(),
             settings,
             records: Records::new(&home.join("run")),
@@ -121,7 +124,13 @@ impl Work {
     }
 
     pub fn with_resets(mut self, resets: kuvo_services::usage::resets::Resets) -> Self {
+        self.reset_asks.attach(resets.clone());
         self.resets = Some(resets);
+        self
+    }
+
+    pub fn with_reset_asks(mut self, asks: reset_asks::ResetAsks) -> Self {
+        self.reset_asks = asks;
         self
     }
 
@@ -226,6 +235,7 @@ impl Work {
     where
         F: FnMut() -> Value + Send + 'static,
     {
+        let mut reset_asks = self.reset_asks.waiting();
         let mut sessions = self.sessions.clone();
         let mut peers = self.peers.clone();
         let mut bots = self.list.changes();
@@ -262,6 +272,7 @@ impl Work {
                 tokio::select! {
                     () = cancel.cancelled() => break,
                     _ = files.changed() => {},
+                    _ = reset_asks.changed(), if kind != Follow::Oversight => {},
                     _ = bot_files.changed(), if kind != Follow::Oversight => {},
                     changed = bots.changed(), if kind != Follow::Oversight => if changed.is_err() { break; },
                     changed = sessions.changed(), if kind == Follow::Changes => if !changed { break; },
@@ -340,6 +351,18 @@ impl Work {
                 let id = percent_encoding::percent_decode_str(call.param("id").unwrap_or_default())
                     .decode_utf8_lossy()
                     .into_owned();
+                // Old clients still have the work route, but spending a reset is consent,
+                // just like answering the conversation's permission card.
+                if reset_asks::reset_id(&id) {
+                    if !Access::DesktopOrPaired.admits(&call.request.caller)
+                        || call.request.caller.pairing().is_some_and(|pair| !pair.is_current())
+                    {
+                        return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it from a paired Kuvo Code client."));
+                    }
+                    if call.cancel.is_cancelled() {
+                        return Err(Refusal::new(StatusCode::NOT_FOUND, "It isn't waiting any more."));
+                    }
+                }
                 let given = serde_json::from_slice::<Value>(&call.request.body).ok();
                 let given = given
                     .and_then(|given| given.as_object().cloned())

@@ -1089,6 +1089,7 @@ pub struct ActivityCard {
     finished_search: Entity<TextField>,
     _finished_search_sub: Subscription,
     outputs: Option<Outputs>,
+    output_pictures: Option<Outputs>,
     outputs_failed: bool,
     thumbnails: HashMap<String, (Version, Option<std::sync::Arc<gpui::Image>>)>,
     thumb_requests: Vec<(String, Version)>,
@@ -1097,6 +1098,8 @@ pub struct ActivityCard {
     reading: Option<Task<()>>,
     more: Option<Task<()>>,
     loaded_pages: usize,
+    picture_pages: usize,
+    picture_more: Option<Task<()>>,
     wake_schedule: Option<Entity<WakeSchedule>>,
     /// Draws again as its schedule is read (it waits for it before drawing).
     _wake_read: Option<Subscription>,
@@ -1104,6 +1107,7 @@ pub struct ActivityCard {
     wake_source: wakes::Source,
     _activity_subscription: Subscription,
     _outputs: Option<(Follow<Followed<Outputs>>, Task<()>)>,
+    _output_pictures: Option<(Follow<Followed<Outputs>>, Task<()>)>,
     /// The conversation's side chats, followed while the popover's open.
     side: Option<kuvo_box::side_chats::SideThreads>,
     /// Its side chats were read, or couldn't be, or its box keeps none.
@@ -1153,6 +1157,7 @@ impl ActivityCard {
         // What it made.
         if !self.shows(Section::Outputs, cx) {
             self._outputs = None;
+            self._output_pictures = None;
         } else if live && self._outputs.is_none() {
             let follow = client.follow_session_outputs(&session);
             let updates = follow.updates().clone();
@@ -1164,7 +1169,26 @@ impl ActivityCard {
                 }
             });
             self._outputs = Some((follow, task));
+            if let Some(follow) = client.follow_session_output_pictures(&session) {
+                let updates = follow.updates().clone();
+                let fetch_client = client.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    while let Ok(update) = updates.recv().await {
+                        if this.update(cx, |this, cx| {
+                            if let Followed::Now(page) = update {
+                                this.take_output_pictures(page, fetch_client.clone(), cx);
+                            }
+                        }).is_err() { break; }
+                    }
+                });
+                self._output_pictures = Some((follow, task));
+            } else {
+                self.output_pictures = None;
+                self.picture_pages = 1;
+                self.picture_more = None;
+            }
         } else if !live && self.outputs.is_none() && !self.outputs_failed {
+            self.output_pictures = client.session_output_pictures(&session, None).and_then(Result::ok);
             let outputs = client.session_outputs(&session, None);
             self.take_outputs_with(match outputs { Ok(page) => Followed::Now(page), Err(error) => Followed::Failed(error) }, client.clone(), false, cx);
         }
@@ -1254,6 +1278,7 @@ impl ActivityCard {
             finished_search,
             _finished_search_sub: finished_search_sub,
             outputs: None,
+            output_pictures: None,
             outputs_failed: false,
             thumbnails: HashMap::new(),
             thumb_requests: Vec::new(),
@@ -1262,6 +1287,8 @@ impl ActivityCard {
             reading: None,
             more: None,
             loaded_pages: 1,
+            picture_pages: 1,
+            picture_more: None,
             summarize_menu: PopoverMenuHandle::default(),
             _wake_read: None,
             wake_schedule: None,
@@ -1275,6 +1302,7 @@ impl ActivityCard {
                 cx.notify();
             }),
             _outputs: None,
+            _output_pictures: None,
             side: None,
             side_heard: false,
             _side: None,
@@ -1465,7 +1493,7 @@ impl ActivityCard {
     }
 
     fn read_thumbnails(&mut self, client: BoxClient, live: bool, cx: &mut Context<Self>) {
-        let Some(page) = &self.outputs else { return };
+        let Some(page) = self.output_pictures.as_ref().or(self.outputs.as_ref()) else { return };
         let limit = self.thumb_budget();
         let visible_ids: HashSet<&str> = page
             .artifacts
@@ -1509,6 +1537,59 @@ impl ActivityCard {
                 }).ok();
             })
         }).collect();
+    }
+
+    fn picture_page(&self) -> Option<&Outputs> {
+        self.output_pictures.as_ref().or(self.outputs.as_ref())
+    }
+
+    fn take_output_pictures(&mut self, page: Outputs, client: BoxClient, cx: &mut Context<Self>) {
+        if self.picture_pages == 1 {
+            self.output_pictures = Some(page);
+            self.read_thumbnails(client, self.live, cx);
+            cx.notify();
+            return;
+        }
+        let (session, pages) = (self.session.clone(), self.picture_pages);
+        let fetch = client.clone();
+        let task = cx.background_executor().spawn(async move {
+            refresh_outputs(page, pages, |cursor| fetch.session_output_pictures(&session, Some(cursor)).ok_or(())?.map_err(|_| ()))
+        });
+        self.picture_more = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.picture_more = None;
+                if let Ok(page) = result {
+                    this.output_pictures = Some(page);
+                    this.read_thumbnails(client, this.live, cx);
+                }
+                cx.notify();
+            }).ok();
+        }));
+    }
+
+    fn more_output_pictures(&mut self, cx: &mut Context<Self>) {
+        if self.picture_more.is_some() { return; }
+        let Some(before) = self.output_pictures.as_ref().and_then(|page| page.next.clone()) else { return };
+        let (client, session) = (self.client.clone(), self.session.clone());
+        let fetch = client.clone();
+        self.picture_pages += 1;
+        let task = cx.background_executor().spawn(async move { fetch.session_output_pictures(&session, Some(&before)) });
+        self.picture_more = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.picture_more = None;
+                match result {
+                    Some(Ok(page)) => if let Some(pictures) = &mut this.output_pictures {
+                        append_outputs(pictures, page);
+                        this.read_thumbnails(client, this.live, cx);
+                    },
+                    _ => this.picture_pages -= 1,
+                }
+                cx.notify();
+            }).ok();
+        }));
+        cx.notify();
     }
 
     fn take_outputs(&mut self, update: Followed<Outputs>, cx: &mut Context<Self>) {
@@ -1587,9 +1668,12 @@ impl ActivityCard {
         let client = bars.client.clone();
         let return_focus = bars.trigger_focus.clone();
         let here = client.here();
-        let images: Vec<Artifact> = self
-            .outputs
-            .as_ref()
+        let page = if matches!(self.drilldown, Some(Drilldown::Outputs(kind)) if kind != OutputKind::Images) {
+            self.outputs.as_ref()
+        } else {
+            self.picture_page()
+        };
+        let images: Vec<Artifact> = page
             .map(|page| page.artifacts.iter().filter(|a| output_kind(a) == OutputKind::Images).cloned().collect())
             .unwrap_or_default();
         if images.is_empty() {
@@ -1676,6 +1760,7 @@ impl ActivityCard {
                 self.follow_shown(cx);
             } else {
                 self._outputs = None;
+                self._output_pictures = None;
                 self._side = None;
                 self._subagents = None;
                 self.wake_schedule = None;
@@ -1800,7 +1885,8 @@ impl ActivityCard {
             return None;
         }
 
-        let images: Vec<&Artifact> = artifacts.iter().filter(|a| output_kind(a) == OutputKind::Images).collect();
+        let picture_artifacts = self.output_pictures.as_ref().map_or(artifacts, |page| page.artifacts.as_slice());
+        let images: Vec<&Artifact> = picture_artifacts.iter().filter(|a| output_kind(a) == OutputKind::Images).collect();
         let files: Vec<&Artifact> = artifacts.iter().filter(|a| output_kind(a) != OutputKind::Images).collect();
         let hidden_files = &files[RECENT_FILES.min(files.len())..];
         let hidden_docs = hidden_files.iter().filter(|a| output_kind(a) == OutputKind::Docs).count();
@@ -1962,15 +2048,22 @@ impl ActivityCard {
         let c = cx.theme().colors.clone();
         let artifacts = self.outputs.as_ref().map(|page| page.artifacts.as_slice()).unwrap_or(&[]);
         let folders = telling_folders(artifacts);
-        let has_next = self.outputs.as_ref().is_some_and(|page| page.next.is_some());
+        let picture_artifacts = self.picture_page().map(|page| page.artifacts.as_slice()).unwrap_or(&[]);
+        let has_next = if active_kind == OutputKind::Images {
+            self.picture_page().is_some_and(|page| page.next.is_some())
+        } else {
+            self.outputs.as_ref().is_some_and(|page| page.next.is_some())
+        };
         let count_of = |k: OutputKind| -> usize {
             match k {
                 OutputKind::All => artifacts.len(),
+                OutputKind::Images => picture_artifacts.iter().filter(|a| output_kind(a) == k).count(),
                 other => artifacts.iter().filter(|a| output_kind(a) == other).count(),
             }
         };
         let filtered: Vec<&Artifact> = match active_kind {
             OutputKind::All => artifacts.iter().collect(),
+            OutputKind::Images => picture_artifacts.iter().filter(|a| output_kind(a) == active_kind).collect(),
             other => artifacts.iter().filter(|a| output_kind(a) == other).collect(),
         };
 
@@ -2084,8 +2177,11 @@ impl ActivityCard {
                                     .ghost()
                                     .quiet()
                                     .size(ButtonSize::Small)
-                                    .loading(self.more.is_some())
-                                    .on_click(cx.listener(|this, _, _, cx| this.more_outputs(cx)))
+                                    .loading(self.more.is_some() || self.picture_more.is_some())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.output_pictures.is_some() { this.more_output_pictures(cx); }
+                                        else { this.more_outputs(cx); }
+                                    }))
                             })),
                     )
                 })

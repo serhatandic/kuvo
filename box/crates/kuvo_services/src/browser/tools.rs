@@ -40,6 +40,13 @@ impl Definitions {
                 "enum": ["askFirst", "acceptEdits", "auto", "fullAccess"]
             });
         }
+        if let Some(reset) = definitions.tools.iter_mut().find(|tool| tool["name"] == "use_limit_reset") {
+            reset["description"] = json!("Use one of an account's rate-limit resets (Codex's reset credits, Claude's reset grants) to refill its limits now, when work can't wait for the limit to start over. Only for an account plan_limits lists with resets. The user approves each use on a card in this conversation (unless they already chose Always Allow for that account). If they haven't answered in ten minutes the ask expires, without using a reset. Set withdraw to true to take back a pending request for the account from this conversation.");
+            reset["inputSchema"]["properties"]["withdraw"] = json!({
+                "type": "boolean",
+                "description": "True to withdraw this conversation's pending reset ask for the account without spending a reset."
+            });
+        }
         Ok(definitions)
     }
 }

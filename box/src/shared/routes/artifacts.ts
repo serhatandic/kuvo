@@ -88,7 +88,10 @@ export const SETUP_OUTPUTS = object({ ...PENDING_COMPUTERS,
 export const ARTIFACT_ROUTES: RouteShape[] = [
   // Outputs of the conversation and delegated sessions on this setup (`session`), or every output
   // with the words in its path (`q`), or both; page with `before`. Each other computer is asked for
-  // its page as it is now (`outputs.pages`); nothing is copied ahead.
+  // its page as it is now (`outputs.pages`); nothing is copied ahead. With `outputs.kind`,
+  // optional `kind` (one of KIND; `picture` or `image` includes image downloads and filenames)
+  // filters before paging, newest first, with optional `limit`
+  // (up to 200). Computers without the feature contribute matching rows from their usual page.
   { route: "GET kuvo/setup/outputs", feature: "line.merged-outputs", answers: { 200: SETUP_OUTPUTS } },
 
   { route: "GET kuvo/setup/outputs/events", feature: "line.merged-outputs", answers: { 200: SETUP_OUTPUTS } },

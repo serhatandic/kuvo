@@ -1,4 +1,4 @@
-//! Connect the engine's session cards to the vault holder in this resident.
+//! Connect the engine's session cards to the vault and reset ask holders in this resident.
 
 use std::sync::Arc;
 
@@ -9,25 +9,39 @@ use kuvo_engine::{
 };
 use kuvo_server::{DispatchRequest, Refusal};
 use kuvo_services::vault::{Resident, VaultAskReply, VaultDecision, VaultWaiting};
+use kuvo_work::work::reset_asks::ResetAsks;
 use tokio::{sync::watch, task::JoinHandle};
 
 pub(crate) struct VaultAsks {
     vault: Arc<Resident>,
+    resets: ResetAsks,
     waiting: watch::Receiver<Arc<Vec<ExternalWaiting>>>,
     updates: JoinHandle<()>,
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>) -> Self {
+    pub fn new(vault: Arc<Resident>, resets: ResetAsks) -> Self {
         let mut source = vault.session_waiting();
-        let (publish, waiting) = watch::channel(waiting_rows(&source.borrow_and_update()));
+        let mut reset_source = resets.waiting();
+        let (publish, waiting) = watch::channel(joined(
+            &source.borrow_and_update(),
+            &reset_source.borrow_and_update(),
+        ));
         let updates = tokio::spawn(async move {
-            while source.changed().await.is_ok() {
-                publish.send_replace(waiting_rows(&source.borrow_and_update()));
+            loop {
+                tokio::select! {
+                    changed = source.changed() => if changed.is_err() { break; },
+                    changed = reset_source.changed() => if changed.is_err() { break; },
+                }
+                publish.send_replace(joined(
+                    &source.borrow_and_update(),
+                    &reset_source.borrow_and_update(),
+                ));
             }
         });
         Self {
             vault,
+            resets,
             waiting,
             updates,
         }
@@ -53,6 +67,7 @@ impl ExternalAsks for VaultAsks {
                         at: ask.at,
                         card: ExternalCard::Vault(ask.card),
                     })
+                    .chain(self.resets.cards(sessions))
                     .collect()
             })
         })
@@ -60,11 +75,18 @@ impl ExternalAsks for VaultAsks {
 
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()> {
         Box::pin(async move {
-            if answer.kind != ExternalAskKind::Vault {
-                return Err(Refusal::new(
-                    StatusCode::NOT_FOUND,
-                    "It isn’t waiting any more.",
-                ));
+            if answer.kind == ExternalAskKind::Reset {
+                return self
+                    .resets
+                    .reply(answer.session, answer.id, answer.decision)
+                    .await
+                    .map_err(|(status, message)| {
+                        Refusal::new(
+                            StatusCode::from_u16(status)
+                                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                            message,
+                        )
+                    });
             }
             let decision = match answer.decision {
                 ExternalDecision::Once => VaultDecision::Once,
@@ -91,7 +113,7 @@ impl ExternalAsks for VaultAsks {
     }
 }
 
-fn waiting_rows(rows: &[VaultWaiting]) -> Arc<Vec<ExternalWaiting>> {
+fn joined(rows: &[VaultWaiting], resets: &[ExternalWaiting]) -> Arc<Vec<ExternalWaiting>> {
     Arc::new(
         rows.iter()
             .map(|row| ExternalWaiting {
@@ -100,6 +122,7 @@ fn waiting_rows(rows: &[VaultWaiting]) -> Arc<Vec<ExternalWaiting>> {
                 at: row.at,
                 kind: ExternalAskKind::Vault,
             })
+            .chain(resets.iter().cloned())
             .collect(),
     )
 }

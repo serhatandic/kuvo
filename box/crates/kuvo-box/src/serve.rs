@@ -223,13 +223,14 @@ pub async fn run(
         peers.reader().view().peer_waiting(peers.reader().now()),
     ));
     let peer_waiting_source = tokio::spawn(publish_peer_waiting(peers.reader(), peer_waiting));
+    let reset_asks = kuvo_work::work::reset_asks::ResetAsks::default();
     let engine = engine
         .with_session_ownership(Arc::new(super::session_ownership::OwnerPort(
             owners.clone(),
         )))
         .with_model_stars(Arc::new(super::model_stars::SetupStars(setup.handle())))
         .with_peer_waiting(waiting_source)
-        .with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone())));
+        .with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), reset_asks.clone())));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -705,6 +706,7 @@ pub async fn run(
         bots.clone(),
     )
     .with_limits(limits.clone())
+    .with_reset_asks(reset_asks)
     .with_resets(resets.clone());
     work.attach_start_link(work_queue.start_link());
     // (What it tells, read again for the clients that follow it.)
