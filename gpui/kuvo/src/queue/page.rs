@@ -640,21 +640,34 @@ impl QueueView {
             let selector = format!("queue-chips-divider-{ix}");
             div().debug_selector(move || selector).flex_none().w(px(1.)).h(px(16.)).mx(-(GAP_PILLS + px(1.)) / 2.).bg(c.border).into_any_element()
         };
+        // The pill that's on, brought into view when the pills on change (a pick from elsewhere
+        // too, not only a click on one that's showing): its place among the row's children.
+        let mut on_at = 0;
         let mut chips = vec![
             FilterChip::new("queue-chip-open", "Open").count(open).on(self.statuses.is_empty()).on_click(cx.listener(|this, _, _, cx| this.act(Act::OpenOnly, cx))).into_any_element(),
             divider(0),
         ];
         for status in statuses.iter().filter(|status| !status.closed) {
+            if picked(&status.id) && on_at == 0 {
+                on_at = chips.len();
+            }
             chips.push(chip(status, cx));
         }
         if statuses.iter().any(|status| status.closed) {
             chips.push(divider(1));
         }
         for status in statuses.iter().filter(|status| status.closed) {
+            if picked(&status.id) && on_at == 0 {
+                on_at = chips.len();
+            }
             chips.push(chip(status, cx));
         }
+        if *self.chips_scrolled_for.borrow() != self.statuses {
+            self.chips_scrolled_for.replace(self.statuses.clone());
+            self.chips_scroll.scroll_to_item(on_at);
+        }
         // One row, never wrapped: sideways, with the wheel or the trackpad, when it's wider than the list.
-        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().children(chips).into_any_element()
+        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).into_any_element()
     }
 
     /// The line over the list, only while something narrows it: how many it lists, as the box

@@ -591,6 +591,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "tooltip-bot-mark", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "tooltip-computer-dot", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(computers_all) },
     Screen { slug: "queue-sub-items-nested", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
+    // #5493: the pill row, narrow, with the last status chosen from elsewhere: its pill scrolls into view.
+    Screen { slug: "queue-active-pill", width: 640., height: 700., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_all) },
     Screen { slug: "queue-sub-items-folded", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_sub_items_folded) },
     Screen { slug: "queue-item-related", width: 1000., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(queue_item_related) },
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
@@ -5110,6 +5112,14 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if screen.slug == "queue-active-pill" {
+                // The last status chosen once the row is drawn, as a link from elsewhere would (not by clicking its pill).
+                cx.update_window(any, |root, _, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    queue_page(workspace.read(cx), cx).update(cx, |page, cx| page.act(QueueAct::PickStatus("canceled".into()), cx));
+                })?;
+                cx.run_until_parked();
+            }
             if screen.slug == "panel-browser" {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));

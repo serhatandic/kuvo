@@ -11,7 +11,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Outputs shows how many outputs there really are (not the first page's 200), its last picture says how many more there are and opens all of them, and an older computer that can't count shows no number.
 - The Activity panel no longer says "Last known activity" at its top.
 - A conversation that can't take messages (such as a Codex subagent) no longer offers + , attach, mode or model pickers: its row shows only its model and level, and one line with the way to the conversation to write in.
-- Work Queue status pills stay in one row that scrolls sideways, with even spacing around them.
+- Work Queue status pills stay in one row that scrolls sideways, with even spacing around them; the pill that is on scrolls into view when it is chosen from elsewhere.
 - The Skills page no longer has "Other Places" (Add Place): the buttons at the top add skills.
 - Clicking the dimmed backdrop behind a sheet or dialog (New Skill and the others) closes it, the same as Cancel.
 - Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
