@@ -20,6 +20,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo’s agent tools now tell an agent when it passes an unknown field instead of silently ignoring it.
 
 - Work Queue items move to In review only when someone explicitly marks them ready to check. A linked conversation asking you a question moves its work to Needs you until you answer.
+- Computers with long Outputs histories start faster during updates: rebuilding the saved list reads each output’s versions just once, rather than repeatedly folding its entire history.
+
+- If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 

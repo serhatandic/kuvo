@@ -307,6 +307,14 @@ fn a_ready_release_stays_selected_and_a_damaged_release_rolls_code_back() {
     let parts: Vec<_> = refusal.split_whitespace().collect();
     assert!(parts[0].parse::<u64>().unwrap() > 0);
     assert_eq!(&parts[1..], ["0.8.0-beta.3", "ba9876543210"]);
+    let reason = fs::read_to_string(computer.home.join("run/update-cannot-reason")).unwrap();
+    assert!(reason.starts_with(&refusal), "{reason}");
+    assert!(
+        reason.contains("No resident answered within 120 seconds"),
+        "{reason}"
+    );
+    assert!(reason.contains("could not start"), "{reason}");
+
     reader.seek(SeekFrom::Start(0)).unwrap();
     old_contents.clear();
     reader.read_to_string(&mut old_contents).unwrap();
