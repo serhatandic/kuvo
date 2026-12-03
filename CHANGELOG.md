@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- A reply promised to another computer can be recovered after restarting Kuvo.
 - Bot job edits keep the full job and its instructions together, and an interrupted deletion finishes on restart.
 - Wake-ups and watches recover their schedules and pending alerts after a restart; a canceled wake-up stays canceled and a due wake-up is not queued twice.
 
