@@ -155,6 +155,35 @@ impl Runtime {
         Ok(held)
     }
 
+    /// Conversations whose live holders may still have a tools credential, including
+    /// idle background work. Incomplete inventory must not revoke any keys.
+    pub async fn take_up_tools(&self, relay: &crate::tool_relay::ToolRelay) -> io::Result<()> {
+        relay.port().await?;
+        let mut held = std::collections::BTreeSet::new();
+        for record in self.holders.retention_records().await.map_err(|error| {
+            io::Error::new(error.kind(), "Could not read every holder record.")
+        })? {
+            if record.exited.is_some() {
+                continue;
+            }
+            let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid holder session metadata.");
+            held.extend(record.turns().map_err(|_| invalid())?.into_values().map(|turn| turn.session));
+            if let Some(session) = record.meta.get("session") {
+                held.insert(session.as_str().ok_or_else(invalid)?.to_owned());
+            }
+            if let Some(sessions) = record.meta.get("backgroundSessions") {
+                held.extend(sessions.as_object().ok_or_else(invalid)?.keys().cloned());
+            }
+            if let Some(sessions) = record.meta.get("sessions") {
+                for note in sessions.as_object().ok_or_else(invalid)?.values() {
+                    held.insert(note.get("session").and_then(serde_json::Value::as_str)
+                        .ok_or_else(invalid)?.to_owned());
+                }
+            }
+        }
+        relay.keep_keys(&held)
+    }
+
     /// Read only the saved session header. Model routing does not need to open
     /// the conversation or resume the agent to find its working directory.
     pub async fn session_folder(&self, id: &str) -> io::Result<Option<String>> {
