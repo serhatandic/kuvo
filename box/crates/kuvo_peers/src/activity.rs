@@ -365,6 +365,17 @@ impl View {
         rows
     }
 
+    /// Known helper work on another computer (including last-seen active work).
+    /// Automatic archival only needs active peer lineages, not another scan of the local list.
+    pub fn peer_may_have_helper_work(&self, root: &str, now: Millis) -> bool {
+        // A newly connected computer has not supplied an authoritative first copy yet.
+        if !self.pending(FEATURE, |key| self.activities.contains_key(key)).is_empty() {
+            return true;
+        }
+        self.current_activity(&[], now).into_values().any(|(fact, computer, _)|
+            computer.is_some() && fact.session != root && fact.line.iter().any(|id| id == root))
+    }
+
     /// Asking peer sessions that still own their live activity. Waiting counts use these
     /// to count a local bot's work on another computer, not that computer's bots.
     pub fn peer_waiting(&self, now: Millis) -> Vec<kuvo_engine::PeerWaiting> {
