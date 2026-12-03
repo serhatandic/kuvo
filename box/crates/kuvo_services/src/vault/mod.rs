@@ -6,6 +6,7 @@ mod broker;
 mod client;
 mod command;
 mod crypto;
+mod copies;
 mod encrypted;
 mod fill;
 mod helper;

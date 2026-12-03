@@ -1,0 +1,1491 @@
+//! Setup-wide catalogue and computer-local encrypted copies. Only an accepted
+//! catalogue from the current main authorizes transfer or use of a new copy.
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use kuvo_peers::{
+    directory::ComputerKey,
+    relay::{RelayEvent, RelayHandle},
+    setup_lists::Reader,
+};
+use kuvo_setup::{SetupHandle, VaultSetup};
+use kuvo_wire::{
+    keys::{Host, decode_exact, encode},
+    mail::Envelope,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use zeroize::Zeroizing;
+
+use super::{
+    Error, Grant, How, Item, Result, Values, Who, activity::Entry, crypto, routes::Resident,
+};
+
+pub const FEATURE: &str = "vault.copies";
+const WAIT: Duration = Duration::from_secs(20);
+const RETRY: Duration = Duration::from_secs(5);
+const PART_BYTES: usize = 24_000;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PARTS: usize = MAX_BYTES.div_ceil(PART_BYTES);
+const FIELD: &str = "vaultCopies";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Catalogue {
+    pub items: Vec<Item>,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused_all: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paused_bots: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub paused_items: BTreeMap<String, String>,
+}
+
+impl Catalogue {
+    fn of(setup: &VaultSetup) -> Result<Self> {
+        setup
+            .value
+            .as_ref()
+            .map(|value| {
+                serde_json::from_value((**value).clone())
+                    .map_err(|_| Error::refused(409, "This setup's vault list cannot be read."))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    fn item(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|item| item.id == id)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Proposal {
+    pub setup: String,
+    pub sender: String,
+    pub id: String,
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<Item>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_optional_values"
+    )]
+    pub values: Option<Values>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrated_name: Option<String>,
+    #[serde(default)]
+    pub grants: Vec<Grant>,
+    pub by: String,
+}
+
+fn serialize_optional_values<S: serde::Serializer>(
+    values: &Option<Values>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    match values {
+        None => serializer.serialize_none(),
+        Some(values) => serializer.serialize_some(
+            &values
+                .iter()
+                .map(|(field, secret)| (field, secret.expose()))
+                .collect::<BTreeMap<_, _>>(),
+        ),
+    }
+}
+
+impl Proposal {
+    fn accepted(&self, catalogue: &Catalogue) -> bool {
+        let kept = catalogue.item(&self.id);
+        match &self.item {
+            Some(_) => kept.is_some_and(|item| item.revision.as_deref() == Some(&self.revision)),
+            None => kept.is_none(),
+        }
+    }
+    fn fits(&self, catalogue: &Catalogue) -> bool {
+        catalogue
+            .item(&self.id)
+            .and_then(|item| item.revision.as_deref())
+            == self.before.as_deref()
+    }
+    fn for_peer(&self) -> Result<Value> {
+        if self
+            .item
+            .as_ref()
+            .is_some_and(|item| item.only_on_computer.is_some())
+        {
+            // Construct the metadata-only proposal without serializing its
+            // local-only value, even into the relay's temporary allocation.
+            Ok(json!({"setup":self.setup,"sender":self.sender,"id":self.id,
+                "revision":self.revision,"before":self.before,"item":self.item,
+                "migratedFrom":self.migrated_from,"migratedName":self.migrated_name,
+                "grants":self.grants,"by":self.by}))
+        } else {
+            serde_json::to_value(self).map_err(|_| invalid())
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct GrantChange {
+    pub setup: String,
+    pub sender: String,
+    pub revision: String,
+    pub item: String,
+    pub who: Who,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<How>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<How>,
+    pub at: u64,
+}
+
+impl GrantChange {
+    fn current<'a>(&self, catalogue: &'a Catalogue) -> Option<&'a Grant> {
+        catalogue.grants.iter().find(|grant| {
+            grant.item == self.item && grant.who == self.who && grant.computer == self.computer
+        })
+    }
+    fn accepted(&self, catalogue: &Catalogue) -> bool {
+        match self.how {
+            Some(how) => self
+                .current(catalogue)
+                .is_some_and(|grant| grant.how == how && grant.at == self.at),
+            None => self.current(catalogue).is_none(),
+        }
+    }
+    fn fits(&self, catalogue: &Catalogue) -> bool {
+        self.current(catalogue).map(|grant| grant.how) == self.before
+            && self.current(catalogue).map(|grant| grant.at) == self.before_at
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct PendingGrant {
+    pub change: GrantChange,
+    pub activity: Vec<Entry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Message {
+    Grant {
+        change: GrantChange,
+    },
+    CheckCatalogue {
+        setup: String,
+        epoch: u64,
+    },
+    CataloguePresence {
+        setup: String,
+        epoch: u64,
+        seen: bool,
+    },
+    Propose {
+        proposal: Proposal,
+    },
+    Answer {
+        revision: String,
+        status: u16,
+        #[serde(default)]
+        message: String,
+    },
+    Want {
+        setup: String,
+        id: String,
+        revision: String,
+    },
+    Copy {
+        setup: String,
+        item: Item,
+        #[serde(serialize_with = "serialize_optional_values")]
+        values: Option<Values>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Part {
+    id: String,
+    index: usize,
+    of: usize,
+    data: String,
+}
+
+struct Assembly {
+    deadline: Instant,
+    parts: Vec<Option<Zeroizing<Vec<u8>>>>,
+}
+
+#[derive(Default)]
+struct Assemblies {
+    pending: HashMap<(ComputerKey, String), Assembly>,
+}
+
+impl Assemblies {
+    fn receive(&mut self, key: ComputerKey, part: Part) -> Option<Message> {
+        if part.id.len() != 22
+            || decode_exact::<16>(&part.id).is_none()
+            || part.of == 0
+            || part.of > MAX_PARTS
+            || part.index >= part.of
+            || part.data.len() > PART_BYTES.div_ceil(3) * 4
+        {
+            return None;
+        }
+        let decoded = Zeroizing::new(URL_SAFE_NO_PAD.decode(part.data).ok()?);
+        if decoded.is_empty()
+            || decoded.len() > PART_BYTES
+            || (part.index + 1 < part.of && decoded.len() != PART_BYTES)
+        {
+            return None;
+        }
+        let now = Instant::now();
+        self.pending.retain(|_, value| value.deadline > now);
+        let id = (key, part.id);
+        if !self.pending.contains_key(&id)
+            && (self.pending.len() >= 16
+                || self.pending.keys().filter(|(from, _)| *from == key).count() >= 2)
+        {
+            return None;
+        }
+        let assembly = self.pending.entry(id.clone()).or_insert_with(|| Assembly {
+            deadline: now + WAIT,
+            parts: (0..part.of).map(|_| None).collect(),
+        });
+        if assembly.parts.len() != part.of {
+            return None;
+        }
+        assembly.parts[part.index] = Some(decoded);
+        if assembly.parts.iter().any(Option::is_none) {
+            return None;
+        }
+        let assembly = self.pending.remove(&id)?;
+        let mut bytes = Zeroizing::new(Vec::new());
+        for chunk in assembly.parts.into_iter().flatten() {
+            bytes.extend_from_slice(&chunk);
+        }
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+fn invalid() -> Error {
+    Error::refused(400, "This vault change cannot be read.")
+}
+fn offline() -> Error {
+    Error::refused(
+        503,
+        "The main computer must be available to change this setup's vault.",
+    )
+}
+fn accepted_pending() -> Error {
+    Error::refused(
+        503,
+        "The main saved the vault change; this computer is still keeping its copy. Check the list again in a moment.",
+    )
+}
+fn conflict() -> Error {
+    Error::refused(409, "The vault item changed. Read the list and try again.")
+}
+fn token() -> Result<String> {
+    Ok(encode(&*crypto::random::<16>()?))
+}
+
+pub(super) enum Edit {
+    Add(Map<String, Value>),
+    Change(String, Map<String, Value>),
+    Remove(String),
+}
+
+pub(super) struct Fleet {
+    setup: SetupHandle,
+    peers: Reader,
+    relay: RelayHandle,
+    // The serial section covers the catalogue decision and local pending intent.
+    // Relay replies never need this lock, so a forwarded edit can await its receipt.
+    serial: AsyncMutex<()>,
+    replies: Mutex<HashMap<String, (ComputerKey, oneshot::Sender<(u16, String)>)>>,
+    catalogue_votes: Mutex<HashMap<ComputerKey, (String, u64, bool)>>,
+}
+
+impl Fleet {
+    pub fn start(
+        resident: Arc<Resident>,
+        setup: SetupHandle,
+        peers: Reader,
+        relay: RelayHandle,
+    ) -> Option<Arc<Self>> {
+        let events = relay.subscribe()?;
+        let fleet = Arc::new(Self {
+            setup,
+            peers,
+            relay,
+            serial: AsyncMutex::new(()),
+            replies: Mutex::new(HashMap::new()),
+            catalogue_votes: Mutex::new(HashMap::new()),
+        });
+        let service = fleet.clone();
+        // The resident owns this service. The event task uses a weak reference
+        // to the resident so dropping it ends the task rather than retaining it.
+        tokio::spawn(service.run(Arc::downgrade(&resident), events));
+        Some(fleet)
+    }
+
+    pub fn catalogue(&self) -> Result<Option<Catalogue>> {
+        let Some(setup) = self.setup.vault_setup() else {
+            return Ok(None);
+        };
+        if setup.value.is_none() {
+            return Ok(None);
+        }
+        Catalogue::of(&setup).map(Some)
+    }
+    pub fn managed(&self) -> bool {
+        self.setup.vault_setup().is_some_and(|setup| {
+            setup.value.is_some()
+                || !setup.main_here
+                || !self.peers.view().roster.members.is_empty()
+        })
+    }
+
+    pub fn prepare_access(&self, vault: &mut super::Vault) -> Result<()> {
+        match self.setup.vault_setup() {
+            Some(setup) if setup.value.is_some() => {
+                vault.set_fleet_fence(&setup.id, &self.here()?, &Catalogue::of(&setup)?)?
+            }
+            Some(setup) => vault.uncertain_fleet(&setup.id),
+            None => vault.clear_fleet_fence(),
+        }
+        Ok(())
+    }
+
+    pub fn listed(&self, available: Vec<Value>) -> Result<Option<Vec<Value>>> {
+        let Some(catalogue) = self.catalogue()? else {
+            return Ok(None);
+        };
+        let mut listed: Vec<_> = catalogue
+            .items
+            .iter()
+            .map(|item| {
+                let mut value = item.public();
+                value["availableHere"] =
+                    json!(available.iter().any(|local| local["id"] == item.id));
+                value
+            })
+            .collect();
+        // An older local item remains visible until it is adopted; connection
+        // credentials are not part of the setup-wide vault catalogue.
+        listed.extend(
+            available
+                .into_iter()
+                .filter(|local| !catalogue.items.iter().any(|item| local["id"] == item.id)),
+        );
+        Ok(Some(listed))
+    }
+    fn here(&self) -> Result<String> {
+        self.peers
+            .view()
+            .roster
+            .here
+            .as_ref()
+            .map(|key| encode(key))
+            .ok_or_else(offline)
+    }
+    fn host(&self, key: &ComputerKey) -> Option<Host> {
+        let view = self.peers.view();
+        view.roster
+            .member(key)
+            .filter(|_| view.advertises(key, FEATURE))
+            .and_then(|peer| peer.host())
+    }
+    fn main(&self, setup: &VaultSetup) -> Result<Host> {
+        let key = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
+        self.host(&key).ok_or_else(offline)
+    }
+
+    async fn send(&self, host: Host, value: &Value) -> Result<()> {
+        let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(|_| invalid())?);
+        if bytes.len() > MAX_BYTES {
+            return Err(Error::refused(
+                400,
+                "A vault item is too large to copy to your computers.",
+            ));
+        }
+        let id = token()?;
+        let of = bytes.len().div_ceil(PART_BYTES);
+        for (index, chunk) in bytes.chunks(PART_BYTES).enumerate() {
+            let host = self.host(&host.key).ok_or_else(offline)?;
+            let part = Part {
+                id: id.clone(),
+                index,
+                of,
+                data: URL_SAFE_NO_PAD.encode(chunk),
+            };
+            let envelope = Envelope(Map::from_iter([(
+                FIELD.into(),
+                serde_json::to_value(part).map_err(|_| invalid())?,
+            )]));
+            self.relay
+                .sender
+                .mail(host.clone(), envelope)
+                .await
+                .map_err(|_| offline())?;
+        }
+        Ok(())
+    }
+
+    async fn ask(&self, setup: &VaultSetup, proposal: &Proposal) -> Result<()> {
+        self.request(
+            setup,
+            &proposal.revision,
+            json!({"kind":"propose","proposal":proposal.for_peer()?}),
+        )
+        .await
+    }
+
+    async fn request(&self, setup: &VaultSetup, revision: &str, message: Value) -> Result<()> {
+        let host = self.main(setup)?;
+        let key = host.key;
+        let (tx, rx) = oneshot::channel();
+        self.replies
+            .lock()
+            .map_err(|_| offline())?
+            .insert(revision.into(), (key, tx));
+        let result = async {
+            self.send(host, &message).await?;
+            let (status, message) = tokio::time::timeout(WAIT, rx)
+                .await
+                .map_err(|_| offline())?
+                .map_err(|_| offline())?;
+            if status == 200 {
+                Ok(())
+            } else {
+                Err(Error::refused(status, message))
+            }
+        }
+        .await;
+        if let Ok(mut pending) = self.replies.lock() {
+            pending.remove(revision);
+        }
+        result
+    }
+
+    async fn save(&self, setup: &VaultSetup, source: &str, catalogue: &Catalogue) -> Result<()> {
+        if !setup.main_here {
+            return Err(offline());
+        }
+        self.setup
+            .save_vault_catalog(
+                setup,
+                source,
+                serde_json::to_value(catalogue).map_err(|_| invalid())?,
+            )
+            .await
+            .map_err(|error| {
+                Error::refused(
+                    if matches!(
+                        error,
+                        kuvo_setup::Error::Conflict
+                            | kuvo_setup::Error::Capacity
+                            | kuvo_setup::Error::Fenced
+                            | kuvo_setup::Error::Invalid(_)
+                    ) {
+                        409
+                    } else {
+                        503
+                    },
+                    error.to_string(),
+                )
+            })?;
+        Ok(())
+    }
+
+    /// Only the current main decides the canonical item and its name. The
+    /// proposal's previous revision is checked before writing either store.
+    fn capable_setup(&self, setup: &VaultSetup) -> Result<()> {
+        let view = self.peers.view();
+        if view
+            .roster
+            .members
+            .iter()
+            .any(|peer| view.lacks(&peer.key, FEATURE))
+        {
+            return Err(Error::refused(
+                409,
+                "Update the other computers before changing the setup-wide vault.",
+            ));
+        }
+        if !setup.main_here {
+            let host = self.main(setup)?;
+            if !view.relay_connected || view.standing(host.key, self.peers.now()).away() {
+                return Err(offline());
+            }
+        }
+        Ok(())
+    }
+
+    async fn catalogue_available(
+        &self,
+        resident: &Arc<Resident>,
+        setup: &VaultSetup,
+    ) -> Result<()> {
+        if setup.value.is_none()
+            && blocking(resident, |vault| vault.had_fleet_catalogue(&setup.id)).await?
+        {
+            return Err(Error::refused(
+                409,
+                "The setup's vault list is unavailable. Its existing copies have been kept.",
+            ));
+        }
+        if setup.value.is_none() && setup.main_here {
+            let roster = self.peers.view();
+            let votes = self.catalogue_votes.lock().map_err(|_| offline())?;
+            if roster.roster.members.iter().any(|peer| {
+                votes.get(&peer.key).is_some_and(|(id, epoch, seen)| {
+                    id == &setup.id && *epoch == setup.epoch && *seen
+                })
+            }) {
+                return Err(Error::refused(
+                    409,
+                    "The setup's vault list is unavailable. The other computers' existing copies have been kept.",
+                ));
+            }
+            if roster.roster.members.iter().any(|peer| {
+                !votes.get(&peer.key).is_some_and(|(id, epoch, seen)| {
+                    id == &setup.id && *epoch == setup.epoch && !*seen
+                })
+            }) {
+                return Err(Error::refused(
+                    503,
+                    "Kuvo is checking whether the other computers already have a vault list.",
+                ));
+            }
+        }
+        Ok(())
+    }
+    async fn decide(
+        &self,
+        resident: &Arc<Resident>,
+        from: &str,
+        mut proposal: Proposal,
+    ) -> Result<()> {
+        let setup = self
+            .setup
+            .vault_setup()
+            .filter(|setup| setup.main_here && setup.id == proposal.setup)
+            .ok_or_else(offline)?;
+        self.capable_setup(&setup)?;
+        self.catalogue_available(resident, &setup).await?;
+        if from != proposal.sender {
+            return Err(invalid());
+        }
+        let here = self.here()?;
+        blocking(resident, |vault| vault.check_fleet_health()).await?;
+        if from != here
+            && blocking(resident, |vault| {
+                Ok(vault.fleet_items()?.iter().any(|item| {
+                    item.fleet_setup.as_deref() != Some(&setup.id)
+                        && item.can_adopt()
+                        && !item.integration_credential()
+                }))
+            })
+            .await?
+        {
+            return Err(Error::refused(
+                503,
+                "The main computer is bringing over its older vault items. Try again in a moment.",
+            ));
+        }
+        let mut catalogue = Catalogue::of(&setup)?;
+        if proposal.accepted(&catalogue) {
+            return Ok(());
+        }
+        if !proposal.fits(&catalogue) {
+            return Err(conflict());
+        }
+        super::check_id(&proposal.id)?;
+        if decode_exact::<16>(&proposal.revision).is_none() {
+            return Err(invalid());
+        }
+        if proposal
+            .item
+            .as_ref()
+            .is_some_and(|item| item.only_on_computer.is_none())
+        {
+            let bytes = Zeroizing::new(serde_json::to_vec(&proposal).map_err(|_| invalid())?);
+            if bytes.len() > MAX_BYTES.saturating_sub(1024) {
+                return Err(Error::refused(
+                    400,
+                    "A vault item is too large to copy to your computers.",
+                ));
+            }
+        }
+        let previous = catalogue.item(&proposal.id);
+        if let Some(item) = proposal.item.as_mut() {
+            if item.local_original.is_some()
+                || item.id != proposal.id
+                || item.fleet_setup.as_deref() != Some(&setup.id)
+                || item.revision.as_deref() != Some(&proposal.revision)
+                || item.origin.as_deref()
+                    != previous
+                        .and_then(|item| item.origin.as_deref())
+                        .or(Some(from))
+                || (item.name.is_empty() || item.name.chars().count() > 120)
+            {
+                return Err(invalid());
+            }
+            let local_only = item.only_on_computer.as_deref();
+            if local_only.is_some_and(|owner| owner != from)
+                || previous
+                    .and_then(|item| item.only_on_computer.as_deref())
+                    .is_some_and(|owner| owner != from)
+            {
+                return Err(Error::refused(
+                    409,
+                    "Change this item on the computer that keeps it.",
+                ));
+            }
+            if local_only.is_some() && from != here {
+                if proposal.values.is_some() {
+                    return Err(invalid());
+                }
+            } else {
+                let values = proposal.values.as_ref().ok_or_else(invalid)?;
+                if values.keys().ne(item.fields.iter()) {
+                    return Err(invalid());
+                }
+            }
+            let duplicate = |name: &str| {
+                catalogue.items.iter().any(|other| {
+                    other.id != item.id && other.name.to_lowercase() == name.to_lowercase()
+                })
+            };
+            if duplicate(&item.name) {
+                if proposal.migrated_from.is_none() {
+                    return Err(Error::refused(
+                        409,
+                        format!("There's an item called “{}” already.", item.name),
+                    ));
+                }
+                let name = decode_exact::<32>(from)
+                    .and_then(|key| {
+                        self.peers
+                            .view()
+                            .roster
+                            .member(&key)
+                            .map(|peer| peer.name.clone())
+                    })
+                    .unwrap_or_else(|| self.peers.view().roster.name.clone());
+                let original = item.name.clone();
+                for number in 1..=1000 {
+                    let suffix = if number == 1 {
+                        format!(" ({name})")
+                    } else {
+                        format!(" ({name} {number})")
+                    };
+                    let name = format!(
+                        "{}{suffix}",
+                        original
+                            .chars()
+                            .take(120usize.saturating_sub(suffix.chars().count()))
+                            .collect::<String>()
+                    );
+                    if !duplicate(&name) {
+                        item.name = name;
+                        break;
+                    }
+                }
+                if duplicate(&item.name) {
+                    return Err(conflict());
+                }
+            }
+            catalogue.items.retain(|old| old.id != item.id);
+            catalogue.items.push(item.clone());
+            if proposal.migrated_from.is_some() {
+                catalogue.grants.retain(|grant| grant.item != item.id);
+                catalogue.grants.extend(
+                    proposal
+                        .grants
+                        .iter()
+                        .filter(|grant| grant.item == item.id)
+                        .cloned(),
+                );
+            }
+        } else {
+            catalogue.items.retain(|item| item.id != proposal.id);
+            catalogue.grants.retain(|grant| grant.item != proposal.id);
+        }
+        // The main's value (if any) is sealed durably before publishing its
+        // signed metadata. A crash between these steps is recovered from intent.
+        let stage = proposal
+            .item
+            .as_ref()
+            .is_none_or(|item| item.only_on_computer.is_none() || from == here);
+        if stage {
+            blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
+        }
+        let result = self.save(&setup, from, &catalogue).await;
+        if let Err(error) = result {
+            if stage && error.status != 503 {
+                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+            }
+            return Err(error);
+        }
+        if stage {
+            blocking(resident, |vault| {
+                vault.settle_fleet_pending(&proposal, &catalogue, &here)
+            })
+            .await
+            .map_err(|_| accepted_pending())?;
+        }
+        resident.vault_changed();
+        Ok(())
+    }
+
+    pub async fn grant(
+        &self,
+        resident: &Arc<Resident>,
+        id: &str,
+        who: Who,
+        how: Option<How>,
+        now: u64,
+        activity: Vec<Entry>,
+    ) -> Result<Vec<Grant>> {
+        let _serial = self.serial.lock().await;
+        let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        self.capable_setup(&setup)?;
+        self.catalogue_available(resident, &setup).await?;
+        let catalogue = Catalogue::of(&setup)?;
+        if catalogue.item(id).is_none() {
+            return Err(super::store::missing());
+        }
+        let here = self.here()?;
+        let computer = matches!(&who, Who::Project { .. }).then(|| here.clone());
+        let previous = catalogue
+            .grants
+            .iter()
+            .find(|grant| grant.item == id && grant.who == who && grant.computer == computer);
+        let change = GrantChange {
+            setup: setup.id.clone(),
+            sender: here,
+            revision: token()?,
+            item: id.into(),
+            who,
+            computer,
+            before: previous.map(|grant| grant.how),
+            before_at: previous.map(|grant| grant.at),
+            how,
+            at: now,
+        };
+        let pending = PendingGrant { change, activity };
+        blocking(resident, |vault| vault.keep_pending_grant(&pending)).await?;
+        self.submit_grant(resident, &setup, &pending).await?;
+        let accepted = self.await_grant(&pending.change).await?;
+        blocking(resident, |vault| vault.settle_pending_grant(&pending))
+            .await
+            .map_err(|_| accepted_pending())?;
+        resident.vault_changed();
+        Ok(accepted.grants)
+    }
+
+    async fn submit_grant(
+        &self,
+        resident: &Arc<Resident>,
+        setup: &VaultSetup,
+        pending: &PendingGrant,
+    ) -> Result<()> {
+        let change = &pending.change;
+        let result = if setup.main_here {
+            self.decide_grant(resident, &change.sender, change).await
+        } else {
+            self.request(
+                setup,
+                &change.revision,
+                json!({"kind":"grant","change":change}),
+            )
+            .await
+        };
+        if result.as_ref().is_err_and(|error| error.status != 503) {
+            blocking(resident, |vault| vault.drop_pending_grant(&change.revision)).await?;
+        }
+        result
+    }
+
+    async fn decide_grant(
+        &self,
+        resident: &Arc<Resident>,
+        from: &str,
+        change: &GrantChange,
+    ) -> Result<()> {
+        let setup = self
+            .setup
+            .vault_setup()
+            .filter(|setup| setup.main_here && setup.id == change.setup)
+            .ok_or_else(offline)?;
+        self.capable_setup(&setup)?;
+        self.catalogue_available(resident, &setup).await?;
+        if from != change.sender
+            || decode_exact::<16>(&change.revision).is_none()
+            || matches!(&change.who, Who::Project { .. })
+                && change.computer.as_deref() != Some(from)
+            || !matches!(&change.who, Who::Project { .. }) && change.computer.is_some()
+        {
+            return Err(invalid());
+        }
+        let mut catalogue = Catalogue::of(&setup)?;
+        if catalogue.item(&change.item).is_none() {
+            return Err(super::store::missing());
+        }
+        if change.accepted(&catalogue) {
+            return Ok(());
+        }
+        if !change.fits(&catalogue) {
+            return Err(conflict());
+        }
+        catalogue.grants.retain(|grant| {
+            grant.item != change.item
+                || grant.who != change.who
+                || grant.computer != change.computer
+        });
+        if let Some(how) = change.how {
+            catalogue.grants.push(Grant {
+                item: change.item.clone(),
+                who: change.who.clone(),
+                how,
+                at: change.at,
+                computer: change.computer.clone(),
+            });
+        }
+        self.save(&setup, from, &catalogue).await?;
+        resident.vault_changed();
+        Ok(())
+    }
+
+    async fn await_grant(&self, change: &GrantChange) -> Result<Catalogue> {
+        let mut changes = self.setup.vault_catalog_changes();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let setup = self
+                    .setup
+                    .vault_setup()
+                    .filter(|setup| setup.id == change.setup)
+                    .ok_or_else(offline)?;
+                let catalogue = Catalogue::of(&setup)?;
+                if change.accepted(&catalogue) {
+                    return Ok(catalogue);
+                }
+                if !change.fits(&catalogue) {
+                    return Err(conflict());
+                }
+                if !changes.changed().await {
+                    return Err(offline());
+                }
+            }
+        })
+        .await
+        .map_err(|_| offline())?
+    }
+
+    pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
+        let _serial = self.serial.lock().await;
+        let setup = self.setup.vault_setup().ok_or_else(offline)?;
+        self.capable_setup(&setup)?;
+        self.catalogue_available(resident, &setup).await?;
+        let catalogue = Catalogue::of(&setup)?;
+        let here = self.here()?;
+        if blocking(resident, |vault| {
+            Ok(vault.fleet_items()?.iter().any(|item| {
+                item.fleet_setup.as_deref() != Some(&setup.id)
+                    && item.can_adopt()
+                    && !item.integration_credential()
+            }))
+        })
+        .await?
+        {
+            return Err(Error::refused(
+                503,
+                "This computer is bringing over its older vault items. Try again in a moment.",
+            ));
+        }
+        let mut proposal = blocking(resident, |vault| {
+            vault.prepare_fleet_edit(&setup.id, &here, &catalogue, by, edit)
+        })
+        .await?;
+        // A staged member edit also covers the only-on-this-computer case:
+        // only its metadata goes to main, and its local secret survives a lost reply.
+        if setup.main_here {
+            let revision = proposal.revision.clone();
+            let id = proposal.id.clone();
+            self.decide(resident, &here, proposal).await?;
+            return self.result(&setup.id, &id, &revision);
+        }
+        blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
+        if let Err(error) = self.ask(&setup, &proposal).await {
+            // A definite rejection never leaves a pending edit. An unavailable
+            // reply can be retried with the same revision (no duplicate add).
+            if error.status != 503 {
+                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+            }
+            return Err(error);
+        }
+        let accepted = self.await_accept(&proposal).await?;
+        blocking(resident, |vault| {
+            vault.settle_fleet_pending(&proposal, &accepted, &here)
+        })
+        .await
+        .map_err(|_| accepted_pending())?;
+        resident.vault_changed();
+        let id = proposal.id.clone();
+        let revision = std::mem::take(&mut proposal.revision);
+        self.result(&setup.id, &id, &revision)
+    }
+
+    fn result(&self, setup: &str, id: &str, revision: &str) -> Result<Value> {
+        let current = self
+            .setup
+            .vault_setup()
+            .filter(|current| current.id == setup)
+            .ok_or_else(offline)?;
+        let catalogue = Catalogue::of(&current)?;
+        match catalogue.item(id) {
+            Some(item) if item.revision.as_deref() == Some(revision) => {
+                let mut item = item.public();
+                item["availableHere"] = json!(true);
+                Ok(json!({"item":item}))
+            }
+            None => Ok(json!({})),
+            _ => Err(conflict()),
+        }
+    }
+
+    async fn await_accept(&self, proposal: &Proposal) -> Result<Catalogue> {
+        let mut changes = self.setup.vault_catalog_changes();
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let setup = self
+                    .setup
+                    .vault_setup()
+                    .filter(|setup| setup.id == proposal.setup)
+                    .ok_or_else(offline)?;
+                let catalogue = Catalogue::of(&setup)?;
+                if proposal.accepted(&catalogue) {
+                    return Ok(catalogue);
+                }
+                if !proposal.fits(&catalogue) {
+                    return Err(conflict());
+                }
+                if !changes.changed().await {
+                    return Err(offline());
+                }
+            }
+        })
+        .await
+        .map_err(|_| offline())?
+    }
+
+    async fn receive(&self, resident: &Arc<Resident>, key: ComputerKey, message: Message) {
+        let Some(host) = self.host(&key) else {
+            return;
+        };
+        match message {
+            Message::Grant { change } => {
+                let _serial = self.serial.lock().await;
+                if self.host(&key).is_none() {
+                    return;
+                }
+                let result = self.decide_grant(resident, &encode(&key), &change).await;
+                let (status, message) = match result {
+                    Ok(()) => (200, String::new()),
+                    Err(error) => (error.status, error.to_string()),
+                };
+                let _ = self.send(host, &json!({"kind":"answer","revision":change.revision,"status":status,"message":message})).await;
+            }
+            Message::CheckCatalogue { setup, epoch } => {
+                let Some(current) = self.setup.vault_setup().filter(|current| {
+                    current.id == setup && current.epoch == epoch && current.primary == encode(&key)
+                }) else {
+                    return;
+                };
+                let seen = current.value.is_some()
+                    || blocking(resident, |vault| vault.had_fleet_catalogue(&setup))
+                        .await
+                        .unwrap_or(true);
+                let _ = self.send(host, &json!({"kind":"cataloguePresence","setup":setup,"epoch":epoch,"seen":seen})).await;
+            }
+            Message::CataloguePresence { setup, epoch, seen } => {
+                if self.setup.vault_setup().is_some_and(|current| {
+                    current.main_here
+                        && current.id == setup
+                        && current.epoch == epoch
+                        && current.value.is_none()
+                }) {
+                    if let Ok(mut votes) = self.catalogue_votes.lock() {
+                        votes.insert(key, (setup, epoch, seen));
+                    }
+                    resident.vault_changed();
+                }
+            }
+            Message::Answer {
+                revision,
+                status,
+                message,
+            } => {
+                if let Ok(mut replies) = self.replies.lock() {
+                    if replies.get(&revision).is_some_and(|(from, _)| *from == key) {
+                        if let Some((_, reply)) = replies.remove(&revision) {
+                            let _ = reply.send((status, message));
+                        }
+                    }
+                }
+            }
+            Message::Propose { proposal } => {
+                let _serial = self.serial.lock().await;
+                if self.host(&key).is_none() {
+                    return;
+                }
+                let revision = proposal.revision.clone();
+                let result = self.decide(resident, &encode(&key), proposal).await;
+                let (status, message) = match result {
+                    Ok(()) => (200, String::new()),
+                    Err(error) => (error.status, error.to_string()),
+                };
+                let _ = self.send(host, &json!({"kind":"answer","revision":revision,"status":status,"message":message})).await;
+            }
+            Message::Want {
+                setup,
+                id,
+                revision,
+            } => {
+                let _serial = self.serial.lock().await;
+                if self.host(&key).is_none() {
+                    return;
+                }
+                let Some(current) = self
+                    .setup
+                    .vault_setup()
+                    .filter(|current| current.id == setup)
+                else {
+                    return;
+                };
+                let Ok(catalogue) = Catalogue::of(&current) else {
+                    return;
+                };
+                let Some(item) = catalogue
+                    .item(&id)
+                    .filter(|item| {
+                        item.revision.as_deref() == Some(&revision)
+                            && item.only_on_computer.is_none()
+                    })
+                    .cloned()
+                else {
+                    return;
+                };
+                let values = blocking(resident, |vault| {
+                    if vault.item(&id)?.is_some_and(|kept| {
+                        kept.revision == item.revision
+                            && kept.fleet_setup == item.fleet_setup
+                            && kept.only_on_computer.is_none()
+                    }) {
+                        vault.values(&id).map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await;
+                if let Ok(Some(values)) = values {
+                    // Only an authenticated setup member can request a copy,
+                    // and only one the current signed catalogue shares.
+                    let value = json!({"kind":"copy","setup":setup,"item":item,"values":values.iter().map(|(key, secret)| (key, secret.expose())).collect::<BTreeMap<_,_>>()});
+                    let _ = self.send(host, &value).await;
+                }
+            }
+            Message::Copy {
+                setup,
+                item,
+                values,
+            } => {
+                let _serial = self.serial.lock().await;
+                if self.host(&key).is_none() {
+                    return;
+                }
+                let Some(current) = self
+                    .setup
+                    .vault_setup()
+                    .filter(|current| current.id == setup)
+                else {
+                    return;
+                };
+                let Ok(catalogue) = Catalogue::of(&current) else {
+                    return;
+                };
+                let Some(accepted) = catalogue.item(&item.id).filter(|accepted| {
+                    accepted.revision == item.revision && accepted.only_on_computer.is_none()
+                }) else {
+                    return;
+                };
+                if item.only_on_computer.is_some() {
+                    return;
+                }
+                if let Some(values) = values {
+                    let Ok(here) = self.here() else {
+                        return;
+                    };
+                    if blocking(resident, |vault| {
+                        vault.install_fleet_copy(
+                            accepted.clone(),
+                            values,
+                            Some(
+                                catalogue
+                                    .grants
+                                    .iter()
+                                    .filter(|grant| grant.item == accepted.id)
+                                    .cloned()
+                                    .collect(),
+                            ),
+                            None,
+                            false,
+                            &here,
+                        )
+                    })
+                    .await
+                    .is_ok()
+                    {
+                        resident.vault_changed();
+                    }
+                }
+            }
+        }
+    }
+
+    async fn reconcile(&self, resident: &Arc<Resident>) -> Result<bool> {
+        let _serial = self.serial.lock().await;
+        let Some(setup) = self.setup.vault_setup() else {
+            return Ok(false);
+        };
+        if !self.managed() {
+            return Ok(false);
+        }
+        let here = self.here()?;
+        if blocking(resident, |vault| Ok(vault.locked())).await? {
+            return Ok(false);
+        }
+        if self.capable_setup(&setup).is_err() && setup.value.is_none() {
+            return Ok(false);
+        }
+        if setup.value.is_none() && !setup.main_here {
+            if let Ok(host) = self.main(&setup) {
+                let seen = blocking(resident, |vault| vault.had_fleet_catalogue(&setup.id))
+                    .await
+                    .unwrap_or(true);
+                let _ = self.send(host, &json!({"kind":"cataloguePresence","setup":setup.id,"epoch":setup.epoch,"seen":seen})).await;
+            }
+        }
+        if setup.value.is_none() && setup.main_here {
+            let peers = self.peers.view();
+            let missing: Vec<_> = {
+                let votes = self.catalogue_votes.lock().map_err(|_| offline())?;
+                peers
+                    .roster
+                    .members
+                    .iter()
+                    .filter(|peer| {
+                        !votes
+                            .get(&peer.key)
+                            .is_some_and(|(id, epoch, _)| id == &setup.id && *epoch == setup.epoch)
+                    })
+                    .filter_map(|peer| self.host(&peer.key))
+                    .collect()
+            };
+            for host in missing {
+                let _ = self
+                    .send(
+                        host,
+                        &json!({"kind":"checkCatalogue","setup":setup.id,"epoch":setup.epoch}),
+                    )
+                    .await;
+            }
+        }
+        if let Err(error) = self.catalogue_available(resident, &setup).await {
+            return Ok(error.status == 503);
+        }
+        let catalogue = Catalogue::of(&setup)?;
+        let grant_intents = blocking(resident, |vault| vault.pending_grants()).await?;
+        for pending in grant_intents {
+            if pending.change.setup != setup.id {
+                blocking(resident, |vault| {
+                    vault.drop_pending_grant(&pending.change.revision)
+                })
+                .await?;
+            } else if pending.change.accepted(&catalogue) {
+                blocking(resident, |vault| vault.settle_pending_grant(&pending)).await?;
+                resident.vault_changed();
+            } else if pending.change.fits(&catalogue)
+                && catalogue.item(&pending.change.item).is_some()
+            {
+                let _ = self.submit_grant(resident, &setup, &pending).await;
+                return Ok(true);
+            } else {
+                blocking(resident, |vault| {
+                    vault.drop_pending_grant(&pending.change.revision)
+                })
+                .await?;
+            }
+        }
+        let pending = blocking(resident, |vault| vault.fleet_pending()).await?;
+        // First recover every durable intent whose decision was published.
+        for proposal in pending {
+            if proposal.setup != setup.id {
+                blocking(resident, |vault| vault.quarantine_fleet_pending(&proposal)).await?;
+                continue;
+            }
+            if proposal.accepted(&catalogue) {
+                blocking(resident, |vault| {
+                    vault.settle_fleet_pending(&proposal, &catalogue, &here)
+                })
+                .await?;
+                resident.vault_changed();
+            } else if proposal.fits(&catalogue) {
+                if setup.main_here {
+                    let sender = proposal.sender.clone();
+                    let id = proposal.id.clone();
+                    if let Err(error) = self.decide(resident, &sender, proposal).await {
+                        if error.status != 503 {
+                            blocking(resident, |vault| vault.drop_fleet_pending(&id)).await?;
+                        }
+                    }
+                } else {
+                    // The reply is serviced by a separate event task. Do not
+                    // await it while handling relay events.
+                    if proposal.sender != here {
+                        continue;
+                    }
+                    if let Err(error) = self.ask(&setup, &proposal).await {
+                        if error.status != 503 {
+                            blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id))
+                                .await?;
+                        }
+                    }
+                }
+                return Ok(true);
+            } else {
+                blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+            }
+        }
+        let current = blocking(resident, |vault| vault.fleet_items()).await?;
+        for item in current
+            .iter()
+            .filter(|item| item.fleet_setup.as_deref() != Some(&setup.id) && !item.can_adopt())
+        {
+            blocking(resident, |vault| vault.remove(&item.id).map(|_| ())).await?;
+            resident.vault_changed();
+        }
+        // Register any old, still local item before considering managed
+        // deletions. This is the one-time import of separate older vaults.
+        if let Some(legacy) = current.iter().find(|item| {
+            item.fleet_setup.as_deref() != Some(&setup.id)
+                && item.can_adopt()
+                && !item.integration_credential()
+        }) {
+            let proposal = blocking(resident, |vault| {
+                vault.prepare_fleet_migration(&setup.id, &here, &catalogue, legacy)
+            })
+            .await?;
+            if setup.main_here {
+                self.decide(resident, &here, proposal).await?;
+            } else {
+                blocking(resident, |vault| vault.keep_fleet_pending(&proposal)).await?;
+                if let Err(error) = self.ask(&setup, &proposal).await {
+                    if error.status != 503 {
+                        blocking(resident, |vault| vault.drop_fleet_pending(&proposal.id)).await?;
+                    }
+                    return Err(error);
+                }
+            }
+            return Ok(true);
+        }
+        if setup.value.is_none() {
+            return Ok(false);
+        }
+        // Remove every withdrawn or stale managed copy before using a newer
+        // signed catalogue. The local vault transaction retires values and grants together.
+        for item in current
+            .iter()
+            .filter(|item| item.fleet_setup.as_deref() == Some(&setup.id))
+        {
+            if catalogue.item(&item.id).is_none_or(|accepted| {
+                accepted.revision != item.revision
+                    || accepted
+                        .only_on_computer
+                        .as_deref()
+                        .is_some_and(|owner| owner != here)
+            }) {
+                blocking(resident, |vault| vault.remove(&item.id).map(|_| ())).await?;
+                resident.vault_changed();
+            }
+        }
+        blocking(resident, |vault| vault.reconcile_fleet_grants(&catalogue)).await?;
+        let local = blocking(resident, |vault| vault.items()).await?;
+        let missing: Vec<_> = catalogue
+            .items
+            .iter()
+            .filter(|item| {
+                item.only_on_computer.is_none()
+                    && !local
+                        .iter()
+                        .any(|kept| kept.id == item.id && kept.revision == item.revision)
+            })
+            .collect();
+        let mut requested = false;
+        for item in &missing {
+            let Some(revision) = item.revision.as_ref() else {
+                continue;
+            };
+            let view = self.peers.view();
+            // Prefer the current main. If it took over before receiving a
+            // copy, another trusted computer with the same signed revision can supply it.
+            let mut hosts: Vec<_> = view
+                .roster
+                .members
+                .iter()
+                .filter(|peer| {
+                    view.advertises(&peer.key, FEATURE)
+                        && view.relay_connected
+                        && !view.standing(peer.key, self.peers.now()).away()
+                })
+                .filter_map(|peer| peer.host())
+                .collect();
+            hosts.sort_by_key(|host| encode(&host.key) != setup.primary);
+            for host in hosts.into_iter().take(3) {
+                requested = true;
+                let _ = self
+                    .send(
+                        host,
+                        &json!({"kind":"want","setup":setup.id,"id":item.id,"revision":revision}),
+                    )
+                    .await;
+            }
+        }
+        Ok(requested)
+    }
+
+    fn peer_tip(
+        &self,
+    ) -> (
+        bool,
+        Vec<(ComputerKey, Option<kuvo_wire::keys::Address>, bool, bool)>,
+    ) {
+        let view = self.peers.view();
+        let mut members: Vec<_> = view
+            .roster
+            .members
+            .iter()
+            .map(|peer| {
+                (
+                    peer.key,
+                    peer.address,
+                    view.advertises(&peer.key, FEATURE),
+                    !view.standing(peer.key, self.peers.now()).away(),
+                )
+            })
+            .collect();
+        members.sort_by_key(|entry| entry.0);
+        (view.relay_connected, members)
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        resident: std::sync::Weak<Resident>,
+        mut events: tokio::sync::broadcast::Receiver<Arc<RelayEvent>>,
+    ) {
+        let mut changes = self.setup.vault_catalog_changes();
+        let mut local_changes = match resident.upgrade() {
+            Some(resident) => resident.changes(),
+            None => return,
+        };
+        let mut peers = self.peers.clone();
+        let mut peer_tip = self.peer_tip();
+        let mut assemblies = Assemblies::default();
+        let workers = Arc::new(tokio::sync::Semaphore::new(16));
+        let mut retry = true;
+        let mut sync: Option<tokio::task::JoinHandle<Result<bool>>> = None;
+        loop {
+            if sync.is_none() && retry {
+                let Some(resident) = resident.upgrade() else {
+                    break;
+                };
+                let service = self.clone();
+                sync = Some(tokio::spawn(
+                    async move { service.reconcile(&resident).await },
+                ));
+                retry = false;
+            }
+            tokio::select! {
+                outcome = async { match sync.as_mut() { Some(task) => task.await, None => std::future::pending().await } } => {
+                    sync = None;
+                    retry |= !matches!(outcome, Ok(Ok(false)));
+                    // Retry only incomplete reconciliation, not idle vaults.
+                    if retry {
+                        // Delay work without blocking the relay receiver.
+                        let service = self.clone();
+                        let weak = resident.clone();
+                        sync = Some(tokio::spawn(async move {
+                            tokio::time::sleep(RETRY).await;
+                            match weak.upgrade() { Some(resident) => service.reconcile(&resident).await, None => Ok(false) }
+                        }));
+                        retry = false;
+                    }
+                }
+                changed = changes.changed() => { if !changed { break; } retry = true; }
+                changed = local_changes.changed() => { if changed.is_err() { break; } retry = true; }
+                changed = peers.changed() => { if changed.is_err() { break; } let next = self.peer_tip(); if next != peer_tip { peer_tip = next; retry = true; } }
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                            && self.host(key).is_some()
+                            && let Some(part) = envelope.0.get(FIELD).and_then(|value| serde_json::from_value::<Part>(value.clone()).ok())
+                            && let Some(message) = assemblies.receive(*key, part)
+                        {
+                            let Some(resident) = resident.upgrade() else { break };
+                            let service = self.clone();
+                            let key = *key;
+                            if matches!(message, Message::Answer { .. }) { service.receive(&resident, key, message).await; }
+                            else if let Ok(permit) = workers.clone().try_acquire_owned() { tokio::spawn(async move { let _permit = permit; service.receive(&resident, key, message).await; }); }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { retry = true; }
+                    Err(_) => break,
+                },
+            }
+        }
+        if let Some(task) = sync {
+            task.abort();
+        }
+    }
+}
+
+/// Stay off the async executor while Keychain or disk writes run. The scoped
+/// block_in_place keeps borrowed intent data out of another plaintext clone.
+async fn blocking<T>(
+    resident: &Resident,
+    work: impl FnOnce(&mut super::Vault) -> Result<T>,
+) -> Result<T> {
+    tokio::task::block_in_place(|| resident.with_vault(work))
+}

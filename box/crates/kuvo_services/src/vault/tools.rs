@@ -235,25 +235,23 @@ impl Resident {
         question.why = Some(why.into());
         question.site = site;
         let given = self.broker.wait(question, cancel).await?;
-        self.block(|local| {
-            let item = given.item.as_deref().map(|id| local.vault.item(id)).transpose()?.flatten();
-            let Some(item) = item.filter(|_| given.decision != Decision::No) else {
-                return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
-            };
-            let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
-            let once = who.is_none();
-            if let Some(who) = who {
-                let now = millis();
-                let entry = Entry::agent(Action::Granted, Some(&item), caller,
-                    &Where::default(), Some("own"), given.by.as_deref(), now)?;
-                local.vault.set_grant(&item.id, who, Some(How::Own), now, vec![entry])?;
-            } else {
-                local.note_agent(Action::Allowed, Some(&item), caller,
-                    &Where::default(), Some("once"), given.by.as_deref())?;
-                self.broker.allow_once(caller, &item.id);
-            }
-            Ok(Answer::spoken(gave_item(&item, once)))
-        })
+        let item = self.block(|local| given.item.as_deref().map(|id| local.vault.item(id)).transpose().map(Option::flatten))?;
+        let Some(item) = item.filter(|_| given.decision != Decision::No) else {
+            return Ok(Answer::spoken("The user didn't give you anything for this. Go on without it, or say what's missing in your report."));
+        };
+        let who = (given.decision == Decision::Always).then(|| caller.always_for(&self.broker.account)).flatten();
+        let once = who.is_none();
+        if let Some(who) = who {
+            let now = millis();
+            let entry = Entry::agent(Action::Granted, Some(&item), caller,
+                &Where::default(), Some("own"), given.by.as_deref(), now)?;
+            self.keep_grant(&item.id, who, Some(How::Own), now, vec![entry]).await?;
+        } else {
+            self.block(|local| local.note_agent(Action::Allowed, Some(&item), caller,
+                &Where::default(), Some("once"), given.by.as_deref()))?;
+            self.broker.allow_once(caller, &item.id);
+        }
+        Ok(Answer::spoken(gave_item(&item, once)))
     }
 }
 

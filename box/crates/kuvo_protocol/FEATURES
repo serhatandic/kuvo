@@ -15,6 +15,7 @@ projects.remove.remote
 sessions.read.project
 sessions.unread
 sign-in.forward
+vault.copies
 vault.system-key
 work-queue.lifecycle
 work-queue.main

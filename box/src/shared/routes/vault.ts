@@ -24,12 +24,15 @@ export const VAULT_ITEM = object({
   created: number,
   changed: number,
   "used?": number,
+  "origin?": string,
+  "onlyOnComputer?": string,
+  "availableHere?": bool,
 });
 
 /** Who a grant is for: a bot (by its id), the sessions of a project (its folder), or everyone. */
 export const VAULT_WHO = object({ "bot?": string, "project?": string, "everyone?": bool });
 /** A grant: an item, who, and how (on its own, or asking you each time). */
-export const VAULT_GRANT = object({ item: string, who: VAULT_WHO, how: words(...GRANT_HOWS), at: number });
+export const VAULT_GRANT = object({ item: string, who: VAULT_WHO, how: words(...GRANT_HOWS), at: number, "computer?": string });
 
 /** How the vault stands: whether it's made yet, locked (a machine's after a restart, until a
  * client unlocks it), paused for everyone or for some bots (by id) or conversations that aren't a
