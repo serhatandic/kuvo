@@ -642,13 +642,16 @@ impl QueueView {
         };
         // The pill that's on, brought into view when the pills on change (a pick from elsewhere
         // too, not only a click on one that's showing): its place among the row's children.
+        // (With several on, the one just added; else the first on, or Open when none are.)
+        let previous = self.chips_scrolled_for.borrow().clone();
+        let added = self.statuses.iter().find(|id| !previous.contains(id)).or(self.statuses.first()).cloned();
         let mut on_at = 0;
         let mut chips = vec![
             FilterChip::new("queue-chip-open", "Open").count(open).on(self.statuses.is_empty()).on_click(cx.listener(|this, _, _, cx| this.act(Act::OpenOnly, cx))).into_any_element(),
             divider(0),
         ];
         for status in statuses.iter().filter(|status| !status.closed) {
-            if picked(&status.id) && on_at == 0 {
+            if added.as_deref() == Some(status.id.as_str()) {
                 on_at = chips.len();
             }
             chips.push(chip(status, cx));
@@ -657,7 +660,7 @@ impl QueueView {
             chips.push(divider(1));
         }
         for status in statuses.iter().filter(|status| status.closed) {
-            if picked(&status.id) && on_at == 0 {
+            if added.as_deref() == Some(status.id.as_str()) {
                 on_at = chips.len();
             }
             chips.push(chip(status, cx));
