@@ -98,6 +98,15 @@ for (const name of ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events", "
   shapes.routes.find(route => route.route === name).answers[200].object["unreadSessions?"] = unreadSessions;
 }
 
+// Same additive PR facts as the Rust route types, including owner setup rows.
+const prFacts = JSON.parse(fs.readFileSync(new URL("../../box/crates/kuvo_protocol/session-prs-shape.json", import.meta.url)));
+for (const name of ["GET kuvo/sessions/list", "GET kuvo/sessions/list/events", "GET kuvo/setup/sessions/list/events", "GET kuvo/setup/sessions/events"]) {
+  const sessions = shapes.routes.find(route => route.route === name).answers[200].object.sessions;
+  const pull = (sessions.map?.object ?? sessions.list.object.facts.object)["pull?"].object;
+  Object.assign(pull, prFacts.pull);
+  Object.assign(pull["checks?"].object, prFacts.checks);
+}
+
 const show = value => (value === undefined ? "missing" : JSON.stringify(value)?.slice(0, 200));
 const isPlain = value => value !== null && typeof value === "object" && !Array.isArray(value);
 // Why `value` isn't of `shape`, at its first difference, or null when it is.
