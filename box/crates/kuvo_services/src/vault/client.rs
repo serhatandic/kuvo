@@ -53,6 +53,9 @@ impl Clients {
         ) {
             return Some("mac".into());
         }
+        if let Some(pairing) = request.caller.pairing().filter(|pairing| pairing.is_current()) {
+            return Some(format!("paired:{}", kuvo_wire::keys::encode(&pairing.key)));
+        }
         if let Some(proof) = request
             .headers
             .get("x-kuvo-vault-proof")

@@ -1,103 +1,286 @@
-//! The holder owns one agent socket per registered conversation or folder.
-use kuvo_os::timer_fires::{self, Timer};
+//! Kuvo's SSH agent listens on stable sockets for its running holders and
+//! exact conversations. The socket, not a command's working directory,
+//! identifies the caller; private keys stay with the vault.
+use kuvo_os::{
+    process::{ProcessIdentity, ProcessState},
+    timer_fires::{self, Timer},
+    watch::{Options, WatchHub},
+};
+use kuvo_store::vault_ssh::{self, Registration};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs, io,
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use kuvo_os::watch::{Options, WatchHub};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::{Notify, Semaphore, mpsc, watch},
+    sync::{Notify, Semaphore, mpsc},
     task::JoinHandle,
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Item, Kind, Resident,
-    activity::Action,
-    broker::Where,
-    crypto,
+    How, Item, Kind, Resident,
+    activity::{Action, Entry},
+    broker::{Allowed, Where},
     helper::millis,
     identity::Identity,
     ssh_keys::{Key, put, read_number, read_string},
 };
 
 const MAX_PACKET: usize = 256 * 1024;
-const IDLE: u64 = 60 * 60_000;
-const REFUSED_FOR: u64 = 30_000;
-const KEEP_NOTE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-pub(super) struct Agents(JoinHandle<()>);
+pub(super) struct Agents {
+    task: JoinHandle<()>,
+    marker: PathBuf,
+}
 
 impl Agents {
     pub(super) async fn start(resident: Arc<Resident>) -> io::Result<Option<Self>> {
-        let notes = resident.broker.home.join("run/ssh-for");
+        let home = &resident.broker.home;
+        if !vault_ssh::path_supported(home) { return Ok(None); }
+        let notes = vault_ssh::notes(home);
         kuvo_store::files::create_private_dirs(&notes)?;
-        remove_old_notes(&notes);
-        if !resident.broker.gate.agents {
-            return Ok(None);
-        }
-        let sockets = Folder::new(&resident.broker.home, &resident.broker.account)?;
+        let sockets = Folder::new(home)?;
         let watches = WatchHub::default();
-        let changes = watches.subscribe(&notes, Options::default()).await?;
-        Ok(Some(Self(tokio::spawn(async move {
-            let mut agents: HashMap<String, Job> = HashMap::new();
-            let mut changes = Some(changes);
+        let mut changes = watches.subscribe(&notes, Options::default()).await?;
+        let marker = home.join("run/ssh-agents-ready");
+        let process = ProcessIdentity::read(std::process::id())?
+            .ok_or_else(|| io::Error::other("Cannot identify the vault resident"))?;
+        kuvo_store::files::write_secret(&marker, &serde_json::to_vec(&process)?)?;
+        let task = tokio::spawn(async move {
+            let mut agents = HashMap::new();
+            let mut exits = HashMap::new();
             let activity = Arc::new(Notify::new());
-            let mut retry = reconcile(&notes, &sockets, &mut agents, &resident, &activity);
             loop {
-                let now = millis();
-                let due = agents.values().map(|job| Instant::now() + Duration::from_millis(job.used.load(Ordering::Relaxed).saturating_add(IDLE).saturating_sub(now)))
-                    .chain(retry).min();
-                let refresh = tokio::select! {
-                    _ = async { match due {
+                let retry = reconcile(
+                    &notes,
+                    &sockets,
+                    &mut agents,
+                    &mut exits,
+                    &resident,
+                    &activity,
+                );
+                tokio::select! {
+                    _ = async { match retry {
                         Some(at) => timer_fires::sleep_until(Timer::VaultSshAgents, at).await,
                         None => std::future::pending().await,
-                    } } => true,
-                    found = async { changes.as_mut().expect("watch is present").recv().await }, if changes.is_some() => {
-                        if found.is_none() { changes = None; }
-                        true
-                    }
-                    _ = activity.notified() => agents.values().any(|job| job.ended.load(Ordering::Relaxed)),
-                };
-                if refresh { retry = reconcile(&notes, &sockets, &mut agents, &resident, &activity); }
+                    } } => {}
+                    event = changes.recv() => if event.is_none() { break; },
+                    _ = activity.notified() => {},
+                }
                 let _ = &watches;
             }
-        }))))
+        });
+        Ok(Some(Self { task, marker }))
     }
 }
 
 impl Drop for Agents {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
+        let _ = kuvo_store::files::remove_file_synced(&self.marker);
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Caller {
+    Registered(Registration),
+    // A previous released box can leave a per-session registration. The
+    // recorded conversation still supplies its identity; never infer a bot
+    // or project from the folder written in this note alone.
+    LegacySession(String),
+}
+
+impl Caller {
+    fn read(name: &str, path: &Path) -> Option<Self> {
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let bytes = kuvo_store::files::read(path).ok()??;
+        if let Ok(registration) = serde_json::from_slice::<Registration>(&bytes) {
+            return (registration.name().ok()?.as_str() == name)
+                .then_some(Self::Registered(registration));
+        }
+        // Only the historical scenario fixture writes bare session notes.
+        // Real holder registrations always carry a live process identity.
+        if std::env::var_os("KUVO_TEST_VAULT_STORE").is_none() {
+            return None;
+        }
+        name.strip_prefix("ses_")
+            .filter(|id| {
+                (1..=80).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            .map(|_| Self::LegacySession(name.into()))
+    }
+
+    fn process(&self) -> Option<&ProcessIdentity> {
+        match self {
+            Self::Registered(registration) => registration.process(),
+            Self::LegacySession(_) => None,
+        }
+    }
+
+    async fn identity(&self, resident: &Resident) -> Option<Identity> {
+        let reader = &resident.broker.reader;
+        if let Self::LegacySession(session) = self {
+            let identity = reader.caller(session).await;
+            return (identity.bot.is_some() || identity.folder.is_some()).then_some(identity);
+        }
+        let Self::Registered(registration) = self else {
+            unreachable!()
+        };
+        if registration
+            .process()
+            .is_some_and(|process| process.state() != ProcessState::Live)
+        {
+            return None;
+        }
+        let (holder, sessions, shared) = match registration {
+            Registration::Holder {
+                holder,
+                process,
+                session,
+            } => {
+                let home = kuvo_store::home::Home::new(resident.broker.home.clone()).ok()?;
+                let record = kuvo_agents::hold::Directory::for_home(&home).record(holder);
+                let (sessions, shared) = if let Some(record) = record {
+                    if record.pid != process.pid {
+                        return None;
+                    }
+                    if let Some(known) = record
+                        .meta
+                        .get("session")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        if session.as_deref() != Some(known) { return None; }
+                        (vec![known.to_owned()], false)
+                    } else {
+                        // Shared servers know their active turns. Background
+                        // Codex commands can also be using the process.
+                        let mut sessions: BTreeSet<String> = record
+                            .turns()
+                            .unwrap_or_default()
+                            .into_values()
+                            .map(|turn| turn.session)
+                            .collect();
+                        if let Some(background) = record
+                            .meta
+                            .get("backgroundSessions")
+                            .and_then(serde_json::Value::as_object)
+                        {
+                            sessions.extend(background.keys().cloned());
+                        }
+                        // An idle conversation may have left a command running.
+                        // Active turns are a hint for activity, not proof of caller.
+                        (sessions.into_iter().collect(), true)
+                    }
+                } else {
+                    // Just before the holder publishes its initial record.
+                    // Its own live process registered the dedicated session.
+                    (session.iter().cloned().collect(), session.is_none())
+                };
+                (holder.clone(), sessions, shared)
+            }
+            Registration::Thread {
+                holder,
+                process,
+                session,
+            } => {
+                let home = kuvo_store::home::Home::new(resident.broker.home.clone()).ok()?;
+                let record = kuvo_agents::hold::Directory::for_home(&home).record(holder)?;
+                if record.pid != process.pid {
+                    return None;
+                }
+                (holder.clone(), vec![session.clone()], false)
+            }
+            Registration::OpenCode { id, .. } => {
+                let record: kuvo_agents::opencode::server::Record = serde_json::from_slice(
+                    &fs::read(resident.broker.home.join("run/agents/opencode/server.json")).ok()?,
+                )
+                .ok()?;
+                if record.ssh_registration.as_deref() != Some(id.as_str())
+                    || record.identity().state() != ProcessState::Live
+                {
+                    return None;
+                }
+                (
+                    format!("opencode-{id}"),
+                    reader.running_native_roots().await,
+                    true,
+                )
+            }
+        };
+        let mut attributed = None;
+        for session in sessions {
+            let caller = reader.caller(&session).await;
+            if caller.root.is_empty() || (caller.bot.is_none() && caller.folder.is_none()) {
+                return Some(Identity {
+                    holder: Some(holder),
+                    ambiguous: true,
+                    ..Identity::default()
+                });
+            }
+            if attributed
+                .as_ref()
+                .is_some_and(|known: &Identity| known.root != caller.root)
+            {
+                return Some(Identity {
+                    holder: Some(holder),
+                    ambiguous: true,
+                    ..Identity::default()
+                });
+            }
+            attributed = Some(caller);
+        }
+        Some(match attributed {
+            Some(mut identity) => {
+                identity.holder = Some(holder);
+                identity.ambiguous = shared;
+                if shared {
+                    // The conversation is an activity hint only. It cannot
+                    // authorize a bot/project grant or imply the caller is a seat.
+                    identity.bot = None;
+                    identity.folder = None;
+                    identity.group = None;
+                    identity.seat = false;
+                }
+                identity
+            }
+            None => Identity {
+                holder: Some(holder),
+                ambiguous: true,
+                ..Identity::default()
+            },
+        })
     }
 }
 
 struct Job {
-    folder: PathBuf,
-    used: Arc<AtomicU64>,
+    caller: Caller,
     ended: Arc<AtomicBool>,
     handle: JoinHandle<()>,
 }
-
 impl Drop for Job {
     fn drop(&mut self) {
         self.handle.abort();
+    }
+}
+
+type ProcessKey = (u32, String);
+struct ExitWatch(JoinHandle<()>);
+impl Drop for ExitWatch {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -105,6 +288,7 @@ fn reconcile(
     notes: &Path,
     sockets: &Folder,
     agents: &mut HashMap<String, Job>,
+    exits: &mut HashMap<ProcessKey, ExitWatch>,
     resident: &Arc<Resident>,
     activity: &Arc<Notify>,
 ) -> Option<Instant> {
@@ -113,133 +297,99 @@ fn reconcile(
     };
     let mut retry = None;
     let mut live = HashSet::new();
-    for entry in entries.filter_map(std::result::Result::ok) {
-        let Ok(note) = entry.file_name().into_string() else {
+    let mut live_processes = HashSet::new();
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if !valid_note(&note) {
-            continue;
-        }
-        if agents
-            .get(&note)
-            .is_some_and(|job| millis().saturating_sub(job.used.load(Ordering::Relaxed)) >= IDLE)
-        {
-            let _ = fs::remove_file(entry.path());
-            continue;
-        }
-        let Ok(folder) = fs::read_to_string(entry.path()) else {
+        let Some(caller) = Caller::read(&name, &entry.path()) else {
             continue;
         };
-        let folder = PathBuf::from(folder);
-        if !folder.is_absolute()
-            || note.starts_with("dir-")
-                && note != format!("dir-{}", &digest(folder.as_os_str().as_bytes())[..32])
-        {
-            continue;
+        if let Some(process) = caller.process() {
+            match process.state() {
+                ProcessState::Stale => {
+                    vault_ssh::retire(&resident.broker.home, &name);
+                    continue;
+                }
+                ProcessState::Unknown => {
+                    retry = Some(Instant::now() + Duration::from_secs(5));
+                    continue;
+                }
+                ProcessState::Live => {}
+            }
+            let key = (process.pid, process.start_identity.clone());
+            live_processes.insert(key.clone());
+            // One kernel exit notification for a holder, even if many of its
+            // Codex threads have their own sockets.
+            if !exits.contains_key(&key) {
+                match process.watch_exit() {
+                    Ok(exit) => {
+                        let notices = activity.clone();
+                        exits.insert(
+                            key,
+                            ExitWatch(tokio::spawn(async move {
+                                let _ = exit.await;
+                                notices.notify_one();
+                            })),
+                        );
+                    }
+                    Err(_) => retry = Some(Instant::now() + Duration::from_secs(5)),
+                }
+            }
         }
-        live.insert(note.clone());
+        live.insert(name.clone());
         if agents
-            .get(&note)
-            .is_some_and(|job| job.folder == folder && !job.ended.load(Ordering::Relaxed))
+            .get(&name)
+            .is_some_and(|job| job.caller == caller && !job.ended.load(Ordering::Relaxed))
         {
             continue;
         }
-        agents.remove(&note);
-        let Ok(listener) = sockets.listen(&note) else {
+        agents.remove(&name);
+        let Ok(listener) = sockets.listen(&name) else {
             retry = Some(Instant::now() + Duration::from_secs(1));
             continue;
         };
         let source = Arc::new(Source {
-            caller: Registration {
-                note: note.clone(),
-                folder: folder.clone(),
-            },
+            caller: caller.clone(),
             resident: resident.clone(),
             keys: Mutex::default(),
-            decisions: Arc::new(Mutex::default()),
         });
-        let used = Arc::new(AtomicU64::new(millis()));
-        let notices = activity.clone();
-        let used_by = used.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let finished = ended.clone();
+        let notices = activity.clone();
         let handle = tokio::spawn(async move {
-            accept(listener, source, used_by, notices.clone()).await;
+            accept(listener, source).await;
             finished.store(true, Ordering::Relaxed);
             notices.notify_one();
         });
         agents.insert(
-            note,
+            name,
             Job {
-                folder,
-                used,
+                caller,
                 ended,
                 handle,
             },
         );
     }
-    agents.retain(|note, _| live.contains(note));
+    agents.retain(|name, _| live.contains(name));
+    exits.retain(|key, task| live_processes.contains(key) && !task.0.is_finished());
     retry
-}
-
-fn valid_note(note: &str) -> bool {
-    note.strip_prefix("ses_").is_some_and(|s| {
-        (1..=80).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    }) || note.strip_prefix("dir-").is_some_and(|s| {
-        s.len() == 32
-            && s.bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-    })
-}
-
-fn digest(text: &[u8]) -> String {
-    hex::encode(Sha256::digest(text))
-}
-
-fn remove_old_notes(notes: &Path) {
-    for note in fs::read_dir(notes)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(std::result::Result::ok)
-    {
-        if note.file_type().is_ok_and(|kind| kind.is_file())
-            && note
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .is_some_and(|age| age > KEEP_NOTE)
-        {
-            let _ = fs::remove_file(note.path());
-        }
-    }
 }
 
 struct Folder {
     path: PathBuf,
 }
-
 impl Folder {
-    fn new(home: &Path, account: &Path) -> io::Result<Self> {
-        let own = home.join("run/ssh-agents");
-        let limit = kuvo_os::platform::SOCKET_PATH_LIMIT;
-        let fits = |path: &Path| path.as_os_str().as_bytes().len() + 34 <= limit;
-        let path = if !kuvo_os::platform::ON_MAC || fits(&own) {
-            own
-        } else {
-            let id = digest(home.as_os_str().as_bytes());
-            let short = account.join(".kuvo-ssh").join(&id[..12]);
-            let path = if fits(&short) {
-                short
-            } else {
-                PathBuf::from(format!("/private/tmp/kuvo-ssh-{}", uid())).join(&id[..12])
-            };
-            private(path.parent().expect("SSH agent parent"))?;
-            path
-        };
+    fn new(home: &Path) -> io::Result<Self> {
+        let path = vault_ssh::socket_folder(home);
+        if path != home.join("run/ssh-agents") {
+            private(
+                path.parent()
+                    .ok_or_else(|| io::Error::other("Missing SSH agent parent"))?,
+            )?;
+        }
         private(&path)?;
-        for entry in fs::read_dir(&path)?.filter_map(std::result::Result::ok) {
+        for entry in fs::read_dir(&path)?.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_socket()) {
                 let _ = fs::remove_file(entry.path());
             }
@@ -247,14 +397,10 @@ impl Folder {
         Ok(Self { path })
     }
 
-    fn listen(&self, note: &str) -> io::Result<Socket> {
-        let prefix = digest(note.as_bytes());
-        let random = crypto::random::<9>().map_err(io::Error::other)?;
-        let filename = format!("{}{}.sock", &prefix[..16], URL_SAFE_NO_PAD.encode(*random));
-        let path = self.path.join(filename);
-        let temporary = self
-            .path
-            .join(format!(".{}", URL_SAFE_NO_PAD.encode(*random)));
+    fn listen(&self, name: &str) -> io::Result<Socket> {
+        let path = self.path.join(vault_ssh::socket_name(name));
+        let random = super::crypto::random::<6>().map_err(io::Error::other)?;
+        let temporary = self.path.join(format!(".{}", hex::encode(*random)));
         let listener = UnixListener::bind(&temporary)?;
         let install = (|| {
             fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
@@ -275,15 +421,10 @@ impl Folder {
         }
     }
 }
-
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir(&self.path);
     }
-}
-
-fn uid() -> u32 {
-    kuvo_os::platform::user_id().unwrap_or_default()
 }
 
 fn private(path: &Path) -> io::Result<()> {
@@ -293,7 +434,10 @@ fn private(path: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     let meta = fs::symlink_metadata(path)?;
-    if !meta.is_dir() || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
+    if !meta.is_dir()
+        || Some(meta.uid()) != kuvo_os::platform::user_id()
+        || meta.mode() & 0o077 != 0
+    {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "SSH agents need a private socket folder.",
@@ -307,7 +451,6 @@ struct Socket {
     path: PathBuf,
     identity: (u64, u64),
 }
-
 impl Drop for Socket {
     fn drop(&mut self) {
         if fs::symlink_metadata(&self.path)
@@ -318,7 +461,7 @@ impl Drop for Socket {
     }
 }
 
-async fn accept(socket: Socket, source: Arc<Source>, used: Arc<AtomicU64>, activity: Arc<Notify>) {
+async fn accept(socket: Socket, source: Arc<Source>) {
     let mut connections = tokio::task::JoinSet::new();
     let limit = Arc::new(Semaphore::new(16));
     loop {
@@ -326,8 +469,6 @@ async fn accept(socket: Socket, source: Arc<Source>, used: Arc<AtomicU64>, activ
             result = socket.listener.accept() => {
                 let Ok((stream, _)) = result else { break };
                 if let Ok(permit) = limit.clone().try_acquire_owned() {
-                    used.store(millis(), Ordering::Relaxed);
-                    activity.notify_one();
                     let source = source.clone();
                     connections.spawn(async move { let _permit = permit; let _ = connection(stream, source).await; });
                 }
@@ -368,10 +509,10 @@ async fn connection(stream: UnixStream, source: Arc<Source>) -> io::Result<()> {
     result
 }
 
-async fn respond(source: &Arc<Source>, packet: &[u8], cancel: &CancellationToken) -> Vec<u8> {
+async fn respond(source: &Source, packet: &[u8], cancel: &CancellationToken) -> Vec<u8> {
     match packet[0] {
         11 => {
-            let keys = source.keys().await;
+            let keys = source.list().await;
             let mut answer = vec![12];
             answer.extend_from_slice(&(keys.len() as u32).to_be_bytes());
             for (item, key) in keys {
@@ -383,13 +524,8 @@ async fn respond(source: &Arc<Source>, packet: &[u8], cancel: &CancellationToken
         13 => {
             let mut body = &packet[1..];
             if let Some((blob, data, flags)) = sign_request(&mut body)
-                && let Some((item, key)) = source
-                    .keys()
-                    .await
-                    .into_iter()
-                    .find(|(_, key)| key.blob == blob)
-                && source.allowed(item, cancel).await
-                && let Ok(signature) = key.sign(data, flags)
+                && body.is_empty()
+                && let Some(signature) = source.sign(blob, data, flags, cancel).await
             {
                 let mut answer = vec![14];
                 put(&mut answer, &signature);
@@ -412,236 +548,191 @@ fn sign_request<'a>(body: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8], u32)> {
     Some((blob, data, flags))
 }
 
-struct Registration {
-    note: String,
-    folder: PathBuf,
+struct Parsed {
+    changed: u64,
+    revision: Option<String>,
+    key: Option<Arc<Key>>,
 }
-
-impl Registration {
-    async fn caller(&self, resident: &Resident) -> Option<Identity> {
-        if self.note.starts_with("ses_") {
-            let identity = resident.broker.reader.caller(&self.note).await;
-            let folder = identity.folder.as_ref()?;
-            let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
-            return (real(folder) == real(&self.folder)).then_some(identity);
-        }
-        let bot = resident.broker.reader.folder_bot(&self.folder).await;
-        let root = bot
-            .as_ref()
-            .map_or_else(String::new, |bot| bot.session.clone());
-        Some(Identity {
-            folder: Some(self.folder.clone()),
-            bot,
-            root,
-            ..Identity::default()
-        })
-    }
-}
-
-/// Keys read from the vault, by item: the item's change stamp, and the key (none if it can't be read).
-type ReadKeys = HashMap<String, (u64, Option<Arc<Key>>)>;
 
 struct Source {
-    caller: Registration,
+    caller: Caller,
     resident: Arc<Resident>,
-    keys: Mutex<ReadKeys>,
-    decisions: Arc<Mutex<Decisions>>,
+    keys: Mutex<HashMap<String, Parsed>>,
 }
 
-#[derive(Default)]
-struct Decisions {
-    waiting: HashMap<String, Arc<Decision>>,
-    refused: HashMap<String, u64>,
-}
-
-struct Decision {
-    answer: watch::Sender<Option<bool>>,
-    cancel: CancellationToken,
-}
-
-struct Waiter {
-    state: Arc<Mutex<Decisions>>,
-    id: String,
-    decision: Arc<Decision>,
-    answer: watch::Receiver<Option<bool>>,
-}
-
-impl Drop for Waiter {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.state.lock()
-            && self.decision.answer.receiver_count() == 1
-            && state
-                .waiting
-                .get(&self.id)
-                .is_some_and(|waiting| Arc::ptr_eq(waiting, &self.decision))
-        {
-            self.decision.cancel.cancel();
-            state.waiting.remove(&self.id);
-        }
-    }
+fn is_ssh(item: &Item) -> bool {
+    item.kind == Kind::Key && item.fields.iter().any(|field| field == "private_key")
 }
 
 impl Source {
-    async fn keys(&self) -> Vec<(Item, Arc<Key>)> {
-        let caller = self.caller.caller(&self.resident).await;
+    fn keys(&self, caller: &Identity, list: bool) -> Vec<(Item, Arc<Key>)> {
         self.resident
             .block(|local| {
                 let mut cached = self
                     .keys
                     .lock()
                     .map_err(|_| super::Error::refused(503, "The SSH agent stopped."))?;
-                let Some(caller) =
-                    caller.filter(|_| self.resident.broker.gate.agents && !local.vault.locked())
-                else {
+                if local.vault.locked() {
                     cached.clear();
                     return Ok(Vec::new());
-                };
-                if local
-                    .vault
-                    .paused_for(
-                        caller.bot.as_ref().map(|bot| bot.id.as_str()),
-                        Some(&caller.root),
-                    )?
-                    .is_some()
+                }
+                if list
+                    && local
+                        .vault
+                        .paused_for(
+                            caller.bot.as_ref().map(|bot| bot.id.as_str()),
+                            Some(&caller.root),
+                        )?
+                        .is_some()
                 {
                     cached.clear();
                     return Ok(Vec::new());
                 }
-                let mut grants = local.vault.grants()?;
-                if !kuvo_os::platform::ON_MAC {
-                    grants.retain(|grant| {
-                        matches!(grant.who, super::Who::Everyone { everyone: true })
-                    });
-                }
-                let mut keys = Vec::new();
+                let grants = local.vault.grants()?;
                 let items = local.vault.items()?;
                 let current: HashSet<_> = items.iter().map(|item| item.id.as_str()).collect();
                 cached.retain(|id, _| current.contains(id.as_str()));
+                let mut found = Vec::new();
                 for item in items {
-                    if item.kind != Kind::Key
-                        || !item.fields.iter().any(|field| field == "private_key")
-                        || caller.grant(&item, &grants, false).is_none()
-                    {
+                    if !is_ssh(&item) {
                         continue;
                     }
-                    let slot = cached.entry(item.id.clone()).or_insert((u64::MAX, None));
-                    if slot.0 != item.changed {
+                    if list {
+                        if local.vault.item_paused(&item.id)?.is_some() { continue; }
+                        let grant = caller.grant(&item, &grants, false);
+                        if caller.ambiguous && grant != Some(How::Own) {
+                            continue;
+                        }
+                        if grant.is_none()
+                            && !self.resident.broker.has_once(caller, &item.id, false)
+                        {
+                            continue;
+                        }
+                    }
+                    let slot = cached.entry(item.id.clone()).or_insert(Parsed {
+                        changed: u64::MAX,
+                        revision: None,
+                        key: None,
+                    });
+                    if slot.changed != item.changed || slot.revision != item.revision {
                         let private = local
                             .vault
                             .values(&item.id)
                             .ok()
                             .and_then(|mut values| values.remove("private_key"));
-                        *slot = (
-                            item.changed,
-                            private
+                        *slot = Parsed {
+                            changed: item.changed,
+                            revision: item.revision.clone(),
+                            key: private
                                 .and_then(|private| Key::read(&private).ok())
                                 .map(Arc::new),
-                        );
+                        };
                     }
-                    if let Some(key) = &slot.1 {
-                        keys.push((item, key.clone()));
+                    if let Some(key) = &slot.key {
+                        found.push((item, key.clone()));
                     }
                 }
-                Ok(keys)
+                Ok(found)
             })
             .unwrap_or_default()
     }
 
-    async fn allowed(self: &Arc<Self>, item: Item, cancel: &CancellationToken) -> bool {
-        let Some(mut wait) = self.join_decision(item) else {
-            return false;
-        };
-        tokio::select! {
-            _ = cancel.cancelled() => false,
-            result = wait.answer.wait_for(Option::is_some) => result.ok().and_then(|value| *value).unwrap_or(false),
+    async fn list(&self) -> Vec<(Item, Arc<Key>)> {
+        match self.caller.identity(&self.resident).await {
+            Some(caller) => self.keys(&caller, true),
+            None => Vec::new(),
         }
     }
 
-    fn join_decision(self: &Arc<Self>, item: Item) -> Option<Waiter> {
-        let mut state = self.decisions.lock().ok()?;
-        let now = millis();
-        state.refused.retain(|_, until| *until > now);
-        if state.refused.contains_key(&item.id) {
-            return None;
-        }
-        let id = item.id.clone();
-        let decision = state
-            .waiting
-            .entry(id.clone())
-            .or_insert_with(|| {
-                let decision = Arc::new(Decision {
-                    answer: watch::channel(None).0,
-                    cancel: CancellationToken::new(),
-                });
-                let source = self.clone();
-                let work = decision.clone();
-                tokio::spawn(async move {
-                    source.decide(item, work).await;
-                });
-                decision
-            })
-            .clone();
-        Some(Waiter {
-            state: self.decisions.clone(),
-            id,
-            answer: decision.answer.subscribe(),
-            decision,
-        })
-    }
-
-    async fn decide(&self, item: Item, decision: Arc<Decision>) {
-        let answer = self.check(&item, &decision.cancel).await;
-        if let Ok(mut state) = self.decisions.lock()
-            && state
-                .waiting
-                .get(&item.id)
-                .is_some_and(|entry| Arc::ptr_eq(entry, &decision))
-        {
-            state.waiting.remove(&item.id);
-            if matches!(answer, Ok(false)) && !decision.cancel.is_cancelled() {
-                state
-                    .refused
-                    .insert(item.id.clone(), millis() + REFUSED_FOR);
+    async fn sign(
+        &self,
+        blob: &[u8],
+        data: &[u8],
+        flags: u32,
+        cancel: &CancellationToken,
+    ) -> Option<Vec<u8>> {
+        let caller = self.caller.identity(&self.resident).await?;
+        // Distinct kept items can have identical public keys. Prefer an
+        // eligible copy rather than hiding it behind a denied duplicate.
+        let candidates: Vec<_> = self.keys(&caller, false).into_iter().filter(|(_, key)| key.blob == blob).collect();
+        let index = self.resident.block(|local| {
+            let grants = local.vault.grants()?;
+            let mut best = None;
+            for (index, (item, _)) in candidates.iter().enumerate() {
+                let grant = caller.grant(item, &grants, false);
+                let rank = if local.vault.item_paused(&item.id)?.is_some() { 0 }
+                    else if grant == Some(How::Own) { 3 }
+                    else if !caller.ambiguous && self.resident.broker.has_once(&caller, &item.id, false) { 2 }
+                    else if !caller.ambiguous && grant == Some(How::Ask) { 1 }
+                    else { 0 };
+                if best.is_none_or(|(_, kept)| rank > kept) { best = Some((index, rank)); }
             }
-        }
-        decision.answer.send_replace(Some(answer.unwrap_or(false)));
-    }
-
-    async fn check(&self, item: &Item, cancel: &CancellationToken) -> super::Result<bool> {
-        let Some(mut who) = self.caller.caller(&self.resident).await else {
-            return Ok(false);
-        };
-        if !kuvo_os::platform::ON_MAC {
-            // Linux's fence cannot isolate sockets by conversation. Offer only
-            // keys granted to everyone and ask without inheriting its identity.
-            who = Identity {
-                session: who.session,
-                ..Identity::default()
-            };
-        }
+            Ok(best.map(|(index, _)| index))
+        }).ok()??;
+        let (item, key) = candidates.into_iter().nth(index)?;
         let place = Where {
             program: Some("ssh".into()),
             ..Where::default()
         };
-        match self
+        let allowed = self
             .resident
-            .authorize(item, &who, &place, false, cancel)
-            .await?
-        {
-            Ok(how) => {
-                self.resident.block(|local| {
-                    local.note_agent(
-                        Action::Used,
-                        Some(item),
-                        &who,
-                        &place,
-                        Some(how.as_str()),
-                        None,
-                    )
-                })?;
-                Ok(true)
-            }
-            Err(super::broker::UseDenied::Refused(_)) => Ok(false),
+            .authorize(&item, &caller, &place, false, cancel)
+            .await
+            .ok()?
+            .ok()?;
+        // An answer to an ask cannot outlive its conversation or a changed
+        // copy. Check the live attribution again and keep the final grant,
+        // signature and activity on the vault's serialized boundary.
+        let current_caller = self.caller.identity(&self.resident).await?;
+        if caller.holder != current_caller.holder || caller.ambiguous != current_caller.ambiguous
+            || (!caller.ambiguous && (caller.root != current_caller.root
+                || caller.bot.as_ref().map(|bot| &bot.id) != current_caller.bot.as_ref().map(|bot| &bot.id)
+                || caller.folder != current_caller.folder || caller.group != current_caller.group || caller.seat != current_caller.seat)) {
+            return None;
         }
+        // The active-conversation hint may change on a shared socket. Its
+        // unscoped permission never depended on that hint.
+        let caller = current_caller;
+        self.resident
+            .block(|local| {
+                let Some(current) = local.vault.item(&item.id)? else {
+                    return Ok(None);
+                };
+                if current.changed != item.changed
+                    || current.revision != item.revision
+                    || local.vault.locked()
+                    || local.vault.item_paused(&item.id)?.is_some()
+                    || local
+                        .vault
+                        .paused_for(
+                            caller.bot.as_ref().map(|bot| bot.id.as_str()),
+                            Some(&caller.root),
+                        )?
+                        .is_some()
+                {
+                    return Ok(None);
+                }
+                if caller.ambiguous && !matches!(allowed, Allowed::Own) { return Ok(None); }
+                if !matches!(allowed, Allowed::Once)
+                    && caller.grant(&current, &local.vault.grants()?, false) != Some(How::Own)
+                {
+                    return Ok(None);
+                }
+                let signature = key.sign(data, flags)?;
+                let now = millis();
+                let entry = Entry::agent(
+                    Action::Used,
+                    Some(&current),
+                    &caller,
+                    &place,
+                    Some(allowed.as_str()),
+                    None,
+                    now,
+                )?;
+                local.vault.note_used(&current.id, now, entry)?;
+                Ok(Some(signature))
+            })
+            .ok()
+            .flatten()
     }
 }

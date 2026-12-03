@@ -779,6 +779,7 @@ impl Owner {
                 .shared
                 .iter()
                 .filter(|(kind, _)| kind.published())
+                .filter(|(kind, _)| **kind != SharedKind::VaultCatalog || self.knows_feature(&peer.key, "vault.copies"))
                 .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
                 .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))

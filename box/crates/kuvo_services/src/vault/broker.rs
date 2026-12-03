@@ -79,10 +79,12 @@ impl Gate {
                         .to_ascii_lowercase()
                         .starts_with("run.kuvo.code")
                 });
-        // The production gate needs the resident fence check and the agents'
-        // process status. Neither an old marker nor environment alone opens it.
+        // Keep the old command-tool conformance fixture only. 0.8's browser
+        // sign-ins and SSH signing do not rely on a sandbox gate.
         Self {
-            agents: !real && std::env::var("KUVO_VAULT_AGENTS").as_deref() == Ok("1"),
+            agents: !real && std::env::var("KUVO_VAULT_AGENTS").as_deref() == Ok("1")
+                && std::env::var("KUVO_TEST_VAULT_STORE").as_deref() == Ok("1")
+                && super::system_key::isolated(&home.join("box/vault")),
         }
     }
 }
@@ -181,10 +183,10 @@ impl Resident {
         cancel: &CancellationToken,
     ) -> Result<std::result::Result<Allowed, UseDenied>> {
         let authorization = self.block(|local| {
-            if let Some(paused) = local.vault.paused_for(
+            if let Some(paused) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(
                 caller.bot.as_ref().map(|bot| bot.id.as_str()),
                 Some(&caller.root),
-            )? {
+            )?) {
                 local.note_agent(
                     Action::Refused,
                     Some(item),
@@ -195,7 +197,15 @@ impl Resident {
                 )?;
                 return Ok(Some(Err(UseDenied::Refused(paused))));
             }
-            let grant = caller.grant(item, &local.vault.grants()?, false);
+            let grants = local.vault.grants()?;
+            let grant = caller.grant(item, &grants, false);
+            if caller.ambiguous && grant != Some(How::Own) {
+                let why = Identity::ambiguous_ssh_reason(item, &grants);
+                let mut refusal = place.clone();
+                refusal.why = Some(why.clone());
+                local.note_agent(Action::Refused, Some(item), caller, &refusal, Some("ambiguous holder"), None)?;
+                return Ok(Some(Err(UseDenied::Refused(why))));
+            }
             if grant == Some(How::Own) {
                 return Ok(Some(Ok(Allowed::Own)));
             }
@@ -229,43 +239,30 @@ impl Resident {
         question.site = place.site.clone();
         question.why = place.why.clone();
         let answer = self.broker.wait(question, cancel).await?;
-        self.block(|local| {
-            if answer.decision == Decision::No {
-                local.note_agent(
-                    Action::Declined,
-                    Some(item),
-                    caller,
-                    place,
-                    None,
-                    answer.by.as_deref(),
-                )?;
-                return Ok(Err(UseDenied::Refused(format!(
-                    "The user didn't let you use “{}”.",
-                    item.name
-                ))));
-            }
-            let who = (answer.decision == Decision::Always)
-                .then(|| caller.always_for(&self.broker.account))
-                .flatten();
-            let allowed = if let Some(who) = who {
-                let now = millis();
-                let granted = Entry::agent(
-                    Action::Granted, Some(item), caller, &Where::default(),
-                    Some("own"), answer.by.as_deref(), now,
-                )?;
-                let allowed = Entry::agent(
-                    Action::Allowed, Some(item), caller, place,
-                    Some(Allowed::Always.as_str()), answer.by.as_deref(), now,
-                )?;
-                local.vault.set_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed])?;
+        if answer.decision == Decision::No {
+            self.block(|local| local.note_agent(Action::Declined, Some(item), caller, place, None, answer.by.as_deref()))?;
+            return Ok(Err(UseDenied::Refused(format!("The user didn't let you use “{}”.", item.name))));
+        }
+        let who = (answer.decision == Decision::Always)
+            .then(|| caller.always_for(&self.broker.account)).flatten();
+        let allowed = if let Some(who) = who {
+            let now = millis();
+            let granted = Entry::agent(Action::Granted, Some(item), caller, &Where::default(),
+                Some("own"), answer.by.as_deref(), now)?;
+            let allowed = Entry::agent(Action::Allowed, Some(item), caller, place,
+                Some(Allowed::Always.as_str()), answer.by.as_deref(), now)?;
+            self.keep_grant(&item.id, who, Some(How::Own), now, vec![granted, allowed]).await?;
+            // A second matching Ask may still require consent next time.
+            // The client's explicit approval covers this use either way.
+            if self.block(|local| Ok(caller.grant(item, &local.vault.grants()?, false) == Some(How::Own)))? {
                 Allowed::Always
-            } else {
-                local.note_agent(Action::Allowed, Some(item), caller, place,
-                    Some(Allowed::Once.as_str()), answer.by.as_deref())?;
-                Allowed::Once
-            };
-            Ok(Ok(allowed))
-        })
+            } else { Allowed::Once }
+        } else {
+            self.block(|local| local.note_agent(Action::Allowed, Some(item), caller, place,
+                Some(Allowed::Once.as_str()), answer.by.as_deref()))?;
+            Allowed::Once
+        };
+        Ok(Ok(allowed))
     }
 
     // These operations inspect files and may call the blocking Keychain client.

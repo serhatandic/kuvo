@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use http::StatusCode;
@@ -29,6 +29,7 @@ pub struct Resident {
     local: Mutex<Local>,
     changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
+    fleet: OnceLock<Arc<super::copies::Fleet>>,
 }
 
 pub(super) struct Local {
@@ -36,7 +37,6 @@ pub(super) struct Local {
     pub(super) activity: Activity,
     pub(super) clients: Clients,
     bots: PathBuf,
-    gate: super::broker::Gate,
 }
 
 impl Resident {
@@ -48,6 +48,14 @@ impl Resident {
         os_account: &Path,
         machine: Option<String>,
     ) -> Arc<Self> {
+        Self::with_store(home, account, os_account, machine, Vault::open(home, mac, launch))
+    }
+
+    pub fn new_fixture(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
+        Self::with_store(home, account, os_account, machine, Vault::open_fixture(home))
+    }
+
+    fn with_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
         let bots = std::env::var_os("KUVO_BOTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("bots"));
@@ -55,14 +63,142 @@ impl Resident {
         Arc::new(Self {
             changes: tokio::sync::watch::channel(0).0,
             local: Mutex::new(Local {
-                vault: Vault::open(home, mac, launch),
+                vault,
                 activity: Activity::new(home),
                 clients: Clients::new(home),
                 bots,
-                gate: broker.gate,
             }),
             broker,
+            fleet: OnceLock::new(),
         })
+    }
+
+    pub fn start_fleet(self: &Arc<Self>, setup: kuvo_setup::SetupHandle, peers: kuvo_peers::setup_lists::Reader, relay: kuvo_peers::relay::RelayHandle) {
+        if let Some(fleet) = super::copies::Fleet::start(self.clone(), setup, peers, relay) {
+            let _ = self.fleet.set(fleet);
+        }
+    }
+
+    pub(super) fn vault_changed(&self) { self.changes.send_modify(|revision| *revision += 1); }
+
+    /// Save a browser sign-in or another item after authenticating the actual
+    /// client request. The same authority and durable copy path as Settings.
+    pub async fn add_from_client(self: &Arc<Self>, request: &DispatchRequest, given: Map<String, Value>) -> Result<Value> {
+        let by = tokio::task::block_in_place(|| self.with(|local| local.client(request)))?;
+        self.add_item(by, given).await
+    }
+
+    async fn add_item(self: &Arc<Self>, by: String, given: Map<String, Value>) -> Result<Value> {
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            return fleet.edit(self, by, super::copies::Edit::Add(given)).await;
+        }
+        let value = tokio::task::block_in_place(|| self.with(|local| {
+            if !local.vault.made() {
+                local.activity.check(&[])?;
+                local.vault.make()?;
+            }
+            local.require_unlocked()?;
+            let item = local.vault.add_logged(given, millis(), Some(by))?;
+            Ok(json!({"item":item.public()}))
+        }))?;
+        self.vault_changed();
+        Ok(value)
+    }
+
+    pub(super) async fn keep_grant(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>) -> Result<Vec<Grant>> {
+        self.keep_grant_with_scope(id, who, how, now, activity, false).await
+    }
+
+    async fn keep_grant_with_scope(self: &Arc<Self>, id: &str, who: Who, how: Option<How>, now: u64, activity: Vec<Entry>, replace_scope: bool) -> Result<Vec<Grant>> {
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed())
+            && let Some(catalogue) = fleet.catalogue()?
+            && catalogue.items.iter().any(|item| item.id == id) {
+            return fleet.grant(self, id, who, how, now, activity, replace_scope).await;
+        }
+        let grants = tokio::task::block_in_place(|| self.with(|local| local.vault.set_grant_with_scope(id, who, how, now, activity, replace_scope)))?;
+        self.vault_changed();
+        Ok(grants)
+    }
+
+    async fn client_grant(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
+        let given = body(request);
+        let (id, who) = given.get("item").and_then(Value::as_str).zip(given.get("who").and_then(who))
+            .ok_or_else(|| Error::refused(400, "Choose an item, who may use it, and how."))?;
+        super::check_id(id)?;
+        let how = given.get("how").filter(|value| !value.is_null()).map(|value| serde_json::from_value::<How>(value.clone()))
+            .transpose().map_err(|_| Error::refused(400, "A grant is “own” (on its own) or “ask” (asks each time), or null to take it away."))?;
+        let replace_scope = given.get("replaceScope").map(|value| value.as_bool().ok_or_else(|| Error::refused(400, "Choose whether to replace the broad permission."))).transpose()?.unwrap_or(false);
+        if replace_scope && (how.is_none() || !matches!(&who, Who::Bot{..} | Who::Project{..})) {
+            return Err(Error::refused(400, "Choose a bot or project permission before limiting who can use this item."));
+        }
+        let now = millis();
+        let entry = tokio::task::block_in_place(|| self.with(|local| {
+            let by = local.client_as(request, verified)?;
+            let item = if let Some(catalogue) = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten() {
+                catalogue.items.into_iter().find(|item| item.id == id).or(local.vault.item(id)?)
+            } else { local.vault.item(id)? }.ok_or_else(missing)?;
+            let bot = if let Who::Bot { bot } = &who { Some(bot.clone()) } else { None };
+            Entry::client(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot,
+                given.get("how").and_then(Value::as_str).map(str::to_owned), by, now)
+        }))?;
+        let grants = self.keep_grant_with_scope(id, who, how, now, vec![entry], replace_scope).await?;
+        let grants = if self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().is_some() { grants }
+            else { tokio::task::block_in_place(|| self.with(|local| local.grants()))? };
+        Ok(json!({"grants":grants}))
+    }
+
+    async fn client_pause(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
+        use super::copies::PauseTarget;
+        let given = body(request);
+        let paused = given.get("paused").and_then(Value::as_bool)
+            .ok_or_else(|| Error::refused(400, "Choose Pause or Resume."))?;
+        let item = given.get("item").filter(|value| !value.is_null())
+            .map(|value| value.as_str().ok_or_else(|| Error::refused(400, "Choose a vault item."))).transpose()?;
+        let bot = given.get("bot").filter(|value| !value.is_null())
+            .map(|value| value.as_str().filter(|bot| PauseTarget::valid_bot(bot))
+                .ok_or_else(|| Error::refused(400, "Choose a bot or conversation."))).transpose()?;
+        if item.is_some() && bot.is_some() { return Err(Error::refused(400, "Pause a bot or an item, not both.")); }
+        if let Some(item) = item { super::check_id(item)?; }
+        let target = if let Some(item) = item { PauseTarget::Item(item.into()) }
+            else if let Some(bot) = bot { PauseTarget::Bot(bot.into()) }
+            else { PauseTarget::All };
+        let entry = tokio::task::block_in_place(|| self.with(|local| {
+            let by = local.client_as(request, verified)?;
+            let metadata = if let Some(id) = item {
+                let listed = self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten()
+                    .and_then(|catalogue| catalogue.items.into_iter().find(|item| item.id == id));
+                Some(listed.or(local.vault.item(id)?).ok_or_else(missing)?)
+            } else { None };
+            Entry::client(if paused { Action::Paused } else { Action::Resumed }, metadata.as_ref(),
+                bot.map(str::to_owned), None, by, millis())
+        }))?;
+        if let Some(fleet) = self.fleet.get().filter(|fleet| fleet.managed()) {
+            fleet.pause(self, target, paused, vec![entry]).await?;
+        } else {
+            tokio::task::block_in_place(|| self.with(|local| {
+                if !local.vault.made() {
+                    local.activity.check(&[])?;
+                    local.vault.make()?;
+                }
+                local.vault.set_local_pause(target, paused, "Paused by you.", entry)
+            }))?;
+            self.vault_changed();
+        }
+        tokio::task::block_in_place(|| self.with(|local| Ok(json!(local.state()?))))
+    }
+
+    async fn client_activity(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
+        let by = tokio::task::block_in_place(|| self.with(|local| local.client_as(request, verified)))?;
+        let filter = Filter::from_path(&request.path);
+        if let Some(fleet) = self.fleet.get() { return fleet.activity(self, filter, by).await; }
+        let mut rows = tokio::task::block_in_place(|| self.with(|local| { local.vault.recover_if_pending()?; local.activity.list(filter, &by, millis()) }))?;
+        let name = self.broker.machine.clone().or_else(|| {
+            let link: kuvo_store::link::Link = kuvo_store::link::read(&self.broker.home.join(kuvo_store::link::PATH))
+                .inspect_err(|error| eprintln!("{error}")).ok()??;
+            link.name
+        }).unwrap_or_else(|| "This computer".into());
+        for row in &mut rows { row["computer"] = json!(name); row["computerKey"] = json!("here"); }
+        Ok(json!({"entries":rows}))
     }
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.changes.subscribe() }
@@ -82,17 +218,16 @@ impl Resident {
             .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
         local.vault.prime()?;
         local.vault.recover_if_pending()?;
+        if let Some(fleet) = self.fleet.get() { fleet.prepare_access(&mut local.vault)?; }
         work(&mut local)
     }
 
     pub(super) fn holder_proof(&self, nonce: &str) -> Option<String> {
-        self.local.lock().ok()?.vault.unlock_proof("holder", nonce)
+        self.with(|local| Ok(local.vault.unlock_proof("holder", nonce))).ok().flatten()
     }
 
     pub(super) fn proved_holder_client(&self, covered: &str, proof: &str) -> bool {
-        self.local
-            .lock()
-            .is_ok_and(|local| local.vault.proves_unlock("client", covered, proof))
+        self.with(|local| Ok(local.vault.proves_unlock("client", covered, proof))).unwrap_or(false)
     }
 
     pub(crate) fn settings_client(&self, request: &DispatchRequest) -> Result<VerifiedVaultClient> {
@@ -108,7 +243,7 @@ impl Resident {
             let items = if local.vault.locked() {
                 Vec::new()
             } else {
-                local.vault.items()?
+                local.vault.items()?.into_iter().filter(|item| !item.integration_credential()).map(|item| item.public()).collect::<Vec<Value>>()
             };
             let grants = local.grants()?;
             let state = local.state()?;
@@ -116,62 +251,38 @@ impl Resident {
         });
         self.route::<post_kuvo_vault_unlock::Spec>(routes, |local, request, _, _verified| {
             if local.vault.made() && !local.vault.on_host() {
-                let body = body(request);
-                if !body
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .is_some_and(|key| local.vault.unlock(key))
-                {
+                let given = body(request);
+                let key = given.get("key").and_then(Value::as_str).unwrap_or_default();
+                if !local.vault.unlock_legacy(key)? {
                     return Err(Error::refused(403, "That isn't this vault's key."));
                 }
             }
             Ok(json!(local.state()?))
         });
+        // Kept for mixed-version clients, but never export a system-held key.
         self.route::<post_kuvo_vault_key::Spec>(routes, |local, request, _, verified| {
-            if local.vault.on_host() {
-                return Err(Error::refused(
-                    409,
-                    "This Mac's vault is its Keychain: it has no key to give.",
-                ));
-            }
-            if local.client_as(request, verified).is_err()
-                && !local.clients.key_request(body(request))
-            {
+            if local.client_as(request, verified).is_err() && !local.clients.key_request(body(request)) {
                 return Err(Error::refused(403, CLIENTS_ONLY));
             }
-            let key = if local.vault.made() {
-                local
-                    .vault
-                    .unlock_key()
-                    .ok_or_else(|| Error::refused(423, LOCKED))?
-            } else {
-                local.vault.make()?
-            };
-            Ok(json!({ "key": key.expose() }))
+            Err(Error::refused(409, "This computer keeps its own vault key. Add an item to make the vault."))
         });
         self.route::<post_kuvo_vault_items::Spec>(routes, |local, request, _, verified| {
             let by = local.client_as(request, verified)?;
-            let key = if local.vault.made() {
-                None
-            } else {
+            if !local.vault.made() {
                 // Avoid provisioning an empty vault when the first mutation's
                 // existing audit journal already refuses it.
                 local.activity.check(&[])?;
-                Some(local.vault.make()?)
-            };
+                local.vault.make()?;
+            }
             local.require_unlocked()?;
             let item = local.vault.add_logged(body(request), millis(), Some(by))?;
-            let mut answer = json!({ "item": item });
-            if let Some(key) = key {
-                answer["key"] = json!(key.expose());
-            }
-            Ok(answer)
+            Ok(json!({ "item": item.public() }))
         });
         self.route::<patch_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
             local.require_unlocked()?;
             let item = local.vault.change_logged(id, body(request), millis(), Some(by))?;
-            Ok(json!({ "item": item }))
+            Ok(json!({ "item": item.public() }))
         });
         self.route::<delete_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
@@ -233,57 +344,21 @@ impl Resident {
             local.vault.set_grant(id, who, how, now, vec![entry])?;
             Ok(json!({ "grants": local.grants()? }))
         });
-        self.route::<post_kuvo_vault_pause::Spec>(routes, |local, request, _, verified| {
-            let by = local.client_as(request, verified)?;
-            let given = body(request);
-            let paused = given.get("paused").and_then(Value::as_bool) == Some(true);
-            let bot = given
-                .get("bot")
-                .and_then(Value::as_str)
-                .filter(|bot| {
-                    (1..=100).contains(&bot.len())
-                        && bot
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                })
-                .map(str::to_owned);
-            let entry = Entry::client(
-                if paused {
-                    Action::Paused
-                } else {
-                    Action::Resumed
-                },
-                None,
-                bot.clone(),
-                None,
-                by,
-                millis(),
-            )?;
-            local.vault.set_paused(paused, bot.as_deref(), "Paused by you.", entry)?;
-            Ok(json!(local.state()?))
-        });
-        self.route::<get_kuvo_vault_activity::Spec>(routes, |local, request, _, verified| {
-            let by = local.client_as(request, verified)?;
-            let query = request.path.split_once('?').map_or("", |(_, query)| query);
-            let mut filter = Filter::default();
-            for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-                match key.as_ref() {
-                    "item" if filter.item.is_none() => filter.item = Some(value.into_owned()),
-                    "bot" if filter.bot.is_none() => filter.bot = Some(value.into_owned()),
-                    "session" if filter.session.is_none() => {
-                        filter.session = Some(value.into_owned())
-                    }
-                    "before" if filter.before.is_none() => {
-                        filter.before = value.parse().ok().filter(|n: &f64| !n.is_nan())
-                    }
-                    "limit" if filter.limit.is_none() => {
-                        filter.limit = value.parse().ok().filter(|n: &f64| !n.is_nan())
-                    }
-                    _ => (),
-                }
+        let resident = self.clone();
+        routes.register::<post_kuvo_vault_pause::Spec, _, _>(Access::Any, move |call| {
+            let resident = resident.clone();
+            async move {
+                let answer = resident.client_pause(&call.request, call.extension::<VerifiedVaultClient>()).await?;
+                typed::<post_kuvo_vault_pause::Spec, 200>(answer)
             }
-            local.vault.recover_if_pending()?;
-            Ok(json!({ "entries": local.activity.list(filter, &by, millis())? }))
+        });
+        let resident = self.clone();
+        routes.register::<get_kuvo_vault_activity::Spec, _, _>(Access::Any, move |call| {
+            let resident = resident.clone();
+            async move {
+                let answer = resident.client_activity(&call.request, call.extension::<VerifiedVaultClient>()).await?;
+                typed::<get_kuvo_vault_activity::Spec, 200>(answer)
+            }
         });
     }
 
@@ -308,8 +383,32 @@ impl Resident {
                 .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok())
                 .map_or_else(String::new, std::borrow::Cow::into_owned);
             async move {
+                let path = call.request.path.split('?').next().unwrap_or_default();
+                let method = &call.request.method;
+                let add = method == http::Method::POST && path == "kuvo/vault/items";
+                let edit = path.starts_with("kuvo/vault/items/") && !id.is_empty() && path.matches('/').count() == 3;
+                let list = method == http::Method::GET && path == "kuvo/vault";
+                let grants_list = method == http::Method::GET && path == "kuvo/vault/grants";
+                if method == http::Method::POST && path == "kuvo/vault/grants" {
+                    return typed::<R, 200>(resident.client_grant(&call.request, call.extension::<VerifiedVaultClient>()).await?);
+                }
+                if add {
+                    let by = tokio::task::block_in_place(|| resident.with(|local| local.client_as(&call.request, call.extension::<VerifiedVaultClient>())))?;
+                    return typed::<R, 200>(resident.add_item(by, body(&call.request)).await?);
+                }
+                if edit && let Some(fleet) = resident.fleet.get().filter(|fleet| fleet.managed()) {
+                    let change = match *method {
+                        http::Method::PATCH => Some(super::copies::Edit::Change(id.clone(), body(&call.request))),
+                        http::Method::DELETE => Some(super::copies::Edit::Remove(id.clone())),
+                        _ => None,
+                    };
+                    if let Some(change) = change {
+                        let by = tokio::task::block_in_place(|| resident.with(|local| local.client_as(&call.request, call.extension::<VerifiedVaultClient>())))?;
+                        return typed::<R, 200>(fleet.edit(&resident, by, change).await?);
+                    }
+                }
                 tokio::task::spawn_blocking(move || {
-                    let value = resident.with(|local| {
+                    let mut value = resident.with(|local| {
                         handle(
                             local,
                             &call.request,
@@ -317,9 +416,19 @@ impl Resident {
                             call.extension::<VerifiedVaultClient>(),
                         )
                     })?;
-                    if call.request.method != http::Method::GET {
-                        resident.changes.send_modify(|revision| *revision += 1);
+                    if let Some(fleet) = resident.fleet.get() {
+                        if list {
+                            let available = value["items"].as_array().cloned().unwrap_or_default();
+                            if let Some(items) = fleet.listed(available)? { value["items"] = json!(items); }
+                        }
+                        if (list || grants_list) && let Some(catalogue) = fleet.catalogue()? {
+                            let mut grants = value["grants"].as_array().cloned().unwrap_or_default();
+                            grants.retain(|grant| !catalogue.items.iter().any(|item| grant["item"] == item.id));
+                            grants.extend(catalogue.grants.into_iter().map(|grant| serde_json::to_value(grant).expect("grant serializes")));
+                            value["grants"] = json!(grants);
+                        }
                     }
+                    if call.request.method != http::Method::GET { resident.vault_changed(); }
                     typed::<R, 200>(value)
                 })
                 .await
@@ -374,22 +483,12 @@ fn who(value: &Value) -> Option<Who> {
     if let Some(project) = value
         .get("project")
         .and_then(Value::as_str)
-        .filter(|path| path.starts_with('/'))
+        .filter(|path| std::path::Path::new(path).is_absolute())
     {
-        let mut parts = Vec::new();
-        for part in project.split('/') {
-            match part {
-                "" | "." => (),
-                ".." => {
-                    parts.pop();
-                }
-                part => parts.push(part),
-            }
-        }
-        return Some(Who::Project {
-            project: format!("/{}", parts.join("/")),
-        });
+        let folder = super::identity::normalize(std::path::PathBuf::from(project));
+        return Some(Who::Project { project: folder.to_str()?.to_owned() });
     }
+    if value.get("bots").and_then(Value::as_bool) == Some(true) { return Some(Who::Bots { bots: true }); }
     (value.get("everyone").and_then(Value::as_bool) == Some(true))
         .then_some(Who::Everyone { everyone: true })
 }
@@ -435,10 +534,10 @@ impl Local {
     }
 
     fn state(&mut self) -> Result<State> {
-        let mut state = self.vault.state(self.gate.agents)?;
-        state
-            .paused_bots
-            .retain(|who, _| !who.starts_with("bot_") || self.bot_here(who));
+        let mut state = self.vault.state(true)?;
+        if !self.vault.has_fleet_policy() {
+            state.paused_bots.retain(|who, _| !who.starts_with("bot_") || self.bot_here(who));
+        }
         Ok(state)
     }
 
@@ -485,7 +584,7 @@ impl kuvo_setup::backup::vault::VaultBackend for Resident {
                     .as_object()
                     .cloned()
                     .unwrap_or_default();
-                for field in ["id", "name", "fields"] {
+                for field in ["id", "name", "fields", "fleetSetup", "revision", "localOriginal"] {
                     metadata.remove(field);
                 }
                 Ok(kuvo_setup::backup::vault::VaultItem {
@@ -515,10 +614,15 @@ impl kuvo_setup::backup::vault::VaultBackend for Resident {
         item: kuvo_setup::backup::vault::VaultExportItem,
     ) -> kuvo_setup::backup::Result<()> {
         let mut given = item.metadata;
+        if given.get("onlyOnComputer").is_some_and(Value::is_string) { given.insert("onlyHere".into(), Value::Bool(true)); }
         given.insert("name".into(), Value::String(item.name));
         given.insert("values".into(), serde_json::to_value(item.values)?);
-        self.with(|local| local.vault.add(given, millis()).map(|_| ()))
-            .map_err(backup_error)
+        self.with(|local| {
+            if !local.vault.made() { local.vault.make()?; }
+            local.vault.add(given, millis()).map(|_| ())
+        }).map_err(backup_error)?;
+        self.vault_changed();
+        Ok(())
     }
 }
 

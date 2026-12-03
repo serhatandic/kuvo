@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use kuvo_store::queue_preferences;
 
-const INSTRUCTIONS: &str = " Unless the user instructs otherwise, Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done, In review, or Needs you if only the user can proceed.";
+const INSTRUCTIONS: &str = " Unless the user instructs otherwise, Keep work items in your Work Queue (queue_*), not files. Add GitHub issues and PRs with queue_add issue:, Done when closed. Read or edit any item on the user's computers. Edits record your name and session. Use #243 in chat and gh:owner/repo#12 for GitHub. Omit local IDs in commits, branches and PRs. Set working: true, leave a progress_note, then set Done when closed, In review when your work is finished and a person should check it, or Needs you if only the user can proceed.";
 
 pub(super) fn offered(home: &Path) -> Value {
     let item = field(

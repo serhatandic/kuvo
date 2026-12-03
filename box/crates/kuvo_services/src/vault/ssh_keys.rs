@@ -1,7 +1,7 @@
 //! Parse and sign with private keys in memory. The agent receives only a public
 //! blob and a signature in the SSH agent's length-prefixed encoding.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, Verifier};
 use p256::pkcs8::DecodePrivateKey as _;
 use rsa::{
     BoxedUint, PrivateKey as RsaPrivateKey,
@@ -13,7 +13,30 @@ use rsa::{
 use ssh_key::{Algorithm, PrivateKey, Signature};
 use zeroize::Zeroizing;
 
-use super::{Error, Result, Secret};
+use super::{Error, Result, Secret, Values};
+
+/// Validate pasted keys without changing their original text, or replace the
+/// key with an in-memory Ed25519 generation. Only the public key is returned.
+pub(super) fn prepare(values: &mut Values, generate: Option<&str>) -> Result<Option<String>> {
+    if let Some(algorithm) = generate {
+        if algorithm != "ed25519" {
+            return Err(Error::refused(400, "Kuvo generates Ed25519 SSH keys."));
+        }
+        let seed = super::crypto::random::<32>()?;
+        let signing = SigningKey::from_bytes(&seed);
+        let pair = ssh_key::private::Ed25519Keypair::from(&signing);
+        let private = PrivateKey::new(ssh_key::private::KeypairData::Ed25519(pair), "")
+            .map_err(|_| invalid())?;
+        let text = private
+            .to_openssh(ssh_key::LineEnding::LF)
+            .map_err(|_| invalid())?;
+        values.insert("private_key".into(), Secret::new(text.to_string()));
+    }
+    values
+        .get("private_key")
+        .map(|secret| Key::read(secret)?.public_openssh())
+        .transpose()
+}
 
 pub(super) struct Key {
     pub blob: Vec<u8>,
@@ -33,10 +56,13 @@ impl Key {
     pub fn read(secret: &Secret) -> Result<Self> {
         let text = secret.expose().trim();
         if text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
-            let key = PrivateKey::from_openssh(text)
-                .ok()
-                .or_else(|| read_short_openssh_ecdsa(text))
-                .ok_or_else(invalid)?;
+            let key = match PrivateKey::from_openssh(text) {
+                Ok(key) => key,
+                Err(
+                    ssh_key::Error::AlgorithmUnknown | ssh_key::Error::AlgorithmUnsupported { .. },
+                ) => return Err(unsupported()),
+                Err(_) => read_short_openssh_ecdsa(text).ok_or_else(invalid)?,
+            };
             if key.is_encrypted() {
                 return Err(passphrase());
             }
@@ -60,11 +86,19 @@ impl Key {
             ) {
                 return Err(unsupported());
             }
+            // OpenSSH stores the public point separately from the scalar.
+            // Validate that the parsed private component really matches it.
+            let probe = b"kuvo-ssh-private-key-validation-v1";
+            let signature: Signature = key.try_sign(probe).map_err(|_| invalid())?;
+            Verifier::verify(key.public_key(), probe, &signature).map_err(|_| invalid())?;
             let blob = key.public_key().to_bytes().map_err(|_| invalid())?;
             return Ok(Self {
                 blob,
                 key: SignWith::OpenSsh(Box::new(key)),
             });
+        }
+        if text.starts_with("-----BEGIN DSA PRIVATE KEY-----") {
+            return Err(unsupported());
         }
         if text.contains("ENCRYPTED") {
             return Err(passphrase());
@@ -108,6 +142,12 @@ impl Key {
         elliptic!(p384, P384, "nistp384");
         elliptic!(p521, P521, "nistp521");
         Err(invalid())
+    }
+
+    pub fn public_openssh(&self) -> Result<String> {
+        ssh_key::PublicKey::from_bytes(&self.blob)
+            .and_then(|key| key.to_openssh())
+            .map_err(|_| invalid())
     }
 
     fn rsa(key: RsaPrivateKey) -> Self {

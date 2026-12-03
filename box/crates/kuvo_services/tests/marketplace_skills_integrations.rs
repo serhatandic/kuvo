@@ -21,7 +21,7 @@ use kuvo_services::{
         routes::StandalonePeers,
     },
     skills::{ResidentSkills, store::pack_file},
-    vault::{Launch, Resident as VaultResident},
+    vault::{Resident as VaultResident},
 };
 use serde_json::{Map, Value, json};
 
@@ -88,7 +88,7 @@ async fn make_marketplace_box(root: &Path) -> (Dispatcher, ResidentMarketplace, 
     fs::create_dir_all(home.join("box")).unwrap();
     fs::create_dir_all(&account).unwrap();
     fs::write(home.join("box/opencode.json"), "{}").unwrap();
-    let vault = VaultResident::new(&home, false, Launch::default(), account.clone(), &account, Some("TestBox".into()));
+    let vault = VaultResident::new_fixture(&home, account.clone(), &account, Some("TestBox".into()));
     let mut reg = Registry::new();
     let skills = ResidentSkills::start(&mut reg, &home, &account, None);
     let mp = ResidentMarketplace::start(
@@ -166,9 +166,10 @@ async fn marketplace_app_token_vault_projection_and_removal_clean_credentials() 
     let (disp, mp, skills, vault) = make_marketplace_box(tmp.path()).await;
 
     // Make encrypted vault so token credentials can be saved
-    let mut v = kuvo_services::vault::Vault::open(&tmp.path().join("box"), false, Launch::default());
+    let mut v = kuvo_services::vault::Vault::open_fixture(&tmp.path().join("box"));
     let key = v.make().unwrap();
     drop(v);
+    fs::remove_file(tmp.path().join("box/box/vault/test-system-key")).unwrap();
     // Unlock resident vault via its unlock route is covered in vault tests; test open app + locked token app here
     let (st, card) = dispatch_json(&disp, Method::GET, "kuvo/marketplace/apps/github", None).await;
     assert_eq!(st, 200);
