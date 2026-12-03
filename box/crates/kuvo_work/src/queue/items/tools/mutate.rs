@@ -116,26 +116,19 @@ impl Writer {
             let item = all.iter().find(|item| item.id == id).ok_or_else(|| bad("There's no item like that."))?;
             // The main may have a newer status or link than the running computer.
             // Never overwrite an agent's or user's intervening change.
+            let mut args = args;
             if let Some(phase) = args["_kuvoLifecycle"].as_str() {
-                let expected = match phase {
-                    "started" => super::super::session_links::activity_status(item, &caller.root, true),
-                    "ended" => super::super::session_links::activity_status(item, &caller.root, false),
-                    _ => None,
-                };
+                use super::super::session_links::{Activity, activity_status};
+                let expected = Activity::from_phase(phase)
+                    .and_then(|activity| activity_status(item, &caller.root, activity));
                 let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
                 if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
-                    || expected.is_none() || expected != args["status"].as_str()
-                    || (phase == "ended" && writer.another_session_running(item, &caller.root))
+                    || expected.is_none()
                 {
                     compaction.finish(&writer, now)?;
                     return Ok(said("The item's status or link has already changed."));
                 }
-            }
-            let mut args = args;
-            if args["_kuvoLifecycle"] == "ended"
-                && super::super::session_links::has_end_note(item, &caller.root)
-            {
-                args.as_object_mut().expect("queue update").remove("note");
+                args["status"] = expected.expect("checked").into();
             }
             writer.admit(&item.owner)?;
             if item.removed.is_some() {
@@ -152,8 +145,16 @@ impl Writer {
                 fields(row, &args, now, &actor)?;
                 if args["_kuvoLifecycle"] == "started" {
                     super::super::session_links::mark_first_turn(row, &caller.root);
-                } else if args["_kuvoLifecycle"] == "ended" {
-                    super::super::session_links::mark_end_noted(row, &caller.root);
+                } else if matches!(args["_kuvoLifecycle"].as_str(), Some("asked" | "answered")) {
+                    let mut asking = super::super::session_links::automatic_asks(item);
+                    if args["_kuvoLifecycle"] == "asked" {
+                        asking.push(caller.root.clone());
+                    } else {
+                        asking.retain(|session| session != &caller.root);
+                    }
+                    if !asking.is_empty() {
+                        row["needsYouAutomatically"] = json!(asking);
+                    }
                 }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
@@ -182,10 +183,10 @@ impl Writer {
                     }
                 }
                 if args["working"] == false {
-                    unlink_session(row, &caller.root, &actor, now);
+                    unlink_session(row, &caller.root, &actor, now, &all);
                 }
                 for session in named(&args["unlink"]) {
-                    unlink_session(row, session, &actor, now);
+                    unlink_session(row, session, &actor, now, &all);
                 }
                 // Legacy rows can omit the empty lists and default values that
                 // a write fills in. Those are not changes made by this agent.
