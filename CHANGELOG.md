@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Integrations show sign-in status on every computer, let you sign in for another computer, and remind you when an away computer returns without its sign-ins.
+
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 

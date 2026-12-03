@@ -11,9 +11,9 @@ For installed web apps whose `auth` is `oauth` or `token` (the existing app
  detail route also says `computerSignIn:true`):
 
 - `GET kuvo/marketplace/apps/:id/connections` → `{computers, offered}`.
-  Each row is `{key, name, state, signedInAt?}`. States: `connected` (the
-  computer has a credential; no known refusal), `not-signed-in`, `refused`
-  (a saved credential has since been refused by the service), `away`,
+  Each row is `{key, name, state, signedInAt?, problem?, removed?}`. States: `connected` (the
+  computer has a credential; no known refusal), `not-signed-in`, `signing-in` (waiting for the browser), `refused`
+  (the service refused an attempt or saved credential), `away`,
   `locked` (unlock the vault), `unavailable` (no reliable answer, including
   an older computer), or `waiting-for-integration` (the new installation is still reaching that computer). The timestamp is
   milliseconds since the Unix epoch, omitted when unknown. Older grants use
@@ -32,15 +32,19 @@ For installed web apps whose `auth` is `oauth` or `token` (the existing app
   names one computer only. `signIn` is the existing OAuth connect response
   (`attempt, opens, title, callbackLabel, submit`) from that computer. For
   a token integration, `signIn` is omitted: ask for its token on that computer.
-- Open `current.signIn.opens` with the existing remote sign-in forwarding
+- With the new remote sign-in capability open `current.signIn.opens` on the
+  initiating computer. Send status, cancel, and a pasted callback address to
+  `current.callbackComputer` (the initiating computer for the new path).
+  For older clients or target computers, the legacy path is still usable:
+  open `current.signIn.opens` with the existing remote sign-in forwarding
   armed for **current.computer**. Keep that addressed client alive for the
  listener lifetime, and close its forwarding before opening the next page. Forward the address directly to
   **that computer's** `POST kuvo/marketplace/apps/:id/finish` with
   `{attempt:current.signIn.attempt,address}`. A local browser can finish
   directly when it is on that computer; otherwise #923's callback forwarding
   or Paste the Address Instead supplies the address. The target validates
-  the address/state/attempt and exchanges the code locally. Never send the
-  callback or token to the coordinator or store either in shared settings.
+  the address/state/attempt and exchanges the code locally. In that legacy path do not send the
+  callback to the coordinator. Never store the callback or token in shared settings.
   Token apps use that computer's existing `POST .../connect {token}` instead.
 - `POST .../sign-in-all {action:"next",attempt,computer:current.computer}`
   polls progress on the coordinator and advances only after the current
@@ -90,7 +94,7 @@ for the wrong computer. The integration itself is added across the setup. Direct
 with an explicit `computer` key must be sent to that computer, otherwise they
 are refused before starting OAuth or saving a token.
 
-Removal is a shared change on the main computer, not a local disconnect. A member
+All-computers removal is a shared change on the main computer, not a local disconnect. A member
 checks the main's signed commit receipt and the accepted installation revision
 before reporting success. A main advertising `marketplace.app-snapshot` attaches
 the signed Marketplace state to its reply, or answers an explicit refresh; with
@@ -108,3 +112,46 @@ but cannot retain the new removal or installation markers when rewriting the
 installation list. The missed-removal protection therefore requires an updated
 main; an already valid credential is not erased merely because an older main
 omits the new optional field.
+
+## Per-computer checklist (Rust)
+
+The `marketplace.remote-sign-in` capability adds the checklist to installed, sign-in-requiring
+web integrations in both `GET kuvo/marketplace` and `GET kuvo/marketplace/apps/:id`.
+Each `signIns` row has `computer` (setup id), `name`, `here` (boolean), `state`,
+`words`, and `actions` (id and title). `at` is the known sign-in time in milliseconds;
+`line` is an optional explanation. States are signed-in, not-signed-in, signing-in,
+refused, away, cant-keep, and vault-locked. The row summary is
+`signedIn: {count, of, words}`; it counts confirmed sign-ins, including every computer
+in the denominator. Older clients can continue to use `connection`, `actions` and the previous routes.
+New integration-wide actions are in `checklistActions`; row actions may contain a token
+form or be disabled with an explanatory line. Token entry is only accepted on its owning computer.
+
+POST to `kuvo/marketplace/apps/:id/sign-in`, `sign-in-again`, `try-again`,
+or `sign-out` with `{computer}`. OAuth actions return a single browser page and attempt;
+`status`, `finish` (paste the entire callback address), and `cancel` continue that attempt
+on the computer where it began. The target makes the authorization request and retains
+the verifier and grant; the initiating computer receives the callback and forwards only
+the one-time authorization result to the target over the encrypted peer channel.
+This is immediate peer mail in memory, not the durable mutation queue. No verifier,
+client secret, or token is sent to the initiating computer. The target records a
+refusal using fixed safe words (never the provider’s free-form description), and
+keeps that result across a resident restart until retry or removal.
+`sign-in-all` retains its start/next/skip/cancel contract and offers one sign-in at a time,
+skipping computers that cannot currently sign in.
+
+The browse result's optional `reminders` contains returning computers with missing sign-ins:
+`{computer,name,words,integrations:[{id,name}],actions:[{id,title}]}`. POST
+`kuvo/marketplace/reminders/later` with `{computer}` dismisses that return's reminder.
+A notice disappears when all the listed integrations have been signed in there.
+
+Custom integrations use the remote MCP server's public initialize metadata name when
+available, with `host` separately (the legacy `address` still includes the scheme and port). A server requiring authentication before it
+reveals metadata uses its host as the default name; the user can rename it. POST `kuvo/marketplace/apps/:id/rename` with `{name}` changes the shared
+display name, not the identity or sign-in. The existing logo route serves supported
+server-provided icons. POST `kuvo/marketplace/apps/:id/remove` accepts `{scope:"here"|"all"}`.
+Legacy DELETE `kuvo/marketplace/apps/:id` retains its previous all-computers
+meaning without a body; it also accepts an explicit scope. A local removal never
+deletes another computer's grant or the shared installation. Its row carries optional
+`removedHere: true` and is excluded from reminders and sign-in-all until explicitly re-added.
+Reminders are retained in the observing resident for that return; a later return after
+another absence can raise a new notice.

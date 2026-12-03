@@ -34,6 +34,7 @@ struct Network {
     computers: Mutex<HashMap<String, Weak<MarketplaceService>>>,
     lab_away: AtomicBool,
     legacy_lab: AtomicBool,
+    cant_keep_lab: AtomicBool,
     keys: Mutex<HashMap<String, String>>,
     removal_reply: Mutex<Option<(u16, Value)>>,
 }
@@ -50,9 +51,11 @@ impl MarketplacePeers for Peer {
                 name: name.into(),
                 here: name == self.key,
                 available: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
+                present: name != "Lab" || !self.network.lab_away.load(Ordering::SeqCst),
                 supports_skill_removal: true,
                 supports_integrations: true,
-                supports_fleet: true,
+                supports_fleet: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
+                supports_remote_sign_in: name != "Lab" || !self.network.cant_keep_lab.load(Ordering::SeqCst),
                 supports_app_snapshot: name != "Lab" || !self.network.legacy_lab.load(Ordering::SeqCst),
             })
             .collect()
@@ -72,6 +75,7 @@ impl MarketplacePeers for Peer {
         let peer = self.network.computers.lock().unwrap().get(&name).and_then(Weak::upgrade);
         Box::pin(async move {
             match peer {
+                Some(peer) if kuvo_peers::memory_read::marketplace_sign_in_item(&act.item) => peer.marketplace_memory_sign_in(act).await,
                 Some(peer) => peer.marketplace_for_peer(act).await,
                 None => (503, json!({"message":"That computer is away."})),
             }
@@ -102,6 +106,15 @@ impl Provider {
                 .unwrap()
         };
         match path.as_str() {
+            "/metadata" => reply(200, json!({
+                "jsonrpc":"2.0","id":1,"result":{
+                    "protocolVersion":"2025-06-18","capabilities":{},
+                    "serverInfo":{"name":"Fixture Cloud","version":"1","icons":[
+                        {"src":"https://untrusted.example.invalid/icon.png"},
+                        {"src":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0xkAAAAASUVORK5CYII="}
+                    ]}
+                }
+            })),
             "/mcp" => {
                 let auth = req
                     .headers()
@@ -376,6 +389,7 @@ async fn marketplace_custom_add_does_not_sign_in_on_the_coordinator_when_another
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
     });
@@ -424,6 +438,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(true),
+        cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
     });
@@ -752,8 +767,10 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     let response = client.get(remote["opens"].as_str().unwrap()).send().await.unwrap();
     let address = response.headers()["location"].to_str().unwrap();
     let body = json!({"attempt":remote["attempt"],"address":address});
-    assert_eq!(ask(&a, http::Method::POST, "example/finish", Some(body.clone())).await.0, 404);
-    let (code, result) = ask(&b, http::Method::POST, "example/finish", Some(body)).await;
+    // The new remote flow uses Studio's browser-return port; pasting its
+    // callback on Studio must forward to Desk, not store any grant here.
+    assert_eq!(url::Url::parse(address).unwrap().port(), a.connections.relay_port());
+    let (code, result) = ask(&a, http::Method::POST, "example/finish", Some(body)).await;
     assert_eq!(code, 200, "{result}");
     assert_eq!(result["problems"], json!([]));
     assert!(b_vault.with_vault(|v| Ok(v.made())).unwrap());
@@ -825,6 +842,15 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(skipped["state"], "finished");
     assert_eq!(skipped["computers"][2]["state"], "not-signed-in");
     assert_eq!(skipped["computers"][2]["skipped"], true);
+    // A computer still online but running a release before per-computer sign-in
+    // is not away, and it must not open a provider page in the bulk flow.
+    network.cant_keep_lab.store(true, Ordering::SeqCst);
+    let (_, unsupported) = ask(&a, http::Method::POST, "example/sign-in-all", Some(json!({"action":"start"}))).await;
+    assert_eq!(unsupported["state"], "finished");
+    assert!(unsupported.get("current").is_none());
+    assert_eq!(unsupported["computers"][2]["state"], "unavailable");
+    assert_eq!(provider.issued.lock().unwrap().len(), 2);
+    network.cant_keep_lab.store(false, Ordering::SeqCst);
     network.lab_away.store(true, Ordering::SeqCst);
     let (_, flow) = ask(
         &a,
@@ -846,7 +872,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     )
     .await;
     assert_eq!(flow["current"]["computer"], "Lab");
-    finish(&c, &flow["current"]["signIn"], &client).await;
+    finish(&a, &flow["current"]["signIn"], &client).await;
     let (_, done) = ask(
         &a,
         http::Method::POST,
@@ -947,6 +973,7 @@ async fn marketplace_removal_and_same_name_readd_while_a_computer_is_away() {
         computers: Default::default(),
         lab_away: AtomicBool::new(false),
         legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
     });
@@ -1055,6 +1082,7 @@ async fn marketplace_member_deletes_on_the_main_and_requires_a_committed_removal
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
         keys: Mutex::new(HashMap::from([("Studio".into(), primary_key), ("Desk".into(), member_key)])),
         removal_reply: Default::default(),
     });
@@ -1114,6 +1142,7 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
         computers: Default::default(),
         lab_away: AtomicBool::new(true),
         legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
         keys: Default::default(),
         removal_reply: Default::default(),
     });
@@ -1130,5 +1159,66 @@ async fn marketplace_missing_setup_does_not_fall_back_to_old_local_installations
     assert_eq!(ask(&svc, http::Method::DELETE, "example", None).await.0, 503);
     assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap(), old);
     relay.stop().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn marketplace_names_custom_servers_and_removes_an_integration_only_here() {
+    let root = tempfile::tempdir().unwrap();
+    let network = Arc::new(Network {
+        computers: Default::default(),
+        lab_away: AtomicBool::new(true),
+        legacy_lab: AtomicBool::new(false),
+        cant_keep_lab: AtomicBool::new(false),
+        keys: Default::default(),
+        removal_reply: Default::default(),
+    });
+    let (provider, client, server) = provider().await;
+    let (a, _, a_relay) = computer(root.path(), "Studio", network.clone(), client.clone(), None).await;
+    let (b, _, b_relay) = computer(root.path(), "Desk", network, client, None).await;
+    let address = format!("{}/metadata", provider.origin);
+    let (status, preview) = ask(&a, http::Method::POST, "custom", Some(json!({"input":address,"check":true}))).await;
+    assert_eq!(status, 200, "{preview}");
+    assert_eq!(preview["title"], "Fixture Cloud");
+    assert_eq!(preview["name"], "Fixture Cloud");
+    assert_eq!(preview["id"], "fixture-cloud");
+    assert_eq!(preview["address"], provider.origin);
+    // The name may change after the preview, but the icon still comes from the endpoint.
+    let (status, added) = ask(&a, http::Method::POST, "custom", Some(json!({"input":address,"title":"Our Cloud"}))).await;
+    assert_eq!(status, 200, "{added}");
+    let app = a.require_app("our-cloud").unwrap();
+    assert_eq!(app.title, "Our Cloud");
+    assert!(app.logo.as_ref().is_some_and(|l| l.starts_with("data:image/png;base64,")));
+    assert_eq!(b.shared_mutation("save-app", &json!({"app":app})).await.0, 200);
+    let (status, card) = ask(&a, http::Method::GET, "our-cloud", None).await;
+    assert_eq!(status, 200);
+    assert_eq!(card["name"], "Our Cloud");
+    assert_eq!(card["logo"], "kuvo/marketplace/apps/our-cloud/logo");
+    let (mime, logo) = a.connections.custom_logo(&app).await.unwrap();
+    assert_eq!(mime, "image/png");
+    assert_eq!(logo, STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0xkAAAAASUVORK5CYII=").unwrap());
+    let (status, rename) = ask(&a, http::Method::POST, "our-cloud/rename", Some(json!({"name":"Cloud at work"}))).await;
+    assert_eq!(status, 200, "{rename}");
+    let (_, card) = ask(&a, http::Method::GET, "our-cloud", None).await;
+    assert_eq!(card["name"], "Cloud at work");
+    assert_eq!(card["logo"], "kuvo/marketplace/apps/our-cloud/logo");
+    let index = |computer: &str| -> Value {
+        let path = root.path().join(computer).join("box/marketplace/mcp-tools-v1.json");
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    assert!(index("Studio")["marketplace-our-cloud"].is_object());
+    assert!(index("Desk")["marketplace-our-cloud"].is_object());
+    let (status, removed) = ask(&a, http::Method::DELETE, "our-cloud", Some(json!({"scope":"here"}))).await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(index("Studio")["marketplace-our-cloud"], Value::Null);
+    assert!(index("Desk")["marketplace-our-cloud"].is_object());
+    assert!(a.require_app("our-cloud").is_ok()); // the setup's installation still exists
+    let (_, card) = ask(&a, http::Method::GET, "our-cloud", None).await;
+    assert_eq!(card["connection"], "sign-in");
+    let (status, added) = ask(&a, http::Method::POST, "our-cloud/add", Some(json!({}))).await;
+    assert_eq!(status, 200, "{added}");
+    assert!(index("Studio")["marketplace-our-cloud"].is_object());
+    a_relay.stop().await;
+    b_relay.stop().await;
     server.abort();
 }
