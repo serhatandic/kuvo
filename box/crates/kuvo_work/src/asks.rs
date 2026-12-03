@@ -34,6 +34,7 @@ pub struct Asks {
     machine: Option<String>,
     engine: Engine,
     browser: Option<kuvo_services::browser::manager::BrowserAsks>,
+    vault: Option<Arc<kuvo_services::vault::Resident>>,
     /// The conversation each asking session goes to, and its name, as the engine said them.
     conversations: Arc<Mutex<HashMap<String, Conversation>>>,
 }
@@ -196,6 +197,7 @@ impl Asks {
             machine,
             engine,
             browser: None,
+            vault: None,
             conversations: Arc::default(),
         }
     }
@@ -203,6 +205,29 @@ impl Asks {
     pub fn with_browser(mut self, browser: kuvo_services::browser::manager::BrowserAsks) -> Self {
         self.browser = Some(browser);
         self
+    }
+
+    pub fn with_vault(mut self, vault: Arc<kuvo_services::vault::Resident>) -> Self {
+        self.vault = Some(vault);
+        self
+    }
+
+    fn offers_to_save(&self, host: &str) -> bool {
+        kuvo_services::vault::Resident::browser_site(host).is_some()
+            && self
+                .run
+                .parent()
+                .is_some_and(|home| kuvo_services::browser::offers_to_save(home, host))
+    }
+
+    async fn vault_client(&self, request: &kuvo_server::DispatchRequest) -> bool {
+        let Some(vault) = self.vault.clone() else {
+            return false;
+        };
+        let request = request.clone();
+        tokio::task::spawn_blocking(move || vault.browser_client(&request))
+            .await
+            .unwrap_or(false)
     }
 
     /// The conversation an ask goes to: a subagent's is the one it works for, which shows it and
@@ -250,10 +275,26 @@ impl Asks {
         Some(found)
     }
 
+    fn asked_now(&self) -> Vec<Map<String, Value>> {
+        // The Rust browser's asks are owned by this resident, not by a
+        // separate browser tool process with a browser.pid file.
+        let live = self
+            .browser
+            .as_ref()
+            .map(|browser| browser.pending())
+            .unwrap_or_default();
+        if live.is_empty() {
+            return read_asks(&self.run);
+        }
+        live.into_iter()
+            .filter_map(|ask| ask.as_object().cloned())
+            .collect()
+    }
+
     /// What's asked now, as `kuvo/asks` lists it.
-    async fn said(&self) -> Value {
+    async fn said(&self, show_saved: bool) -> Value {
         let mut asks = Vec::new();
-        for mut ask in read_asks(&self.run) {
+        for mut ask in self.asked_now() {
             let conversation = match ask.get("session").and_then(Value::as_str) {
                 Some(session) if !session.is_empty() => self.conversation_of(session).await,
                 _ => None,
@@ -262,30 +303,56 @@ impl Asks {
                 ask.insert("session".into(), json!(conversation.id));
             }
             let asker = conversation.as_ref().and_then(|each| each.name.as_deref());
-            asks.push(listed(&ask, self.machine.as_deref(), asker));
+            let mut row = listed(&ask, self.machine.as_deref(), asker);
+            if show_saved
+                && row["kind"] == "signIn"
+                && self.browser.as_ref().is_some_and(|browser| {
+                    browser
+                        .pending()
+                        .iter()
+                        .any(|pending| pending["id"] == row["id"])
+                })
+                && let Some(vault) = self.vault.clone()
+                && let Some(origin) = ask.get("origin").and_then(Value::as_str).map(str::to_owned)
+            {
+                row["offersToSave"] =
+                    json!(row["password"] == true && self.offers_to_save(&origin));
+                if let Ok(Ok(choices)) =
+                    tokio::task::spawn_blocking(move || vault.browser_saved_choices(&origin)).await
+                {
+                    row["savedItems"] = json!(choices);
+                }
+            }
+            asks.push(row);
         }
         json!({ "asks": asks })
     }
 
     pub fn register(self, routes: &mut Registry) {
         let here = self.clone();
-        routes.register::<list::Spec, _, _>(Access::Any, move |_| {
+        routes.register::<list::Spec, _, _>(Access::Any, move |call| {
             let asks = here.clone();
-            async move { Ok(RouteReply::json::<200>(typed(asks.said().await)?)) }
+            async move {
+                let show_saved = asks.vault_client(&call.request).await;
+                Ok(RouteReply::json::<200>(typed(asks.said(show_saved).await)?))
+            }
         });
         let here = self.clone();
         routes.register::<events::Spec, _, _>(Access::Any, move |call| {
             let asks = here.clone();
             async move {
+                let show_saved = asks.vault_client(&call.request).await;
                 Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                     let mut last: Option<Value> = None;
                     let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
                     files.set_files(vec![asks.run.join("browser.pid"), asks.run.join("browser-asks.json")]);
                     let mut states = asks.engine.states();
+                    let mut vault_changes = asks.vault.as_ref().map(|vault| vault.changes());
+                    let mut live_asks = asks.browser.as_ref().map(|browser| browser.changes());
                     let mut watched = None;
                     let mut exited = None;
                     loop {
-                        let said = asks.said().await;
+                        let said = asks.said(show_saved).await;
                         let has_asks = said["asks"].as_array().is_some_and(|rows| !rows.is_empty());
                         let id = if has_asks {
                             std::fs::read_to_string(asks.run.join("browser.pid")).ok()
@@ -305,6 +372,14 @@ impl Asks {
                             () = call.cancel.cancelled() => break,
                             _ = files.changed() => {},
                             changed = states.changed() => if changed.is_err() { break; },
+                            changed = async { match &mut live_asks {
+                                Some(changes) => changes.changed().await,
+                                None => std::future::pending().await,
+                            } } => if changed.is_err() { live_asks = None; },
+                            changed = async { match &mut vault_changes {
+                                Some(changes) => changes.changed().await,
+                                None => std::future::pending().await,
+                            } } => if changed.is_err() { vault_changes = None; },
                             _ = async { match &mut exited {
                                 Some(exit) => { let _ = exit.await; }, None => std::future::pending().await,
                             } } => { exited = None; },
@@ -323,24 +398,66 @@ impl Asks {
                     .and_then(|id| percent_encoding::percent_decode_str(id).decode_utf8().ok())
                     .map(|id| id.into_owned())
                     .unwrap_or_default();
-                let Some(ask) = read_asks(&asks.run).into_iter().find(|ask| ask["id"] == id) else {
-                    return Err(Refusal::new(StatusCode::NOT_FOUND, ""));
+                let live = asks.browser.as_ref().is_some_and(|browser|
+                    browser.pending().iter().any(|pending| pending["id"] == id));
+                let claim = if live {
+                    Some(asks.browser.as_ref().and_then(|browser| browser.claim(&id)).ok_or_else(|| {
+                        Refusal::new(StatusCode::CONFLICT, "Someone is already answering this browser ask.")
+                    })?)
+                } else { None };
+                let ask = if let Some(claim) = claim.as_ref() {
+                    claim.params.as_object().cloned()
+                } else {
+                    read_asks(&asks.run).into_iter().find(|ask| ask["id"] == id)
+                }.ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, ""))?;
+                let given: Value = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
+                let origin = ask.get("origin").and_then(Value::as_str).unwrap_or_default();
+                let mut saved = false;
+                let answer = if ask["kind"] == "signIn" && given["answer"] == "signIn" && given["savedId"].is_string() {
+                    let Some(vault) = asks.vault.as_ref().filter(|_| claim.as_ref().is_some_and(|claim| claim.waiting())) else {
+                        return Err(Refusal::new(StatusCode::BAD_REQUEST, "That saved sign-in isn't available here."));
+                    };
+                    let changed = given["savedChanged"].as_u64().ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, "Pick the saved sign-in again."))?;
+                    vault.browser_saved_login(
+                        &call.request, origin,
+                        given["savedId"].as_str().unwrap_or_default(),
+                        changed,
+                        ask.get("session").and_then(Value::as_str).unwrap_or_default(),
+                    ).await?
+                } else {
+                    let Some(answer) = answer_of(&ask, &given) else {
+                        return Err(Refusal::new(StatusCode::BAD_REQUEST,
+                            if given.get("saved").is_some_and(|saved| !saved.is_null()) { "Pick the saved sign-in again." } else { "" }));
+                    };
+                    if answer["type"] == "signIn" && given["save"] == true {
+                        let Some(site) = kuvo_services::vault::Resident::browser_site(origin).filter(|_| asks.offers_to_save(origin)) else {
+                            return Err(Refusal::new(StatusCode::BAD_REQUEST, "Saving this site's sign-in isn't enabled."));
+                        };
+                        let Some(vault) = asks.vault.as_ref().filter(|_| claim.as_ref().is_some_and(|claim| claim.waiting())) else {
+                            return Err(Refusal::new(StatusCode::BAD_REQUEST, "Saving isn't available in this browser."));
+                        };
+                        let Some(password) = answer["password"].as_str().filter(|password| !password.is_empty()) else {
+                            return Err(Refusal::new(StatusCode::BAD_REQUEST, "There is no password to save."));
+                        };
+                        let username = answer["username"].as_str().unwrap_or_default();
+                        let name = given["saveName"].as_str().filter(|name| !name.trim().is_empty())
+                            .map(str::to_owned).unwrap_or_else(|| if username.is_empty() { site.clone() } else { format!("{site} · {username}") });
+                        let item = json!({"kind":"login","name":name,"sites":[site],"username":username,
+                            "signInOnly":true,"values":{"password":password},"onlyHere":given["saveOnlyHere"] == true});
+                        // Saving is an explicit client choice; the accepted
+                        // item stays if the browser closes during this write.
+                        vault.add_from_client(&call.request, item.as_object().cloned().unwrap_or_default()).await?;
+                        saved = true;
+                    }
+                    answer
                 };
-                let given: Value =
-                    serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
-                let Some(answer) = answer_of(&ask, &given) else {
-                    let saved = given.get("saved").is_some_and(|saved| !saved.is_null());
-                    return Err(Refusal::new(
-                        StatusCode::BAD_REQUEST,
-                        if saved {
-                            "Saved passwords are on your Mac: type this one."
-                        } else {
-                            ""
-                        },
-                    ));
-                };
-                let taken = asks.browser.as_ref().is_some_and(|browser| browser.answer(&id, answer.clone()));
-                if !taken && !give(&asks.run, &id, answer).await {
+                if let Some(claim) = claim {
+                    if !claim.answer(answer) {
+                        return Err(Refusal::new(StatusCode::CONFLICT,
+                            if saved { "The sign-in was saved, but that browser ask is no longer waiting." }
+                            else { "That browser ask is no longer waiting." }));
+                    }
+                } else if !give(&asks.run, &id, answer).await {
                     return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, ""));
                 }
                 Ok(RouteReply::json::<200>(typed(json!({}))?))

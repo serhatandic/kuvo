@@ -23,6 +23,7 @@ const CHECK: &[u8] = b"kuvo-vault-check";
 pub struct Encrypted {
     folder: PathBuf,
     keys: Option<Keys>,
+    system: super::system_key::Store,
 }
 
 struct Keys {
@@ -40,9 +41,32 @@ struct Wrapped {
 
 impl Encrypted {
     pub fn new(home: &Path) -> Self {
+        let folder = home.join("box/vault");
+        let system = super::system_key::Store::new(&folder);
         Self {
-            folder: home.join("box/vault"),
+            folder,
             keys: None,
+            system,
+        }
+    }
+
+    pub(super) fn fixture(home: &Path) -> Self {
+        let folder = home.join("box/vault");
+        let system = super::system_key::Store::fixture(&folder);
+        Self {
+            folder,
+            keys: None,
+            system,
+        }
+    }
+
+    /// A missing saved key is the one-time legacy migration case. A safe store
+    /// error leaves the vault locked and may be retried without altering anything.
+    pub fn prime(&mut self) {
+        if self.keys.is_none() && self.made() {
+            if let Ok(Some(unlock)) = self.system.read() {
+                self.keys = self.unwrap(unlock);
+            }
         }
     }
 
@@ -60,7 +84,23 @@ impl Encrypted {
             return Err(Error::refused(409, "This computer has a vault already."));
         }
         let store = crypto::random()?;
-        let unlock = crypto::random()?;
+        // Never overwrite a surviving vault if its wrapped key file is missing.
+        for entry in [
+            "items.json",
+            "grants.json",
+            "paused.json",
+            "values",
+            "transaction-v1",
+        ] {
+            if self.folder.join(entry).exists() {
+                return Err(Error::refused(409, super::TAMPERED));
+            }
+        }
+        let unlock = match self.system.read()? {
+            Some(key) => key,
+            None => crypto::random()?,
+        };
+        self.system.save(&unlock)?;
         let wrapped = Wrapped {
             v: 1,
             wrapped: crypto::seal(&unlock, Zeroizing::new(store.to_vec()), WRAP_AAD)?,
@@ -76,39 +116,45 @@ impl Encrypted {
     }
 
     pub fn unlock(&mut self, supplied: &str) -> bool {
+        self.unlock_legacy(supplied).unwrap_or(false)
+    }
+
+    pub fn unlock_legacy(&mut self, supplied: &str) -> Result<bool> {
         let supplied = Zeroizing::new(crypto::decode_base64(supplied));
         if supplied.len() != 32 {
-            return false;
+            return Ok(false);
         }
         let mut unlock = Zeroizing::new([0; 32]);
         unlock.copy_from_slice(&supplied);
         if let Some(keys) = &self.keys {
-            return bool::from(keys.unlock.ct_eq(&*unlock));
+            return Ok(bool::from(keys.unlock.ct_eq(&*unlock)));
         }
-        let Ok(bytes) = fs::read(self.folder.join("key.json")) else {
-            return false;
+        let Some(keys) = self.unwrap(unlock) else {
+            return Ok(false);
         };
-        let Ok(wrapped) = serde_json::from_slice::<Wrapped>(&bytes) else {
-            return false;
-        };
+        self.system.save(&keys.unlock)?;
+        self.keys = Some(keys);
+        Ok(true)
+    }
+
+    fn unwrap(&self, unlock: Key) -> Option<Keys> {
+        let bytes = fs::read(self.folder.join("key.json")).ok()?;
+        let wrapped = serde_json::from_slice::<Wrapped>(&bytes).ok()?;
         if !bool::from(
             STANDARD
                 .encode(*crypto::hmac(&*unlock, &[CHECK]))
                 .as_bytes()
                 .ct_eq(wrapped.check.as_bytes()),
         ) {
-            return false;
+            return None;
         }
-        let Some(plain) = crypto::open(&unlock, &wrapped.wrapped, WRAP_AAD) else {
-            return false;
-        };
+        let plain = crypto::open(&unlock, &wrapped.wrapped, WRAP_AAD)?;
         if plain.len() != 32 {
-            return false;
+            return None;
         }
         let mut store = Zeroizing::new([0; 32]);
         store.copy_from_slice(&plain);
-        self.keys = Some(Keys { store, unlock });
-        true
+        Some(Keys { store, unlock })
     }
 
     pub fn unlock_key(&self) -> Option<Secret> {
