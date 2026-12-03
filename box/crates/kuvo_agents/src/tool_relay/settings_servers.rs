@@ -32,7 +32,7 @@ pub trait EngineApi: Send + Sync + 'static {
 pub struct SettingsServers {
     home: PathBuf,
     engine: Arc<dyn EngineApi>,
-    read: Mutex<HashMap<PathBuf, (Instant, ComputerServers)>>,
+    read: Mutex<HashMap<PathBuf, (Instant, Option<(std::time::SystemTime, u64)>, ComputerServers)>>,
     /// The servers each folder signs in to: their sign-ins' names and addresses, by server.
     signing: Mutex<HashMap<PathBuf, HashMap<String, (String, String)>>>,
     sign_ins: Arc<McpSignIns>,
@@ -87,9 +87,12 @@ impl SettingsServers {
 impl ServerHost for SettingsServers {
     fn servers<'a>(&'a self, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async move {
+            let stamp = std::fs::metadata(self.home.join(kuvo_store::settings::FILE)).ok()
+                .and_then(|m| Some((m.modified().ok()?, m.len())));
             let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).cloned();
-            if let Some((at, servers)) = &known
+            if let Some((at, saved_stamp, servers)) = &known
                 && !fresh
+                && *saved_stamp == stamp
                 && at.elapsed() < READ_AGAIN
             {
                 return servers.clone();
@@ -97,12 +100,12 @@ impl ServerHost for SettingsServers {
             match self.read(directory).await {
                 Ok(servers) => {
                     let mut read = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    read.insert(directory.to_owned(), (Instant::now(), servers.clone()));
+                    read.insert(directory.to_owned(), (Instant::now(), stamp, servers.clone()));
                     servers
                 }
                 Err(error) => {
                     eprintln!("Kuvo could not read the MCP servers for {}: {error}", directory.display());
-                    known.map(|(_, servers)| servers).unwrap_or_default()
+                    known.map(|(_, _, servers)| servers).unwrap_or_default()
                 }
             }
         }

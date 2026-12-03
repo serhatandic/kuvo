@@ -61,6 +61,33 @@ test("an integration reaches every computer, away computers are offered again, a
   }, "The addition did not reach all three computers.", 30000);
   assert.equal(result.json.computers.length, 3);
   assert.equal(result.json.offered.length, 3);
+  // The actual peer residents keep their own credentials even with a fresh vault.
+  // This token fixture requires no provider request, and only the addressed
+  // resident may save it. A mistaken coordinator request must fail.
+  const deskKey = row("Desk")(result).key;
+  const tokenAdded = await primary("POST", base + "/custom", {
+    title: "Token example", url: "https://token.example.test/mcp", auth: "token",
+  }, app);
+  assert.equal(tokenAdded.status, 200, tokenAdded.text);
+  const tokenApp = base + "/token-example";
+  const deskDetail = await until(async () => {
+    const r = await desk.call("GET", tokenApp, undefined, app);
+    return r.status === 200 && r;
+  }, "The token app did not reach Desk.");
+  assert.equal(deskDetail.json.connection, "sign-in");
+  const wrong = await primary("POST", tokenApp + "/connect", { computer: deskKey, token: "test-fixture-token" }, app);
+  assert.equal(wrong.status, 409, wrong.text);
+  const connected = await desk.call("POST", tokenApp + "/connect", { computer: deskKey, token: "test-fixture-token" }, app);
+  assert.equal(connected.status, 200, connected.text);
+  assert.equal(connected.json.connection, "ready");
+  await until(async () => {
+    const r = await primary("GET", tokenApp + "/connections", undefined, app);
+    return row("Desk")(r)?.state === "connected" &&
+      row("Studio")(r)?.state === "not-signed-in" &&
+      row("Lab")(r)?.state === "not-signed-in";
+  }, "The sign-in was not kept only on Desk.");
+  assert.ok(readJSON(path.join(b.home, "box/marketplace/mcp-tools-v1.json"))["marketplace-token-example"]);
+  assert.ok(!readJSON(path.join(a.home, "box/marketplace/mcp-tools-v1.json"))["marketplace-token-example"]);
   await lab.proc.stop();
   await until(async () => row("Lab")(await primary("GET", connections, undefined, app))?.state === "away", "Lab stayed available.", 90000);
   const away = await primary("GET", connections, undefined, app);

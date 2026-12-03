@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
+
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.
 

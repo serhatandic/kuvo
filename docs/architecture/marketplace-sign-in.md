@@ -1,7 +1,10 @@
 # Integration sign-ins across computers (Rust)
 
 An installation is setup-wide; each computer's OAuth grant or access token is stored only in its own vault.
-OAuth refresh credentials are not copied. The following routes are available when
+OAuth refresh credentials are not copied. Sign-in prepares a computer's vault using its
+existing safe-store mechanism if it has not been made yet; this is not a locked vault.
+If the vault is locked or its safe store cannot be made, the sign-in fails on that computer,
+before opening the provider's page. The following routes are available when
 `kuvo/info.features` names `marketplace.sign-in-all`.
 
 For installed web apps whose `auth` is `oauth` or `token` (the existing app
@@ -18,11 +21,14 @@ For installed web apps whose `auth` is `oauth` or `token` (the existing app
   `offered` names the keys of computers presently able to start a sign-in.
   It is a level-triggered notice: after an away computer returns, read this
   again, including after a restart, and offer any newly listed computers.
+  The older local app-detail `connection` value derives from the same check:
+  `ready`, `sign-in` (missing or refused), `locked`, or `unavailable`.
 - `POST kuvo/marketplace/apps/:id/sign-in-all` with `{action:"start"}`.
   Returns `{attempt, state, computers, current?, cancelPending?}`. The attempt
   belongs to the computer answering this request; use that same computer for
   later progress requests. `state` is `running`, `finished`, or `cancelled`.
-  Every row uses the connection shape above. If running without a current computer, poll with `{action:"next",attempt}` until the installation reaches the remaining computers. `current:{computer, signIn?}`
+  Every row uses the connection shape above; a failed attempt to start on a computer can include
+  a `problem` with that computer's reason. If running without a current computer, poll with `{action:"next",attempt}` until the installation reaches the remaining computers. `current:{computer, signIn?}`
   names one computer only. `signIn` is the existing OAuth connect response
   (`attempt, opens, title, callbackLabel, submit`) from that computer. For
   a token integration, `signIn` is omitted: ask for its token on that computer.
@@ -78,6 +84,11 @@ To resolve a duplicate for an installed app, send the same explicit
 replacement decision to `POST kuvo/marketplace/apps/:id/add`. Recheck before retrying a partial replacement.
 To start the new fleet flow instead of the old local-only OAuth flow, send
 `signInAll:true` in the custom add request and call the start route after add.
+Older clients that supply another computer in a custom web add but expect the
+local-only OAuth reply get `signInError` naming that computer, not an OAuth page
+for the wrong computer. The integration itself is added across the setup. Direct `/connect` requests
+with an explicit `computer` key must be sent to that computer, otherwise they
+are refused before starting OAuth or saving a token.
 
 Removal is a shared change on the main computer, not a local disconnect. A member
 checks the main's signed commit receipt and the accepted installation revision
