@@ -33,6 +33,8 @@ pub(crate) struct Mode {
     pub approve_all: bool,
     pub read_only: bool,
     pub custom: CustomLaunch,
+    pub skills: Option<std::path::PathBuf>,
+    pub skills_key: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -148,6 +150,14 @@ pub(crate) trait Flavour: Send + Sync + 'static {
         _subagents: &crate::custom_subagents::Subagents,
     ) -> io::Result<CustomLaunch> {
         Ok(CustomLaunch::default())
+    }
+
+    /// Deliver the turn's skill set before opening its native session.
+    fn skills(
+        &self,
+        _set: &crate::skills::SkillSet,
+    ) -> io::Result<(Option<std::path::PathBuf>, String)> {
+        Ok(Default::default())
     }
 
     fn launch_key(&self, mode: &Mode, directory: &Path, model: &str) -> io::Result<String>;

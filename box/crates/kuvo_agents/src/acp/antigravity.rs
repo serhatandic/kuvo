@@ -876,11 +876,18 @@ impl Flavour for Antigravity {
         })
     }
 
+    fn skills(&self, set: &crate::skills::SkillSet) -> io::Result<(Option<PathBuf>, String)> {
+        Ok((None, set.antigravity(&self.home, &self.profile())?))
+    }
+
     fn launch_key(&self, mode: &Mode, _directory: &Path, _model: &str) -> io::Result<String> {
         let mut key =
             json!({"runtime": format!("{:?}", self.runtime()), "credential": self.credential()});
         if !mode.custom.key.is_empty() {
             key["subagents"] = json!(mode.custom.key);
+        }
+        if !mode.skills_key.is_empty() {
+            key["skills"] = json!(mode.skills_key);
         }
         Ok(key.to_string())
     }

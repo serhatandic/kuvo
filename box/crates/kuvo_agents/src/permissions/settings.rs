@@ -56,11 +56,12 @@ fn append_rules(info: &Value, rules: &mut Vec<Rule>) {
             .into_iter()
             .flatten()
             .filter_map(|policy| {
-                if policy["action"] != "tool.use" {
-                    return None;
-                }
                 let value = policy["resource"].as_str()?;
-                let (action, resource) = value.split_once(':').unwrap_or((value, "*"));
+                let (action, resource) = match policy["action"].as_str()? {
+                    "tool.use" => value.split_once(':').unwrap_or((value, "*")),
+                    "skill.use" => ("skill", value),
+                    _ => return None,
+                };
                 let resource = if resource.is_empty() { "*" } else { resource };
                 let effect = match policy["effect"].as_str()? {
                     "allow" => Effect::Allow,

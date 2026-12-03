@@ -228,6 +228,7 @@ export const Agent = {
       sandbox: options?.local?.sandboxOptions?.enabled,
       cwd: options?.local?.cwd,
       agents: options?.agents,
+      dirs: options?.local?.dirs,
       mcpServers: options?.mcpServers,
     });
     if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
@@ -238,6 +239,7 @@ export const Agent = {
       op: "resume",
       agentId: id,
       agents: options?.agents,
+      dirs: options?.local?.dirs,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,

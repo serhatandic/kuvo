@@ -485,6 +485,14 @@ impl Actor {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
             options["agents"] = Value::Object(agents);
         }
+        let skills = crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref())
+            .await?
+            .plugin(&self.shared.home)
+            .await?;
+        if let Some(skills) = &skills {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &skills))?));
+            options["local"]["dirs"] = json!([skills]);
+        }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
                 || w.outdated
@@ -501,6 +509,7 @@ impl Actor {
                     approving,
                     tools_hash.clone(),
                     credential.clone(),
+                    skills,
                     &cancel,
                 )
                 .await?,
@@ -595,6 +604,7 @@ impl Actor {
         approving: bool,
         tools_hash: String,
         credential: String,
+        skills: Option<PathBuf>,
         cancel: &CancellationToken,
     ) -> io::Result<Worker> {
         let (script, config) = worker::ensure_script(runtime_dir)?;
@@ -606,9 +616,12 @@ impl Actor {
                 .into_iter()
                 .map(PathBuf::from),
         );
-        let meta: Metadata = serde_json::from_value(json!({
+        let mut meta: Metadata = serde_json::from_value(json!({
             "provider": self.shared.provider, "kind": "cursor", "session": self.session_id, "sdk": CURSOR_SDK, "cursorAdapter": 1, "turns": {}
         })).unwrap_or_default();
+        if let Some(skills) = skills {
+            meta.insert("kuvoSkillSets".into(), json!([skills]));
+        }
         let start = Start {
             command,
             cwd: Some(self.directory.clone()),

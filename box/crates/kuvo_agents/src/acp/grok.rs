@@ -414,15 +414,39 @@ impl Flavour for Grok {
             .collect()
     }
 
-    fn custom_subagents(&self, subagents: &crate::custom_subagents::Subagents) -> io::Result<super::flavour::CustomLaunch> {
+    fn custom_subagents(
+        &self,
+        subagents: &crate::custom_subagents::Subagents,
+    ) -> io::Result<super::flavour::CustomLaunch> {
         let plugin = subagents.grok(self.home.root())?;
-        let key = plugin.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(super::flavour::CustomLaunch { key, plugin, config: None })
+        let key = plugin
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(super::flavour::CustomLaunch {
+            key,
+            plugin,
+            config: None,
+        })
+    }
+
+    fn skills(&self, set: &crate::skills::SkillSet) -> io::Result<(Option<PathBuf>, String)> {
+        let plugin = set.plugin_sync(&self.home)?;
+        let key = plugin
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok((plugin, key))
     }
 
     fn launch_key(&self, mode: &Mode, _directory: &Path, model: &str) -> io::Result<String> {
         let mut key = json!({"mode": Self::mode_args(mode), "credential": self.credential(), "threshold": self.threshold(model)});
-        if !mode.custom.key.is_empty() { key["subagents"] = json!(mode.custom.key); }
+        if !mode.custom.key.is_empty() {
+            key["subagents"] = json!(mode.custom.key);
+        }
+        if !mode.skills_key.is_empty() {
+            key["skills"] = json!(mode.skills_key);
+        }
         Ok(key.to_string())
     }
 
@@ -444,6 +468,9 @@ impl Flavour for Grok {
         let mut command: Vec<PathBuf> = vec![executable.path().into()];
         command.extend(before.into_iter().map(Into::into));
         command.push("agent".into());
+        if let Some(plugin) = &mode.skills {
+            command.extend(["--plugin-dir".into(), plugin.clone()]);
+        }
         if let Some(plugin) = &mode.custom.plugin {
             command.extend(["--plugin-dir".into(), plugin.clone()]);
         }
@@ -451,13 +478,17 @@ impl Flavour for Grok {
         command.push("stdio".into());
         let scratch = self.home.run().join("agents/tmp");
         kuvo_store::files::private_folder(&scratch)?;
+        let mut meta = Metadata::new();
+        if let Some(plugin) = &mode.skills {
+            meta.insert("kuvoSkillSets".into(), json!([plugin]));
+        }
         Ok(Launch {
             start: Start {
                 command,
                 cwd: Some(scratch),
                 env,
                 kind: HoldKind::JsonRpc,
-                meta: Metadata::new(),
+                meta,
                 limits: Limits::default(),
                 portable_requests: None,
             },
