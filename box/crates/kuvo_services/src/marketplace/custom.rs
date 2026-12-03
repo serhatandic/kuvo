@@ -177,6 +177,7 @@ impl MarketplaceService {
             origin: "custom".into(),
             headers,
             codemode: body["codemode"].as_bool().filter(|on| *on),
+            installation: None,
         };
         if has_authorization(&app) {
             app.auth = "open".into();
@@ -185,6 +186,7 @@ impl MarketplaceService {
             return no(400, "Enter a valid name and address.");
         }
         let catalog_taken = self.catalog.catalog().apps.iter().any(|a| a.id == id);
+        if let Err(answer) = self.refresh_installations().await { return answer; }
         let state = match self.read_state() { Ok(state) => state, Err(e) => return e };
         let installed = state.apps.iter().find(|a| a.id == id);
         let installed_taken = installed.is_some();
@@ -240,9 +242,15 @@ impl MarketplaceService {
         if status == 200 && new_flow {
             value["kind"] = json!("web");
             if app.auth == "oauth" && body["signInAll"] != true && !reuse {
-                match self.connections.start_sign_in(&app).await {
-                    Ok(flow) => value["signIn"] = flow,
-                    Err(e) => value["signInError"] = json!(e.message),
+                // Start only against the record the main actually kept, never the proposal.
+                match self.require_app(&id) {
+                    Ok(kept) if kept.url == app.url && kept.auth == app.auth => {
+                        match self.connections.start_sign_in(&kept).await {
+                            Ok(flow) => value["signIn"] = flow,
+                            Err(e) => value["signInError"] = json!(e.message),
+                        }
+                    }
+                    _ => value["signInError"] = json!("The integration was added. Wait for it to reach this computer before signing in."),
                 }
             }
         }

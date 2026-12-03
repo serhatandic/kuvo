@@ -5,6 +5,7 @@ bots.import
 bots.make.job
 file.preview
 help.setup-seen
+marketplace.app-snapshot
 marketplace.integrations
 marketplace.sign-in-all
 notices.retained
