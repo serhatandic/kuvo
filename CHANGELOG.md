@@ -17,6 +17,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
 - With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
 - Each computer can automatically archive inactive conversations or conversations whose pull request has merged, when enabled in settings.
+- The vault describes which computers hold its items, who can use them, SSH key fingerprints, and the progress and skipped sign-ins when bringing passwords over from Kuvo 0.7.
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.

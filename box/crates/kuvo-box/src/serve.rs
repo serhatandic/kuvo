@@ -226,6 +226,7 @@ pub async fn run(
         vault_machine,
     );
     vault.attach_engine(engine.clone());
+    vault.attach_computers(peers.reader());
     if let Some(relay) = peers.relay_handle() {
         vault.start_fleet(setup.handle(), peers.reader(), relay);
     }

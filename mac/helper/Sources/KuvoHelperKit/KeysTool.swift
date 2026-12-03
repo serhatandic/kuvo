@@ -126,16 +126,25 @@ public enum KeysTool {
                     try move.deleteOriginals()
                 }
                 say([:], 0)
+            case ["password-count"]:
+                guard !keychain.isLocked else { throw KeychainMove.Failure.locked("your saved sign-ins") }
+                switch keychain.internetPasswordsListed(creator: creator) {
+                case .success(let listed): say(["count": listed.count], 0)
+                case .failure(let refusal): throw KeychainMove.Failure.refusal("your saved sign-ins", refusal.status, in: keychain)
+                }
             case ["passwords"]:
                 guard saysDownAPipe else { usage("kuvo-keys says your saved sign-ins only down a pipe to the move that runs it.") }
                 say(try savedSignIns(keychain: keychain, askingIfNeeded: asks), 0)
             default:
-                usage("Usage: kuvo-keys copy --home <box> --helper <\(BoxHelperBundle.bundleName)> | delete-originals --home <box> | passwords --home <box>")
+                usage("Usage: kuvo-keys copy --home <box> --helper <\(BoxHelperBundle.bundleName)> | delete-originals --home <box> | passwords --home <box> | password-count --home <box>")
             }
         } catch let failure as KeychainMove.Failure {
             // (`error` and `status` are for the move's log; what you're shown it words from `reason`.)
             var answer: [String: Any] = ["error": failure.localizedDescription, "reason": failure.reason]
-            if case .refused(_, let status) = failure { answer["status"] = Int(status) }
+            switch failure {
+            case .refused(_, let status), .denied(_, let status): answer["status"] = Int(status)
+            default: break
+            }
             say(answer, 1)
         } catch {
             say(["error": error.localizedDescription, "reason": "failed"], 1)
@@ -214,14 +223,18 @@ public enum KeysTool {
         }
         var logins: [[String: Any]] = []
         for login in found {
-            switch keychain.internetPassword(server: login.server, account: login.account, creator: creator, askingIfNeeded: askingIfNeeded) {
+            let attempt = keychain.internetPasswordAttempt(server: login.server, account: login.account, creator: creator, askingIfNeeded: askingIfNeeded)
+            switch attempt.read {
             case .found(let data):
                 var entry: [String: Any] = ["host": login.server, "account": login.account, "password": String(decoding: data, as: UTF8.self)]
                 if let modified = login.modified { entry["modified"] = Int(modified.timeIntervalSince1970 * 1000) }
                 logins.append(entry)
             // (Gone meanwhile.)
             case .missing: continue
-            case .refused(let status): throw KeychainMove.Failure.refusal("\(login.account) at \(login.server)", status, in: keychain)
+            case .refused(let status):
+                let item = "\(login.account) at \(login.server)"
+                if attempt.denied { throw KeychainMove.Failure.denied(item, status) }
+                throw KeychainMove.Failure.refusal(item, status, in: keychain)
             }
         }
         return ["v": 1, "logins": logins]
@@ -248,10 +261,12 @@ extension KeychainMove.Failure {
 
     /// One word for what's reading the answer (the box's move), which decides what's next by it:
     /// `locked` only when the Keychain is; `not-allowed` when macOS kept an item from this program
-    /// (it would have asked, or you didn't allow it); `refused`, anything else it said.
+    /// (it would have asked, or Allow Once didn't hold); `denied` for an actual
+    /// interactive authorization refusal; `refused`, anything else it said.
     var reason: String {
         switch self {
         case .locked: "locked"
+        case .denied: "denied"
         case .refused(_, let status): [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled].contains(status) ? "not-allowed" : "refused"
         case .unchanged: "unchanged"
         case .copyMissing: "copy-missing"

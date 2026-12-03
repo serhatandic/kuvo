@@ -169,10 +169,18 @@ impl Item {
         crate::marketplace::connections::is_cred_name(&self.name) && self.fields.iter().any(|field| field == "oauth" || field == "token")
     }
 
+    pub(crate) fn ssh_description(&self) -> Option<super::ssh_keys::SshDescription> {
+        super::ssh_keys::SshDescription::from_public(self.ssh_public_key.as_deref()?)
+    }
+
     pub(super) fn public(&self) -> Value {
         let mut value = serde_json::to_value(self).expect("vault item serializes");
         let object = value.as_object_mut().expect("vault item object");
         for field in ["fleetSetup", "revision", "localOriginal"] { object.remove(field); }
+        if let Some(description) = self.ssh_description() {
+            let fields = serde_json::to_value(description).expect("SSH description serializes");
+            object.extend(fields.as_object().expect("SSH description object").clone());
+        }
         value
     }
 

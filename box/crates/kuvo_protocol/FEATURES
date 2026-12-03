@@ -26,6 +26,7 @@ vault.copies
 vault.grants-default
 vault.pause-setup
 vault.ssh-agent
+vault.ssh-key-check
 vault.ssh-keys
 vault.system-key
 work-queue.lifecycle
