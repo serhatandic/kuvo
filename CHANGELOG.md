@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Work Queue sidebar counts stay visible when one of your computers runs an older version.
+
 - When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
 
 - Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.

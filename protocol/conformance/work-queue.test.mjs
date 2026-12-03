@@ -4048,6 +4048,29 @@ test("a temporarily unreadable owner file remains in place without losing its wo
   assert.deepEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).json.items.map(item => item.title), ["Precious"]);
 });
 
+test("open sidebar counts include known rows even when an older peer left rows out", { timeout: 60000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust box sidebar counts.");
+  const { computer, relay } = await bench(t);
+  const studio = await computer("Studio");
+  const { member } = seedPeerSetup(studio.home, relay.url);
+  const root = path.join(studio.home, "run", "work-queue");
+  const stamp = { at: Date.now() - 60000, by: { user: true } };
+  const label = { id: "lbl_design", name: "Design", color: "sky" };
+  const row = (number, status) => ({ id: "wqi_" + String(number).padStart(20, "0"), owner: "usr_you", number, title: "Item " + number, status, order: number, priority: "normal", labels: [label.id], sessions: [], fileCount: 0, noteCount: 0, linkCount: 0, created: stamp, updated: stamp });
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  write(path.join(root, "labels.json"), JSON.stringify({ formatVersion: 1, labels: [label] }));
+  write(path.join(root, "queues", "usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: [row(1, "todo"), row(2, "done")] }));
+  write(path.join(root, "peers", member.key + ".json"), JSON.stringify({ formatVersion: 1, id: "wqt_abcdefgh", at: stamp.at, heard: stamp.at + 100, kind: "machine", items: [row(3, "todo"), row(4, "canceled")], untold: 54, owners: [], labels: [label] }));
+  const ask = studio.connect(await studio.start().ready());
+  for (const suffix of ["", "&statuses=done&rows=0"]) {
+    const answer = await ask("GET", "kuvo/work-queue?owner=all&glance=1&counts=1" + suffix);
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.computers.find(row => row.key === member.key).untold, 54);
+    assert.equal(answer.json.counts.open_total, 2);
+    assert.deepEqual(answer.json.counts.labels_open, { [label.id]: 2 });
+  }
+});
+
 test("a kept summary from an older computer is shown, and a future one is refused and survives unlink", { timeout: 60000 }, async t => {
   const { computer, relay } = await bench(t);
   const studio = await computer("Studio");

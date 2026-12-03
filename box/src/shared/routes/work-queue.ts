@@ -138,7 +138,8 @@ export const QUEUE_OWNER = object({ owner: string, kind: words("bot", "session",
  * (by its kind), on each computer (by its key, this box's own too), and how many are deleted. */
 export const QUEUE_COUNTS = object({ open: number, statuses: map(number), priorities: map(number), labels: map(number), sources: map(number), computers: map(number), removed: number,
   /** Open items across the owner's queue before search or filters; label ids include zero counts.
-   * Omitted if a pre-migration computer's last shared summary is known incomplete. */
+   * Count all known rows, including those in incomplete pre-migration summaries (whose
+   * omitted rows are reported by each computer's untold). Older boxes may omit these counts. */
   "open_total?": number, "labels_open?": map(number),
   /** Status totals after status narrowing; statuses itself ignores that narrowing. */
   "selected_statuses?": map(number),

@@ -51,6 +51,8 @@ pub struct Queue {
     /// It's a box from before it counted each label's open items and the whole queue's, and
     /// narrowed a view by status: it says none of those counts and lists every status.
     pub before_open_counts: bool,
+    /// A beta.57 answer with a pre-migration computer whose summary left rows out.
+    pub old_peer_untold: usize,
 }
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
@@ -569,13 +571,15 @@ impl Queue {
             let labels_open: serde_json::Map<String, Value> = self.labels.iter().filter_map(|label| label["id"].as_str()).map(|id| {
                 (id.to_owned(), json!(open.iter().filter(|item| item["labels"].as_array().is_some_and(|labels| labels.iter().any(|each| each == id))).count()))
             }).collect();
-            counts["labels_open"] = labels_open.into();
-            counts["open_total"] = json!(open.len());
+            if self.old_peer_untold == 0 {
+                counts["labels_open"] = labels_open.into();
+                counts["open_total"] = json!(open.len());
+            }
             counts["open_matching"] = json!(open_matching);
             counts["selected_statuses"] = counts["statuses"].clone();
             counts["statuses"] = chips.into();
         }
-        let computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
+        let mut computers = if self.items.iter().any(|item| item.get("computer").is_some()) {
             json!([
                 { "key": DEVBOX.0, "name": DEVBOX.1, "kind": DEVBOX.2, "id": "devbox", "at": now - 2.0 * MINUTE },
                 { "key": STUDIO.0, "name": STUDIO.1, "kind": STUDIO.2, "at": now - 3.0 * HOUR, "away": now - 2.0 * HOUR },
@@ -585,6 +589,11 @@ impl Queue {
         } else {
             json!([])
         };
+        if let Some(old) = computers.as_array_mut().into_iter().flatten().find(|computer| computer["key"] == OLD.0) {
+            if self.old_peer_untold > 0 {
+                old["untold"] = json!(self.old_peer_untold);
+            }
+        }
         // Each status as far down as asked, and how many more it has.
         let mut more = serde_json::Map::new();
         if let Some(rows) = filters.rows {

@@ -302,17 +302,53 @@ fn deleted_new_items_sub_items_and_empty_lists_go_with_the_chips(cx: &mut TestAp
     assert!(shown(cx, "queue-empty") && shown(cx, "queue-narrowed-0 items"));
 }
 
-/// A box from before the open counts and the statuses narrowing: the sidebar says no count rather
-/// than another one in their place, and the chips still narrow the list (drawn from the box's
-/// whole view), with counts that are right (#5360).
+/// A label with more open items than fit on the first page, and one closed item with the label.
+fn paged_design(stand_in: &StandIn) {
+    stand_in.many_done(97);
+    for ix in 0..97 {
+        stand_in.work_item_fixture(&format!("wqi_d{ix}"), json!({ "status": "todo", "labels": ["lbl_design"], "doneAt": null }), None);
+    }
+    stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
+}
+
+/// The sidebar shows the box's whole-queue counts, unaltered by filters or paging.
 #[gpui::test]
-fn an_older_box_without_the_open_counts_shows_none_and_still_narrows_by_status(cx: &mut TestAppContext) {
+fn the_sidebar_shows_open_counts_from_a_current_box(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    paged_design(&stand_in);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+    click(cx, "label-lbl_design");
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+}
+
+/// A beta.57 box omits only the sidebar counts if an older peer's last summary is incomplete.
+#[gpui::test]
+fn a_mixed_version_queue_keeps_its_sidebar_open_counts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_old_peer_untold(54);
+    stand_in.work_item_fixture("wqi_243", json!({ "computer": { "key": "key_old", "name": "old-mini", "kind": "mac" } }), None);
+    paged_design(&stand_in);
+    let raw = said(&stand_in, "kuvo/work-queue?owner=all&counts=1&rows=100");
+    assert!(raw["counts"].get("labels_open").is_none());
+    assert!(raw["computers"].as_array().unwrap().iter().any(|computer| computer["untold"] == 54));
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+    click(cx, "label-lbl_design");
+    click(cx, "queue-chip-done");
+    assert!(shown(cx, "queue-all-open-116") && shown(cx, "label-lbl_design-open-102"));
+}
+
+/// A box from before open counts and statuses narrowing: show known open items, not closed ones,
+/// and keep narrowing by the statuses it lists.
+#[gpui::test]
+fn an_older_box_without_the_open_counts_still_shows_open_counts_and_narrows_by_status(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.queue_before_open_counts();
+    stand_in.work_item_fixture("wqi_251", json!({ "labels": ["lbl_design"] }), None);
     let (_workspace, page, cx) = queue(cx, &stand_in);
-    // No open counts in the sidebar: never its count of every item (closed ones too) instead.
-    assert!(shown(cx, "queue-all") && shown(cx, "label-lbl_design"));
-    assert!(!(0..100).any(|n| shown(cx, &format!("queue-all-open-{n}")) || shown(cx, &format!("label-lbl_design-open-{n}")) || shown(cx, &format!("label-lbl_design-count-{n}"))));
+    assert!(shown(cx, "queue-all-open-19") && shown(cx, "label-lbl_design-open-5"));
     // The chips: the box's counts of each status, and its open count.
     assert!(shown(cx, "queue-chip-todo-count-6") && shown(cx, "queue-chip-open-count-19"));
     // A status with a label: it lists every status, and only the one picked is drawn.
