@@ -12,20 +12,18 @@ pub struct Shortcut {
 pub fn read(cx: &App) -> Vec<Shortcut> {
     let keymap = cx.key_bindings();
     let keymap = keymap.borrow();
-    let mut rows: Vec<_> = keymap.bindings().filter_map(|binding| {
+    // (In the order the keymap registers them, as each feature binds its own.)
+    keymap.bindings().filter_map(|binding| {
         let name = binding.action().name();
         if standard(name) { return None; }
-        let (area, title) = title(name).unwrap_or(("Kuvo", "Shortcut"));
+        let (area, title) = title(name).unwrap_or(("General", "Shortcut"));
         Some(Shortcut {
             area: area.into(),
             title: title.into(),
             keys: binding.keystrokes().iter().map(|key| glyphs(key.inner())).collect::<Vec<_>>().join(" "),
             context: binding.predicate().map(|p| p.to_string()).unwrap_or_default(),
         })
-    }).collect();
-    // (One flat list, by what each does, as a keymap reads.)
-    rows.sort_by(|a, b| (&a.title, &a.context, &a.keys).cmp(&(&b.title, &b.context, &b.keys)));
-    rows
+    }).collect()
 }
 
 /// A keystroke as a Mac's menus write it: its modifiers' glyphs in the Mac's order, then its key
@@ -40,7 +38,7 @@ pub fn glyphs(stroke: &gpui::Keystroke) -> String {
         }
     }
     said.push_str(&match stroke.key.as_str() {
-        "enter" => "⏎".to_owned(),
+        "enter" => "↩".to_owned(),
         "escape" => "esc".to_owned(),
         "backspace" => "⌫".to_owned(),
         "delete" => "⌦".to_owned(),
@@ -81,50 +79,50 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "kuvo::ToggleSidebar" => ("General", "Show or hide the sidebar"),
         "kuvo::ShowChanges" => ("General", "Show Changes"),
         "kuvo::ShowFiles" => ("General", "Show Files"),
-        "area::ShowSettings" => ("Navigation", "Open Settings"),
-        "area::ShowAccounts" => ("Navigation", "Open Accounts"),
-        "area::ShowQueue" => ("Navigation", "Show Work Queue"),
-        "area::ShowBots" => ("Navigation", "Show Bots"),
-        "area::ShowSessions" => ("Navigation", "Show Sessions"),
-        "area::ShowComputers" => ("Navigation", "Show Computers"),
-        "area::ShowUsage" => ("Navigation", "Show Insights"),
-        "area::ShowLibrary" => ("Navigation", "Show Library"),
-        "area::ShowMarketplace" => ("Navigation", "Show Marketplace"),
-        "area::Back" => ("Navigation", "Go back"),
-        "area::Forward" => ("Navigation", "Go forward"),
-        "app_menu::Hide" => ("App menu", "Hide Kuvo"),
-        "app_menu::HideOthers" => ("App menu", "Hide other apps"),
-        "app_menu::Minimize" => ("App menu", "Minimize the window"),
-        "composer::SendQueued" => ("Writing messages", "Queue for after the run"),
-        "composer::ChooseModel" => ("Writing messages", "Choose model"),
-        "edit_sent::SendEdit" => ("Writing messages", "Send the edited message"),
-        "model_picker::Next" => ("Choosing models", "Next model"),
-        "model_picker::Previous" => ("Choosing models", "Previous model"),
-        "model_picker::Pick" => ("Choosing models", "Choose model"),
-        "model_picker::Close" => ("Choosing models", "Close model picker"),
-        "model_picker::NextRail" => ("Choosing models", "Next model group"),
-        "model_picker::PreviousRail" => ("Choosing models", "Previous model group"),
-        "model_picker::Row1" => ("Choosing models", "Choose model 1"),
-        "model_picker::Row2" => ("Choosing models", "Choose model 2"),
-        "model_picker::Row3" => ("Choosing models", "Choose model 3"),
-        "model_picker::Row4" => ("Choosing models", "Choose model 4"),
-        "model_picker::Row5" => ("Choosing models", "Choose model 5"),
-        "model_picker::Row6" => ("Choosing models", "Choose model 6"),
-        "model_picker::Row7" => ("Choosing models", "Choose model 7"),
-        "model_picker::Row8" => ("Choosing models", "Choose model 8"),
-        "model_picker::Row9" => ("Choosing models", "Choose model 9"),
-        "composer::ListNext" => ("Writing messages", "Next suggestion"),
-        "composer::ListPrevious" => ("Writing messages", "Previous suggestion"),
-        "composer::ListPick" => ("Writing messages", "Choose suggestion"),
-        "composer::ListDismiss" => ("Writing messages", "Close suggestions"),
-        "sidebar::WalkNext" => ("Sidebar", "Next item"),
-        "sidebar::WalkPrevious" => ("Sidebar", "Previous item"),
-        "sidebar::WalkOpen" => ("Sidebar", "Open selected item"),
-        "sidebar::WalkLeave" => ("Sidebar", "Leave the list"),
-        "sidebar::FocusSearch" => ("Sidebar", "Search the sidebar"),
-        "session_menu::RenameSession" => ("Sessions", "Rename session"),
-        "session_menu::ArchiveSession" => ("Sessions", "Archive session"),
-        "session_menu::DeleteSession" => ("Sessions", "Delete session"),
+        "area::ShowSettings" => ("Going places", "Open Settings"),
+        "area::ShowAccounts" => ("Going places", "Open Accounts"),
+        "area::ShowQueue" => ("Going places", "Show Work Queue"),
+        "area::ShowBots" => ("Going places", "Show Bots"),
+        "area::ShowSessions" => ("Going places", "Show Sessions"),
+        "area::ShowComputers" => ("Going places", "Show Computers"),
+        "area::ShowUsage" => ("Going places", "Show Insights"),
+        "area::ShowLibrary" => ("Going places", "Show Library"),
+        "area::ShowMarketplace" => ("Going places", "Show Marketplace"),
+        "area::Back" => ("Going places", "Go back"),
+        "area::Forward" => ("Going places", "Go forward"),
+        "app_menu::Hide" => ("General", "Hide Kuvo"),
+        "app_menu::HideOthers" => ("General", "Hide other apps"),
+        "app_menu::Minimize" => ("General", "Minimize the window"),
+        "composer::SendQueued" => ("Writing a message", "Queue for after the run"),
+        "composer::ChooseModel" => ("Writing a message", "Choose model"),
+        "edit_sent::SendEdit" => ("Writing a message", "Send the edited message"),
+        "model_picker::Next" => ("Model picker", "Next model"),
+        "model_picker::Previous" => ("Model picker", "Previous model"),
+        "model_picker::Pick" => ("Model picker", "Choose model"),
+        "model_picker::Close" => ("Model picker", "Close model picker"),
+        "model_picker::NextRail" => ("Model picker", "Next model group"),
+        "model_picker::PreviousRail" => ("Model picker", "Previous model group"),
+        "model_picker::Row1" => ("Model picker", "Choose model 1"),
+        "model_picker::Row2" => ("Model picker", "Choose model 2"),
+        "model_picker::Row3" => ("Model picker", "Choose model 3"),
+        "model_picker::Row4" => ("Model picker", "Choose model 4"),
+        "model_picker::Row5" => ("Model picker", "Choose model 5"),
+        "model_picker::Row6" => ("Model picker", "Choose model 6"),
+        "model_picker::Row7" => ("Model picker", "Choose model 7"),
+        "model_picker::Row8" => ("Model picker", "Choose model 8"),
+        "model_picker::Row9" => ("Model picker", "Choose model 9"),
+        "composer::ListNext" => ("Writing a message", "Next suggestion"),
+        "composer::ListPrevious" => ("Writing a message", "Previous suggestion"),
+        "composer::ListPick" => ("Writing a message", "Choose suggestion"),
+        "composer::ListDismiss" => ("Writing a message", "Close suggestions"),
+        "sidebar::WalkNext" => ("Sidebar & sessions", "Next item"),
+        "sidebar::WalkPrevious" => ("Sidebar & sessions", "Previous item"),
+        "sidebar::WalkOpen" => ("Sidebar & sessions", "Open selected item"),
+        "sidebar::WalkLeave" => ("Sidebar & sessions", "Leave the list"),
+        "sidebar::FocusSearch" => ("Sidebar & sessions", "Search the sidebar"),
+        "session_menu::RenameSession" => ("Sidebar & sessions", "Rename session"),
+        "session_menu::ArchiveSession" => ("Sidebar & sessions", "Archive session"),
+        "session_menu::DeleteSession" => ("Sidebar & sessions", "Delete session"),
         "queue_editor::NextField" => ("Work Queue", "Focus description"),
         "queue_editor::PreviousField" => ("Work Queue", "Focus title"),
         "queue_editor::SelectReference" => ("Work Queue", "Insert selected item reference"),
@@ -134,10 +132,10 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "queue_item_page::NextItem" => ("Work Queue", "Next item"),
         "queue_item_page::PreviousItem" => ("Work Queue", "Previous item"),
         "queue_item_page::FindItems" => ("Work Queue", "Search items"),
-        "wakes::Close" => ("Wake-ups", "Close wake-up schedule"),
-        "changes::Commit" => ("Changes", "Commit changes"),
-        "changes::Back" => ("Changes", "Go back in Changes"),
-        "files::CloseFile" => ("Files", "Close file"),
+        "wakes::Close" => ("Sidebar & sessions", "Close wake-up schedule"),
+        "changes::Commit" => ("Changes & Files", "Commit changes"),
+        "changes::Back" => ("Changes & Files", "Go back in Changes"),
+        "files::CloseFile" => ("Changes & Files", "Close file"),
         "menu::SelectNext" => ("Editing text", "Next menu item"),
         "menu::SelectPrevious" => ("Editing text", "Previous menu item"),
         "menu::Confirm" => ("Editing text", "Choose menu item"),
@@ -179,22 +177,4 @@ pub fn title(name: &str) -> Option<(&'static str, &'static str)> {
         "text_field::ShowCharacterPalette" => ("Editing text", "Emoji and symbols"),
         _ => return None,
     })
-}
-
-/// Where a binding works, without the keymap's internal predicate syntax.
-pub fn description(context: &str) -> &'static str {
-    if context.contains("MentionList") { "Choosing a suggestion" }
-    else if context.contains("Composer") { "Writing a message" }
-    else if context.contains("EditSent") { "Editing a sent message" }
-    else if context.contains("KuvoMenu") { "A menu" }
-    else if context.contains("QueueReferences") { "Choosing an item reference" }
-    else if context.contains("QueueEditor") { "Editing a Work Queue item" }
-    else if context.contains("WakeSchedule") { "Wake-up schedule" }
-    else if context.contains("Sidebar") { "Sidebar" }
-    else if context.contains("!KuvoTextField") { "Outside text fields" }
-    else if context.contains("KuvoTextField") { "Editing text" }
-    else if context.contains("Files") { "Files" }
-    else if context.contains("Changes") { "Changes" }
-    else if context.is_empty() { "Anywhere" }
-    else { "Main window" }
 }

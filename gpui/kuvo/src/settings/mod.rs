@@ -15,6 +15,7 @@
 
 mod described;
 pub mod form;
+pub mod keyboard;
 pub mod layout;
 pub(crate) mod page;
 mod rows;
@@ -38,7 +39,7 @@ use serde_json::Value;
 use crate::areas::Reading;
 use crate::updates::Updates;
 
-pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct, keyboard};
+pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Tone, UpdateAct};
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -319,8 +320,8 @@ enum Item {
     Title(String),
     Group { label: String, words: String },
     Row { row: Box<Row>, first: bool, last: bool },
-    /// One of Keyboard's bindings, a line of the flat list.
-    Keys(rows::Shortcut),
+    /// One of Keyboard's shortcuts, a row of its group's card.
+    Keys { row: keyboard::KeyRow, first: bool, last: bool },
     Note { key: String, words: String, busy: bool, warning: bool },
     /// A section that isn't here yet, or a computer that isn't reached: its name, and why.
     Aside { key: &'static str, icon: IconName, title: String, words: String },
@@ -1117,7 +1118,13 @@ impl SettingsView {
                                 items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
                             }
                             Block::Note { key, words, busy, warning } => items.push(Item::Note { key, words, busy, warning }),
-                            Block::Keys(keys) => items.extend(keys.into_iter().map(Item::Keys)),
+                            Block::Keys(groups) => {
+                                for group in groups {
+                                    items.push(Item::Group { label: group.title, words: group.words });
+                                    let count = group.rows.len();
+                                    items.extend(group.rows.into_iter().enumerate().map(|(ix, row)| Item::Keys { row, first: ix == 0, last: ix + 1 == count }));
+                                }
+                            }
                         }
                     }
                 }
@@ -1149,6 +1156,15 @@ impl SettingsView {
             self.list.scroll_to(back);
         }
         cx.notify();
+    }
+
+    /// Keyboard's search, typed as a person would (for the screenshots).
+    pub fn search_shortcuts(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert("row-shortcut-search".into(), text.into());
+        if let Some((field, _, _)) = self.fields.get("row-shortcut-search") {
+            field.update(cx, |field, cx| field.set_text(text.to_owned(), cx));
+        }
+        self.rebuild(cx);
     }
 
     /// The fields of the rows that take typing: each made once and kept (typing never rebuilds
