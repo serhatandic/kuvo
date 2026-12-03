@@ -190,7 +190,7 @@ export const BOX_APP = object({
 /** One of an account's rings as `kuvo/box/at-work` says it: how much of its window is gone (0 to 1),
  * and how close that is (`calm`, `near`, `over`); the card tone (`calm`, `warning`, `danger`,
  * `unknown`) and formatted reset time, when known. */
-const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string });
+const AT_WORK_RING = object({ used: number, level: string, "tone?": string, "reset?": string, "state?": string, "readAt?": number, "freshUntil?": number });
 
 /** An account's rings, by its service's id and its name as the box names it; its card tone
  * and the reset of the ring needing attention (short first on equal tone), when known. */

@@ -57,6 +57,9 @@ fn ring_of(value: &Value, card: &Value, now: u64) -> Option<Ring> {
             .and_then(|line| line["tone"].as_str())
             .map(str::to_owned),
         reset: reset_of(value, now, jiff::tz::TimeZone::system()),
+        state: value["state"].as_str().map(str::to_owned),
+        read_at: value["readAt"].as_u64().map(Number::from),
+        fresh_until: value["freshUntil"].as_u64().map(Number::from),
     })
 }
 

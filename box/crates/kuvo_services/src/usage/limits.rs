@@ -1,7 +1,7 @@
 //! Resident-local accepted plan limits and their client projections.
 use super::{
     limits_peers::{AWAY, AccountMail, Book, Reading},
-    readings::{FRESH_WINDOW_MS, Milestone, Trail, Window, equivalent_trail},
+    readings::{Milestone, Trail, Window, equivalent_trail},
     settings,
 };
 use kuvo_os::timer_fires::{self, Timer};
@@ -39,17 +39,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Antigravity's plan limits (Gemini's are read with the same sign-in): off. Google doesn't let
-/// other programs use an Antigravity sign-in to reach its services, so while this is off Kuvo
-/// doesn't read them (no token refresh, no call to Google, no question to a running Antigravity,
-/// no read of its sign-in files for them) and shows none, kept here or shared by another computer.
-/// Its conversations, its sign-in and Insights' history from its own logs are not plan limits.
-/// Isolated tests may turn it on (`KUVO_TEST_ANTIGRAVITY_LIMITS=1`).
-const ANTIGRAVITY_PLAN_LIMITS: bool = false;
-
+/// Antigravity readings are enabled in production. An isolated scenario
+/// opts in only when it has a stand-in endpoint.
 fn antigravity_plan_limits() -> bool {
     let test = |name| std::env::var(name).as_deref() == Ok("1");
-    ANTIGRAVITY_PLAN_LIMITS || test("KUVO_TEST_PATH_ONLY") && test("KUVO_TEST_ANTIGRAVITY_LIMITS")
+    if cfg!(test) || test("KUVO_TEST_PATH_ONLY") {
+        test("KUVO_TEST_ANTIGRAVITY_LIMITS")
+    } else {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -513,7 +511,7 @@ pub struct Service {
     peer_book: Arc<Mutex<Book>>,
     remote_refresh: tokio::sync::broadcast::Sender<bool>,
     local_refresh: tokio::sync::broadcast::Sender<Vec<String>>,
-    /// `ANTIGRAVITY_PLAN_LIMITS`, settled once when the resident starts.
+    /// Isolated scenarios opt in to Antigravity readings.
     antigravity: bool,
 }
 impl Service {
@@ -608,7 +606,7 @@ impl Service {
             antigravity: antigravity_plan_limits(),
         }
     }
-    /// Whether Kuvo reads and shows this service's plan limits (`ANTIGRAVITY_PLAN_LIMITS`).
+    /// Whether this resident reads and shows a service.
     pub fn reads(&self, service: &Provider) -> bool {
         self.antigravity || *service != Provider::Antigravity
     }
@@ -700,12 +698,21 @@ impl Service {
         let answer = self.answer(now());
         let mut by_computer = kuvo_peers::routes::LimitServices::new();
         for row in answer["data"]["rows"].as_array().into_iter().flatten() {
-            let Some(service) = row["service"].as_str() else { continue; };
+            let Some(service) = row["service"].as_str() else {
+                continue;
+            };
             for place in row["boxes"].as_array().into_iter().flatten() {
-                let key = if place["here"] == true { "here" } else { place["key"].as_str().unwrap_or_default() };
+                let key = if place["here"] == true {
+                    "here"
+                } else {
+                    place["key"].as_str().unwrap_or_default()
+                };
                 let services = by_computer.entry(key.to_owned()).or_default();
                 if !services.iter().any(|(id, _)| id == service) {
-                    services.push((service.to_owned(), crate::account_names::plan_title(service)));
+                    services.push((
+                        service.to_owned(),
+                        crate::account_names::plan_title(service),
+                    ));
                 }
             }
         }
@@ -727,14 +734,19 @@ impl Service {
         accounts
             .into_iter()
             .filter(|account| {
-                let local = state.entries.get(&account.provider)
-                    .filter(|entry| entry.account.account.is_none()
-                        && entry.account.sign_in == account.sign_in)
+                let local = state
+                    .entries
+                    .get(&account.provider)
+                    .filter(|entry| {
+                        entry.account.account.is_none() && entry.account.sign_in == account.sign_in
+                    })
                     .map(|entry| &entry.facts);
                 if account.service != Provider::Opencode {
                     return local.is_some_and(|facts| facts.subscription_ended());
                 }
-                let peer = book.peers.iter()
+                let peer = book
+                    .peers
+                    .iter()
                     // Same admitted peers as the rail; scope changes do not
                     // erase an account's established subscription reading.
                     .filter(|(key, _)| book.roster.contains_key(*key))
