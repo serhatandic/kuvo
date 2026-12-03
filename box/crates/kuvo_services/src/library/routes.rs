@@ -228,7 +228,10 @@ pub fn register(registry: &mut Registry, handle: LibraryHandle, peers: Option<Ar
                     }
                 },
                 move || deadlines.as_deref().and_then(|peers| peers.next_change(&deadline_query)),
-                move |state| library_sources(&sources, state),
+                move |watch, state| {
+                    let (paths, roots) = library_sources(&sources, state);
+                    watch.set_files_at_roots(paths, roots);
+                },
             ))
         }
     });
