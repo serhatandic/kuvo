@@ -273,11 +273,11 @@ fn read_files(folder: &Path) -> io::Result<Files> {
                 visit(root, &path, depth + 1, total, files)?;
             } else if kind.is_file() {
                 let mut options = fs::OpenOptions::new();
-                kuvo_os::files::no_follow(options.read(true));
+                kuvo_os::files::not_through_link(options.read(true));
                 let file = options.open(entry.path())?;
                 let metadata = file.metadata()?;
                 let len = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
-                if !metadata.is_file()
+                if !kuvo_store::skills::real_file(&metadata)
                     || files.len() >= MAX_FILES
                     || total.saturating_add(len) > MAX_BYTES
                 {
@@ -371,9 +371,7 @@ impl SkillSet {
         files::private_folder(&root)?;
         let _guard = kuvo_store::locks::file_lock(&root.join(".lock"))?;
         let folder = root.join(self.fingerprint());
-        let marker = folder.join(".complete");
-        if marker.is_file() {
-            fs::File::open(marker)?.set_modified(std::time::SystemTime::now())?;
+        if reuse_snapshot(&folder)? {
             return Ok(Some(folder));
         }
         let staging = tempfile::Builder::new()
@@ -405,8 +403,11 @@ impl SkillSet {
         fs::remove_file(staging.path().join(".staging"))?;
         match fs::rename(staging.path(), &folder) {
             Ok(()) => {}
-            Err(_) if folder.join(".complete").is_file() => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                if !reuse_snapshot(&folder)? {
+                    return Err(e);
+                }
+            }
         }
         Ok(Some(folder))
     }
@@ -462,7 +463,7 @@ impl SkillSet {
         if !folder.starts_with(home.root()) {
             return Err(io::Error::other("Skill profile isn't managed by Kuvo."));
         }
-        files::private_folder(&folder)?;
+        files::create_private_dirs(&folder)?;
         if !kuvo_store::skills::plain_store_root(home.root(), &folder) {
             return Err(io::Error::other("Skill profile isn't managed by Kuvo."));
         }
@@ -521,7 +522,7 @@ fn generated_stamp(path: &Path) -> Option<String> {
     let marker = path.join(COPY_MARKER);
     if !marker
         .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() == 64)
+        .is_ok_and(|meta| kuvo_store::skills::real_file(&meta) && meta.len() == 64)
     {
         return None;
     }
@@ -538,11 +539,17 @@ fn migrate_legacy_projection(folder: &Path) -> io::Result<()> {
     let record = folder.join(".kuvo-code");
     if !record
         .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() < 1024 * 1024)
+        .is_ok_and(|meta| kuvo_store::skills::real_file(&meta) && meta.len() < 1024 * 1024)
     {
         return Ok(());
     }
-    let before: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&record)?)?;
+    let Ok(before) = fs::read(&record).and_then(|bytes| {
+        serde_json::from_slice::<BTreeMap<String, String>>(&bytes).map_err(Into::into)
+    }) else {
+        // A corrupt/unreadable legacy record must not prevent a new, verified
+        // projection. Leave the unverified entries and record untouched.
+        return Ok(());
+    };
     let mut kept = before.clone();
     for (name, descriptor) in before {
         if !safe_name(&name) {
@@ -588,13 +595,64 @@ fn migrate_legacy_projection(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn cache_marker(entry: &Path) -> PathBuf {
-    let finished = entry.join(".complete");
-    if finished.is_file() {
-        finished
-    } else {
-        entry.join(".staging")
+fn reuse_snapshot(folder: &Path) -> io::Result<bool> {
+    match folder.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Ok(meta) if kuvo_store::skills::real_directory(&meta) => {}
+        Err(e) => return Err(e),
+        _ => return Err(io::Error::other("A cached skill set is not a real folder.")),
     }
+    let marker = folder.join(".complete");
+    if !marker
+        .symlink_metadata()
+        .is_ok_and(|meta| kuvo_store::skills::real_file(&meta) && meta.len() == 0)
+    {
+        return Err(io::Error::other("A cached skill set is incomplete."));
+    }
+    let mut options = fs::OpenOptions::new();
+    kuvo_os::files::not_through_link(options.read(true).write(true));
+    let marker = options.open(marker)?;
+    let meta = marker.metadata()?;
+    if !kuvo_store::skills::real_file(&meta) || meta.len() != 0 {
+        return Err(io::Error::other("A cached skill set is incomplete."));
+    }
+    marker.set_modified(std::time::SystemTime::now())?;
+    Ok(true)
+}
+
+fn old_snapshot(entry: &Path) -> bool {
+    if !entry
+        .symlink_metadata()
+        .is_ok_and(|meta| kuvo_store::skills::real_directory(&meta))
+    {
+        return false;
+    }
+    let Some(name) = entry.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let completed = name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let staging = name.starts_with(".kuvo-skill-set-");
+    let marker = if completed {
+        entry.join(".complete")
+    } else if staging
+        && entry
+            .join(".complete")
+            .symlink_metadata()
+            .is_ok_and(|meta| kuvo_store::skills::real_file(&meta))
+    {
+        entry.join(".complete")
+    } else if staging {
+        entry.join(".staging")
+    } else {
+        return false;
+    };
+    marker
+        .symlink_metadata()
+        .ok()
+        .filter(|meta| kuvo_store::skills::real_file(&meta) && meta.len() == 0)
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|at| at.elapsed().ok())
+        .is_some_and(|age| age > std::time::Duration::from_secs(86_400))
 }
 
 /// Retain snapshots that any live holder uses, including after a box update.
@@ -605,20 +663,11 @@ async fn sweep(home: &Home) {
     if !kuvo_store::skills::plain_store_root(home.root(), &root) {
         return;
     }
-    let old = |entry: &Path| {
-        cache_marker(entry)
-            .symlink_metadata()
-            .ok()
-            .filter(|meta| meta.is_file())
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > std::time::Duration::from_secs(86_400))
-    };
     let probe = root.clone();
     if !tokio::task::spawn_blocking(move || {
         fs::read_dir(probe)
             .ok()
-            .is_some_and(|entries| entries.flatten().any(|entry| old(&entry.path())))
+            .is_some_and(|entries| entries.flatten().any(|entry| old_snapshot(&entry.path())))
     })
     .await
     .unwrap_or(false)
@@ -651,20 +700,8 @@ async fn sweep(home: &Home) {
         for child in fs::read_dir(&root)? {
             let child = child?;
             let path = child.path();
-            // Only remove our verified snapshot/staging folder, not another
-            // file that happens to be under this root.
-            if !child.file_type()?.is_dir() || keep.contains(&path) {
-                continue;
-            }
-            let marker = cache_marker(&path);
-            if marker
-                .symlink_metadata()
-                .ok()
-                .filter(|meta| meta.is_file())
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|at| at.elapsed().ok())
-                .is_some_and(|age| age > std::time::Duration::from_secs(86_400))
-            {
+            // Only old verified snapshots without a live holder are eligible.
+            if !keep.contains(&path) && old_snapshot(&path) {
                 fs::remove_dir_all(path)?;
             }
         }
