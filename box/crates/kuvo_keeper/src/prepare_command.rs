@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Release, SELECTOR,
-    manifest::{SignedRelease, UPDATE_KEY, local_target},
+    manifest::{SignedRelease, local_target, update_keys},
     staging::{self, MAX_ENVELOPE, MAX_PACK},
 };
 
@@ -63,15 +63,12 @@ fn prepare_update(home: &Home, folder: &Path, test_key: Option<&str>) -> io::Res
     {
         return Ok(json!({"result":"blocked","message":"This computer’s box is stopped."}));
     }
-    let key = if let Some(key) = test_key
-        && is_scratch(home)?
-    {
-        key
-    } else {
-        UPDATE_KEY
-    };
+    let keys = update_keys(match test_key {
+        Some(key) if is_scratch(home)? => Some(key),
+        _ => None,
+    });
     let envelope = staging::read_release(&folder.join("boxes.json"), MAX_ENVELOPE)?;
-    let signed = SignedRelease::verify(&envelope, &[key])?;
+    let signed = SignedRelease::verify(&envelope, &keys)?;
     if version_order(signed.version()) <= version_order(&installed_version) {
         return Ok(json!({"result":"current","version":installed_version}));
     }

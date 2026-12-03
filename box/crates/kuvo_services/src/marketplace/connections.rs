@@ -27,7 +27,7 @@ use crate::{
     vault::Resident as VaultResident,
 };
 
-use super::installations::{InstallationsStore, InstalledApp};
+use super::{installations::{InstallationsStore, InstalledApp}, routes::fleet::{Connection, ConnectionState}};
 
 type HmacSha256 = Hmac<Sha256>;
 pub const MARKETPLACE_SERVER_PREFIX: &str = "marketplace-";
@@ -125,6 +125,22 @@ struct Flow {
     verifier: String, tokens: Option<OAuthTokens>, expiry: Option<u64>,
 }
 
+// Clear the in-flight claim even if the browser's request disappears while
+// the provider is answering. Only a completed credential write marks it done.
+struct Finishing<'a> {
+    flows: &'a Mutex<HashMap<String, Flow>>,
+    attempt: &'a str,
+    complete: bool,
+}
+impl Drop for Finishing<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut flows) = self.flows.lock() && let Some(flow) = flows.get_mut(self.attempt) {
+            flow.finishing = false;
+            flow.done = self.complete;
+        }
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct ConnectionError { pub status: u16, pub message: String }
@@ -158,6 +174,9 @@ impl Connections {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture_client(&mut self, client: reqwest::Client) { self.client = client; }
+
     fn stored_relay(&self) -> Option<RelayRecord> {
         let rec: RelayRecord = serde_json::from_str(&fs::read_to_string(&self.endpoint_file).ok()?).ok()?;
         let ok = rec.port > 0 && rec.key.len() == 32 && rec.key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
@@ -175,13 +194,52 @@ impl Connections {
         }).unwrap_or("locked")
     }
 
+    pub(super) fn connection_details(&self, app: &InstalledApp) -> Connection {
+        self.vault.with_vault(|v| {
+            if !v.made() { return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None }); }
+            if v.locked() { return Ok(Connection { state: ConnectionState::Locked, signed_in_at: None }); }
+            let Some(item) = v.named(&credentials_name(app))? else {
+                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None });
+            };
+            let values = v.values(&item.id)?;
+            let usable = if app.auth == "token" { values.get("token").is_some_and(|t| !t.expose().is_empty()) }
+                else {
+                    values.get("oauth").and_then(|v| serde_json::from_str::<StoredOAuth>(v.expose()).ok()).is_some_and(|st| {
+                        st.tokens.is_some_and(|t| (!t.access_token.is_empty() && st.expiry.is_none_or(|e| e > now_ms()))
+                            || (t.refresh_token.is_some_and(|r| !r.is_empty()) && st.client.is_some() && st.discovery.is_some()))
+                    })
+                };
+            let state = if values.contains_key("refused") || !usable { ConnectionState::Refused } else { ConnectionState::Connected };
+            let signed_in_at = values.get("signed_in_at").and_then(|s| s.expose().parse().ok()).or(Some(item.created));
+            Ok(Connection { state, signed_in_at })
+        }).unwrap_or(Connection { state: ConnectionState::Locked, signed_in_at: None })
+    }
+
+    // A refusal belongs to the credential actually used, not a later sign-in.
+    fn set_refused(&self, app: &InstalledApp, access: &str, refused: bool) {
+        let _ = self.vault.with_vault(|v| {
+            let Some(item) = v.named(&credentials_name(app))? else { return Ok(()); };
+            if item.fields.iter().any(|f| f == "refused") == refused { return Ok(()); }
+            let values = v.values(&item.id)?;
+            let current = if app.auth == "token" { values.get("token").map(|s| s.expose().to_owned()) }
+                else { values.get("oauth").and_then(|s| {
+                    let st: StoredOAuth = serde_json::from_str(s.expose()).ok()?;
+                    Some(st.tokens?.access_token)
+                }) };
+            if current.as_deref() != Some(access) || values.contains_key("refused") == refused { return Ok(()); }
+            let signed_in_at = values.get("signed_in_at").map(|s| s.expose().to_owned()).unwrap_or_else(|| item.created.to_string());
+            v.change(&item.id, Map::from_iter([("values".into(),json!({"refused": if refused { json!("true") } else { Value::Null },"signed_in_at":signed_in_at}))]), now_ms())?;
+            Ok(())
+        });
+    }
+
     fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
         let host = Url::parse(&app.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
         let name = credentials_name(app);
-        let given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
+        let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
         let now = VaultResident::now_millis();
         self.vault.with_vault(|v| {
-            if let Some(before) = v.named(&name)? { v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
+            if let Some(before) = v.named(&name)? { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
             Ok(())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
@@ -190,7 +248,7 @@ impl Connections {
         if !(4..=8192).contains(&token.len()) || token.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
             return Err(ConnectionError::new(400, "Enter the personal access token issued by the service."));
         }
-        self.keep_credential(app, BTreeMap::from([("token".into(), token.into())]))
+        self.keep_credential(app, BTreeMap::from([("token".into(), token.into()), ("signed_in_at".into(), now_ms().to_string())]))
     }
 
     pub fn disconnect(&self, app: &InstalledApp) -> Result<(), ConnectionError> {
@@ -253,7 +311,7 @@ impl Connections {
         if has_authorization(app) { return Ok(false); }
         let headers = app_headers(app, &self.config.home)?;
         let init = json!({ "jsonrpc":"2.0", "method":"initialize", "id":1, "params": {
-            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"Kuvo Code","version":"1"}
+            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":kuvo_agents::mcp_oauth::CLIENT_NAME,"version":"1"}
         }});
         let response = self.https_fetch(self.client.post(&app.url).headers(headers).header("accept", "application/json, text/event-stream")
             .json(&init), &app.url).await.map_err(|_| ConnectionError::new(502, "The integration couldn't be reached. Try again."))?;
@@ -272,7 +330,7 @@ impl Connections {
             map.retain(|_, f| f.expires > now);
             if map.len() >= 20 { return Err(ConnectionError::new(409, "Finish or cancel a sign-in before starting another.")); }
         }
-        let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "Kuvo Code", "version": "1" } } });
+        let init = json!({ "jsonrpc": "2.0", "method": "initialize", "id": 1, "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": kuvo_agents::mcp_oauth::CLIENT_NAME, "version": "1" } } });
         let challenge = self.https_fetch(self.client.post(&app.url).headers(app_headers(app, &self.config.home)?).header("accept", "application/json, text/event-stream").header("content-type", "application/json").json(&init), &app.url).await?;
         let (prm, offered) = parse_www_auth(challenge.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
         let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { offered };
@@ -282,7 +340,7 @@ impl Connections {
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let mut ci = OAuthClient { client_id: "kuvo-code".into(), client_secret: None };
         if let Some(reg) = &meta.registration_endpoint {
-            let r = self.https_fetch(self.client.post(reg).json(&json!({ "client_name": "Kuvo Code", "redirect_uris": [&redirect], "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "token_endpoint_auth_method": "none" })), reg).await?;
+            let r = self.https_fetch(self.client.post(reg).json(&kuvo_agents::mcp_oauth::registration_body(&redirect)), reg).await?;
             if r.status().is_success() && let Ok(c) = r.json::<OAuthClient>().await && !c.client_id.is_empty() { ci = c; }
         }
         let (state, verifier) = (new_key(), format!("{}{}", new_key(), new_key()));
@@ -330,7 +388,15 @@ impl Connections {
             || q.get("state").map(String::as_str) != Some(flow.state.as_str()) || code.is_empty() || code.len() > 8192
         { return Err(ConnectionError::new(400, "That address doesn’t match this sign-in.")); }
         if flow.done { return Ok(()); }
-        if let Ok(mut g) = self.flows.lock() && let Some(f) = g.get_mut(attempt) { f.finishing = true; }
+        {
+            let mut g = self.flows.lock().map_err(|_| ConnectionError::new(500, "lock poisoned"))?;
+            let f = g.get_mut(attempt).ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))?;
+            if f.done { return Ok(()); }
+            if f.finishing { return Err(ConnectionError::new(409, "This sign-in is finishing.")); }
+            f.finishing = true;
+        }
+        let mut finishing = Finishing { flows:&self.flows, attempt, complete:false };
+        let result = async {
         let (meta, ci) = (flow.discovery.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?, flow.client.as_ref().ok_or_else(|| ConnectionError::new(502, "Start sign-in again."))?);
         let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.into()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
@@ -339,7 +405,6 @@ impl Connections {
             _ => None,
         };
         let Some(tokens) = tok.filter(|t| !t.access_token.is_empty()) else {
-            if let Ok(mut g) = self.flows.lock() && let Some(f) = g.get_mut(attempt) { f.finishing = false; }
             return Err(ConnectionError::new(502, "The service didn’t return a token."));
         };
         if !self.installations.read().ok().is_some_and(|st| st.apps.iter().any(|a| a.id == app.id && a.url == app.url)) {
@@ -348,10 +413,13 @@ impl Connections {
         flow.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         flow.tokens = Some(tokens);
         let stored = StoredOAuth { tokens: flow.tokens.clone(), expiry: flow.expiry, client: flow.client.clone(), discovery: flow.discovery.clone(), redirect: Some(flow.redirect.clone()), scope: flow.scope.clone() };
-        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default())]))?;
-        if let Ok(mut g) = self.flows.lock() && let Some(f) = g.get_mut(attempt) { f.done = true; f.finishing = false; }
+        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default()), ("signed_in_at".into(), now_ms().to_string())]))?;
         Ok(())
+        }.await;
+        finishing.complete = result.is_ok();
+        result
     }
+
 
     async fn access(&self, app: &InstalledApp) -> Result<String, ConnectionError> {
         let name = credentials_name(app);
@@ -370,13 +438,18 @@ impl Connections {
         let mut form = vec![("grant_type", "refresh_token".into()), ("refresh_token", refresh), ("client_id", ci.client_id.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         let r = self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await?;
-        if !r.status().is_success() { return Err(err()); }
+        if !r.status().is_success() {
+            if matches!(r.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true); }
+            return Err(err());
+        }
         let tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
         if tokens.access_token.is_empty() { return Err(err()); }
         let tok = tokens.access_token.clone();
         st.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         st.tokens = Some(tokens);
-        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default())]))?;
+        let signed_in_at = self.connection_details(app).signed_in_at.unwrap_or_else(now_ms);
+        self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&st).unwrap_or_default()), ("signed_in_at".into(), signed_in_at.to_string())]))?;
         Ok(tok)
     }
 
@@ -515,6 +588,8 @@ impl Connections {
         if method == Method::POST { up = up.body(body); }
         let Ok(upstream) = up.send().await else { return plain(StatusCode::BAD_GATEWAY, "The app could not be reached."); };
         let status = upstream.status();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { self.set_refused(&app, &token,true); }
+        else if status.is_success() { self.set_refused(&app,&token,false); }
         let kept_headers: Vec<_> = ["content-type", "mcp-session-id", "mcp-protocol-version"].into_iter()
             .filter_map(|n| Some((n, upstream.headers().get(n)?.clone()))).collect();
         let mut resp = Response::new(Full::new(upstream.bytes().await.unwrap_or_default()));

@@ -155,6 +155,10 @@ pub struct LocalSession {
     /// is while only what it left running goes. None in a list an earlier Kuvo kept.
     #[serde(default)]
     pub turn: Option<bool>,
+    #[serde(default, rename = "workProvider")]
+    pub work_provider: Option<String>,
+    #[serde(default, rename = "workSince")]
+    pub work_since: Option<Number>,
     #[serde(default, rename = "askingMessage")]
     pub asking_message: Option<String>,
     #[serde(default, rename = "waitingForAskNews")]
@@ -298,6 +302,10 @@ impl LocalList {
             title: facts.title.as_deref().and_then(crate::directory::work_title),
             project: self.work_project(facts),
             bot,
+            bot_id: None,
+            agent: None,
+            since: None,
+            waiting: None,
         }
     }
 
@@ -813,6 +821,21 @@ impl View {
         }
     }
 
+    /// The local ownership view's moving and departed conversations, without rereading a
+    /// move journal or visiting every session for each list line.
+    pub(crate) fn read_excluded(&self) -> BTreeSet<String> {
+        let ownership = &self.local.ownership;
+        let mut excluded = ownership.frozen.clone();
+        for ((scope, id), moved) in &ownership.journal {
+            if *scope == RecordScope::Session
+                && Some(*ownership.replacements.get(&moved.key).unwrap_or(&moved.key)) != self.roster.here
+            {
+                excluded.insert(id.clone());
+            }
+        }
+        excluded
+    }
+
     pub fn sidebar(
         &self,
         now: Millis,
@@ -931,7 +954,16 @@ impl View {
                 .total_cmp(&at(&a.session))
                 .then(a.session.cmp(&b.session))
         });
+        let excluded = self.read_excluded();
+        let unread = kuvo_protocol::session_unread::targets(
+            sessions.iter().map(|(id, facts)| (id.as_str(), unread_row(facts))),
+            |id| sessions.get(id).map(unread_row),
+            |id| sessions.get(id).is_some_and(|facts| facts.on.is_some() || !excluded.contains(id)),
+        );
         Some(routes::get_kuvo_setup_sessions_list_events::Status200 {
+            unread_sessions: Some(unread.into_iter().map(|target| GetKuvoSessionsListStatus200UnreadSessionsItem {
+                session: target.session, root: target.root, project: target.project, unread: target.unread.into(),
+            }).collect()),
             at: local_list.map_or_else(
                 || "peers".into(),
                 |list| format!("{}.{}", list.epoch, list.seq),
@@ -1063,6 +1095,26 @@ fn number(value: &Number) -> f64 {
 
 fn newest(a: &Number, b: &Number) -> std::cmp::Ordering {
     number(b).total_cmp(&number(a))
+}
+
+fn unread_row(facts: &Facts) -> kuvo_protocol::session_unread::Row<'_> {
+    use kuvo_protocol::session_unread::{Kind as Mark, Row};
+    Row {
+        kind: match facts.kind {
+            Kind::Project => Mark::Project,
+            Kind::Chat => Mark::Chat,
+            Kind::Subagent => Mark::Subagent,
+            Kind::Bot => Mark::Bot,
+            _ => Mark::Other,
+        },
+        parent: facts.parent.as_deref(),
+        project: (facts.kind == Kind::Project).then(|| facts.project.as_deref().unwrap_or(&facts.directory)),
+        computer: facts.computer.as_ref().map(|computer| computer.id.as_str()),
+        unread: facts.unread.as_ref().and_then(Number::as_u64),
+        archived: facts.archived == Some(true),
+        away: facts.away == Some(true) || facts.on.as_ref().is_some_and(|on|
+            on.away || !on.actions.contains(&SessionAction::Open)),
+    }
 }
 
 fn needs_you(facts: &Facts) -> bool {

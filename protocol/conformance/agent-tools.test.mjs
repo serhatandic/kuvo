@@ -393,3 +393,50 @@ test("a refused send stays not sent and a retry reaches its target once", { time
   assert.equal(projected.state.error, "It couldn't be sent.");
   assert.ok(!JSON.stringify(projected).includes("Schema:"));
 });
+
+// A never-used OpenCode installation must not be launched to find another agent's model.
+test("an agent starts another coding agent without launching OpenCode", {
+  skip: !native || process.platform === "win32", timeout: 150000,
+}, async t => {
+  const lab = await labWith(t, [["ses_lead", "Lead"]]);
+  const program = path.join(lab.home, "engine", "2.2.6", "opencode");
+  const mark = path.join(lab.home, "opencode-invoked");
+  write(program, `#!/bin/sh
+echo "$@" >> '${mark}'
+[ "$1" = --version ] && echo 2.2.6
+`, { mode: 0o700 });
+  const record = await lab.start(undefined, { KUVO_TEST_NPM_REGISTRY: "http://127.0.0.1:1" }).ready();
+  const ask = lab.connect(record);
+  // Record *every* invocation, including short-lived version probes and failed
+  // starts that would never leave a server.json. The ordinary traffic must be
+  // quiet for a full minute on a fresh home with no OpenCode history.
+  const quietUntil = Date.now() + 60000;
+  do {
+    for (const route of ["kuvo/info", "kuvo/sessions/list", "kuvo/models/offered",
+      "kuvo/settings/agents", "kuvo/settings/mcp", "kuvo/setup/ready",
+      "kuvo/sign-in/accounts?agents=1", "kuvo/accounts/catalog?agents=1",
+      "kuvo/agents/api/kuvo/limits", "kuvo/agents/api/kuvo/usage?zone=UTC",
+      "kuvo/marketplace", "api/session/active"]) {
+      const answer = await ask("GET", route, undefined, { "x-kuvo-from": "app" });
+      assert.equal(answer.status, 200, `${route}: ${answer.text}`);
+      assert.equal(fs.existsSync(mark), false, fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  } while (Date.now() < quietUntil);
+  const args = { chat: true, title: "Child", task: "Do it.", model: "grok-cli/acp-test" };
+  await lab.agents.holdTurn("ses_lead", { name: "start_session", args });
+  const made = await ask("POST", "kuvo/agent-tools", { name: "start_session", arguments: args, session: "ses_lead", operation: "no-opencode" });
+  assert.equal(made.status, 200, made.text);
+  assert.equal(madeOn(lab, "Child").length, 1, made.text);
+  await until(async () => {
+    const accounts = await ask("GET", "kuvo/agents/api/integration?fresh=1");
+    assert.equal(accounts.status, 200, accounts.text);
+    return accounts.json.data.find(account => account.id === "opencode-agent")?.metadata?.version === "2.2.6";
+  }, "OpenCode's installed version was never reported.");
+  const agents = await ask("GET", "kuvo/accounts/catalog?agents=1");
+  assert.equal(agents.status, 200, agents.text);
+  assert.deepEqual(agents.json.engine, []);
+  assert.equal(agents.json.engineDown, undefined);
+  assert.ok(agents.json.agents.some(account => account.id === "grok-cli"));
+  assert.equal(fs.existsSync(mark), false, fs.existsSync(mark) ? fs.readFileSync(mark, "utf8") : "");
+});

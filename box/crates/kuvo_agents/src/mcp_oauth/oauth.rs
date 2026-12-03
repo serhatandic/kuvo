@@ -139,7 +139,7 @@ fn challenge_param(header: &str, name: &str) -> Option<String> {
 /// The server asked without a sign-in: whether it asks for one (a 401, or a 403 with a Bearer
 /// challenge), with what its challenge names. Any other answer, or none, asks for none.
 async fn challenge(asker: &Asker, server: &str) -> Result<(Option<String>, Option<String>), OAuthError> {
-    let initialize = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"Kuvo Code","version":"1"}}});
+    let initialize = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":CLIENT_NAME,"version":"1"}}});
     let answer = asker
         .http
         .post(server)
@@ -256,13 +256,29 @@ pub async fn discover(asker: &Asker, server: &str) -> Result<Discovered, OAuthEr
     Ok(Discovered { metadata, resource, scope: asked_scope.or(offered) })
 }
 
+/// The name shown to the user by MCP servers and OAuth consent pages.
+pub const CLIENT_NAME: &str = "Kuvo";
+
+/// Common dynamic registration metadata for all Kuvo MCP sign-ins.
+pub fn registration_body(redirect: &str) -> Value {
+    json!({
+        "client_name": CLIENT_NAME,
+        "client_uri": "https://www.kuvo.run/",
+        "logo_uri": "https://www.kuvo.run/code/icon.png",
+        "redirect_uris": [redirect],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none"
+    })
+}
+
 /// A client registered for `redirect` (dynamic client registration).
 pub async fn register(asker: &Asker, metadata: &Metadata, redirect: &str, scope: Option<&str>) -> Result<Client, OAuthError> {
     let Some(endpoint) = &metadata.registration_endpoint else {
         return Err(OAuthError::Unsupported("Its sign-in needs a client set up in the settings file (oauth clientId).".into()));
     };
     asker.allowed(endpoint)?;
-    let mut asked = json!({"client_name":"Kuvo Code","redirect_uris":[redirect],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"});
+    let mut asked = registration_body(redirect);
     if let Some(scope) = scope {
         asked["scope"] = json!(scope);
     }
@@ -379,7 +395,7 @@ pub async fn takes(asker: &Asker, server: &str, access: &str) -> Option<bool> {
         }
         asked.send()
     };
-    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"Kuvo Code","version":"1"}}});
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":CLIENT_NAME,"version":"1"}}});
     let answer = post(initialize, None).await.ok()?;
     if matches!(answer.status().as_u16(), 401 | 403) {
         return Some(false);

@@ -43,7 +43,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod view;
-pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_SUBAGENTS};
+pub use view::{SETUP_ANALYTICS, SETUP_INSTRUCTIONS, SETUP_QUEUE_USE, SETUP_SUBAGENTS, SETUP_WHATS_NEW};
 pub use view::*;
 mod publish;
 mod delta;
@@ -839,7 +839,7 @@ impl Resident {
                         Arc::make_mut(&mut self.view.roster).members = legacy.members.clone();
                         if let Some(relay) = &relay {
                             let hosts = self.view.roster.members.iter().filter_map(|member| member.host()).collect();
-                            let _ = relay.sender.trust(grants.clone(), hosts).await;
+                            let _ = relay.sender.trust_legacy(grants.clone(), hosts, legacy.macs.clone()).await;
                         }
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
@@ -879,10 +879,12 @@ impl Resident {
                         let now = clock();
                         if let (relay::Event::Mail { key, envelope, .. }, Some(devices), Some(relay)) = (&event, &devices, &relay) {
                             match devices.legacy_mail(*key, &envelope.0, now).await {
-                                Ok(Some(members)) => {
-                                    Arc::make_mut(&mut self.view.roster).members = members;
+                                Ok(Some(_)) => {
+                                    let legacy = devices.legacy_roster();
+                                    self.view.legacy_macs = Arc::new(legacy.macs.clone());
+                                    Arc::make_mut(&mut self.view.roster).members = legacy.members.clone();
                                     let hosts = self.view.roster.members.iter().filter_map(|member| member.host()).collect();
-                                    let _ = relay.sender.trust(grants.clone(), hosts).await;
+                                    let _ = relay.sender.trust_legacy(grants.clone(), hosts, legacy.macs.clone()).await;
                                     if let Some(publisher) = &mut publisher {
                                         publisher.request(self.view.clone(), now, Refresh::All);
                                     }

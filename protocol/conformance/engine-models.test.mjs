@@ -381,7 +381,7 @@ test("the engine's catalog distinguishes a working model, an account key and no 
   const response = await request(record, "GET", "kuvo/sessions/models?sessions=ses_free,ses_key,ses_choose,ses_missing");
   assert.equal(response.status, 200, response.text);
   assert.deepEqual(response.json.sessions, {
-    ses_free: { model: free, name: "Free", runs: true },
+    ses_free: { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) },
     ses_key: { model: needsKey, name: "Example", runs: false, missing: "key", account: { id: "openai", name: "OpenAI" },
       plan: { name: "ChatGPT", agent: "Codex", provider: "codex-cli" },
       refusal: "Example needs an OpenAI key: add one, or choose another model (with a ChatGPT plan, one under Codex).",
@@ -438,7 +438,7 @@ test("only known folders use a project’s models, and session readiness uses it
   await assertStarting(worktree, reference("own-worktree", "local"));
   const ready = await request(record, "GET", "kuvo/sessions/models?sessions=ses_folder");
   assert.equal(ready.status, 200, ready.text);
-  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true } });
+  assert.deepEqual(ready.json.sessions, { ses_folder: { model: reference("own-chat", "local"), name: "chat", runs: true, ...(rust && { effectiveEffort: "default" }) } });
   await until(async () => (await picker(chat)).json?.starting?.providerID === "own-chat", "the session folder to join the picker");
   for (const folder of [null, stranger, "relative/folder", path.join(here.home, "missing")]) await assertStarting(folder, plain);
   projects(project, true);
@@ -464,7 +464,7 @@ test("session readiness retries a default the engine could not answer", { timeou
     assert.equal(reply.status, 200, reply.text);
     return reply.json.sessions;
   };
-  const ready = { model, name: "Base", runs: true };
+  const ready = { model, name: "Base", runs: true, ...(rust && { effectiveEffort: "default" }) };
   assert.deepEqual(await read(), { ses_explicit: ready });
   here.engine.defaultUnavailable = false;
   here.engine.defaultModel = model;
@@ -503,8 +503,10 @@ test("an unloaded model catalog leaves session readiness and the picker start un
   assert.deepEqual(Object.hasOwn(picker.json, "generations") ? { generations: picker.json.generations } : {}, agents.fields);
   assert.equal(Object.hasOwn(picker.json, "starting"), false);
   assert.equal((await request(record, "POST", "kuvo/models/offered", {})).status, 405);
-  here.engine.providers.push({ id: "local" }, { id: signingIn.providerID });
   here.engine.integrations.push({ id: signingIn.providerID, name: "Example", connections: [{ id: "signed-in" }], methods: [{ type: "oauth" }] });
+  here.engine.emit({ type: "provider.updated", data: {} });
+  assert.equal((await offered()).json.known.engine, false, "A connected provider can still be loading its models.");
+  here.engine.providers.push({ id: "local" }, { id: signingIn.providerID });
   here.engine.emit({ type: "provider.updated", data: {} });
   assert.deepEqual((await readiness()).json.sessions, {});
   here.engine.models.push({ ...model, name: "Ready" });
@@ -515,8 +517,8 @@ test("an unloaded model catalog leaves session readiness and the picker start un
     return state.json?.sessions?.ses_loading?.runs && state.json.sessions;
   }, "the provider and model to be known");
   assert.deepEqual(settled, {
-    ses_loading: { model, name: "Ready", runs: true },
-    ...(!rust && { ses_default: { model, name: "Ready", runs: true } }),
+    ses_loading: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) },
+    ...(!rust && { ses_default: { model, name: "Ready", runs: true, ...(rust && { effectiveEffort: "default" }) } }),
   });
   assert.deepEqual((await offered()).json.starting, model);
 });
@@ -568,8 +570,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   assert.equal(start.ses_grokKey.refusal, "Grok 4.7 needs an xAI key: add one, or choose another model (with a SuperGrok plan, one under Grok).");
   assert.equal(start.ses_grokKey.action.do, "addKey");
   assert.equal(start.ses_paid.missing, "signIn");
-  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true });
-  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true });
+  assert.deepEqual(start.ses_free, { model: free, name: "Free", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(start.ses_local, { model: local, name: "Local", runs: true, ...(rust && { effectiveEffort: "default" }) });
   assert.equal(start.ses_disabled.missing, "gone");
   assert.equal(start.ses_disabled.refusal, "Previous is no longer among Ollama’s models: choose another model.");
 
@@ -578,8 +580,8 @@ test("session readiness distinguishes sign-in, project credentials, and a model 
   here.engine.emit({ type: "provider.updated", data: {} });
   await until(async () => (await read()).ses_key?.runs, "the engine’s own credentials to reach the picker");
   const next = await read();
-  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true });
-  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true });
+  assert.deepEqual(next.ses_key, { model: openai, name: "Main", runs: true, ...(rust && { effectiveEffort: "default" }) });
+  assert.deepEqual(next.ses_paid, { model: zenPaid, name: "Zen Paid", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const picker = await request(record, "GET", "kuvo/models/offered?provider=openai&model=main");
   assert.ok(picker.json.models.some(model => model.providerID === "openai" && model.id === "main"));
   assert.deepEqual(picker.json.starting, openai);
@@ -596,7 +598,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   const first = here.start();
   const route = "kuvo/sessions/models?sessions=ses_named";
   const before = await request(await first.ready(), "GET", route);
-  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true });
+  assert.deepEqual(before.json.sessions.ses_named, { model: known, name: "Model One", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const file = path.join(here.home, "box/model-names.json");
   await until(() => fs.existsSync(file), "the name to be retained");
   const kept = [
@@ -605,7 +607,7 @@ test("a model removed from a catalog keeps the name the box last knew", { timeou
   ];
   fs.writeFileSync(file, JSON.stringify({ names: kept }));
   const added = await request(await first.ready(), "GET", "kuvo/sessions/models?sessions=ses_newName");
-  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true });
+  assert.deepEqual(added.json.sessions.ses_newName, { model: other, name: "Model Two", runs: true, ...(rust && { effectiveEffort: "default" }) });
   const retained = await until(() => {
     const { names } = JSON.parse(fs.readFileSync(file));
     return names.at(-1)?.[2] === "Model Two" && names;
@@ -1006,5 +1008,124 @@ test("Disconnect works after OpenCode stopped since Accounts read the plan", { t
     const removed = await request(record, "POST", `kuvo/accounts/${provider}/forget`, {});
     assert.equal(removed.status, 200, removed.text);
     assert.deepEqual(here.engine.credentials, []);
+  } finally { await box.stop(); }
+});
+
+// A provider that appears only after an explicit key sign-in. All changes and reads go through
+// the box; the stand-in's external server state changes without publishing credential events.
+async function keyedModelBench(t, signedIn = false) {
+  const { computer } = await modelsBench(t);
+  const here = await computer("keyed-model-picker");
+  const provider = "fixture-provider";
+  const key = "fake-key-5212";
+  const model = reference(provider, "chat");
+  const defaultModel = reference("fixture-base", "base");
+  const account = { id: provider, name: "Fixture Provider", methods: [{ type: "key" }], connections: [] };
+  here.engine.integrations.push(account);
+  here.engine.providers.push({ id: defaultModel.providerID });
+  here.engine.models.push({ ...defaultModel, name: "Base" });
+  here.engine.defaultModel = defaultModel;
+  const connect = () => {
+    const credential = { id: "cred_fixture", integrationID: provider, value: { type: "key", key } };
+    here.engine.credentials.push(credential);
+    account.connections.push({ type: "credential", id: credential.id, method: "key" });
+    here.engine.providers.push({ id: provider });
+    here.engine.models.push({ ...model, name: "Fixture Chat" });
+  };
+  if (signedIn) connect();
+  here.engine.integrationAction = (route, body) => {
+    assert.equal(route, `/api/integration/${provider}/connect/key`);
+    assert.equal(body.key, key);
+    connect();
+    return { data: {} };
+  };
+  here.engine.credentialDeleted = () => {
+    here.engine.providers = here.engine.providers.filter(row => row.id !== provider);
+    here.engine.models = here.engine.models.filter(row => row.providerID !== provider);
+  };
+  const box = here.start();
+  const record = await box.ready();
+  const call = (method, route, body) => request(record, method, route, body, { "x-kuvo-from": "app" });
+  const picker = async () => {
+    const result = await call("GET", "kuvo/models/offered");
+    assert.equal(result.status, 200, result.text);
+    return result.json.models.filter(row => row.providerID === provider);
+  };
+  const expected = [{ ...model, name: "Fixture Chat", side: "engine", aliases: [], efforts: [] }];
+  const idle = () => until(() => !fs.existsSync(path.join(here.home, "run/agents/opencode/server.json")), "the idle server to stop", 30000);
+  return { here, box, provider, key, call, picker, expected, idle };
+}
+
+// The HTTP mutation can finish before the corresponding server event is delivered.
+// A client's very next picker read must use the new provider state, not its cached list.
+test("adding and removing a provider key updates an already-opened picker before server events arrive", { timeout: 45000, skip: !rust && "The frozen reference waits for provider events before updating its cache." }, async t => {
+  const { here, box, provider, key, call, picker, expected, idle } = await keyedModelBench(t);
+  try {
+    assert.deepEqual(await picker(), []);
+    // A second picker read is in flight with the old answer, while Settings adds the key.
+    let entered, release;
+    const ready = new Promise(resolve => { entered = resolve; });
+    const finish = new Promise(resolve => { release = resolve; });
+    here.engine.holdIntegrationRead = { entered, finish };
+    const from = here.engine.asked.length;
+    const older = call("GET", "kuvo/models/offered?refresh=1");
+    let old;
+    try {
+      await Promise.race([ready, older.then(answer => assert.fail("The old read did not reach OpenCode: " + answer.status))]);
+      await until(() => here.engine.asked.slice(from).some(row => row.path === "/api/model"), "the old model snapshot");
+      const added = await call("POST", `kuvo/sign-in/action?integration=${provider}`, { action: "addKey", key });
+      assert.equal(added.status, 200, String(added.status));
+      assert.deepEqual(await picker(), expected);
+    } finally {
+      release();
+      old = await older;
+    }
+    assert.equal(old.status, 200, old.text);
+    assert.equal(old.json.known.engine, true, "The old read must have completed, not timed out.");
+    assert.ok(!old.json.models.some(row => row.providerID === provider));
+    // The read that started before the change must not replace the kept list.
+    await idle();
+    assert.deepEqual(await picker(), expected);
+    // Accounts starts OpenCode again when opened. Warm the new run's picker before removing the key.
+    await until(async () => (await call("GET", "kuvo/accounts/catalog")).json?.engine?.some(row => row.id === provider && row.state === "signedIn"),
+      "the provider to be listed again");
+    assert.deepEqual(await picker(), expected);
+    const removed = await call("POST", `kuvo/accounts/${provider}/forget`, {});
+    assert.equal(removed.status, 200, removed.text);
+    assert.deepEqual(await picker(), []);
+  } finally { await box.stop(); }
+});
+
+test("a successful disconnect with a temporarily unavailable model list does not keep its old models", { timeout: 45000, skip: !rust && "Only the Rust box keeps an offline provider list." }, async t => {
+  const { here, box, provider, call, picker, expected, idle } = await keyedModelBench(t, true);
+  try {
+    assert.deepEqual(await picker(), expected);
+    here.engine.modelListUnavailable = true;
+    const removed = await call("POST", `kuvo/accounts/${provider}/forget`, {});
+    assert.equal(removed.status, 200, removed.text);
+    await idle();
+    const offline = await call("GET", "kuvo/models/offered");
+    assert.equal(offline.status, 200, offline.text);
+    assert.equal(offline.json.known.engine, false, "The stale pre-disconnect list is not an authoritative answer.");
+    assert.ok(!offline.json.models.some(row => row.providerID === provider));
+  } finally { await box.stop(); }
+});
+
+
+test("a loaded account list with no model credentials is a confirmed empty picker even with search and MCP connections", { timeout: 45000, skip: !rust && "The frozen reference treats every empty list as unloaded." }, async t => {
+  const { computer } = await modelsBench(t);
+  const here = await computer("known-empty-model-picker");
+  here.engine.integrations.push(
+    { id: "fixture-provider", methods: [{ type: "key" }], connections: [] },
+    { id: "exa", methods: [{ type: "key" }], connections: [{ id: "cred_search", type: "credential" }] },
+    { id: "workspace-mcp", metadata: { source: "mcp" }, connections: [{ id: "cred_mcp", type: "credential" }] },
+  );
+  const box = here.start();
+  try {
+    const record = await box.ready();
+    const result = await request(record, "GET", "kuvo/models/offered");
+    assert.equal(result.status, 200, result.text);
+    assert.equal(result.json.known.engine, true);
+    assert.ok(!result.json.models.some(row => row.side === "engine"));
   } finally { await box.stop(); }
 });

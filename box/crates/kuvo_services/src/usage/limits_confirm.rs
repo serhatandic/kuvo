@@ -51,9 +51,11 @@ impl Service {
         // cannot prove their maker account. Keep logs for history in this
         // folder, but no longer use their unproven quota readings.
         if !standalone {
-            for account in before.values().chain(accounts).filter(|account| {
-                account.service == Provider::Codex && account.account.is_some()
-            }) {
+            for account in before
+                .values()
+                .chain(accounts)
+                .filter(|account| account.service == Provider::Codex && account.account.is_some())
+            {
                 let identity = account.identity.clone();
                 let first = state
                     .codex_log_accounts
@@ -350,17 +352,18 @@ impl Service {
         let state = self.state.lock().expect("limits lock");
         state.entries.get(&account.provider).is_some_and(|entry| {
             account.sign_in == entry.account.sign_in
-                && entry.facts.problem.as_ref().is_some_and(|problem| {
-                    use super::super::plan_facts::ProblemKind;
-                    match problem.kind {
-                        ProblemKind::Expired => true,
-                        ProblemKind::RateLimited => problem
-                            .until
-                            .or(entry.facts.next)
-                            .is_some_and(|until| until > now),
-                        _ => false,
-                    }
-                })
+                && (entry.facts.hold_until.is_some_and(|at| at > now)
+                    || entry.facts.problem.as_ref().is_some_and(|problem| {
+                        use super::super::plan_facts::ProblemKind;
+                        match problem.kind {
+                            ProblemKind::Expired => account.service != Provider::Antigravity,
+                            ProblemKind::RateLimited => problem
+                                .until
+                                .or(entry.facts.next)
+                                .is_some_and(|until| until > now),
+                            _ => false,
+                        }
+                    }))
         })
     }
 
@@ -397,7 +400,8 @@ impl Service {
         }
         let peer_checked = {
             let book = self.peer_book.lock().expect("peer limits");
-            book.freshest(&account).and_then(|peer| peer.facts.checked)
+            book.freshest(&account, now)
+                .and_then(|peer| peer.facts.checked)
         };
         let Some(checked) = peer_checked else {
             return false;

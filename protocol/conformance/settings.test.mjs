@@ -381,6 +381,81 @@ test("the analytics switch turned off on a member is off for the setup: the main
   assert.equal((await main("GET", "kuvo/analytics")).json.setupWide, true);
 });
 
+// What's New is acknowledged through the real Help routes on joined computers.
+async function newsSetup(t, oldMain) {
+  const { computer, leases } = await bench(t);
+  const studio = await computer("Studio", oldMain ?? boxBinary());
+  const lab = await computer("Lab");
+  const version = "0.8.1";
+  const updated = box => {
+    write(path.join(box.home, "bin/box-version"), version);
+    write(path.join(box.home, "box/whats-new.json"), JSON.stringify({ seen: "0.8.0" }));
+  };
+  updated(studio);
+  const mainResident = studio.start();
+  const main = studio.connect(await mainResident.ready());
+  const setup = await main("GET", "kuvo/setup");
+  const invite = await main("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "Studio did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  updated(lab);
+  const resident = lab.start();
+  const member = lab.connect(await resident.ready());
+  // Wait for the main's real announcement, not a request made before discovery.
+  await until(() => {
+    try { return JSON.parse(readFileSync(path.join(lab.home, "run/peer-agents.json")))[setup.json.you.key]?.features; }
+    catch { return false; }
+  }, "Lab did not hear Studio's announcement.");
+  const read = async ask => {
+    const answer = await ask("GET", "kuvo/help");
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.version, version);
+    return answer.json.news.show;
+  };
+  const seen = async ask => {
+    const answer = await ask("POST", "kuvo/help/seen", { version });
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.news.show, false, answer.text);
+  };
+  return { studio, lab, main, member, mainResident, resident, read, seen, version };
+}
+
+for (const fromMember of [false, true]) {
+  test(`What's New seen on the ${fromMember ? "member" : "main"} is not shown on the other computer`, { timeout: 90000, skip: !rust }, async t => {
+    const { studio, lab, main, member, mainResident, resident, read, seen } = await newsSetup(t);
+    assert.equal(await read(main), true);
+    assert.equal(await read(member), true);
+    await seen(fromMember ? member : main);
+    await until(async () => !await read(fromMember ? main : member), "The other computer still shows What's New.");
+    assert.ok(JSON.parse(readFileSync(path.join(studio.home, "run/link.json"))).shared.setupWhatsNewSeen.value.includes("0.8.1"));
+    await mainResident.stop();
+    const newMain = studio.connect(await studio.start().ready());
+    assert.equal(await read(newMain), false, "The main keeps the setup's record across restart.");
+    await resident.stop();
+    const restarted = lab.connect(await lab.start().ready());
+    assert.equal(await read(restarted), false, "The seen record survives restart.");
+  });
+}
+
+const olderNewsMain = process.env.KUVO_CONFORMANCE_WHATS_NEW_OLD_MAIN;
+test("What's New seen on a member stays seen there with an older main", { timeout: 90000, skip: !rust || !olderNewsMain }, async t => {
+  const { studio, lab, main, member, mainResident, resident, read, seen, version } = await newsSetup(t, boxBinary(olderNewsMain));
+  assert.equal(await read(member), true);
+  await seen(member);
+  assert.equal(JSON.parse(readFileSync(path.join(lab.home, "box/whats-new.json"))).seen, version);
+  assert.equal(await read(main), true, "The older main does not know the setup record.");
+  await resident.stop();
+  const restarted = lab.connect(await lab.start().ready());
+  assert.equal(await read(restarted), false);
+  // The acknowledgement made with an older main survives a restart and
+  // reaches the main once it updates, rather than being lost forever.
+  await mainResident.stop();
+  const upgraded = studio.connect(await studio.start(boxBinary()).ready());
+  await until(async () => !await read(upgraded), "The earlier acknowledgment did not reach the updated main.", 60000, 250);
+});
+
 test("new sessions: the agent and thinking level kept here, and the mode they start in picked on Permissions and kept with the approvals", { skip: !rust && "The Rust box keeps them." }, async t => {
   const { computer } = await bench(t);
   const box = await computer("NewSessions");
@@ -1193,6 +1268,11 @@ test("adding a server on the web that asks for a sign-in starts it: its page ope
   // Its tools, listed with the sign-in it gave; discovery, a client registered, the code exchanged.
   await until(()=>server.calls.some(c=>c.method==="tools/list"&&c.authorization.startsWith("Bearer ")),()=>`Its tools were never listed: ${JSON.stringify(server.calls)}`,30000,100);
   for (const step of ["GET /.well-known/oauth-protected-resource","GET /.well-known/oauth-authorization-server","POST /register","POST /token"]) assert.ok(server.asked.includes(step),`${step}: ${JSON.stringify(server.asked)}`);
+  assert.deepEqual(server.registrations.map(({client_name, client_uri, logo_uri}) => ({client_name, client_uri, logo_uri})), [{
+    client_name: "Kuvo", client_uri: "https://www.kuvo.run/", logo_uri: "https://www.kuvo.run/code/icon.png",
+  }]);
+  assert.ok(server.initializers.length >= 2);
+  assert.ok(server.initializers.every(info => info.name === "Kuvo"));
   assert.deepEqual(server.tokens,["authorization_code"]);
   // Kept by the box, privately, and given to no settings file.
   const kept=path.join(box.home,"keys/mcp-oauth.json");

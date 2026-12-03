@@ -17,7 +17,7 @@ use std::{
 
 use kuvo_keeper::{
     fleet::{self, Candidate, FeedRelease, Fetcher},
-    manifest::{UPDATE_KEY, local_target},
+    manifest::{local_target, update_keys},
     prepare_command::is_scratch,
     update_status::{self, Outcome, Step},
 };
@@ -113,15 +113,15 @@ fn release_round(now: i64, offset: i64) -> String {
         .to_string()
 }
 
-fn feed(home: &Home, profile: &Path) -> Option<(String, String, bool)> {
+fn feed(home: &Home, profile: &Path) -> Option<(String, Vec<String>, bool)> {
     let config = std::env::var("KUVO_TEST_RELEASE_FEED")
         .ok()
         .zip(std::env::var("KUVO_TEST_RELEASE_KEY").ok());
     let scratch = is_scratch(home).ok()?;
     match config {
-        Some((url, key)) if scratch => Some((url, key, true)),
+        Some((url, key)) if scratch => Some((url, update_keys(Some(&key)), true)),
         _ if !scratch && fleet::checked_home(home, profile) => {
-            Some((FEED.into(), UPDATE_KEY.into(), false))
+            Some((FEED.into(), update_keys(None), false))
         }
         _ => None,
     }
@@ -408,7 +408,7 @@ fn register_offer(
     use kuvo_server::{Access, Caller, LocalOrigin, Refusal, RouteReply, Transport};
 
     let key =
-        feed(&status.home, &status.profile).map_or_else(|| UPDATE_KEY.into(), |(_, key, _)| key);
+        feed(&status.home, &status.profile).map_or_else(|| update_keys(None), |(_, key, _)| key);
     let accepting = Arc::new(tokio::sync::Mutex::new(()));
     routes.register::<offer::Spec, _, _>(Access::Any, move |call| {
         let (status, checks, key, accepting) = (
@@ -508,7 +508,7 @@ struct Fleet {
     peers: Arc<ResidentPeers>,
     setup: SetupHandle,
     engine: kuvo_engine::Engine,
-    key: String,
+    key: Vec<String>,
     url: String,
     early_fixture: bool,
     next_check: Instant,

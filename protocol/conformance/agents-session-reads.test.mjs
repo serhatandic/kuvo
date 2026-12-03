@@ -95,7 +95,7 @@ test("a conversation on its agent's own model: the box says its model, name and 
       const state = answer.json.sessions.ses_own;
       return state?.model?.variant === wanted && state;
     }, () => `Its model was never said (wanted level ${wanted}).`, 20000, 200);
-    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true });
+    assert.deepEqual(await said(undefined), { model: { providerID: provider, id: "gpt-test" }, name: "GPT Test", runs: true, ...(!boxBinary().typescript && { effectiveEffort: "default" }) });
     const picked = { providerID: provider, id: "gpt-test", variant: "high" };
     assert.equal((await ask("POST", "kuvo/agents/api/session/ses_own/model", { model: picked })).status, 200);
     assert.deepEqual(await said("high"), { model: picked, name: "GPT Test", runs: true });
@@ -831,3 +831,58 @@ test("Custom Auto passes a maker whose native process refuses initialization to 
   assert.ok(codex.sent("initialize").length>=1);assert.equal(codex.sent("turn/start").length,0);assert.equal(grok.prompts().length,1);assert.equal(rows.filter(row=>row.type==="user").length,1);
  }finally{await codex.close();}
 });
+
+// The reported effort is separate from the picked variant: leaving it to the agent should not
+// silently turn the default into an explicit choice on the next turn.
+for (const [maker, make, seed, expected] of [
+  ["Codex", scriptedCodex, (f, id) => {
+    f.seed(id);
+    write(path.join(f.root, "codex-models.json"), JSON.stringify([[{
+      id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+      defaultReasoningEffort: "low",
+    }]]));
+  }, "low"],
+  ["Codex with a thread-specific default", scriptedCodex, (f, id) => {
+    f.seed(id);
+    write(path.join(f.root, "codex-models.json"), JSON.stringify([[{
+      id: "gpt-test", model: "gpt-test", displayName: "GPT Test", isDefault: true,
+      supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+      defaultReasoningEffort: "low",
+    }]]));
+    write(path.join(f.root, "codex-thread-effort.json"), JSON.stringify({model: "gpt-test", reasoningEffort: "high"}));
+  }, "high"],
+  ["Claude Code", scriptedClaude, (f, id) => f.seed(id), "default"],
+  ["Grok", () => scriptedAcp({names: ["grok"], agy: false}), (f, id) => f.seed(id, providers.grok), "high"],
+  ["Grok whose model doesn't mark a default", () => scriptedAcp({names: ["grok"], agy: false}), (f, id) => {
+    f.seed(id, providers.grok);
+    write(path.join(f.root, "acp-models.json"), JSON.stringify([{modelId: "acp-test", name: "ACP Test"}]));
+  }, "high"],
+  ["Antigravity", () => scriptedAcp({names: ["agy"], grok: false}), (f, id) => f.seed(id, providers.agy), "high"],
+  ["Antigravity on a model other than its initial one", () => scriptedAcp({names: ["agy"], grok: false}), (f, id) => {
+    f.seed(id, providers.agy, {model: "acp-fast"});
+    write(path.join(f.root, "agy-model-defaults.json"), JSON.stringify({"acp-fast": "low"}));
+  }, "low"],
+  ["Cursor", async () => (await import("./cursor.mjs")).scriptedCursor(), (f, id) => f.seed(id), "high"],
+]) {
+  test(`the default thinking level is reported for ${maker} without selecting it`, { timeout: 90000, skip: boxBinary().typescript }, async () => {
+    const f = await make();
+    const id = "ses_defaultEffort";
+    try {
+      seed(f, id);
+      await f.start();
+      await f.prompt(id, "Use the agent's own thinking level.");
+      const rows = await f.idles(id);
+      assert.equal(rows.at(-1).outcome, "succeeded", JSON.stringify(rows));
+      const state = await until(async () => {
+        const answer = await request(f.listener, "GET", `kuvo/sessions/models?sessions=${id}`, undefined, headers, 45000);
+        assert.equal(answer.status, 200, answer.text);
+        return answer.json.sessions[id];
+      }, () => f.log());
+      assert.equal(state.model.variant, undefined, "the user's choice remains implicit");
+      assert.equal(state.effectiveEffort, expected);
+    } finally {
+      await f.close();
+    }
+  });
+}

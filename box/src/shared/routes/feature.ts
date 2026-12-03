@@ -2,4 +2,4 @@
 import type { Feature } from "../features";
 import type { MAC_FEATURES } from "./mac";
 
-export type RouteFeature = Feature | (typeof MAC_FEATURES)[number];
+export type RouteFeature = Feature | (typeof MAC_FEATURES)[number] | "account.plans";

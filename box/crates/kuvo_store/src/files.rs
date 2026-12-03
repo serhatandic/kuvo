@@ -23,15 +23,16 @@ pub fn text_of(path: &Path) -> Option<String> {
 }
 
 pub fn list_of(folder: &Path) -> Vec<std::ffi::OsString> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    entries
-        .collect::<io::Result<Vec<_>>>()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|entry| entry.file_name())
-        .collect()
+    list_checked(folder).unwrap_or_default()
+}
+
+/// Distinguish a missing directory from one that could not be enumerated.
+pub fn list_checked(folder: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| entry.map(|entry| entry.file_name())).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(at("listing", folder, error)),
+    }
 }
 
 pub fn create_private_dirs(folder: &Path) -> io::Result<()> {
@@ -58,9 +59,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = parent(path)?;
-    let through = existing_ancestor(folder)?.to_owned();
     private_folder(folder)?;
-    write_atomic_through(path, bytes, &through)
+    write_atomic(path, bytes)
 }
 
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
@@ -134,13 +134,9 @@ fn publish_prepared(
     generate: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
     let folder = parent(path)?;
-    let through = match through {
-        Some(through) => {
-            check_ancestor(folder, through)?;
-            through
-        }
-        None => existing_ancestor(folder)?,
-    };
+    if let Some(through) = through {
+        check_ancestor(folder, through)?;
+    }
     platform::private_dirs(folder)?;
     let mut temp = tempfile::Builder::new()
         .prefix(DRAFT_PREFIX)
@@ -148,13 +144,17 @@ fn publish_prepared(
     prepare(temp.as_file())?;
     generate(temp.as_file_mut())?;
     temp.flush()?;
+    cut("file", path)?;
     temp.as_file().sync_all()?;
     // Close the writable handle before replacement. TempPath cleans up the
     // draft if publishing fails, or unlinks the source of a new hard link.
     let temp = temp.into_temp_path();
+    cut("rename", path)?;
     operation(&temp, path)?;
     drop(temp);
-    sync_directories(folder, through)
+    // A caller may have made the directory (or a lock may have made it)
+    // before entering this helper. Existence is not evidence of durability.
+    sync_ancestry(folder)
 }
 
 fn existing_ancestor(mut folder: &Path) -> io::Result<&Path> {
@@ -195,8 +195,7 @@ pub fn restore_symbolic_link(path: &Path, relative: &Path, directory: bool) -> i
 }
 
 pub fn restore_hard_link(path: &Path, target: &Path) -> io::Result<()> {
-    fs::hard_link(target, path)?;
-    sync_parent(path)
+    link_synced(target, path)
 }
 
 /// Publish a staged Mac entry without replacing an entry that appeared at its destination.
@@ -238,14 +237,76 @@ pub fn remove_empty_dir_synced(path: &Path) -> io::Result<()> {
 fn remove_synced(path: &Path, remove: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     match remove(path) {
         Ok(()) => sync_parent(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        // An earlier attempt may have unlinked the name but failed its barrier.
+        // Seal the nearest surviving parent even when the name is already absent.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            sync_ancestry(existing_ancestor(parent(path)?)?)
+        }
         Err(error) => Err(at("retiring", path, error)),
     }
 }
 
 pub fn sync_parent(file: &Path) -> io::Result<()> {
-    let folder = parent(file)?;
-    platform::sync_dir(folder).map_err(|error| at("syncing", folder, error))
+    sync_ancestry(parent(file)?)
+}
+
+/// Seal existing directories as well as new ones. An existing name is not
+/// proof that an earlier writer completed its publication barrier.
+/// On Unix an unreadable ancestor is a refusal, not a successful barrier.
+fn sync_ancestry(folder: &Path) -> io::Result<()> {
+    let absolute = std::path::absolute(folder)?;
+    let real = absolute.canonicalize()?;
+    let mut synced = std::collections::HashSet::new();
+    let mut branch = |root: &Path| -> io::Result<()> {
+        let mut changed = false;
+        for ancestor in root.ancestors() {
+            if synced.insert(ancestor.to_owned()) {
+                cut("directory", ancestor)?;
+                platform::sync_dir(ancestor).map_err(|error| at("syncing", ancestor, error))?;
+                changed = true;
+            }
+        }
+        if changed {
+            platform::settle_disk(root).map_err(|error| at("syncing", root, error))?;
+        }
+        Ok(())
+    };
+    branch(&real)?;
+    // A lexical parent can contain the entry of a directory alias, separate
+    // from the path it points to. Seal those entries too.
+    if absolute != real {
+        for ancestor in absolute.ancestors().skip(1) {
+            branch(&ancestor.canonicalize()?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Re-seal either the current file or its absence, for a no-op retry.
+pub fn seal_state(path: &Path) -> io::Result<()> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => seal_file(path),
+        Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            sync_ancestry(existing_ancestor(parent(path)?)?)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Re-seal a file that already has the intended bytes, e.g. an idempotent
+/// retry after a failed post-publication barrier. A visible name alone is
+/// not a receipt.
+pub fn seal_file(path: &Path) -> io::Result<()> {
+    sync_file(path)?;
+    sync_parent(path)
+}
+
+/// Publish a hard link to a previously sealed payload, and seal its destination
+/// before a record may refer to it. Failed publication may leave an orphan.
+pub fn link_synced(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    sync_parent(to)
 }
 
 /// Seal a staged import from its leaves to a chosen ancestor. Links are
@@ -338,12 +399,15 @@ pub fn sync_file_through(file: &Path, through: &Path) -> io::Result<()> {
     sync_directories(folder, through)
 }
 
+/// A write whose caller names its expected ancestor; even that ancestor's
+/// own entry is sealed. The ancestor check guards against a misplaced write.
 pub fn write_atomic_through(path: &Path, bytes: &[u8], through: &Path) -> io::Result<()> {
     publish(path, bytes, Some(through), platform::replace)
         .map_err(|error| at("replacing", path, error))
 }
 
 fn sync_file(path: &Path) -> io::Result<()> {
+    cut("file", path)?;
     platform::open_for_sync(path)
         .and_then(|file| file.sync_all())
         .map_err(|error| at("syncing", path, error))
@@ -364,10 +428,12 @@ fn check_ancestor(folder: &Path, through: &Path) -> io::Result<()> {
 }
 
 fn sync_directories(mut folder: &Path, through: &Path) -> io::Result<()> {
+    let disk = folder;
     loop {
+        cut("directory", folder)?;
         platform::sync_dir(folder).map_err(|error| at("syncing", folder, error))?;
         if folder == through {
-            return Ok(());
+            return platform::settle_disk(disk).map_err(|error| at("syncing", disk, error));
         }
         folder = parent(folder)?;
     }
@@ -482,7 +548,8 @@ pub fn write_staged_range(path: &Path, offset: u64, bytes: &[u8]) -> io::Result<
         let mut file = open_staged(path)?;
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(bytes)?;
-        file.sync_all()
+        file.sync_all()?;
+        sync_parent(path)
     };
     write().map_err(|error| at("staging bytes in", path, error))
 }
@@ -506,9 +573,65 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
         }
         file.seek(SeekFrom::Start(complete_length))?;
         file.write_all(line)?;
-        file.sync_all()
+        cut("file", path)?;
+        file.sync_all()?;
+        sync_parent(path)
     };
-    write().map_err(|error| at("adding a staging journal entry to", path, error))
+    write().map_err(|error| at("adding a journal entry to", path, error))
+}
+
+/// Return the complete newline-delimited prefix; only a final unterminated
+/// record can be discarded. Readers still validate every complete record.
+pub fn complete_journal_prefix(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1);
+    &bytes[..end]
+}
+
+/// Append a line to a journal owned by one serialized writer. The caller's
+/// offset advances only after the content and namespace barriers succeed; a
+/// retry truncates only the unacknowledged suffix.
+pub fn append_journal_line(path: &Path, offset: &mut u64, line: &[u8]) -> io::Result<()> {
+    if line.last() != Some(&b'\n') || line[..line.len() - 1].contains(&b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one complete journal line",
+        ));
+    }
+    append_staged_line(path, *offset, line)?;
+    *offset += line.len() as u64;
+    Ok(())
+}
+
+/// Append when the serialized writer does not keep its own offset. Read only
+/// the tail in the normal case; after an interrupted write, find the last
+/// newline without allocating the whole journal.
+pub fn append_journal_record(path: &Path, line: &[u8]) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut offset = match fs::File::open(path) {
+        Ok(mut file) => {
+            let mut end = file.metadata()?.len();
+            let mut buffer = [0u8; 8192];
+            loop {
+                if end == 0 {
+                    break 0;
+                }
+                let count = end.min(buffer.len() as u64) as usize;
+                let start = end - count as u64;
+                file.seek(SeekFrom::Start(start))?;
+                file.read_exact(&mut buffer[..count])?;
+                if let Some(at) = buffer[..count].iter().rposition(|&byte| byte == b'\n') {
+                    break start + at as u64 + 1;
+                }
+                end = start;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(at("reading journal", path, error)),
+    };
+    append_journal_line(path, &mut offset, line)
 }
 
 fn open_staged(path: &Path) -> io::Result<fs::File> {
@@ -523,5 +646,134 @@ fn open_staged(path: &Path) -> io::Result<fs::File> {
             fs::OpenOptions::new().write(true).open(path)
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(test))]
+#[inline]
+fn cut(_: &str, _: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn cut(step: &str, path: &Path) -> io::Result<()> {
+    CUT.with(|fault| {
+        let mut fault = fault.borrow_mut();
+        if fault
+            .as_ref()
+            .is_some_and(|(at, file)| *at == step && file == path)
+        {
+            fault.take();
+            Err(io::Error::other("injected storage failure"))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+#[cfg(test)]
+mod durability_scenarios {
+    use super::*;
+
+    fn fail(step: &'static str, path: &Path) {
+        CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned())));
+    }
+
+    #[test]
+    fn precreated_parent_is_sealed_before_acknowledgement() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let file = root.join("run/new/store");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fail("directory", &root.join("run"));
+        assert!(write_atomic(&file, b"new").is_err());
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_alias_is_sealed_along_with_its_target() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let aliases = root.join("aliases");
+        let target = root.join("target");
+        fs::create_dir(&aliases).unwrap();
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, aliases.join("here")).unwrap();
+        let file = aliases.join("here/record");
+        fail("directory", &aliases);
+        assert!(write_atomic(&file, b"new").is_err());
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn failed_file_sync_or_rename_preserves_the_last_confirmed_record() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("record");
+        write_atomic(&file, b"old").unwrap();
+        for step in ["file", "rename"] {
+            fail(step, &file);
+            assert!(write_atomic(&file, b"new").is_err());
+            assert_eq!(fs::read(&file).unwrap(), b"old");
+        }
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn retry_of_failed_publication_seals_the_visible_record() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let file = root.join("record");
+        write_atomic(&file, b"old").unwrap();
+        fail("directory", &root);
+        assert!(write_atomic(&file, b"new").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        fail("directory", &root);
+        assert!(seal_file(&file).is_err());
+        seal_file(&file).unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn failed_journal_append_does_not_advance_the_acknowledged_prefix() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let file = root.join("run/log.jsonl");
+        let mut offset = 0;
+        append_journal_line(&file, &mut offset, b"first\n").unwrap();
+        fail("directory", &root);
+        assert!(append_journal_line(&file, &mut offset, b"second\n").is_err());
+        assert_eq!(offset, 6);
+        append_journal_line(&file, &mut offset, b"second\n").unwrap();
+        assert_eq!(fs::read(file).unwrap(), b"first\nsecond\n");
+        assert_eq!(offset, 13);
+        assert_eq!(complete_journal_prefix(b"first\nsec"), b"first\n");
+        let tail = root.join("run/tail.jsonl");
+        write_atomic(&tail, b"first\npartial").unwrap();
+        append_journal_record(&tail, b"second\n").unwrap();
+        assert_eq!(fs::read(tail).unwrap(), b"first\nsecond\n");
+    }
+
+    #[test]
+    fn retry_of_failed_removal_must_seal_the_missing_entry() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let file = root.join("record");
+        write_atomic(&file, b"old").unwrap();
+        fail("directory", &root);
+        assert!(remove_file_synced(&file).is_err());
+        assert!(!file.exists());
+        fail("directory", &root);
+        assert!(remove_file_synced(&file).is_err());
+        remove_file_synced(&file).unwrap();
+        assert!(!file.exists());
     }
 }

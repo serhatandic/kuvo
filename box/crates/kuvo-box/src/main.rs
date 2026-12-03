@@ -273,12 +273,12 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             let scratch = kuvo_keeper::prepare_command::is_scratch(&home).unwrap_or(false);
             let test = |name| std::env::var(name).ok().filter(|_| scratch);
             let key = test("KUVO_TEST_RELEASE_KEY");
-            let key = key.as_deref().unwrap_or(kuvo_keeper::manifest::UPDATE_KEY);
+            let key = kuvo_keeper::manifest::update_keys(key.as_deref());
             let feed = test("KUVO_TEST_RELEASE_FEED").unwrap_or_else(|| updates::RELEASES.into());
             let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
-                .block_on(kuvo_keeper::staging::repair_with_fetch(&home, key, &feed))?;
+                .block_on(kuvo_keeper::staging::repair_with_fetch(&home, &key, &feed))?;
             println!("{result}");
             Ok(ExitCode::SUCCESS)
         }
@@ -965,8 +965,8 @@ fn install_status(
         let key = (!real)
             .then(|| env::var("KUVO_TEST_RELEASE_KEY").ok())
             .flatten();
-        let key = key.as_deref().unwrap_or(kuvo_keeper::manifest::UPDATE_KEY);
-        if let Err(error) = kuvo_keeper::staging::check_install_media(&home, media, key) {
+        let key = kuvo_keeper::manifest::update_keys(key.as_deref());
+        if let Err(error) = kuvo_keeper::staging::check_install_media(&home, media, &key) {
             println!(
                 "{}",
                 serde_json::json!({"result":"failed","message":error.to_string()})

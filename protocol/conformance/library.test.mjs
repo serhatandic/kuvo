@@ -815,3 +815,21 @@ test("Remove from Library hides an item on the computer that keeps it", { timeou
   await shown(false);
   assert.equal(readFileSync(file, "utf8"), "notes");
 });
+
+test("an unreadable Library index never reclaims confirmed image copies", {timeout: 30000}, async t => {
+  if (boxBinary().typescript) return t.skip("The frozen reference has the same ambiguous-index behaviour.");
+  const {computer} = await bench(t);
+  const box = await computer("Broken Library index");
+  const library = path.join(box.home,"library");
+  const images = path.join(library,"images");
+  const bytes = Buffer.from("previously kept image");
+  const kept = path.join(images, sha256(bytes)+".png");
+  mkdirSync(images,{recursive:true});
+  writeFileSync(kept,bytes);
+  mkdirSync(path.join(library,"log.jsonl"));
+  const ask = box.connect(await box.start().ready());
+  // A direct item read distinguishes an unavailable local store from a missing item.
+  const reply = await ask("GET","kuvo/library/"+libId(path.join(box.home,"original.png")));
+  assert.equal(reply.status,503,"an unreadable index is not an empty Library");
+  assert.deepEqual(readFileSync(kept),bytes);
+});

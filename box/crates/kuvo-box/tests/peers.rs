@@ -3547,6 +3547,77 @@ async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
     }).await.expect("subagents' read marks reach the other computer and survive restart");
 }
 
+// One unread session is beyond the first page of a project on another computer.
+#[tokio::test]
+async fn the_unread_target_beyond_a_remote_projects_first_page_clears_with_mark_all() {
+    time::timeout(Duration::from_secs(75), async {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        let _relay = run_relay(listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        write(&b, "box/projects.json", json!({"projects":[{"directory":"/scratch/hidden","name":"Hidden"}]}));
+        seed_read_session(&b, "ses_unread", None, "/scratch/hidden", None);
+        seed_read_session(&b, "ses_child", Some("ses_unread"), "/scratch/hidden", None);
+        seed_read_session(&b, "ses_archived", None, "/scratch/hidden", None);
+        seed_read_session(&b, "ses_archived_child", Some("ses_archived"), "/scratch/hidden", None);
+        seed_read_session(&b, "ses_orphan", Some("ses_missing_parent"), "/scratch/hidden", None);
+        let mut archived = read(&b, "agents/sessions/ses_archived/session.json");
+        archived["time"]["archived"] = json!(25);
+        write(&b, "agents/sessions/ses_archived/session.json", archived);
+        for i in 0..6 {
+            let id = format!("ses_seen_{i}");
+            seed_read_session(&b, &id, None, "/scratch/hidden", None);
+            let path = format!("agents/sessions/{id}/session.json");
+            let mut header = read(&b, &path);
+            header["time"] = json!({"created":10,"updated":30+i,"activity":30+i,"idle":30+i,"viewed":30+i});
+            write(&b, &path, header);
+        }
+        let (_a, app) = start(&a).await;
+        let (_b, owner) = start(&b).await;
+        let (status, mut states) = request_start(&app, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        let state = loop {
+            let state = next_line(&mut states).await;
+            if ["ses_unread", "ses_child", "ses_archived", "ses_archived_child", "ses_orphan"].iter().all(|id| state["sessions"][*id]["unread"] == 20) { break state; }
+        };
+        let project = state["sessions"]["ses_unread"]["project"].as_str().unwrap();
+        assert!(state["projects"][project]["shown"].as_array().unwrap().iter().all(|id| id != "ses_unread"));
+        assert_eq!(state["unreadSessions"], json!([
+            {"session":"ses_child","root":"ses_unread","project":project,"unread":20},
+            {"session":"ses_unread","root":"ses_unread","project":project,"unread":20}
+        ]));
+        let (status, mut local_states) = request_start(&owner, "GET", "kuvo/sessions/list/events", None, true).await;
+        assert_eq!(status, 200);
+        let local = next_line(&mut local_states).await;
+        assert_eq!(local["unreadSessions"], json!([
+            {"session":"ses_child","root":"ses_unread","project":"/scratch/hidden","unread":20},
+            {"session":"ses_unread","root":"ses_unread","project":"/scratch/hidden","unread":20}
+        ]));
+        assert_eq!(request(&owner, "POST", "kuvo/sessions/read", None, true).await, (200, json!({"read":2})));
+        loop {
+            let local = next_line(&mut local_states).await;
+            if local["unreadSessions"] == json!([]) {
+                assert_ne!(local["full"], true, "a delta line carries the whole projection");
+                break;
+            }
+        }
+        loop {
+            let state = next_line(&mut states).await;
+            if state["sessions"]["ses_unread"]["unread"].is_null() && state["sessions"]["ses_child"]["unread"].is_null() {
+                for id in ["ses_archived", "ses_archived_child", "ses_orphan"] {
+                    assert_eq!(state["sessions"][id]["unread"], 20, "not a reachable unread target: {id}");
+                }
+                assert_eq!(state["unreadSessions"], json!([]));
+                break;
+            }
+        }
+    }).await.expect("remote unread target and its list mark clear together");
+}
+
 #[tokio::test]
 async fn read_marks_project_then_everything_clears_sessions_subagents_bots_and_groups() {
     time::timeout(Duration::from_secs(45), async {

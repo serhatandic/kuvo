@@ -258,7 +258,7 @@ impl SkillStore {
         if let Some(file) = found {
             return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(file.to_str()))));
         }
-        fs::create_dir_all(&self.skills_dir).and_then(|()| fs::rename(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        fs::create_dir_all(&self.skills_dir).and_then(|()| kuvo_store::files::replace_synced(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
         Ok(name)
     }
 
@@ -348,8 +348,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             } else if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
             else if s.skill_sources().contains_key(&name) { return Err(Refusal::new(StatusCode::CONFLICT, format!("{name} came from GitHub, so it isn’t edited here."))); }
             fs::create_dir_all(&folder).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            let tmp = PathBuf::from(format!("{}.new", file.display()));
-            fs::write(&tmp, text).and_then(|()| fs::rename(&tmp, &file)).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            kuvo_store::files::write_atomic(&file, text.as_bytes()).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
             Ok(RouteReply::json::<200>(put_kuvo_skills_name::Status200 {}))
         }
     });
@@ -365,7 +364,7 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             fs::create_dir_all(&s.trash_dir).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
             let mut when = now_secs();
             while s.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
-            fs::rename(&folder, s.trash_dir.join(format!("{name}-{when}"))).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            kuvo_store::files::replace_synced(&folder, &s.trash_dir.join(format!("{name}-{when}"))).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
             s.clear_skill_trash(now_secs());
             Ok(RouteReply::json::<200>(delete_kuvo_skills_name::Status200 {}))
         }

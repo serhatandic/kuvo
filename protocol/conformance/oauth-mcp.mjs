@@ -27,6 +27,8 @@ export async function oauthMcp({ page } = {}) {
   const calls = [];
   const asked = [];
   const granted = [];
+  const registrations = [];
+  const initializers = [];
   const expire = () => tokens.clear();
   const expireRefresh = () => { tokens.clear(); refreshTokens.clear(); };
   let origin;
@@ -49,6 +51,7 @@ export async function oauthMcp({ page } = {}) {
           response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"], code_challenge_methods_supported: ["S256"], token_endpoint_auth_methods_supported: ["none"] });
       case "/register": {
         const asked = JSON.parse(text || "{}");
+        registrations.push(asked);
         const id = `client-${clients.size + 1}`;
         clients.set(id, asked.redirect_uris ?? []);
         return json({ ...asked, client_id: id, token_endpoint_auth_method: "none" }, 201);
@@ -83,6 +86,10 @@ export async function oauthMcp({ page } = {}) {
         refreshTokens.add(refresh);
         return json({ access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: refresh });
       }
+      case "/registrations":
+        return json(registrations);
+      case "/initializers":
+        return json(initializers);
       case "/calls":
         return json(calls);
       case "/asked":
@@ -97,6 +104,10 @@ export async function oauthMcp({ page } = {}) {
         return json({});
       case "/mcp": {
         const authorization = request.headers.authorization ?? "";
+        if (request.method === "POST") {
+          const message = JSON.parse(text || "{}");
+          if (message.method === "initialize" && message.params?.clientInfo) initializers.push(message.params.clientInfo);
+        }
         if (!tokens.has(authorization.replace(/^Bearer /, ""))) {
           return json({ error: "invalid_token" }, 401, { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
         }
@@ -125,6 +136,8 @@ export async function oauthMcp({ page } = {}) {
     calls,
     asked,
     tokens: granted,
+    registrations,
+    initializers,
     expire,
     expireRefresh,
     /** The browser on the sign-in page `opened`: the address it's sent back to. */
