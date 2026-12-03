@@ -22,7 +22,7 @@ pub mod wsl_task;
 #[cfg(windows)]
 pub mod windows;
 
-pub use readiness::resident_info;
+pub use readiness::{note_startup, resident_info, resident_info_diagnostic};
 pub use release::Release;
 pub use retirement::lease_running_release;
 pub use worker::{next_resident_coming, spent_next_resident, wait_for_helper, wait_for_stop};
@@ -216,12 +216,17 @@ impl Installation {
                 }
             }
             files::remove_file_synced(&self.run.join("update-cannot"))?;
+            for name in ["update-cannot-reason", "update-cannot-log"] {
+                if let Err(error) = files::remove_file_synced(&self.run.join(name)) {
+                    eprintln!("Removing the previous trial's diagnostics: {error}");
+                }
+            }
             files::remove_file_synced(&self.previous)?;
         }
         Ok(())
     }
 
-    async fn rollback(&self, failed: &Release, previous: &Release) -> io::Result<()> {
+    async fn rollback(&self, failed: &Release, previous: &Release, reason: &str) -> io::Result<()> {
         let _lock = self.lock_selection().await?;
         if &self.selected()? != failed || Release::read(&self.previous)?.as_ref() != Some(previous)
         {
@@ -237,6 +242,15 @@ impl Installation {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
+        let explanation = format!("{}{}\n", failed.refusal(now.as_secs()), reason);
+        // Keep evidence before publishing the refusal, without making a diagnostic
+        // write a prerequisite for restoring a working release.
+        if let Err(error) = files::write_secret(
+            &self.run.join("update-cannot-reason"),
+            explanation.as_bytes(),
+        ) {
+            eprintln!("Recording the failed trial's reason: {error}");
+        }
         files::write_secret(
             &self.run.join("update-cannot"),
             failed.refusal(now.as_secs()).as_bytes(),
@@ -378,6 +392,7 @@ impl Installation {
     ) -> io::Result<()> {
         let client = readiness::probe_client()?;
         let mut trial_deadline = Instant::now();
+        let mut trial_reason = String::new();
         let mut selected = None;
         let mut next_start = Instant::now();
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -426,6 +441,7 @@ impl Installation {
             if selected.as_ref() != Some(&current) {
                 selected = Some(current.clone());
                 trial_deadline = Instant::now() + fleet::keeper_trial_limit();
+                trial_reason = "No resident was started".into();
                 next_start = Instant::now();
             }
             if worker
@@ -435,25 +451,50 @@ impl Installation {
                 self.stop(&mut worker, true).await?;
             }
             if let Some(resident) = &mut worker
-                && resident.finished()?
+                && let Some(reason) = resident.finished()?
             {
                 worker = None;
+                trial_reason = reason;
                 files::remove_file_synced(&self.worker)?;
                 next_start = Instant::now() + RESTART;
             }
             if let Some(trial) = &trial {
                 if let Some(previous) = trial.previous_to_restore(trial_deadline) {
+                    let reason = if matches!(trial, Trial::Reverting(_)) {
+                        // A restarted keeper must not replace the original reason.
+                        files::text_of(&self.run.join("update-cannot-reason"))
+                            .and_then(|entry| {
+                                let mut lines = entry.lines();
+                                let header = lines.next()?;
+                                // Without the published refusal from this attempt, a
+                                // surviving sidecar may belong to an earlier retry.
+                                let refusal = files::text_of(&self.run.join("update-cannot"))?;
+                                if header != refusal.trim_end() {
+                                    return None;
+                                }
+                                let matching = header
+                                    .split_whitespace()
+                                    .skip(1)
+                                    .eq(current.refusal(0).split_whitespace().skip(1));
+                                matching.then(|| lines.next().map(str::to_owned)).flatten()
+                            })
+                            .unwrap_or_else(|| "Finishing an interrupted rollback".into())
+                    } else {
+                        format!(
+                            "No resident answered within {} seconds: {trial_reason}",
+                            fleet::keeper_trial_limit().as_secs()
+                        )
+                    };
                     self.stop(&mut worker, true).await?;
-                    self.rollback(&current, previous).await?;
+                    self.rollback(&current, previous, &reason).await?;
                     deadline = Some(Instant::now());
                     continue;
                 }
-                if let Some(resident) = &worker
-                    && readiness::probe(&client, &self.run, resident.identity().pid)
-                        .await?
-                        .is_some()
-                {
-                    self.confirm(&current).await?;
+                if let Some(resident) = &worker {
+                    match readiness::check(&client, &self.run, resident.identity().pid).await? {
+                        Ok(_) => self.confirm(&current).await?,
+                        Err(reason) => trial_reason = reason,
+                    }
                 }
             }
             if worker.is_none() && Instant::now() >= next_start {
@@ -462,6 +503,7 @@ impl Installation {
                     Ok(resident) => worker = Some(resident),
                     Err(error) => {
                         eprintln!("Starting the selected Kuvo release: {error}");
+                        trial_reason = format!("The resident could not start ({:?})", error.kind());
                         next_start = Instant::now() + RESTART;
                     }
                 }

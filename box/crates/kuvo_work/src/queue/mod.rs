@@ -5,6 +5,7 @@ mod attachments;
 mod copies;
 mod acts;
 mod github;
+pub use github::session_prs;
 mod items;
 mod labels;
 mod mentions;

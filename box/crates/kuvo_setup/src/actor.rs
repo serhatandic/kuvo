@@ -607,6 +607,8 @@ pub(crate) enum Command {
         expected: u64,
         value: Value,
     },
+    MarketplaceSnapshot(Option<u64>),
+    MarketplaceAccept(Value),
     MarketplaceSave {
         expected: Option<u64>,
         value: Value,
@@ -1213,6 +1215,8 @@ impl Owner {
                 let receipt = self.save(SharedKind::VaultCatalog, value, Some(expected), None).await?;
                 Ok(Response::ok(json!(receipt)))
             }
+            Command::MarketplaceSnapshot(after) => self.marketplace_snapshot(after),
+            Command::MarketplaceAccept(snapshot) => self.accept_marketplace_snapshot(snapshot).await,
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
             }

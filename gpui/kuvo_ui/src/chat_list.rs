@@ -97,7 +97,7 @@ impl ChatListState {
         self.jump_to_latest();
     }
 
-    pub fn jump_to_latest(&self) {
+    pub(crate) fn jump_to_latest(&self) {
         self.unseen.set(false);
         self.list.set_follow_mode(FollowMode::Tail);
     }

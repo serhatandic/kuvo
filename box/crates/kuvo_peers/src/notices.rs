@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use kuvo_agents::program_updates::notices::{Kind, Served, UpdateNotices};
+use kuvo_agents::program_updates::{compare_versions, notices::{Kind, Progress, Served, UpdateNotices}};
 use kuvo_protocol::routes::{get_kuvo_notices, get_kuvo_setup_notices_events, types::*};
 use kuvo_wire::keys::encode;
 use serde_json::Number;
@@ -194,6 +194,31 @@ fn update(given: Served) -> Notice {
     if given.action.is_some() {
         data.insert("action".into(), "update".into());
     }
+    let state = match &given.progress {
+        Some(Progress::Updating) => "updating",
+        Some(Progress::Updated) => "updated",
+        Some(Progress::Failed { message }) => {
+            data.insert("updateError".into(), message.clone());
+            "failed"
+        }
+        Some(Progress::Interrupted) => {
+            data.insert("updateError".into(), "The update was interrupted. Try again.".into());
+            "failed"
+        }
+        None => kind,
+    };
+    data.insert("updateState".into(), state.into());
+    // Keep the existing row's words with the state, so clients don't word progress.
+    let label = match state {
+        "updating" => Some("Updating…"),
+        "updated" if given.progress == Some(Progress::Updated) => Some("Updated"),
+        "failed" if given.action.is_some() => Some("Try Again"),
+        "available" if given.action.is_some() => Some("Update"),
+        _ => None,
+    };
+    if let Some(label) = label {
+        data.insert("updateLabel".into(), label.into());
+    }
     if given.kind == Kind::Updated || given.seen {
         data.insert("system".into(), "0".into());
     }
@@ -231,6 +256,7 @@ fn update_id(computer: &str, id: &str) -> String {
 fn with_computer(
     mut entry: Notice,
     computer: &GetKuvoSetupOutputsStatus200PendingComputersItem,
+    away: bool,
 ) -> Notice {
     let pending = pending_update(&entry);
     if entry.notice.category == "update" {
@@ -241,8 +267,48 @@ fn with_computer(
         entry.notice.subtitle = Some(computer.name.clone());
         data.insert("computerID".into(), computer.id.clone());
         data.insert("computerName".into(), computer.name.clone());
+        if away {
+            data.insert("awayReason".into(), "It may be asleep or offline.".into());
+            if data.get("action").is_some_and(|action| action == "update") {
+                data.insert("updateLabel".into(), "Try Again".into());
+            }
+        } else {
+            data.remove("awayReason");
+        }
     }
     entry
+}
+
+// A pre-upgrade peer can still publish duplicate or superseded update rows. Choose the newest
+// version of each program within that owner's publication before applying the bell's marks.
+fn latest_updates(entries: impl Iterator<Item = Notice>) -> Vec<Notice> {
+    fn key(entry: &Notice) -> Option<(&str, &str)> {
+        if entry.notice.category != "update" { return None; }
+        let data = entry.notice.data.as_ref()?;
+        Some((data.get("service")?, data.get("version")?))
+    }
+    fn updated(entry: &Notice) -> bool {
+        entry.notice.data.as_ref().and_then(|data| data.get("update")).is_some_and(|kind| kind == "updated")
+    }
+    let mut updates = BTreeMap::<String, Notice>::new();
+    let mut other = Vec::new();
+    for entry in entries {
+        let Some((program, version)) = key(&entry) else {
+            other.push(entry);
+            continue;
+        };
+        if updates.get(program).is_none_or(|before| {
+            let (_, was) = key(before).expect("an update with version");
+            compare_versions(version, was)
+                .then(updated(&entry).cmp(&updated(before)))
+                .then(entry.at.as_f64().unwrap_or_default().total_cmp(&before.at.as_f64().unwrap_or_default()))
+                .is_gt()
+        }) {
+            updates.insert(program.to_owned(), entry);
+        }
+    }
+    other.extend(updates.into_values());
+    other
 }
 
 // Also classify old computers' copies, and local history from before destinations were marked.
@@ -288,12 +354,12 @@ impl View {
             .notices
             .retain(|entry| recent(entry, now) && self.keeps_local_ask(entry));
         let computer = self.roster.local();
-        history.notices = history
-            .notices
+        history.notices = latest_updates(history.notices.into_iter())
             .into_iter()
-            .map(|entry| with_computer(entry, &computer))
+            .map(|entry| with_computer(entry, &computer, false))
             .filter_map(|entry| self.bell_marks.apply(entry))
             .collect();
+        history.notices.sort_by(|a, b| a.at.as_f64().unwrap_or_default().total_cmp(&b.at.as_f64().unwrap_or_default()));
         history
     }
 
@@ -347,9 +413,10 @@ impl View {
             let copy = self.notice_copies.get(&peer.key)?;
             let key = encode(&peer.key);
             let release = self.announced.get(&key).and_then(|entry| entry.release());
-            let standing = self
-                .reach
-                .copy_standing(&key, Some(copy.seen), release, now);
+            let heard = self.notice_heard(&key, copy.seen);
+            let standing = self.reach.standing_of(
+                &key, self.reach.peer_is_away(&key, Some(heard), now), Some(heard), release, now,
+            );
             let origin = GetKuvoSetupNoticesEventsStatus200OriginsItem {
                 computer: peer.computer(),
                 away: standing.away(),
@@ -363,12 +430,13 @@ impl View {
         for (origin, copy) in std::iter::once((here, self.notices.as_ref())).chain(peers) {
             let local = origin.computer.id == local_id;
             notices.extend(
-                copy.notices
+                latest_updates(copy.notices
                     .iter()
                     .filter(|entry| recent(entry, now) && (!local || self.keeps_local_ask(entry)))
-                    .cloned()
+                    .cloned())
+                    .into_iter()
                     .map(destination)
-                    .map(|entry| with_computer(entry, &origin.computer))
+                    .map(|entry| with_computer(entry, &origin.computer, origin.away))
                     .filter_map(|entry| self.bell_marks.apply(entry))
                     .map(|entry| GetKuvoSetupNoticesEventsStatus200NoticesItem {
                         id: entry.id,

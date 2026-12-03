@@ -29,7 +29,7 @@ fn begins_turn(row: &Value) -> bool {
 impl SessionStore {
     /// The conversation's last turn when it has no end yet. None when it
     /// ended, or when the conversation isn't here.
-    pub async fn open_turn(&self, id: &str) -> io::Result<Option<OpenTurn>> {
+    pub(crate) async fn open_turn(&self, id: &str) -> io::Result<Option<OpenTurn>> {
         let Some(folder) = self.folder(id) else {
             return Ok(None);
         };

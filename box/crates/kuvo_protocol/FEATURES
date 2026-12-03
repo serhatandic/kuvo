@@ -5,6 +5,7 @@ bots.import
 bots.make.job
 file.preview
 help.setup-seen
+marketplace.app-snapshot
 marketplace.integrations
 marketplace.sign-in-all
 notices.retained
@@ -12,6 +13,7 @@ outputs.kind
 outputs.pages
 projects.remove
 projects.remove.remote
+sessions.pull
 sessions.read.project
 sessions.unread
 sign-in.forward

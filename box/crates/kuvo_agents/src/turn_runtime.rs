@@ -233,10 +233,6 @@ impl RunningTurn {
         )
     }
 
-    pub fn is_done(&self) -> bool {
-        matches!(&*self.state.borrow(), State::Done(..))
-    }
-
     pub async fn finished(&self) -> io::Result<Option<Outcome>> {
         let mut state = self.state.clone();
         let latest = state

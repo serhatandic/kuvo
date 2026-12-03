@@ -53,7 +53,7 @@ impl Numbers {
             .await
     }
 
-    pub async fn allocate_with_used(
+    pub(crate) async fn allocate_with_used(
         &self,
         count: usize,
         used: Vec<u64>,

@@ -79,7 +79,7 @@ impl Catalog {
 
     /// How much `model` holds, as Claude Code said (its `/context` as the models were listed, or a
     /// turn's result since): by its value, or as the model a listed alias stands for.
-    pub async fn heard_window(&self, model: &str) -> Option<u64> {
+    pub(crate) async fn heard_window(&self, model: &str) -> Option<u64> {
         let cache = self.cache.lock().await;
         cache.heard.get(model).copied().or_else(|| {
             let listed = cache.models.as_ref()?.models.iter();

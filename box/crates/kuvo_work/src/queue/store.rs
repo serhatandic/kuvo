@@ -91,7 +91,7 @@ impl Store {
 
     /// `kept`, shared: for reading only, without a copy of each. Read again only after a queue
     /// file changed.
-    pub fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+    pub(crate) fn shared_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         self.stable_read(|| self.read_shared_items())
     }
 
@@ -113,7 +113,7 @@ impl Store {
 
     /// The read copy of the main computer's items (`copies`), each marked `on_main`: none on the
     /// main itself, or where there's no main that keeps the queue.
-    pub fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
+    pub(crate) fn copy_items(&self) -> Result<Arc<Vec<Item>>, Error> {
         self.stable_read(|| self.read_copy_items())
     }
 
@@ -534,7 +534,7 @@ impl Item {
             .filter(|source| source["kind"].is_string() && source["ref"].is_string())
     }
 
-    pub fn handed_by(&self) -> Option<&str> {
+    pub(crate) fn handed_by(&self) -> Option<&str> {
         self.saved
             .get("handedBy")
             .and_then(Value::as_str)
