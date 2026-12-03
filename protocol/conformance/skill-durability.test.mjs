@@ -13,9 +13,8 @@ test("a restart settles a managed skill swap and a previously published archive 
   const {computer} = await bench(t);
   const here = await computer("SkillDurability");
   write(path.join(here.home, "box", "kuvo-settings-v1.json"), "{}");
-  const account = here.env.HOME ?? here.env.USERPROFILE;
   const name = "archive-durability";
-  const source = path.join(account, ".claude", "skills", name);
+  const source = path.join(here.home, "config", "opencode", "skills", name);
   const doc = "---\nname: archive-durability\ndescription: Keep files\n---\nInstructions.\n";
   write(path.join(source, "SKILL.md"), doc);
   write(path.join(source, "support.txt"), "Keep this too");
@@ -79,4 +78,31 @@ test("a restart settles a managed skill swap and a previously published archive 
   assert.equal(fs.readFileSync(path.join(record.folder, "support.txt"), "utf8"), "Keep this too");
   assert.equal(fs.existsSync(away), false);
   assert.equal(fs.existsSync(recordFile), false);
+});
+
+test("a restart leaves a historical archive move from another tool alone", opts, async t => {
+  const {computer} = await bench(t);
+  const here = await computer("RetiredExternalMove");
+  write(path.join(here.home, "box", "kuvo-settings-v1.json"), "{}");
+  const account = here.env.HOME ?? here.env.USERPROFILE;
+  const name = "old-external-skill";
+  const source = path.join(account, ".claude", "skills", name);
+  const doc = "---\nname: old-external-skill\ndescription: Keep source\n---\nInstructions.\n";
+  write(path.join(source, "SKILL.md"), doc);
+  const trash = path.join(here.home, "trash", "skills");
+  const id = name + "-" + Math.floor(Date.now() / 1000);
+  const record = {name, folder:source, key:"old", managed:false};
+  write(path.join(trash,id,"SKILL.md"), doc);
+  write(path.join(trash,"."+id+".json"), JSON.stringify(record));
+  write(path.join(trash,"."+id+".move.json"), JSON.stringify({record,restore:false,phase:"copied"}));
+  const ready = await here.start().ready();
+  // Force recovery through the real create route, rather than racing the background projector.
+  const made = await request(ready,"POST","kuvo/marketplace/skills/create", {name:"kuvo-only",description:"Test",instructions:"Test"}, app);
+  assert.equal(made.status,200,made.text);
+  assert.deepEqual(made.json.problems,[]);
+  assert.equal(fs.readFileSync(path.join(source,"SKILL.md"),"utf8"),doc);
+  assert.equal(fs.readFileSync(path.join(trash,id,"SKILL.md"),"utf8"),doc);
+  const restore = await request(ready,"POST","kuvo/marketplace/skills/restore",{id},app);
+  assert.equal(restore.status,409,restore.text);
+  assert.equal(fs.readFileSync(path.join(source,"SKILL.md"),"utf8"),doc);
 });
