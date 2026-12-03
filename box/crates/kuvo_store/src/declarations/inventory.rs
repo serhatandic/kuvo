@@ -755,6 +755,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
             Location::bytes("bots/*/bot.json"),
             Location::bytes("bots/*/settings.json"),
             Location::bytes("bots/*/job.json"),
+            Location::bytes("bots/*/edited.json"),
             Location::bytes("bots/*/kit.json"),
             Location::bytes("bots/deleted.json"),
         ]),

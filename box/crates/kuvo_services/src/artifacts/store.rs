@@ -832,6 +832,27 @@ impl StoreInner {
         if !self.can_restore(&artifact.header) {
             return Err("It's outside its bot's folder and its project, so it isn't put back from here.".to_owned());
         }
+        // A bot's job file is a projection until its job transaction is
+        // settled. Serialize a restore with that transaction so a confirmed
+        // restore cannot be overwritten by its pending projection.
+        let target = Path::new(&artifact.path);
+        let _job = if target.file_name().is_some_and(|name| name == "job.json")
+            && let Some(folder) = target.parent()
+            && self.root.parent().is_some_and(|home| folder.parent() == Some(home.join("bots").as_path()))
+            && folder.join("bot.json").try_exists().map_err(|error| error.to_string())?
+        {
+            let lock = kuvo_store::locks::OwnedLock::acquire(
+                &folder.join(".bot.lock"), std::time::Duration::from_secs(10)).map_err(|error| error.to_string())?;
+            let description: Value = serde_json::from_slice(
+                &kuvo_store::files::read(&folder.join("bot.json")).map_err(|error| error.to_string())?
+                    .ok_or("The bot isn't here any more.")?).map_err(|error| error.to_string())?;
+            if description["jobPending"] == true
+                || description.get("offlineJob").is_some_and(|job| description.get("jobProjected") != Some(job))
+            {
+                return Err("The bot's job is still being kept. Try again in a moment.".into());
+            }
+            Some(lock)
+        } else { None };
         let bytes = match self.bytes(id, n) {
             Some(Some(bytes)) => bytes,
             _ => return Err(if version.status == VersionStatus::Deleted {
@@ -840,6 +861,9 @@ impl StoreInner {
                 "That version's copy isn't kept, so it can't be put back."
             }.to_owned()),
         };
+        if _job.is_some() {
+            validate_job_restore(&bytes)?;
+        }
         let you_made = |via: &str| Made {
             by: Who { kind: WhoKind::You, ..Default::default() },
             via: via.to_owned(),
@@ -1016,6 +1040,18 @@ impl PendingVersion {
     fn deleted() -> Self {
         Self { status: VersionStatus::Deleted, hash: None, size: 0, kept: false, reason: None, patch: None }
     }
+}
+
+/// Old job files may omit one field, but a malformed restore cannot become
+/// the bot's job or receive a successful artifact receipt.
+fn validate_job_restore(bytes: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "That version isn't a readable bot job.")?;
+    if !value.as_object().is_some_and(|fields| ["line", "details"].iter()
+        .all(|key| fields.get(*key).is_none_or(Value::is_string)))
+    {
+        return Err("That version isn't a readable bot job.".into());
+    }
+    Ok(())
 }
 
 fn write_restore_file(target: &Path, bytes: &[u8]) -> io::Result<()> {

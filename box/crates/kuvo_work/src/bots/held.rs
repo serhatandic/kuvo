@@ -1433,7 +1433,8 @@ impl Bots {
             }
             change.remove("job");
         }
-        let edited = super::edit::edited_times(&self.inner.bots.join(bot));
+        let edited = super::edit::edited_times(&self.inner.bots.join(bot))
+            .map_err(|error| (if error.kind() == std::io::ErrorKind::NotFound { 404 } else { 503 }, error.to_string()))?;
         let at = |field: &str| edited.get(field).and_then(Value::as_i64).unwrap_or(0);
         // (An effort is its model's: one given before its model last changed here is stale too.)
         let last_edited = |field: &str| match field {
@@ -1465,6 +1466,11 @@ impl Bots {
                 fresh
             };
         if taken.is_empty() {
+            if super::here::BotHere::read(&self.inner.bots, bot).is_some_and(|here|
+                here.described.get("jobPending") == Some(&Value::Bool(true)))
+            {
+                return self.change_as_of(bot, json!({}), Some(AsOf { times: &times, authorize })).await.map(|value| (200, value));
+            }
             return Ok((200, json!({})));
         }
         self.change_what_it_can(bot, taken, &times, authorize).await

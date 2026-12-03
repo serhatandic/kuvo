@@ -505,6 +505,10 @@ impl Bots {
             "job".into(),
             json!(job.as_ref().map_or("", |job| job.line.as_str())),
         );
+        if let Some(job) = &job {
+            super::job::set_job(&mut described, job);
+            described.insert("jobProjected".into(), described["offlineJob"].clone());
+        }
         described.insert("kuvo".into(), json!(DESCRIPTION));
         described.insert("look".into(), look.clone());
         described.insert("model".into(), model.clone());
@@ -564,6 +568,9 @@ impl super::Bots {
         let mut cleared = false;
         for id in crate::wakes::folder::names(&self.inner.bots) {
             let folder = self.inner.bots.join(&id);
+            if !matches!(self.inner.run.join("bots-deleting").join(format!("{id}.json")).try_exists(), Ok(false)) {
+                continue;
+            }
             let Some((by, session)) = making_of(&folder) else { continue };
             if by == this_box() {
                 continue;
