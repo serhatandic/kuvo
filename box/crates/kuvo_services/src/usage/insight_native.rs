@@ -68,17 +68,36 @@ impl Service {
     ) -> Result<()> {
         let now = Timestamp::now().as_millisecond();
         let mut affected;
+        let mut changed = false;
         match change {
             native_index::Change::Roster(roots) => {
                 let _gate = self.gate.lock().expect("insights gate");
                 let mut db = self.open()?;
+                let before = db.total_changes();
                 affected =
                     native_index::reconcile_roots(&mut db, &roots, self.machine_identity(), now)?;
+                changed = db.total_changes() != before;
+                let wanted = roots
+                    .iter()
+                    .map(|root| (root.provider.clone(), native_index::scan_key(root)))
+                    .collect::<BTreeSet<_>>();
+                self.account_scans
+                    .lock()
+                    .expect("usage account scans")
+                    .retain(|source, _| {
+                        !source.1.starts_with("native/") || wanted.contains(source)
+                    });
             }
             native_index::Change::Removed(root) => {
                 let _gate = self.gate.lock().expect("insights gate");
                 let mut db = self.open()?;
+                let before = db.total_changes();
                 affected = native_index::remove_root(&mut db, &root)?;
+                changed = db.total_changes() != before;
+                self.account_scans
+                    .lock()
+                    .expect("usage account scans")
+                    .remove(&(root.provider.clone(), native_index::scan_key(&root)));
             }
             native_index::Change::Scan(root) => {
                 let files;
@@ -87,23 +106,31 @@ impl Service {
                     let scan =
                         native_index::scan_files(&root.folder, root.kind, now - native_index::KEEP);
                     let mut db = self.open()?;
+                    let before = db.total_changes();
                     affected = native_index::forget_missing(&mut db, &root, &scan)?;
+                    changed |= db.total_changes() != before;
                     files = scan.files;
                 }
-                affected.extend(self.fold_native_files(&root, files, limits, now)?);
+                let (sessions, dirty) = self.fold_native_files(&root, files, limits, now)?;
+                affected.extend(sessions);
+                changed |= dirty;
             }
-            native_index::Change::Files(root, changed) => {
+            native_index::Change::Files(root, paths) => {
                 let files = native_index::changed_files(
                     &root.folder,
                     root.kind,
-                    &changed,
+                    &paths,
                     now - native_index::KEEP,
                 );
-                affected = self.fold_native_files(&root, files, limits, now)?;
+                let (sessions, dirty) = self.fold_native_files(&root, files, limits, now)?;
+                affected = sessions;
+                changed = dirty;
             }
         }
         self.reconcile_native(affected, now)?;
-        self.changed_index();
+        if changed {
+            self.changed_index();
+        }
         Ok(())
     }
     pub(super) fn fold_native_files(
@@ -112,9 +139,10 @@ impl Service {
         files: Vec<PathBuf>,
         limits: &super::super::limits::Service,
         now: i64,
-    ) -> Result<BTreeSet<String>> {
+    ) -> Result<(BTreeSet<String>, bool)> {
         let mut affected = BTreeSet::new();
         let mut db = self.open()?;
+        let mut dirty = false;
         let (pricing, fallback, _) = {
             let _gate = self.gate.lock().expect("insights gate");
             self.price_index(&mut db, now)?
@@ -122,6 +150,11 @@ impl Service {
         let mut failed = false;
         for path in files {
             let _gate = self.gate.lock().expect("insights gate");
+            let before = db.total_changes();
+            let mut observations = self
+                .native_observations
+                .lock()
+                .expect("native usage observations");
             match native_index::fold_file(
                 &mut db,
                 &self.home,
@@ -130,6 +163,7 @@ impl Service {
                 now,
                 &pricing,
                 fallback.as_deref(),
+                &mut observations,
             ) {
                 Ok(sessions) => affected.extend(sessions),
                 Err(error) => {
@@ -137,28 +171,34 @@ impl Service {
                     eprintln!("Couldn't fold usage file {}: {error}", path.display());
                 }
             }
+            dirty |= db.total_changes() != before;
         }
         {
             let mut issues = self.issues.lock().expect("usage issues");
             if failed {
-                issues.insert(root.provider.clone());
+                dirty |= issues.insert(root.provider.clone());
             } else {
-                issues.remove(&root.provider);
+                dirty |= issues.remove(&root.provider);
             }
         }
         {
             let _gate = self.gate.lock().expect("insights gate");
             if !failed {
-                native_index::scanned(&db, root, now)?;
+                if dirty {
+                    native_index::scanned(&db, root, now)?;
+                }
+                self.remember_account_scan(&root.provider, native_index::scan_key(root), now);
             }
-            set(&db, "rust-local-scan", &json!(now))?;
+            if dirty {
+                set(&db, "rust-local-scan", &json!(now))?;
+            }
             self.remember_counted(now);
         }
         let logged = native_index::recent_limits(&db, root, now.max(0) as u64)?;
         if !logged.is_empty() {
             limits.observe_logged(&root.provider, logged, now.max(0) as u64);
         }
-        Ok(affected)
+        Ok((affected, dirty))
     }
     pub(super) fn reconcile_native(&self, affected: BTreeSet<String>, now: i64) -> Result<()> {
         if !affected.is_empty() {

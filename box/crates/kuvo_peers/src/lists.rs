@@ -382,7 +382,7 @@ pub struct QueueWaitingItem {
 impl Local {
     pub fn load(run: &Path) -> Self {
         // Layout 23 predates project counts in some kept files.
-        let list = kept::read::<serde_json::Value>(&run.join("lists/sessions.json")).and_then(
+        let list = kuvo_store::session_seed::read(run,
             |mut value| {
                 for facts in value.get_mut("projects")?.as_object_mut()?.values_mut() {
                     let facts = facts.as_object_mut()?;

@@ -291,6 +291,17 @@ mod more_coverage {
                 .unwrap(),
             2
         );
+        // Repeated empty peer pages update freshness without writing usage again.
+        db.execute_batch("BEGIN").unwrap();
+        let _: u64 = db.query_row("SELECT COUNT(*) FROM event", [], |row| row.get(0)).unwrap();
+        let wal = || std::fs::metadata(temp.path().join("agents/usage/insights.sqlite-wal")).map_or(0, |m| m.len());
+        let before = wal();
+        let mut heartbeat = page(3, 3, false, vec![]);
+        if let Mail::Page { ref mut scanned, .. } = heartbeat { *scanned = Some(at+1); }
+        assert!(service.take_page("second", heartbeat).unwrap().is_none());
+        assert_eq!(wal(), before, "an empty peer heartbeat rewrote usage");
+        assert_eq!(service.peer_scan(&db, "second").unwrap().unwrap()["scanned"], at+1);
+        db.execute_batch("ROLLBACK").unwrap();
         drop(db);
         scope.connected.clear();
         service.peer_roster(scope).unwrap();
@@ -465,4 +476,390 @@ mod quiet_index {
         assert!(!index.has_changed().unwrap(), "reading a conversation changed the index");
         follower.abort();
     }
+}
+
+#[test]
+fn engine_text_progress_does_not_rewrite_usage_history() {
+    quiet_engine_progress(true);
+}
+
+#[test]
+fn legacy_engine_text_progress_does_not_rewrite_usage_history() {
+    quiet_engine_progress(false);
+}
+
+fn quiet_engine_progress(modern: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let service = Service::new(
+        temp.path().into(),
+        "Fixture".into(),
+        "fixture".into(),
+        "fixture",
+    );
+    let folder = service.home.join("data/opencode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let maker = folder.join("opencode.db");
+    let engine = Connection::open(&maker).unwrap();
+    engine
+        .execute_batch(
+            "CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT);",
+        )
+        .unwrap();
+    let table = if modern {
+        engine.execute_batch("CREATE TABLE session_message(id TEXT,session_id TEXT,time_created INTEGER,time_updated INTEGER,type TEXT,data TEXT);").unwrap();
+        "session_message"
+    } else {
+        engine
+            .execute_batch(
+                "CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);",
+            )
+            .unwrap();
+        "message"
+    };
+    let at = Timestamp::now().as_millisecond() - 60_000;
+    for n in 0..320 {
+        let id = format!("ses_fixture_{n}");
+        engine
+            .execute(
+                "INSERT INTO session_v2 VALUES(?,?,NULL,'{}')",
+                params![id, id],
+            )
+            .unwrap();
+        let body = json!({"role":"assistant","model":{"providerID":"opencode-go","id":"fixture"},"time":{"completed":at},"cost":0.02,"tokens":{"input":10,"output":5,"cache":{"read":0,"write":0}},"content":[]}).to_string();
+        if modern {
+            engine
+                .execute(
+                    "INSERT INTO session_message VALUES(?,?,?,?,?,?)",
+                    params![id, id, at, at, "assistant", body],
+                )
+                .unwrap();
+        } else {
+            engine
+                .execute(
+                    "INSERT INTO message VALUES(?,?,?,?)",
+                    params![id, id, at, body],
+                )
+                .unwrap();
+        }
+    }
+    let maker = maker.canonicalize().unwrap();
+    service.fold_engine(vec![maker.clone()], false).unwrap();
+    let path = service.home.join("agents/usage/insights.sqlite");
+    let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT COUNT(*) FROM engine_hosted_call", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        320
+    );
+    let wal = || std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |m| m.len());
+    let before = wal();
+    let started = std::time::Instant::now();
+    for n in 0..20 {
+        let content = json!([{"type":"text","text":format!("text progress {n}")}]).to_string();
+        if modern {
+            engine.execute("UPDATE session_message SET data=json_set(data,'$.content',json(?)),time_updated=? WHERE id=?", params![content,at+n,format!("ses_fixture_{}",n%3)]).unwrap();
+        } else {
+            engine
+                .execute(
+                    "UPDATE message SET data=json_set(data,'$.content',json(?)) WHERE id=?",
+                    params![content, format!("ses_fixture_{}", n % 3)],
+                )
+                .unwrap();
+        }
+        service.fold_engine(vec![maker.clone()], false).unwrap();
+        assert!(
+            service.issues.lock().unwrap().is_empty(),
+            "the maker must be read successfully"
+        );
+    }
+    let bytes = wal() - before;
+    eprintln!(
+        "{table} usage WAL: {bytes} bytes for 20 updates, {:.3} MB/min at 120 updates/min; elapsed {:?}",
+        bytes as f64 * 6. / 1_000_000.,
+        started.elapsed()
+    );
+    reader.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(bytes, 0, "text-only progress must not rewrite usage data");
+    if modern {
+        engine.execute("UPDATE session_message SET data=json_set(data,'$.cost',0.03,'$.tokens.input',20),time_updated=? WHERE id='ses_fixture_0'",[at+21]).unwrap();
+    } else {
+        engine.execute("UPDATE message SET data=json_set(data,'$.cost',0.03,'$.tokens.input',20) WHERE id='ses_fixture_0'",[]).unwrap();
+        engine
+            .execute("DELETE FROM message WHERE id='ses_fixture_1'", [])
+            .unwrap();
+    }
+    service.fold_engine(vec![maker.clone()], false).unwrap();
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT cost FROM engine_hosted_call WHERE call='ses_fixture_0'",
+                [],
+                |r| r.get::<_, f64>(0)
+            )
+            .unwrap(),
+        0.03
+    );
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT input FROM event WHERE session='ses_fixture_0'",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+        20
+    );
+    if !modern {
+        assert_eq!(
+            reader
+                .query_row("SELECT COUNT(*) FROM engine_hosted_call", [], |r| r
+                    .get::<_, u64>(0))
+                .unwrap(),
+            319,
+            "a call removed from an older maker table must leave its billed history"
+        );
+    }
+    // An older durable projection migrates once even if its actual records
+    // already have the correct shape; the next restart can skip unchanged data.
+    let db = service.open().unwrap();
+    let key = format!(
+        "scan/rust-engine-v1/{}",
+        hex::encode(Sha256::digest(maker.as_os_str().as_encoded_bytes()))
+    );
+    db.execute(
+        "UPDATE state SET body=json_set(body,'$.token_version',0) WHERE key=?",
+        [&key],
+    )
+    .unwrap();
+    drop(db);
+    let restarted = Service::new(
+        service.home.clone(),
+        "Fixture".into(),
+        "fixture".into(),
+        "fixture",
+    );
+    restarted.fold_engine(vec![maker], false).unwrap();
+    assert_eq!(get(&reader, &key).unwrap().unwrap()["token_version"], 1);
+}
+
+#[tokio::test]
+async fn native_text_progress_does_not_rewrite_usage_history() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().to_owned();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = super::super::limits::Service::new(
+        home.clone(),
+        super::super::settings::Service::new(home.clone(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture".into(),
+    );
+    let service = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let logs = home.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    let root = native_index::Root::fixture(
+        logs.clone(),
+        super::super::native_logs::Kind::Claude,
+        "claude-code",
+    );
+    let log = logs.join("thread.jsonl");
+    let at = Timestamp::now();
+    let usage = |id: &str| json!({"timestamp":at.to_string(),"sessionId":"thread","message":{"id":id,"model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5}}});
+    std::fs::write(&log, format!("{}\n", usage("first"))).unwrap();
+    service
+        .fold_native(native_index::Change::Roster(vec![root.clone()]), &limits)
+        .unwrap();
+    service
+        .fold_native_files(&root, vec![log.clone()], &limits, at.as_millisecond())
+        .unwrap();
+    let path = home.join("agents/usage/insights.sqlite");
+    let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT COUNT(*) FROM native_call", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
+    let wal = || std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |m| m.len());
+    let before = wal();
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    for n in 0..20 {
+        writeln!(writer, "{}", json!({"text":format!("progress {n}")})).unwrap();
+        service
+            .fold_native_files(&root, vec![log.clone()], &limits, at.as_millisecond() + n)
+            .unwrap();
+    }
+    // A read or rewrite of identical compact observations does not count as new usage.
+    let text = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, &text).unwrap();
+    service
+        .fold_native_files(&root, vec![log.clone()], &limits, at.as_millisecond() + 21)
+        .unwrap();
+    let bytes = wal() - before;
+    eprintln!(
+        "native usage WAL: {bytes} bytes for 20 text updates and identical rewrite; {:.3} MB/min at 120 updates/min",
+        bytes as f64 * 6. / 1_000_000.
+    );
+    reader.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        bytes, 0,
+        "text-only progress must not rewrite native usage data"
+    );
+    assert_eq!(
+        service
+            .local_accounts(&service.open().unwrap(), at.as_millisecond() + 21)
+            .unwrap()[0]
+            .scanned,
+        Some(at.as_millisecond() + 21)
+    );
+    // A restart can revisit text from the last durable cursor and must still observe new calls.
+    drop(writer);
+    let restarted = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(writer, "{}", usage("second")).unwrap();
+    restarted
+        .fold_native_files(&root, vec![log], &limits, at.as_millisecond() + 22)
+        .unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT COUNT(*) FROM native_call", [], |r| r
+                .get::<_, u64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().to_owned();
+    let setup = kuvo_setup::SetupRuntime::prepare(&home, "Fixture".into(), false, None)
+        .await
+        .unwrap()
+        .start(None)
+        .unwrap();
+    let limits = super::super::limits::Service::new(
+        home.clone(),
+        super::super::settings::Service::new(home.clone(), setup.handle()),
+        Default::default(),
+        "Fixture".into(),
+        "fixture".into(),
+    );
+    let service = Service::new(home.clone(), "Fixture".into(), "fixture".into(), "fixture");
+    let logs = home.join("logs");
+    std::fs::create_dir(&logs).unwrap();
+    let root = native_index::Root::fixture(
+        logs.clone(),
+        super::super::native_logs::Kind::Codex,
+        "codex-cli",
+    );
+    let log = logs.join("rollout.jsonl");
+    let at = Timestamp::now();
+    let context = |model: &str| json!({"type":"turn_context","timestamp":at.to_string(),"payload":{"model":model}});
+    let usage = |input: u64, output: u64| json!({"type":"event_msg","timestamp":at.to_string(),"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"output_tokens":output,"total_tokens":input+output}}}});
+    let quota = |used: u64| json!({"type":"event_msg","timestamp":at.to_string(),"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":used,"window_minutes":300}}}});
+    std::fs::write(
+        &log,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"type":"session_meta","timestamp":at.to_string(),"payload":{"id":"thread"}}),
+            context("gpt-5"),
+            usage(100, 10),
+            quota(20)
+        ),
+    )
+    .unwrap();
+    service
+        .fold_native(native_index::Change::Roster(vec![root.clone()]), &limits)
+        .unwrap();
+    let fold = |service: &Service, now| {
+        service
+            .fold_native_files(&root, vec![log.clone()], &limits, now)
+            .unwrap()
+    };
+    fold(&service, at.as_millisecond());
+    let db = service.open().unwrap();
+    db.execute(
+        "UPDATE native_file SET cursor=json_set(cursor,'$.codex_format',0)",
+        [],
+    )
+    .unwrap();
+    let revision: u64 = db
+        .query_row("SELECT revision FROM native_sequence", [], |r| r.get(0))
+        .unwrap();
+    drop(db);
+    fold(&service, at.as_millisecond());
+    let db = service.open().unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT json_extract(cursor,'$.codex_format') FROM native_file",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row("SELECT revision FROM native_sequence", [], |r| r
+            .get::<_, u64>(0))
+            .unwrap(),
+        revision,
+        "a parser migration doesn't rewrite identical observations"
+    );
+    drop(db);
+    let path = home.join("agents/usage/insights.sqlite");
+    let reader = kuvo_store::sqlite::open_index(&path, kuvo_store::sqlite::INSIGHTS_BUSY).unwrap();
+    let rows = || {
+        let mut q = reader
+            .prepare(
+                "SELECT json_extract(body,'$.model'),processed FROM native_call ORDER BY position",
+            )
+            .unwrap();
+        q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(rows(), vec![("gpt-5".into(), 110)]);
+    let wal = || std::fs::metadata(path.with_extension("sqlite-wal")).map_or(0, |m| m.len());
+    let before = wal();
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(writer, "{}", context("gpt-5.1")).unwrap();
+    fold(&service, at.as_millisecond() + 1);
+    assert_eq!(wal(), before, "a model context alone is not usage");
+    assert_eq!(reader.query_row("SELECT json_extract(body,'$.used') FROM native_limit", [], |r| r.get::<_, f64>(0)).unwrap(), 0.2);
+    writeln!(writer, "{}", quota(20)).unwrap();
+    fold(&service, at.as_millisecond() + 2);
+    assert_eq!(wal(), before, "an exact repeated quota snapshot is not new usage");
+    reader.execute_batch("ROLLBACK").unwrap();
+    writeln!(writer, "{}", quota(21)).unwrap();
+    writeln!(writer, "{}", usage(150, 20)).unwrap();
+    fold(&service, at.as_millisecond() + 2);
+    assert_eq!(rows(), vec![("gpt-5".into(), 110), ("gpt-5.1".into(), 60)]);
+    assert_eq!(reader.query_row("SELECT json_extract(body,'$.used') FROM native_limit", [], |r| r.get::<_, f64>(0)).unwrap(), 0.21);
+    writeln!(writer, "{}", context("gpt-5.2")).unwrap();
+    fold(&service, at.as_millisecond() + 3);
+    let restarted = Service::new(home, "Fixture".into(), "fixture".into(), "fixture");
+    writeln!(writer, "{}", usage(160, 25)).unwrap();
+    fold(&restarted, at.as_millisecond() + 4);
+    assert_eq!(
+        rows(),
+        vec![
+            ("gpt-5".into(), 110),
+            ("gpt-5.1".into(), 60),
+            ("gpt-5.2".into(), 15)
+        ]
+    );
 }
