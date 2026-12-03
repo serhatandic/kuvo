@@ -3,6 +3,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 #[test]
+fn opencode_2_4_4_reports_a_v_prefixed_version() {
+    assert_eq!(version_in("opencode v2.4.4\n").as_deref(), Some("2.4.4"));
+}
+
+#[test]
 fn versions_are_read_and_compared_part_by_part() {
     assert_eq!(
         version_in("2.1.156 (Claude Code)").as_deref(),

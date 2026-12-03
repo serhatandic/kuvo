@@ -6,6 +6,9 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Work Queue sidebar counts stay visible when one of your computers runs an older version.
+- Removing an integration confirms the change on the main computer. It no longer reappears as connected, and adding it again does not reuse a sign-in left on an away computer.
+
 - When you sign in by hand in Kuvo's browser, you can save your password or use a saved sign-in on its own site.
 
 - Choose which bots or projects can use a sign-in or SSH key, ask each time, or pause its use on your computers. See its activity from every computer in one list.
@@ -17,6 +20,14 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Your vault list is shared across your computers. Sign-ins and keys have encrypted copies that work offline, unless you keep an item only on one computer.
 
 - Add vault items without keeping an unlock key in the app. Kuvo keeps the key in the computer’s safe store and opens the vault after restarting.
+- Kuvo’s agent tools now tell an agent when it passes an unknown field instead of silently ignoring it.
+
+- Work Queue items move to In review only when someone explicitly marks them ready to check. A linked conversation asking you a question moves its work to Needs you until you answer.
+- Computers with long Outputs histories start faster during updates: rebuilding the saved list reads each output’s versions just once, rather than repeatedly folding its entire history.
+
+- If an update has to go back to the previous version, Kuvo keeps the failed start’s health-check reason and startup progress for troubleshooting.
+- The new-chat screen stays responsive when working through the sidebar, even in large windows and at the brightest time of day.
+- OpenCode 2.4.4 updates correctly, and coding agent update notices keep one current row per agent on each computer, with the result preserved after reconnecting.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 

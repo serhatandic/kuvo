@@ -13,6 +13,52 @@ use super::{kinds::{Kind, PICTURE_EXTENSIONS}, store::{Artifact, ArtifactHeader,
 
 pub struct ArtifactIndex { log: PathBuf, db: Connection }
 
+/// A rebuild has potentially thousands of versions of one output. Folding
+/// each journal line back into its growing JSON body reads and writes that
+/// entire history again (quadratic). Stage the latest header and each version
+/// separately in staging tables in the index's database, then assemble each
+/// output only once. The journal remains the authority; the whole rebuild
+/// and its stamp are still one transaction.
+pub(super) struct Replay<'a> { index: &'a ArtifactIndex }
+
+impl Replay<'_> {
+    pub(super) fn put_entry(&self, header: ArtifactHeader, version: Option<Version>) -> io::Result<()> {
+        let db = &self.index.db;
+        let body = serde_json::to_string(&header).map_err(io::Error::other)?;
+        db.prepare_cached("INSERT OR REPLACE INTO replay_headers VALUES (?, ?)").map_err(io::Error::other)?
+            .execute(params![header.id, body]).map_err(io::Error::other)?;
+        if let Some(version) = version {
+            // Version numbers are u64, not SQLite's signed integers. The
+            // big-endian key sorts in unsigned order, including duplicate
+            // numbers whose later journal entry replaces the earlier one.
+            let number = version.n.to_be_bytes();
+            let body = serde_json::to_string(&version).map_err(io::Error::other)?;
+            db.prepare_cached("INSERT OR REPLACE INTO replay_versions VALUES (?, ?, ?)").map_err(io::Error::other)?
+                .execute(params![header.id, number.as_slice(), body]).map_err(io::Error::other)?;
+        }
+        // As in incremental folding, keep every scope seen in the journal.
+        self.index.put_scope(&header)
+    }
+
+    fn finish(&self) -> io::Result<()> {
+        let db = &self.index.db;
+        let mut headers = db.prepare("SELECT body FROM replay_headers ORDER BY id").map_err(io::Error::other)?;
+        let mut rows = headers.query([]).map_err(io::Error::other)?;
+        let mut versions = db.prepare("SELECT body FROM replay_versions WHERE id = ? ORDER BY n").map_err(io::Error::other)?;
+        while let Some(row) = rows.next().map_err(io::Error::other)? {
+            let body: String = row.get(0).map_err(io::Error::other)?;
+            let header: ArtifactHeader = serde_json::from_str(&body).map_err(io::Error::other)?;
+            let bodies = versions.query_map([&header.id], |row| row.get::<_, String>(0)).map_err(io::Error::other)?;
+            let versions = bodies.map(|body| {
+                let body = body.map_err(io::Error::other)?;
+                serde_json::from_str(&body).map_err(io::Error::other)
+            }).collect::<io::Result<Vec<Version>>>()?;
+            self.index.put(&Artifact::from_header(header, versions))?;
+        }
+        Ok(())
+    }
+}
+
 impl ArtifactIndex {
     pub fn open(log: PathBuf, file: &Path) -> io::Result<Self> {
         ensure_private_file(file)?;
@@ -64,13 +110,17 @@ impl ArtifactIndex {
 
     pub fn put(&self, artifact: &Artifact) -> io::Result<()> {
         let body = serde_json::to_string(artifact).map_err(io::Error::other)?;
-        self.db.execute(
+        self.db.prepare_cached(
             "INSERT INTO artifact VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET pinned=excluded.pinned,updated=excluded.updated,body=excluded.body WHERE artifact.body IS NOT excluded.body OR artifact.pinned IS NOT excluded.pinned OR artifact.updated IS NOT excluded.updated",
-            params![artifact.id, i32::from(artifact.pinned.is_some()), artifact.updated, body],
-        ).map_err(io::Error::other)?;
+        ).map_err(io::Error::other)?
+            .execute(params![artifact.id, i32::from(artifact.pinned.is_some()), artifact.updated, body]).map_err(io::Error::other)?;
+        self.put_scope(&artifact.header)
+    }
+
+    fn put_scope(&self, header: &ArtifactHeader) -> io::Result<()> {
         let mut add = self.db.prepare_cached("INSERT OR IGNORE INTO scope VALUES (?, ?, ?)").map_err(io::Error::other)?;
-        for s in &artifact.where_.sessions { add.execute(params!["session", s, artifact.id]).map_err(io::Error::other)?; }
-        for b in &artifact.where_.bots { add.execute(params!["bot", b, artifact.id]).map_err(io::Error::other)?; }
+        for s in &header.where_.sessions { add.execute(params!["session", s, header.id]).map_err(io::Error::other)?; }
+        for b in &header.where_.bots { add.execute(params!["bot", b, header.id]).map_err(io::Error::other)?; }
         Ok(())
     }
 
@@ -156,7 +206,7 @@ impl ArtifactIndex {
         }
     }
 
-    pub fn load<E: From<io::Error>>(&mut self, replay: impl FnOnce(&Self) -> Result<usize, E>) -> Result<usize, E> {
+    pub(super) fn load<E: From<io::Error>>(&mut self, replay: impl FnOnce(&Replay<'_>) -> Result<usize, E>) -> Result<usize, E> {
         let stamp = self.stamp()?;
         let prev: Option<(String, i64)> = self.db
             .query_row("SELECT stamp, lines FROM state", [], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -165,8 +215,15 @@ impl ArtifactIndex {
             return Ok(prev_lines.max(0) as usize);
         }
         self.update(|this| {
-            this.db.execute_batch("DELETE FROM state; DELETE FROM scope; DELETE FROM artifact").map_err(io::Error::other)?;
-            let lines = replay(this)?;
+            this.db.execute_batch(
+                "DELETE FROM state; DELETE FROM scope; DELETE FROM artifact;
+                 CREATE TABLE replay_headers (id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE replay_versions (id TEXT, n BLOB, body TEXT NOT NULL, PRIMARY KEY(id, n)) WITHOUT ROWID;"
+            ).map_err(io::Error::other)?;
+            let staging = Replay { index: this };
+            let lines = replay(&staging)?;
+            staging.finish()?;
+            this.db.execute_batch("DROP TABLE replay_versions; DROP TABLE replay_headers;").map_err(io::Error::other)?;
             this.db.execute("INSERT INTO state VALUES (?, ?)", params![stamp, lines as i64]).map_err(io::Error::other)?;
             Ok(lines)
         })

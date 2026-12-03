@@ -59,8 +59,26 @@ impl InstallationsStore {
 
     pub(crate) fn setup_state(&self) -> Option<kuvo_setup::MarketplaceSetup> { self.setup.as_ref().and_then(SetupHandle::marketplace_setup) }
 
+    pub fn has_setup_handle(&self) -> bool { self.setup.is_some() }
+
+    pub async fn confirm_removal(&self, id: &str, before: u64, receipt: Value) -> Result<(), kuvo_setup::Error> {
+        self.setup.clone().ok_or(kuvo_setup::Error::Conflict)?
+            .confirm_marketplace_removal(id, before, receipt).await
+    }
+
+    pub async fn snapshot(&self, after: Option<u64>) -> Result<Value, kuvo_setup::Error> {
+        self.setup.as_ref().ok_or(kuvo_setup::Error::Conflict)?
+            .marketplace_snapshot(after).await
+    }
+
+    pub async fn accept_snapshot(&self, snapshot: Value) -> Result<(), kuvo_setup::Error> {
+        self.setup.as_ref().ok_or(kuvo_setup::Error::Conflict)?
+            .accept_marketplace_snapshot(snapshot).await
+    }
+
     pub fn read(&self) -> Result<Installations, String> {
         if let Some(shared) = self.setup_state() { return parse_installations(shared.value.as_ref()); }
+        if self.setup.is_some() { return Err("Marketplace is waiting for your setup to reconnect.".into()); }
         match fs::read_to_string(&self.standalone_file) {
             Ok(text) => parse_installations(Some(&serde_json::from_str::<Value>(&text).map_err(|_| CORRUPT.to_owned())?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Installations::default()),
@@ -79,6 +97,7 @@ impl InstallationsStore {
                 Err(_) => done(503, SAVE_ERR),
             };
         }
+        if self.setup.is_some() { return done(503, "Marketplace is waiting for your setup to reconnect."); }
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
         let Ok(_guard) = OwnedLock::acquire(&self.install_lock, Duration::from_secs(15)) else { return done(503, SAVE_ERR); };
         if self.setup_state().is_some() { return done(409, "Your setup changed. Try again."); }

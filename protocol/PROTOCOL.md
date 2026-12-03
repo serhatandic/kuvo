@@ -863,6 +863,14 @@ previous one. A compatible engine stays running across the release switch.
   computer's notice, while `data.notice` is the updater's ID. `data.computerID`,
   `data.computerName`, and `subtitle` name the owner; `data.version` is the offered version and
   `data.from` is the installed (or previous) version, when known.
+  At most one update row per program and computer is served. When its computer reports
+  `data.updateState` (`"available"`, `"updating"`, `"updated"`, or `"failed"` with `data.updateError`),
+  that is the authoritative state of the row, including after a reconnect. Its ID stays the
+  same for the offered version and its result; a newer version supersedes it. Clients use the
+  owner name even for results, and only the origin's reach state for offline indications
+  (the merged box supplies `data.awayReason` only when away). The box supplies the existing
+  action/status words in `data.updateLabel`, when there is a button or progress label.
+  Update progress reported by the owner is not inferred from a client's polling connection.
 - With `notices.retained`, the bell is a projection of the latest full feed, not an append-only
   list of new events. `data.seen: "1"` means no new dot or system notification, not removal;
   `pending: "1"` still identifies a retained update. POST `kuvo/setup/notices/seen` or
