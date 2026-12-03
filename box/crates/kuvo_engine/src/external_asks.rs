@@ -1,8 +1,11 @@
-//! The session's ask routes also carry cards owned by the vault.
+//! The session's ask routes also carry cards owned by the resident's services.
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard;
+use kuvo_protocol::routes::types::{
+    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard,
+    GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemVault as VaultCard,
+};
 use kuvo_server::{DispatchRequest, Refusal};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -11,24 +14,28 @@ pub type AskResult<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Se
 
 pub enum ExternalCard {
     Vault(VaultCard),
+    Reset(PermissionCard),
 }
 
 impl ExternalCard {
     pub(crate) fn id(&self) -> &str {
         match self {
             Self::Vault(card) => &card.id,
+            Self::Reset(card) => &card.id,
         }
     }
 
     pub(crate) fn session(&self) -> &str {
         match self {
             Self::Vault(card) => &card.session,
+            Self::Reset(card) => &card.session,
         }
     }
 
     pub(crate) fn encode(&self) -> serde_json::Value {
         match self {
             Self::Vault(card) => serde_json::json!(card),
+            Self::Reset(card) => serde_json::json!(card),
         }
     }
 }
@@ -41,6 +48,7 @@ pub struct ExternalAsk {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ExternalAskKind {
     Vault,
+    Reset,
 }
 
 #[derive(Clone)]

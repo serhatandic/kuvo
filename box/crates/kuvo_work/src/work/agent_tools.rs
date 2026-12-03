@@ -18,6 +18,7 @@ use kuvo_peers::calls::{Bot, Lead, Rule};
 use kuvo_protocol::routes::post_kuvo_agent_tools as route;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::{Work, watch::tools::Said};
 use crate::bots::here::BotHere;
@@ -193,6 +194,7 @@ impl Work {
                 }
                 let checkout_start = name == "start_session" && given["arguments"]["worktree"] == true;
                 let headers = call.request.headers;
+                let cancel = call.cancel;
                 let execute = async move {
                     let name = given["name"].as_str().unwrap_or_default();
                     // (One that only reads is done again as it's asked.)
@@ -263,6 +265,7 @@ impl Work {
                             session,
                             operation.as_ref(),
                             given["inView"].as_bool(),
+                            &cancel,
                         )
                         .await
                     {
@@ -421,6 +424,7 @@ impl Work {
         session: Option<&str>,
         operation: Option<&receipts::Operation>,
         in_view: Option<bool>,
+        cancel: &CancellationToken,
     ) -> Result<Said, String> {
         if name == "plan_limits" {
             let Some(limits) = self.limits.clone() else {
@@ -478,7 +482,7 @@ impl Work {
         }
         let here = self.own_name_here();
         Ok(match name {
-            "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
+            "use_limit_reset" => self.use_reset(caller.as_ref(), args, cancel).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),
                 Ok(Some(peer)) => match &caller {

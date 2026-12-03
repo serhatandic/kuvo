@@ -1129,3 +1129,15 @@ test("a loaded account list with no model credentials is a confirmed empty picke
     assert.ok(!result.json.models.some(row => row.side === "engine"));
   } finally { await box.stop(); }
 });
+
+test("a model speed edit refuses a malformed model preference file", { skip: !rust }, async t=>{
+  const {computer}=await bench(t);
+  const here=await computer("StrictModels");
+  fs.mkdirSync(path.join(path.dirname(here.home),".kuvo-code-adding"));
+  const file=path.join(here.home,"box/models.json"), kept='{"starred":[{"providerID":"anthropic","id":"one"}],"speeds":42}';
+  write(file,kept);
+  const record=await here.start().ready();
+  const reply=await request(record,"POST","kuvo/models/speed",{providerID:"codex-cli",speed:"priority"});
+  assert.equal(reply.status,503,reply.text);
+  assert.equal(fs.readFileSync(file,"utf8"),kept);
+});

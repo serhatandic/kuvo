@@ -174,8 +174,11 @@ pub(super) fn make_view(
         manage: manage_facts::manage_facts(files, link, own, lease, kind),
         personalities: match preferences::library(files, link) {
             Ok(library) => Ok(library.document()),
-            Err(Error::PersonalityVersion(version)) => Err(version),
-            Err(error) => return Err(error),
+            Err(Error::PersonalityVersion(version)) => Err(PersonalityProblem::Version(version)),
+            Err(error) => {
+                eprintln!("Kuvo could not read the personality library: {error}");
+                Err(PersonalityProblem::Unreadable)
+            },
         },
         clock: preferences::clock(files, link, name)?,
         zone: preferences::zone(files, link)?.map(|zone| zone.with_rules()),

@@ -1,6 +1,7 @@
 //! Durable ordinary letters and notes. Resolve ownership again for each send
 //! and immediately before placing an incoming prompt on a local session.
 pub(crate) mod homes;
+mod answers;
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
@@ -70,6 +71,7 @@ pub fn start(
         outbox: None,
         receipts: None,
         answers: JoinSet::new(),
+        active_answers: HashSet::new(),
         introductions: HashMap::new(),
         incoming_lists: HashMap::new(),
     };
@@ -83,7 +85,8 @@ struct Letters {
     ownership: Handle,
     outbox: Option<Outbox>,
     receipts: Option<Receipts>,
-    answers: JoinSet<Option<(Id, Letter)>>,
+    answers: JoinSet<(Id, io::Result<AnswerProgress>)>,
+    active_answers: HashSet<Id>,
     introductions: HashMap<Id, Introduction>,
     incoming_lists: HashMap<ComputerKey, Announcement>,
 }
@@ -151,7 +154,8 @@ impl Letters {
             // Only outstanding letters or unrecovered replies have a retry/expiry deadline.
             let outstanding = [
                 ("outbox/sending", &["json", "failed"][..]),
-                ("replies", &["json", "gaveup"][..]),
+                ("outbox/answers-owed", &["json"][..]),
+                ("replies", &["json", "gaveup", "answer-stage", "forwarding"][..]),
             ]
             .iter()
             .any(|(folder, extensions)| {
@@ -179,7 +183,7 @@ impl Letters {
                 },
                 result = self.answers.join_next(), if !self.answers.is_empty() => {
                     match result {
-                        Some(Ok(Some((id, letter)))) => { schedule_letters(&mut scheduled); self.leave_answer(&id, letter) },
+                        Some(Ok((id, text))) => { schedule_letters(&mut scheduled); self.answer_ready(&id, text) },
                         Some(Err(error)) => Err(io::Error::other(error)),
                         _ => Ok(()),
                     }
@@ -232,6 +236,61 @@ impl Letters {
         Ok(())
     }
 
+    fn answer_ready(&mut self, id: &Id, result: io::Result<AnswerProgress>) -> io::Result<()> {
+        self.active_answers.remove(id);
+        let Some(mut duty) = answers::duty(&self.reader.run, id)? else { return Ok(()) };
+        // Keep the immutable obligation until the stable reply has been admitted
+        // by the durable spool. A transcript read error is not an empty answer.
+        match result? {
+            AnswerProgress::Finished(Some(text)) => {
+                duty.reply = Some(text);
+                answers::owe(&self.reader.run, &duty)?;
+            }
+            AnswerProgress::Finished(None) => {
+                answers::settled(&self.reader.run, id, &duty.peer, self.reader.now().max(0) as u64, None)?;
+            }
+            AnswerProgress::Pending => {}
+        }
+        Ok(())
+    }
+
+    fn resume_answers(&mut self) -> io::Result<()> {
+        let run = self.reader.run.clone();
+        let now = self.reader.now().max(0) as u64;
+        let duties = match answers::owed(&run) {
+            Ok(duties) => duties,
+            Err(error) => {
+                eprintln!("Kuvo could not read promised answers: {error}");
+                return Ok(());
+            }
+        };
+        for duty in duties {
+            if duty.reply.is_some() {
+                let spool = (|| -> io::Result<()> {
+                    let (id, mut reply) = duty.letter()?;
+                    // The usual outbox delivery window begins when the answer is
+                    // spooled, not while the box is offline or the turn is running.
+                    reply.at = Some(now);
+                    self.outbox()?.enqueue(&id, &reply).map_err(io::Error::other)?;
+                    answers::settled(&run, &duty.id, &duty.peer, now, None)
+                })();
+                if let Err(error) = spool {
+                    eprintln!("Kuvo could not spool answer {}: {error}", duty.id.as_str());
+                }
+            } else if !self.active_answers.contains(&duty.id)
+                && let Some(engine) = self.engine.agent_move()
+            {
+                let id = duty.id.clone();
+                self.active_answers.insert(id.clone());
+                self.answers.spawn(async move {
+                    let answer = wait_for_answer(engine, duty.session, duty.prompt).await;
+                    (id, answer)
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn send_due(&mut self) -> io::Result<()> {
         let view = self.reader.view();
         let wall = self.reader.now();
@@ -239,6 +298,11 @@ impl Letters {
         let run = self.reader.run.clone();
         if let Err(error) = homes::learn_moves(&run, &view, wall) {
             eprintln!("Remembering moved conversations: {error}");
+        }
+        self.resume_answers()?;
+        // A staged answer may be the only remaining work in the outbox.
+        if run.join("replies").try_exists()? {
+            self.outbox()?.finish_answers().map_err(io::Error::other)?;
         }
         self.recover_replies(&view, now)?;
         let Some(outbox) = self.open_outbox()? else {
@@ -420,9 +484,9 @@ impl Letters {
             Err(error) => return Err(error),
         };
         for entry in entries {
-            let path = entry?.path();
+            let mut path = entry?.path();
             let extension = path.extension().and_then(|ext| ext.to_str());
-            if !matches!(extension, Some("json" | "gaveup")) {
+            if !matches!(extension, Some("json" | "gaveup" | "forwarding")) {
                 continue;
             }
             let Some(id) = path
@@ -436,12 +500,22 @@ impl Letters {
                 self.give_up(&id, &path)?;
                 continue;
             }
-            if tool_alive(&self.reader.run, &id, now) {
+            let forwarding = extension == Some("forwarding");
+            // A tool can resume after its heartbeat went stale. Claim the
+            // answer under the same lock it uses before reading the reply.
+            let claim = path.with_extension("consume.lock");
+            let _claim = match kuvo_store::locks::try_file_lock(&claim) {
+                Ok(lock) => lock,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
+            };
+            if !forwarding && tool_alive(&self.reader.run, &id, now) {
                 continue;
             }
             let Some(bytes) = files::read(&path)? else {
                 continue;
             };
+            files::seal_file(&path)?;
             let Ok(reply) = serde_json::from_slice::<ToolReply>(&bytes) else {
                 continue;
             };
@@ -462,8 +536,18 @@ impl Letters {
                     &encode(&Sha256::digest(format!("{} left answer", id.as_str())))[..22]
                 ))
                 .map_err(io::Error::other)?;
+                // Once claimed for fallback, a waking tool cannot consume the
+                // same answer even if enqueue's durability barrier fails.
+                if !forwarding {
+                    let claimed = path.with_extension("forwarding");
+                    if claimed.try_exists()? {
+                        return Err(io::Error::other("Conflicting answer copy"));
+                    }
+                    files::replace_synced(&path, &claimed)?;
+                    path = claimed;
+                }
                 // This stable ID survives a restart between enqueuing the note
-                // and removing the tool's copy of its answer.
+                // and retiring the claimed answer.
                 self.leave_answer(
                     &delivery,
                     Letter {
@@ -603,12 +687,16 @@ impl Letters {
             return Ok(Some(receipt));
         }
         let IncomingLetter { id, letter } = envelope;
+        if let Some(receipt) = answers::receipt(&self.reader.run, &id, &key)? {
+            self.receipts()?.accepted(&id, note.is_some(), now).map_err(io::Error::other)?;
+            return Ok(Some(receipt));
+        }
         if self.receipts()?.seen(&id, now).map_err(io::Error::other)? {
             return Ok(Some(delivered(id)));
         }
         if let Some(answered) = &letter.answers
             && (self
-                .accept_answer(view, key, &letter, answered, now)
+                .accept_answer(view, key, &letter, answered, &id, now)
                 .await?
                 || letter.read.is_some())
         {
@@ -819,9 +907,28 @@ impl Letters {
             .await
         {
             Ok(delivered_letter) => {
+                let mut receipt = delivered(id.clone());
+                if note.is_none() && letter.wait {
+                    if let (
+                        Some((from, _)),
+                        LetterDelivery::Accepted | LetterDelivery::Started | LetterDelivery::Steered,
+                    ) = (&sender, &delivered_letter) {
+                        let duty = answers::Duty::new(&id, &letter.to, prompt_id, from, key, now);
+                        answers::owe(&self.reader.run, &duty)?;
+                    } else {
+                        let why = match (&sender, &delivered_letter) {
+                            (Some(_), LetterDelivery::Queued(reason)) => reason.clone(),
+                            _ => "Its answer can't come back to you: it doesn't know who you are.".into(),
+                        };
+                        answers::settled(&self.reader.run, &id, &encode(&key), now, Some(why.clone()))?;
+                        receipt.answer = Some(false);
+                        receipt.why = Some(why);
+                    }
+                }
                 self.receipts()?
                     .accepted(&id, note.is_some(), now)
                     .map_err(io::Error::other)?;
+                self.resume_answers()?;
                 if view.roster.here != Some(key)
                     && let Some(about) = note
                         .as_ref()
@@ -842,33 +949,6 @@ impl Letters {
                         homes::remember(&self.reader.run, sessions, &key, made.min(now))
                     {
                         eprintln!("Remembering the computer named in a note: {error}");
-                    }
-                }
-                let mut receipt = delivered(id.clone());
-                if note.is_none() && letter.wait {
-                    if let (
-                        Some((from, _)),
-                        LetterDelivery::Accepted
-                        | LetterDelivery::Started
-                        | LetterDelivery::Steered,
-                    ) = (&sender, &delivered_letter)
-                        && let Some(engine) = self.engine.agent_move()
-                    {
-                        self.answers.spawn(wait_for_answer(
-                            engine,
-                            letter.to.clone(),
-                            prompt_id,
-                            (*from).to_owned(),
-                            key,
-                            id,
-                        ));
-                    } else {
-                        receipt.answer = Some(false);
-                        receipt.why = Some(match (sender, delivered_letter) {
-                            (Some(_), LetterDelivery::Queued(reason)) => reason,
-                            _ => "Its answer can't come back to you: it doesn't know who you are."
-                                .into(),
-                        });
                     }
                 }
                 Ok(Some(receipt))
@@ -1064,6 +1144,7 @@ impl Letters {
         key: ComputerKey,
         letter: &Letter,
         answered: &Id,
+        incoming: &Id,
         now: u64,
     ) -> io::Result<bool> {
         let run = self.reader.run.clone();
@@ -1090,7 +1171,7 @@ impl Letters {
         let sender = sender.or_else(|| local_name.map(|(from, name)| (from, Cow::Owned(name))));
         // The awaited letter may be the only record left after a restart.
         self.outbox()?
-            .answer(&key, answered, now, |sent| {
+            .answer(&key, answered, incoming, now, |sent| {
                 if sent.read.is_some() {
                     if !tool_alive(&run, answered, now) {
                         return None;
@@ -1178,70 +1259,51 @@ fn letter_prompt(name: &str, address: &str, text: &str, waiting: bool) -> String
     format!("[Message from {name} · {address}] ({hint})\n\n{text}")
 }
 
+enum AnswerProgress {
+    Pending,
+    Finished(Option<String>),
+}
+
 async fn wait_for_answer(
     engine: AgentMove,
     session: String,
     prompt: String,
-    addressed: String,
-    peer: ComputerKey,
-    answers: Id,
-) -> Option<(Id, Letter)> {
-    let text = time::timeout(Duration::from_millis(LIMIT), async {
+) -> io::Result<AnswerProgress> {
+    // Each worker takes a bounded turn; the obligation itself never expires
+    // just because the box was offline. Retry the exact transcript anchor.
+    let answer = time::timeout(Duration::from_millis(LIMIT), async {
         let began = Instant::now();
-        let mut running = false;
         loop {
             time::sleep(Duration::from_secs(2)).await;
-            if engine.running(&session) {
-                running = true;
+            if engine.running(&session) || began.elapsed() < Duration::from_secs(6) {
                 continue;
             }
-            if !running && began.elapsed() < Duration::from_secs(6) {
-                continue;
-            }
-            if let Some(text) = answer_after(&engine, &session, &prompt).await {
-                return Some(text);
-            }
-            if running {
-                return None;
+            match answer_after(&engine, &session, &prompt).await? {
+                AnswerProgress::Pending => {},
+                finished => return Ok(finished),
             }
         }
-    })
-    .await
-    .ok()
-    .flatten()?;
-    let mut nonce = [0; 16];
-    getrandom::fill(&mut nonce).ok()?;
-    let id = Id::try_from(format!("ltr_{}", encode(&nonce))).ok()?;
-    let letter = Letter {
-        from: Some(session),
-        to: addressed,
-        text,
-        answers: Some(answers),
-        peer: Some(encode(&peer)),
-        at: None,
-        sent_to: None,
-        note: None,
-        read: None,
-        wait: false,
-        refused: false,
-        other: Default::default(),
-    };
-    Some((id, letter))
+    }).await;
+    match answer {
+        Ok(result) => result,
+        Err(_) => Ok(AnswerProgress::Pending),
+    }
 }
 
-async fn answer_after(engine: &AgentMove, session: &str, prompt: &str) -> Option<String> {
+async fn answer_after(engine: &AgentMove, session: &str, prompt: &str) -> io::Result<AnswerProgress> {
     const PAGE: u32 = 32;
     let mut after = prompt.to_owned();
     let mut text = String::new();
     let mut remaining = ANSWER_TEXT;
+    let mut ended = false;
     // Agent and composer IDs do not share an ordering. Start at the exact
     // stored prompt, and follow transcript positions through as many pages as
     // this answer needs, not through the previous or following user's turns.
     'pages: loop {
-        let messages = engine.messages_after(session, &after, PAGE).await.ok()?;
+        let messages = engine.messages_after(session, &after, PAGE).await.map_err(io::Error::other)?;
         for message in &messages {
             match message["type"].as_str() {
-                Some("user" | "idle") => break 'pages,
+                Some("user" | "idle") => { ended = true; break 'pages; }
                 Some("assistant") => {
                     let parts = message["content"].as_array().map(Vec::as_slice).unwrap_or_default();
                     let words = parts
@@ -1256,6 +1318,7 @@ async fn answer_after(engine: &AgentMove, session: &str, prompt: &str) -> Option
                         text.push_str(kept);
                         remaining -= kept.encode_utf16().count();
                         if kept.len() != words.len() || remaining == 0 {
+                            remaining = 0;
                             break 'pages;
                         }
                     }
@@ -1266,13 +1329,19 @@ async fn answer_after(engine: &AgentMove, session: &str, prompt: &str) -> Option
         if messages.len() < PAGE as usize {
             break;
         }
-        let next = messages.last()?.get("id")?.as_str()?;
+        let next = messages.last().and_then(|row| row.get("id")).and_then(Value::as_str).ok_or(io::ErrorKind::InvalidData)?;
         if after == next {
             break;
         }
         after = next.to_owned();
     }
-    (!text.is_empty()).then_some(text)
+    Ok(if !text.is_empty() && (ended || remaining == 0) {
+        AnswerProgress::Finished(Some(text))
+    } else if ended {
+        AnswerProgress::Finished(None)
+    } else {
+        AnswerProgress::Pending
+    })
 }
 
 fn unknown_sender(view: &View, key: &ComputerKey) -> String {

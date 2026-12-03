@@ -74,6 +74,21 @@ pub(super) fn original(run: &Path, row: &Journal) -> io::Result<Option<PathBuf>>
 }
 
 pub(super) fn hold(run: &Path, row: &mut Journal, now: Millis) -> io::Result<()> {
+    let _bot_ownership = if row.kind == Some(Kind::Bot) {
+        if !super::driver::movable_id(Kind::Bot, &row.thing) {
+            return Err(invalid());
+        }
+        let claims = run.join("bots-deleting");
+        let lock = kuvo_store::locks::OwnedLock::acquire(
+            &claims.join(format!("{}.lock", row.thing)), std::time::Duration::from_secs(10))?;
+        if claims.join(format!("{}.json", row.thing)).try_exists()? {
+            return Err(io::Error::other("The bot is being deleted."));
+        }
+        Some(lock)
+    } else {
+        None
+    };
+
     let folder =
         original(run, row)?.unwrap_or(at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?);
     let Some(metadata) = metadata(&folder)? else {

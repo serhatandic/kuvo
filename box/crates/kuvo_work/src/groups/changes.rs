@@ -126,6 +126,7 @@ pub fn make(given: &Value, joinable: &[Member], zone: &TimeZone, now: i64) -> Re
         created: now.clone(),
         viewed: Some(now),
         retracted: None,
+        undo_receipts: BTreeMap::new(),
         meeting,
         other: BTreeMap::new(),
     };

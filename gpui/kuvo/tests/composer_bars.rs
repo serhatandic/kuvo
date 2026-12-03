@@ -1269,3 +1269,37 @@ fn a_sessions_stop_shows_on_the_row_you_point_at_and_stops_it(cx: &mut TestAppCo
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions/ses_w0/stop").len(), 1);
 }
+
+
+// The simulated computer advertises the new route and pages the ordinary answer: the app
+// asks separately for pictures, including those it cannot find among the first 200 documents.
+#[gpui::test]
+fn activity_fills_its_picture_row_when_the_mixed_page_has_no_pictures(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.enable_output_kind_filter();
+    for i in 0..300 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("doc_{i}"), "name": format!("doc-{i}.md"),
+            "path": format!("/tmp/doc-{i}.md"), "kind": "document", "type": "text/markdown", "latest": {"n":1}
+        }), b"notes");
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4,4,image::Rgb([10,122,255])).write_to(&mut png,image::ImageFormat::Png).unwrap();
+    for i in 0..5 {
+        stand_in.add_output("ses_signup", json!({
+            "id": format!("pic_{i}"), "name": format!("pic-{i}.png"),
+            "path": format!("/tmp/pic-{i}.png"), "kind": "image", "type": "image/png", "latest": {"n":1}
+        }), png.get_ref());
+    }
+    let (_, cx) = conversation(cx, &stand_in, "ses_signup");
+    click(cx, "conversation-activity-button");
+    assert!(stand_in.seen_at("GET", "kuvo/setup/outputs").iter().any(|seen| seen.path.contains("kind=picture")));
+    assert!(shown(cx, "activity-media-strip"));
+    assert!(shown(cx, "activity-output-pic_0"));
+    click(cx, "activity-output-pic_0");
+    assert!(shown(cx, "picture-viewer"));
+    click(cx, "picture-close");
+    click(cx, "activity-see-all-outputs");
+    click(cx, "activity-outputs-tab-images");
+    assert!(shown(cx, "activity-output-pic_4"));
+}

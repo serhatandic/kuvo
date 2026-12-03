@@ -565,8 +565,11 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
         .advance_line(id.clone(), picked, true)
         .await
         .unwrap();
+    assert_eq!(case.runs(), ["first"]);
+    case.release(Outcome::Succeeded);
     case.settled(&id, 3).await;
     assert_eq!(case.runs(), ["first", "third", "second"]);
+    assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["outcome"], "succeeded");
     assert!(case.inbox(&id).await.is_empty());
 }
 
@@ -948,6 +951,10 @@ async fn one_cancelled_while_handed_is_sent_if_taken_and_cancelled_if_turned_awa
     case.send(&id, "first", Delivery::Steer).await;
     until("the first turn", || case.runs().len() == 1).await;
     let taken = case.send(&id, "taken", Delivery::Steer).await;
+    // Busy also covers preparing the durable receipt, before the agent was
+    // ever asked. Wait for the actual handoff so this checks cancellation
+    // during the agent's pending answer, not before the handoff.
+    until("the first handoff", || case.with(|script| script.asked) == 1).await;
     assert_eq!(
         case.runs
             .cancel_input(id.clone(), taken.clone(), true)
@@ -962,6 +969,7 @@ async fn one_cancelled_while_handed_is_sent_if_taken_and_cancelled_if_turned_awa
     .await;
     case.with(|script| script.steering = Steering::TurnsAway);
     let refused = case.send(&id, "refused", Delivery::Steer).await;
+    until("the second handoff", || case.with(|script| script.asked) == 2).await;
     assert_eq!(
         case.runs
             .cancel_input(id.clone(), refused, true)

@@ -78,27 +78,38 @@ fn stars(kept: Option<&Value>) -> Vec<ModelStar> {
     stars
 }
 
-async fn settings(engine: &Engine) -> Map<String, Value> {
-    disk::read(&engine.home.join(FILE))
+async fn settings(engine: &Engine) -> Result<Map<String, Value>, Refusal> {
+    let kept: Map<String, Value> = disk::read(&engine.home.join(FILE))
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+        .map_err(io_refusal)?
+        .unwrap_or_default();
+    // An edit may replace either field: refuse the whole file if a field
+    // is unreadable rather than losing another choice during normalization.
+    if kept.get("starred").is_some_and(|given| {
+        given.as_array().is_none_or(|rows| rows.iter().any(|row| {
+            serde_json::from_value::<ModelStar>(row.clone()).map_or(true, |star| !star.valid())
+        }))
+    }) || kept.get("speeds").is_some_and(|given| {
+        given.as_object().is_none_or(|rows| rows.iter().any(|(provider, speed)| !id(provider) || !valid_speed(speed)))
+    }) {
+        return Err(io_refusal("Invalid saved model preferences"));
+    }
+    Ok(kept)
 }
 
-pub(crate) async fn picked_stars(engine: &Engine) -> Vec<ModelStar> {
+pub(crate) async fn picked_stars(engine: &Engine) -> Result<Vec<ModelStar>, Refusal> {
     if let Some(stars) = engine
         .model_stars
         .as_ref()
         .and_then(|source| source.current())
     {
-        return stars;
+        return Ok(stars);
     }
-    stars(settings(engine).await.get("starred"))
+    Ok(stars(settings(engine).await?.get("starred")))
 }
 
-pub(crate) async fn picked_speeds(engine: &Engine) -> Map<String, Value> {
-    speeds(&settings(engine).await)
+pub(crate) async fn picked_speeds(engine: &Engine) -> Result<Map<String, Value>, Refusal> {
+    Ok(speeds(&settings(engine).await?))
 }
 
 fn speeds(kept: &Map<String, Value>) -> Map<String, Value> {
@@ -132,7 +143,7 @@ async fn change_star(
             return Ok(saved);
         }
         let _turn = engine.turn("model-preferences").await;
-        let mut kept = settings(&engine).await;
+        let mut kept = settings(&engine).await?;
         let mut stars = stars(kept.get("starred"));
         let existing = stars.iter().position(|star| star == &change.model);
         match (existing, change.starred) {
@@ -158,7 +169,7 @@ async fn change_star(
 async fn change_speed(engine: Engine, provider: String, speed: Value) -> Result<Value, Refusal> {
     tokio::spawn(async move {
         let _turn = engine.turn("model-preferences").await;
-        let mut kept = settings(&engine).await;
+        let mut kept = settings(&engine).await?;
         let was = speeds(&kept);
         if was.get(&provider) != Some(&speed) {
             let others = was
@@ -188,7 +199,7 @@ pub(crate) fn register(engine: &Engine, routes: &mut Registry) {
         let here = here.clone();
         async move {
             Ok(RouteReply::json::<200>(typed(
-                json!({"starred": picked_stars(&here).await}),
+                json!({"starred": picked_stars(&here).await?}),
             )?))
         }
     });

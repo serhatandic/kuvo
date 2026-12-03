@@ -258,6 +258,9 @@ pub fn read(folder: &Path, detail: Detail) -> Listing {
         .into_iter()
         .filter_map(|name| {
             let parsed = WakeName::parse(&name)?;
+            if letters(&parsed.letters) && matches!(super::inbox::cancelled(folder, &parsed.letters), Ok(true)) {
+                return None;
+            }
             let note = text(&folder.join("wakes").join(&name));
             let cancel_key = letters(&parsed.letters).then(|| parsed.letters.clone());
             let given = cancel_key
@@ -278,6 +281,9 @@ pub fn read(folder: &Path, detail: Detail) -> Listing {
     let watches = names(&folder.join("watches"))
         .into_iter()
         .filter_map(|letters| {
+            if matches!(super::inbox::cancelled(folder, &letters), Ok(true)) {
+                return None;
+            }
             let at = folder.join("watches").join(&letters);
             let check = text(&at.join("check"));
             if check.is_empty() {

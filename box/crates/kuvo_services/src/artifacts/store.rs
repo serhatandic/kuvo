@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, BufRead, BufReader, Write},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -87,6 +87,18 @@ struct JournalLine {
     v: Option<Version>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreIntent {
+    id: String,
+    source: u64,
+    before_n: u64,
+    before_hash: Option<String>,
+    hash: String,
+    size: u64,
+    at: String,
+}
+
 struct StoreInner {
     root: PathBuf,
     bots: Option<PathBuf>,
@@ -98,6 +110,7 @@ struct StoreInner {
     artifacts: ArtifactIndex,
     next_compaction: usize,
     journal_consistent: bool,
+    restoring: bool,
     copies: HashMap<String, CopyEntry>,
     copy_bytes: u64,
     waiting: HashMap<String, VecDeque<Waiting>>,
@@ -135,6 +148,10 @@ impl Drop for WaitingGuard {
             }
         }
     }
+}
+
+fn valid_copy_hash(hash: &str) -> bool {
+    hash.strip_prefix("sha256:").is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn kinds_kept_whole(kind: Kind) -> bool { matches!(kind, Kind::Memory | Kind::Skill) }
@@ -192,11 +209,15 @@ impl ArtifactStore {
             options.shown.extend(shown);
             (prev, checkpoints)
         });
-        fs::create_dir_all(root.join("log"))?;
-        fs::create_dir_all(root.join("copies"))?;
+        kuvo_store::files::create_private_dirs(&root.join("log"))?;
+        kuvo_store::files::create_private_dirs(&root.join("copies"))?;
+        for name in ["log", "copies"] {
+            kuvo_store::files::sync_folder_through(&root.join(name), root.parent().unwrap_or(&root))?;
+        }
         let chosen_budget = read_settings(&root)?.get("budget").and_then(Value::as_u64);
         let key = key_in(&root)?;
         let artifacts = ArtifactIndex::open(root.join("log"), &root.join("index-v1.sqlite"))?;
+        let restoring = root.join("restore-intent.json").try_exists()?;
         let mut inner = StoreInner {
             root,
             bots: options.bots,
@@ -208,6 +229,7 @@ impl ArtifactStore {
             artifacts,
             next_compaction: 0,
             journal_consistent: true,
+            restoring,
             copies: HashMap::new(),
             copy_bytes: 0,
             waiting: HashMap::new(),
@@ -216,6 +238,8 @@ impl ArtifactStore {
             changes: d.changes.clone(),
         };
         inner.load(&options.shown)?;
+        inner.resume_restore().map_err(io::Error::other)?;
+        inner.restoring = false;
         resolve_files(&mut inner);
         if let Some((prev, checkpoints)) = citations && prev != checkpoints {
             super::prepare::save_citation_checkpoints(&d.root, &checkpoints);
@@ -266,11 +290,11 @@ impl ArtifactStore {
     pub(crate) fn timeline_projected<T>(&self, scope: &Scope, limit: usize, before: Option<&str>, project: impl FnMut(&ArtifactHeader, Version) -> T) -> (Vec<T>, Option<String>) {
         self.history().map_or_else(Default::default, |inner| inner.lock().unwrap().timeline(scope, limit, before, project))
     }
-    pub fn storage(&self) -> Result<StorageInfo, StoreError> { Ok(self.inner()?.lock().unwrap().storage()) }
+    pub fn storage(&self) -> Result<StorageInfo, StoreError> { Ok(self.inner()?.lock().unwrap().storage()?) }
     pub fn set_budget(&self, bytes: u64, confirmed: bool) -> Result<Option<String>, StoreError> {
         self.inner()?.lock().unwrap().set_budget(bytes, confirmed)
     }
-    pub fn clear_older(&self, before: Option<&str>) -> usize { self.history().map_or(0, |inner| inner.lock().unwrap().clear_older(before)) }
+    pub fn clear_older(&self, before: Option<&str>) -> Result<usize, StoreError> { Ok(self.inner()?.lock().unwrap().clear_older(before)?) }
 
     pub fn resolve_files(&self) {
         if let Some(inner) = self.history() { resolve_files(&mut inner.lock().unwrap()); }
@@ -529,9 +553,9 @@ impl StoreInner {
         let file = self.copy_path(hash);
         if let Some(saved) = kuvo_store::files::read(&file)? {
             if saved != bytes { return Err(io::Error::new(io::ErrorKind::InvalidData, "Artifact copy does not match its saved hash")); }
-            return kuvo_store::files::seal_file(&file);
+            return kuvo_store::files::sync_file_through(&file, &self.root);
         }
-        kuvo_store::files::write_secret(&file, bytes)
+        kuvo_store::files::write_atomic_through(&file, bytes, &self.root)
     }
 
     fn use_copy(&mut self, hash: &str, size: u64, delta: i64) {
@@ -543,7 +567,7 @@ impl StoreInner {
         let removed_size = entry.size;
         self.copies.remove(hash);
         self.copy_bytes = self.copy_bytes.saturating_sub(removed_size);
-        let _ = fs::remove_file(self.copy_path(hash));
+        let _ = kuvo_store::files::remove_file_synced(&self.copy_path(hash));
     }
 
     fn told(&self, artifact: Artifact) -> Artifact {
@@ -552,26 +576,39 @@ impl StoreInner {
     }
 
     fn write_entry(&mut self, artifact: &Artifact, version: Option<&Version>) -> io::Result<()> {
-        let encoded = encode_journal_line(&artifact.header, version)?;
-        let log_file = self.root.join("log").join(format!("{}.jsonl", &stamp(self.now())[..7]));
-        let mut file = OpenOptions::new().create(true).append(true).open(&log_file)?;
-        if let Err(error) = writeln!(file, "{encoded}") {
-            self.journal_consistent = false;
-            return Err(error);
+        if !self.journal_consistent || (!self.restoring && self.root.join("restore-intent.json").try_exists()?) {
+            return Err(io::Error::other("The artifact journal must be reopened before another write"));
         }
-        drop(file);
-        let lines = match self.artifacts.appended(artifact, version, self.journal_consistent) {
+        let previous = match version {
+            Some(version) => self.artifacts.get_checked(&artifact.id)?
+                .and_then(|old| old.versions.into_iter().find(|old| old.n == version.n)),
+            None => None,
+        };
+        let kept = |v: &Version| v.kept.then(|| v.hash.clone()).flatten().map(|hash| (hash, v.size));
+        let old_copy = previous.as_ref().and_then(kept);
+        let new_copy = version.and_then(kept);
+        if let Some((hash, _)) = &new_copy {
+            if !valid_copy_hash(hash) { return Err(io::ErrorKind::InvalidData.into()) }
+            kuvo_store::files::sync_file_through(&self.copy_path(hash), &self.root)?;
+        }
+        let line = format!("{}\n", encode_journal_line(&artifact.header, version)?);
+        let log_file = self.root.join("log").join(format!("{}.jsonl", &stamp(self.now())[..7]));
+        let result = kuvo_store::files::append_journal_record(&log_file, line.as_bytes())
+            .and_then(|()| self.artifacts.appended(artifact, version, true));
+        let lines = match result {
             Ok(lines) => lines,
             Err(error) => {
-                // Journal is authoritative. Never claim that the index covers
-                // a missed append or compact from it until replay on restart.
+                // No reclaim or further confirmations against an uncertain
+                // index. Reopening replays the durable journal.
                 self.journal_consistent = false;
                 return Err(error);
             }
         };
-        if self.journal_consistent && lines >= self.next_compaction {
-            self.check_compaction(lines);
+        if old_copy != new_copy {
+            if let Some((hash, size)) = new_copy { self.use_copy(&hash, size, 1); }
+            if let Some((hash, size)) = old_copy { self.use_copy(&hash, size, -1); }
         }
+        if lines >= self.next_compaction { self.check_compaction(lines); }
         if !self.files.contains_key(&artifact.id)
             && let Some(real) = real_of(Path::new(&artifact.path))
         {
@@ -666,7 +703,7 @@ impl StoreInner {
             ReadOutcome::Missing => {
                 self.recorded.remove(path);
                 let mut artifact = self.artifacts.get(&ArtifactStore::id_of(path))?;
-                if artifact.gone.is_some() { return None; }
+                if artifact.versions.last().is_some_and(|v| v.status == VersionStatus::Deleted) { return None; }
                 artifact.gone = Some(stamp(now));
                 Self::note(&mut artifact, made);
                 return self.add_version(artifact, PendingVersion::deleted(), made, now, None);
@@ -707,11 +744,10 @@ impl StoreInner {
                 && !latest.reason.is_some_and(NoCopy::is_private)
             {
                 self.keep_copy(&read.hash, bytes).ok()?;
-                self.use_copy(&read.hash, read.size, 1);
                 latest.kept = true;
                 latest.reason = None;
                 let snap = latest.clone();
-                let _ = self.write_entry(&artifact, Some(&snap));
+                self.write_entry(&artifact, Some(&snap)).ok()?;
             }
             let noted = Self::note(&mut artifact, made);
             let same_turn = artifact.versions.last().is_some_and(|l| Self::same_turn(l, made, now));
@@ -721,11 +757,11 @@ impl StoreInner {
             {
                 latest.via.push(made.via.clone());
                 let snap = latest.clone();
-                let _ = self.write_entry(&artifact, Some(&snap));
+                self.write_entry(&artifact, Some(&snap)).ok()?;
                 return Some(self.told(artifact));
             }
             if noted || back {
-                let _ = self.write_entry(&artifact, None);
+                self.write_entry(&artifact, None).ok()?;
                 return Some(self.told(artifact));
             }
             return None;
@@ -748,7 +784,7 @@ impl StoreInner {
         };
         let added = self.add_version(
             artifact,
-            PendingVersion { status, hash: Some(read.hash), size: read.size, kept: reason.is_none(), reason, patch },
+            PendingVersion { status, hash: Some(read.hash), size: read.size, kept: reason.is_none(), reason, patch, restored: None },
             made,
             now,
             reason.is_none().then_some(read.bytes.as_deref()).flatten(),
@@ -799,14 +835,13 @@ impl StoreInner {
             updated: at_str,
         }, vec![version.clone()]);
         self.recorded.remove(path);
-        self.use_copy(&hash, bytes.len() as u64, 1);
         let _ = self.write_entry(&artifact, Some(&version));
     }
 
     fn pin_now(&mut self, id: &str, pinned: Option<(PinBy, Option<String>)>) -> Option<Artifact> {
         let mut artifact = self.artifacts.get(id)?;
         artifact.pinned = pinned.as_ref().map(|(by, note)| Pinned { by: *by, at: stamp(self.now()), note: note.clone() });
-        let _ = self.write_entry(&artifact, None);
+        self.write_entry(&artifact, None).ok()?;
         if pinned.is_some()
             && let Some(latest) = artifact.versions.last()
             && !latest.kept
@@ -817,12 +852,11 @@ impl StoreInner {
             && read.hash == expected_hash
             && self.keep_copy(&read.hash, &bytes).is_ok()
         {
-            self.use_copy(&read.hash, read.size, 1);
             if let Some(latest_mut) = artifact.versions.last_mut() {
                 latest_mut.kept = true;
                 latest_mut.reason = None;
                 let snap = latest_mut.clone();
-                let _ = self.write_entry(&artifact, Some(&snap));
+                self.write_entry(&artifact, Some(&snap)).ok()?;
             }
         }
         Some(self.told(artifact))
@@ -835,6 +869,8 @@ impl StoreInner {
         if !self.can_restore(&artifact.header) {
             return Err("It's outside its bot's folder and its project, so it isn't put back from here.".to_owned());
         }
+        let target = Path::new(&artifact.path);
+        let _job = self.job_restore_lock(target)?;
         let bytes = match self.bytes(id, n) {
             Some(Some(bytes)) => bytes,
             _ => return Err(if version.status == VersionStatus::Deleted {
@@ -843,39 +879,174 @@ impl StoreInner {
                 "That version's copy isn't kept, so it can't be put back."
             }.to_owned()),
         };
-        let you_made = |via: &str| Made {
+        if _job.is_some() {
+            validate_job_restore(&bytes)?;
+        }
+        let made = Made {
             by: Who { kind: WhoKind::You, ..Default::default() },
-            via: via.to_owned(),
+            via: "replaced".into(),
             separate: true,
             keep: true,
             at: Some(at),
             ..Default::default()
         };
-        self.change_now(&artifact.path, &you_made("replaced"), None);
-        let latest_before = self.artifacts.get(id).and_then(|a| a.versions.last().cloned());
-        if let Some(latest) = &latest_before && latest.status != VersionStatus::Deleted && !latest.kept {
-            return Err("What's there now can't be kept, so putting this back couldn't be undone.".to_owned());
+        if !self.journal_consistent || self.root.join("restore-intent.json").try_exists().map_err(|e| e.to_string())? {
+            return Err("An earlier artifact change is still being kept. Restart Kuvo and try again.".into());
         }
-        if let Err(err) = write_restore_file(Path::new(&artifact.path), &bytes) {
-            return Err(format!("It couldn't be written: {err}"));
+        // Capture the actual current file, not merely the last listed version.
+        let before_hash = self.restore_fingerprint(target)?;
+        self.change_now(&artifact.path, &made, None);
+        if !self.journal_consistent {
+            return Err("What's there now couldn't be kept.".into());
         }
-        let mut updated = self.change_now(&artifact.path, &you_made("restore"), None)
-            .or_else(|| self.artifacts.get(id))
-            .ok_or_else(|| "It couldn't be put back.".to_owned())?;
-        if let Some(restored) = updated.versions.last_mut()
-            && Some(restored.n) != latest_before.as_ref().map(|v| v.n)
+        let before = self.artifacts.get_checked(id).map_err(|e| e.to_string())?
+            .and_then(|a| a.versions.last().cloned()).ok_or("What's there now couldn't be kept.")?;
+        let compatible = match &before_hash {
+            Some(hash) => before.kept && before.hash.as_ref() == Some(hash),
+            None => before.status == VersionStatus::Deleted,
+        };
+        if !compatible || self.restore_fingerprint(target)? != before_hash {
+            return Err("What's there now can't be kept, so putting this back couldn't be undone.".into());
+        }
+        if let Some(hash) = &before_hash {
+            kuvo_store::files::sync_file_through(&self.copy_path(hash), &self.root).map_err(|e| e.to_string())?;
+        }
+        let hash = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+        if before_hash.as_ref() == Some(&hash) {
+            return self.artifacts.get(id).ok_or_else(|| "There's no such version.".into());
+        }
+        self.keep_copy(&hash, &bytes).map_err(|e| e.to_string())?;
+        let intent = RestoreIntent {
+            id: id.into(), source: n, before_n: before.n, before_hash,
+            hash, size: bytes.len() as u64, at: stamp(at),
+        };
+        kuvo_store::files::write_atomic_through(
+            &self.root.join("restore-intent.json"), &serde_json::to_vec(&intent).map_err(|e| e.to_string())?, &self.root,
+        ).map_err(|e| e.to_string())?;
+        self.restoring = true;
+        let settled = self.finish_restore(intent);
+        self.restoring = false;
+        settled
+    }
+
+    /// Serialize a job-file restore with the bot's canonical transaction.
+    fn job_restore_lock(&self, target: &Path) -> Result<Option<kuvo_store::locks::OwnedLock>, String> {
+        if target.file_name().is_some_and(|name| name == "job.json")
+            && let Some(folder) = target.parent()
+            && self.root.parent().is_some_and(|home| folder.parent() == Some(home.join("bots").as_path()))
+            && folder.join("bot.json").try_exists().map_err(|error| error.to_string())?
         {
-            restored.restored = Some(n);
-            let snap = restored.clone();
-            self.write_entry(&updated, Some(&snap)).map_err(|err| format!("The restored version could not be kept: {err}"))?;
+            let lock = kuvo_store::locks::OwnedLock::acquire(
+                &folder.join(".bot.lock"), std::time::Duration::from_secs(10)).map_err(|error| error.to_string())?;
+            let description: Value = serde_json::from_slice(
+                &kuvo_store::files::read(&folder.join("bot.json")).map_err(|error| error.to_string())?
+                    .ok_or("The bot isn't here any more.")?).map_err(|error| error.to_string())?;
+            if description["jobPending"] == true
+                || description.get("offlineJob").is_some_and(|job| description.get("jobProjected") != Some(job))
+            {
+                return Err("The bot's job is still being kept. Try again in a moment.".into());
+            }
+            Ok(Some(lock))
+        } else { Ok(None) }
+    }
+
+    fn restore_fingerprint(&self, target: &Path) -> Result<Option<String>, String> {
+        match self.read_file(target, None) {
+            ReadOutcome::Missing => Ok(None),
+            ReadOutcome::File(read) if read.bytes.is_some() => Ok(Some(read.hash)),
+            _ => Err("The file can't be read and kept now.".into()),
         }
-        Ok(updated)
+    }
+
+    fn resume_restore(&mut self) -> Result<(), String> {
+        let file = self.root.join("restore-intent.json");
+        if let Some(bytes) = kuvo_store::files::read(&file).map_err(|e| e.to_string())? {
+            let intent: RestoreIntent = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            kuvo_store::files::sync_file_through(&file, &self.root).map_err(|e| e.to_string())?;
+            let artifact = self.artifacts.get_checked(&intent.id).map_err(|e| e.to_string())?
+                .ok_or("The interrupted restore no longer has its artifact.")?;
+            let _job = self.job_restore_lock(Path::new(&artifact.path))?;
+            self.finish_restore(intent)?;
+        }
+        Ok(())
+    }
+
+    fn finish_restore(&mut self, intent: RestoreIntent) -> Result<Artifact, String> {
+        let file = self.root.join("restore-intent.json");
+        let artifact = self.artifacts.get_checked(&intent.id).map_err(|e| e.to_string())?
+            .ok_or("The interrupted restore no longer has its artifact.")?;
+        let expected_n = intent.before_n.checked_add(1).ok_or("Invalid restore version")?;
+        if artifact.versions.iter().any(|v| v.n == expected_n
+            && v.restored == Some(intent.source) && v.hash.as_deref() == Some(intent.hash.as_str()))
+        {
+            // The receipt may have been appended just before a failed barrier.
+            kuvo_store::files::sync_tree(&self.root.join("log"), &self.root).map_err(|e| e.to_string())?;
+            kuvo_store::files::remove_file_synced(&file).map_err(|e| e.to_string())?;
+            return Ok(artifact);
+        }
+        if !self.journal_consistent || !self.can_restore(&artifact.header)
+            || ArtifactStore::id_of(&artifact.path) != intent.id
+            || artifact.versions.last().map(|v| v.n) != Some(intent.before_n)
+        {
+            return Err("The interrupted restore no longer matches the artifact.".into());
+        }
+        let preimage = artifact.versions.last().ok_or("The preimage was lost.")?;
+        match &intent.before_hash {
+            Some(hash) if valid_copy_hash(hash) && preimage.kept && preimage.hash.as_ref() == Some(hash) =>
+                kuvo_store::files::sync_file_through(&self.copy_path(hash), &self.root).map_err(|e| e.to_string())?,
+            None if preimage.status == VersionStatus::Deleted => {},
+            _ => return Err("The preimage was lost.".into()),
+        }
+        if !valid_copy_hash(&intent.hash) {
+            return Err("Invalid restore hash.".into());
+        }
+        let bytes = fs::read(self.copy_path(&intent.hash)).map_err(|e| e.to_string())?;
+        if bytes.len() as u64 != intent.size || format!("sha256:{}", hex::encode(Sha256::digest(&bytes))) != intent.hash {
+            return Err("The saved copy of the interrupted restore can't be read.".into());
+        }
+        let target = Path::new(&artifact.path);
+        if target.file_name().is_some_and(|name| name == "job.json")
+            && target.parent().and_then(Path::parent).is_some_and(|parent|
+                self.root.parent().is_some_and(|home| parent == home.join("bots")))
+        {
+            validate_job_restore(&bytes)?;
+        }
+        let current = self.restore_fingerprint(target)?;
+        if current.as_ref() == Some(&intent.hash) {
+            let through = target.ancestors().last().ok_or("Invalid restore path")?;
+            kuvo_store::files::sync_file_through(target, through).map_err(|e| e.to_string())?;
+        } else if current == intent.before_hash {
+            write_restore_file(target, &bytes, current.is_none()).map_err(|e| format!("It couldn't be written: {e}"))?;
+        } else {
+            // An unrelated edit won. Never overwrite it during recovery.
+            kuvo_store::files::remove_file_synced(&file).map_err(|e| e.to_string())?;
+            return Err("The file changed meanwhile; it wasn't replaced.".into());
+        }
+        // The restored version and its source receipt are one journal record.
+        let at: Timestamp = intent.at.parse().map_err(|e| format!("Invalid restore date: {e}"))?;
+        let made = Made {
+            by: Who { kind: WhoKind::You, ..Default::default() },
+            via: "restore".into(), separate: true, keep: true, at: Some(at), ..Default::default()
+        };
+        let status = if preimage.status == VersionStatus::Deleted { VersionStatus::Added } else { VersionStatus::Modified };
+        let mut artifact = artifact;
+        artifact.gone = None;
+        let change = PendingVersion {
+            status,
+            hash: Some(intent.hash), size: intent.size, kept: true, reason: None, patch: None,
+            restored: Some(intent.source),
+        };
+        // add_version emits only after the authoritative journal appends.
+        let restored = self.add_version(artifact, change, &made, at, Some(&bytes))
+            .ok_or("The restored version couldn't be kept.")?;
+        kuvo_store::files::remove_file_synced(&file).map_err(|e| e.to_string())?;
+        Ok(restored)
     }
 
     fn shown_now(&mut self, path: &str, made: &Made) -> Option<Artifact> {
         let mut artifact = self.change_now(path, made, None).or_else(|| self.artifacts.get(&ArtifactStore::id_of(path)))?;
         artifact.shown = Some(stamp(made.at.unwrap_or_else(|| self.now())));
-        let _ = self.write_entry(&artifact, None);
+        self.write_entry(&artifact, None).ok()?;
         Some(self.told(artifact))
     }
 
@@ -891,7 +1062,7 @@ impl StoreInner {
         };
         if there == artifact.gone.is_none() { return Some(artifact); }
         artifact.gone = (!there).then(|| stamp(self.now()));
-        let _ = self.write_entry(&artifact, None);
+        self.write_entry(&artifact, None).ok()?;
         Some(self.told(artifact))
     }
 
@@ -956,27 +1127,14 @@ impl StoreInner {
             kept: change.kept,
             reason: change.reason,
             patch,
+            restored: change.restored,
             handoff,
             ..Default::default()
         };
-        if let Some(rep) = &replacing {
-            if rep.kept && let Some(hash) = &rep.hash { self.use_copy(hash, rep.size, -1); }
+        if replacing.is_some() {
             if let Some(slot) = artifact.versions.last_mut() { *slot = version.clone(); }
         } else {
             artifact.versions.push(version.clone());
-        }
-        if version.kept && let Some(hash) = &version.hash { self.use_copy(hash, version.size, 1); }
-
-        if let Some(prev) = &previous
-            && prev.kept && replacing.is_none() && artifact.pinned.is_none()
-            && !kinds_kept_whole(artifact.kind) && self.policy.low_on(0)
-            && let Some(prev_mut) = artifact.versions.iter_mut().find(|v| v.n == prev.n)
-        {
-            prev_mut.kept = false;
-            prev_mut.reason = Some(NoCopy::LowDisk);
-            let (hash, size, snap) = (prev_mut.hash.clone(), prev_mut.size, prev_mut.clone());
-            if let Some(hash) = hash { self.use_copy(&hash, size, -1); }
-            let _ = self.write_entry(&artifact, Some(&snap));
         }
 
         artifact.updated = version.at.clone();
@@ -986,8 +1144,17 @@ impl StoreInner {
             artifact.living = Some(true);
         }
         self.write_entry(&artifact, Some(&version)).ok()?;
-        if self.copy_bytes > self.budget() {
-            self.settle();
+        let restoring = matches!(made.via.as_str(), "restore" | "replaced");
+        if !restoring
+            && let Some(prev) = &previous
+            && prev.kept && replacing.is_none() && artifact.pinned.is_none()
+            && !kinds_kept_whole(artifact.kind) && self.policy.low_on(0)
+        {
+            self.clear_version(&artifact.id, prev.n, NoCopy::LowDisk).ok()?;
+            artifact = self.artifacts.get(&artifact.id)?;
+        }
+        if !restoring && self.copy_bytes > self.budget() {
+            self.settle().ok()?;
             let fresh = self.artifacts.get(&artifact.id).unwrap_or(artifact);
             return Some(self.told(fresh));
         }
@@ -1013,27 +1180,42 @@ struct PendingVersion {
     kept: bool,
     reason: Option<NoCopy>,
     patch: Option<String>,
+    restored: Option<u64>,
 }
 
 impl PendingVersion {
     fn deleted() -> Self {
-        Self { status: VersionStatus::Deleted, hash: None, size: 0, kept: false, reason: None, patch: None }
+        Self { status: VersionStatus::Deleted, hash: None, size: 0, kept: false, reason: None, patch: None, restored: None }
     }
 }
 
-fn write_restore_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Old job files may omit one field, but a malformed restore cannot become
+/// the bot's job or receive a successful artifact receipt.
+fn validate_job_restore(bytes: &[u8]) -> Result<(), String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "That version isn't a readable bot job.")?;
+    if !value.as_object().is_some_and(|fields| ["line", "details"].iter()
+        .all(|key| fields.get(*key).is_none_or(Value::is_string)))
+    {
+        return Err("That version isn't a readable bot job.".into());
+    }
+    Ok(())
+}
+
+fn write_restore_file(target: &Path, bytes: &[u8], missing: bool) -> io::Result<()> {
     let mode = match fs::metadata(target) {
         Ok(meta) => kuvo_os::files::mode(&meta).map(|mode| mode & 0o7777),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    kuvo_store::files::write_generated(target, |file| {
+    let write = |file: &mut File| {
         file.write_all(bytes)?;
         if let Some(mode) = mode {
             kuvo_os::files::set_mode(file, mode)?;
         }
         Ok(())
-    })
+    };
+    if missing { kuvo_store::files::write_generated_new(target, write) }
+    else { kuvo_store::files::write_generated(target, write) }
 }
 
 fn hunks_of(patch: &str) -> &str { patch.find("@@").map_or(patch, |i| &patch[i..]) }

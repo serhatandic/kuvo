@@ -9,6 +9,22 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
 - Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.
+- A received reply survives an interrupted save and is not delivered again after it has been taken. Group chat Undo keeps the draft through a restart. Corrupt saved Work Queue items, model choices, account lists, personalities and side questions no longer cause other saved entries to be lost.
+
+- Sending a message no longer cuts off a running task; if the coding agent cannot take a message while working, the selected message goes next when that task finishes.
+
+- OpenCode messages confirmed by the coding agent are recovered after an interrupted Send Now, without repeating the message.
+
+- Restoring an output keeps the version being replaced and its restore record; a storage error no longer reports a pin or clear as saved.
+- A reply promised to another computer can be recovered after restarting Kuvo.
+- Bot job edits keep the full job and its instructions together, and an interrupted deletion finishes on restart.
+- Wake-ups and watches recover their schedules and pending alerts after a restart; a canceled wake-up stays canceled and a due wake-up is not queued twice.
+
+- Queued message edits and Send Now survive interrupted saves. A message whose delivery cannot be confirmed stays available for you to send again instead of being sent twice on its own.
+- Requests to use a plan reset appear in the conversation on every computer, and expire after ten minutes or when withdrawn.
+
+- The activity card shows your conversation’s recent pictures even after it has made hundreds of other files.
+
 - Work Queue notes can be corrected or deleted by their author or by you, with the change recorded in activity and shared across computers.
 - Settings › Agents keeps your own subagents on all your computers, even when OpenCode is not running. The built-in agents and Plan mode are no longer offered.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
@@ -25,6 +41,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark All as Read says if it couldn’t finish.
 
 - Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
+- Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files. These improvements take effect after an update as soon as ongoing Codex work finishes, without interrupting it.
 - Usage readings keep the newest valid reading when an account is signed in more than once, explain why a reading failed, and show Antigravity again wherever its usage is readable.
 - Kuvo writes less to disk while agents work, without losing the usage they report.
 

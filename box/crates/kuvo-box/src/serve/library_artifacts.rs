@@ -21,7 +21,7 @@ use kuvo_server::Registry;
 use kuvo_services::{
     artifacts::{
         ArtifactHandle, ArtifactStore, AskedFuture, AskedOutputs, OUTPUTS_PAGE,
-        OUTPUTS_PAGES_FEATURE, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputRow, PeerOutputs,
+        OUTPUTS_KIND_FEATURE, OUTPUTS_PAGES_FEATURE, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputRow, PeerOutputs,
         PendingComputer, StoreOptions,
         folders::{BotFolders, wire_record},
         outputs_page, page_of_rows,
@@ -521,8 +521,18 @@ impl OutputsPeers for PeerAdapter {
                     }
                     Ok(asked)
                 };
+                let supports_kind = view.advertises(&key, OUTPUTS_KIND_FEATURE);
                 async move {
                     let outputs = match outputs {
+                        Ok(ask) if ask.kind.is_some() && !supports_kind => {
+                            // Older page readers order pinned rows first and don't filter kinds.
+                            // Filter their unfiltered first page locally, in the new answer's order.
+                            let unfiltered = OutputsAsk { kind: None, before: None, ..ask.clone() };
+                            match self.ask_outputs(key, &name, unfiltered).await {
+                                PeerOutputs::There(page) => PeerOutputs::There(page_of_rows(page.artifacts, &ask, OUTPUTS_PAGE)),
+                                other => other,
+                            }
+                        }
                         Ok(ask) => self.ask_outputs(key, &name, ask).await,
                         Err(outputs) => outputs,
                     };

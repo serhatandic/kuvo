@@ -214,6 +214,8 @@ pub enum Steer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SteerReceipt {
     pub thread: String,
+    /// Empty when the native protocol can prove acceptance by message ID but
+    /// cannot prove refusal of the handoff to a named turn.
     pub turn: String,
     pub message: String,
 }

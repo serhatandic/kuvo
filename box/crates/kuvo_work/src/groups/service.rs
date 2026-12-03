@@ -51,7 +51,7 @@ impl Groups {
         let changed = watch::channel(0).0;
         let mut chats = BTreeMap::new();
         for id in store.ids() {
-            match store.read(&id) {
+            match store.read_owner(&id) {
                 Ok(Some(kept)) => {
                     let chat = runner::start_notifying(
                         home.to_owned(),
@@ -418,7 +418,7 @@ impl Groups {
             chat.ask(Request::Replace(kept)).await?;
         } else {
             // A group with unreadable saved messages is never an empty new group.
-            if let Some(previous) = self.0.store.read(&id).map_err(unavailable)? {
+            if let Some(previous) = self.0.store.read_owner(&id).map_err(unavailable)? {
                 if !replace || previous.record.restore_review {
                     return Err(changes::Error {
                         status: http::StatusCode::CONFLICT,

@@ -30,6 +30,28 @@ const NO_COMPUTER_USE: [&str; 2] = [
     "computer-use@openai-bundled",
 ];
 
+/// A holder from before we recorded launch settings has no fingerprint.
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LaunchSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_settings_fingerprint: Option<String>,
+}
+
+impl LaunchSettings {
+    fn for_arguments(arguments: &[String]) -> Self {
+        // Include the inherited descriptor-limit policy as well as the command-line overrides.
+        let settings = json!([kuvo_os::process::OPEN_FILES_WANTED, arguments]);
+        Self {
+            launch_settings_fingerprint: Some(fingerprint(&settings.to_string())),
+        }
+    }
+
+    pub(super) fn recorded(meta: &Metadata) -> Self {
+        serde_json::from_value(Value::Object(meta.clone())).unwrap_or_default()
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Program {
     pub home: Home,
@@ -145,12 +167,47 @@ impl Program {
             executable.path(),
             Some("@openai/codex"),
         )?;
-        let mut command = vec![staged.executable.clone(), "app-server".into()];
+        let arguments = self.launch_arguments();
+        let settings = LaunchSettings::for_arguments(&arguments);
+        let mut command = vec![staged.executable.clone()];
+        command.extend(arguments.into_iter().map(PathBuf::from));
+        let scratch = self.scratch();
+        kuvo_store::files::private_folder(&scratch)?;
+        let mut meta = json!({
+            "provider": self.provider, "kind": "codex", "key": "", "compaction": compaction,
+            "fence": "", "fenced": false, "turns": {},
+            // (Until it's initialized: one whose resident went before then is of no use to the next.)
+            "initialized": false,
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_else(Metadata::new);
+        // The holder keeps the settings it actually started with, including across handover.
+        if let Value::Object(fields) = serde_json::to_value(settings)? {
+            meta.extend(fields);
+        }
+        Ok((
+            Start {
+                command,
+                cwd: Some(scratch),
+                env,
+                kind: HoldKind::JsonRpc,
+                meta,
+                limits: Limits::default(),
+                portable_requests: None,
+            },
+            staged,
+        ))
+    }
+
+    pub(super) fn launch_settings(&self) -> LaunchSettings {
+        LaunchSettings::for_arguments(&self.launch_arguments())
+    }
+
+    fn launch_arguments(&self) -> Vec<String> {
+        let mut command = vec!["app-server".into()];
         for plugin in NO_COMPUTER_USE {
-            command.extend([
-                "-c".into(),
-                format!("plugins.{plugin}.enabled=false").into(),
-            ]);
+            command.extend(["-c".into(), format!("plugins.{plugin}.enabled=false")]);
         }
         // A conversation the box lets go of (`thread/unsubscribe`, after it sat quiet) is unloaded
         // at once. Left to Codex's own delay it stays loaded for a long while, with its rollout
@@ -162,26 +219,7 @@ impl Program {
         if !updates {
             command.extend(["-c".into(), "check_for_update_on_startup=false".into()]);
         }
-        let scratch = self.scratch();
-        kuvo_store::files::private_folder(&scratch)?;
-        let meta = json!({
-            "provider": self.provider, "kind": "codex", "key": "", "compaction": compaction,
-            "fence": "", "fenced": false, "turns": {},
-            // (Until it's initialized: one whose resident went before then is of no use to the next.)
-            "initialized": false,
-        });
-        Ok((
-            Start {
-                command,
-                cwd: Some(scratch),
-                env,
-                kind: HoldKind::JsonRpc,
-                meta: meta.as_object().cloned().unwrap_or_else(Metadata::new),
-                limits: Limits::default(),
-                portable_requests: None,
-            },
-            staged,
-        ))
+        command
     }
 
     /// Native sign-in metadata, without starting Codex or renewing its credentials. The claims
@@ -475,7 +513,7 @@ pub(super) fn chatgpt_identity(token: &str, account: Option<&str>) -> Option<Str
     })
 }
 
-/// A fingerprint of a secret: who's signed in, never the secret.
+/// A fingerprint of a value: for sign-ins this records who, never the secret.
 pub(crate) fn fingerprint(secret: &str) -> String {
     hex::encode(Sha256::digest(secret.as_bytes()))[..16].to_owned()
 }

@@ -69,6 +69,10 @@ impl Target<'_> {
         self.0.has_message(session, id).await.map_err(answered)
     }
 
+    pub(crate) async fn confirm(self, session: &str, id: &str) -> Result<bool, api::Error> {
+        self.0.confirm_line(session, id).await.map_err(answered)
+    }
+
     pub(crate) async fn set_delivery(
         self,
         _engine: &Engine,
@@ -136,6 +140,7 @@ impl Target<'_> {
                     text: prompt.text.clone(),
                     files: prompt.files.clone(),
                     queue: prompt.delivery == Delivery::Queue,
+                    send_now: prompt.send_now,
                     metadata: prompt.metadata.as_ref().and_then(Value::as_object).cloned(),
                 },
             )

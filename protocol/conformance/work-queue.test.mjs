@@ -3192,25 +3192,41 @@ test("a busy status migration remains readable, refuses writes, and recovers wit
   write(corrupt, invalid);
   const lock = path.join(queue, ".moving-to-statuses");
   mkdirSync(lock);
-  const ask = lab.connect(await lab.start().ready());
+  const child = lab.start();
+  const connected = lab.connect(await child.ready());
+  const ask = async (...args) => {
+    try { return await connected(...args); }
+    catch (error) { throw new Error(`Request ${args[0]} ${args[1]} failed:\n${child.log()}`, { cause: error }); }
+  };
   const route = "kuvo/work-queue?owner=all&glance=1";
   const first = await ask("GET", route);
-  assert.equal(first.status, 200, first.text);
-  assert.deepEqual(first.json.items.map(row => [row.number, row.status]), [[1, "backlog"]]);
+  if (boxBinary().typescript) {
+    assert.equal(first.status, 200, first.text);
+    assert.deepEqual(first.json.items.map(row => [row.number, row.status]), [[1, "backlog"]]);
+  } else {
+    assert.notEqual(first.status, 200, first.text, "An unreadable owner must not be shown as absent");
+  }
   const app = { "x-kuvo-from": "app" };
   const refused = await ask("PATCH", "kuvo/work-queue/items/" + id, { status: "done" }, app);
   assert.equal(refused.status, 400, refused.text);
-  assert.match(refused.json.message, /being moved over to statuses.*nothing was changed/);
+  assert.match(refused.json.message, boxBinary().typescript
+    ? /being moved over to statuses.*nothing was changed/ : /being moved over to statuses.*nothing was changed|Work Queue file can't be read, so nothing was changed/);
   assert.equal(readFileSync(valid, "utf8"), original);
   assert.equal(existsSync(path.join(queue, "before-statuses")), false);
   const old = new Date(Date.now() - 10 * 60_000);
   utimesSync(lock, old, old);
   await until(async () => {
     const answer = await ask("GET", route);
-    return answer.status === 200 && existsSync(path.join(queue, "model.json"));
+    return (boxBinary().typescript ? answer.status === 200 : answer.status !== 200)
+      && existsSync(path.join(queue, "model.json"));
   }, "The stale migration did not recover.", 20000);
   assert.equal(readFileSync(corrupt, "utf8"), invalid);
   assert.equal(readFileSync(path.join(queue, "before-statuses", "queues", "ses_BadOwner.json"), "utf8"), invalid);
+  if (!boxBinary().typescript) {
+    // The owner is repaired explicitly before another mutation; the migration
+    // backup still keeps the exact corrupt bytes.
+    write(corrupt, JSON.stringify({ owner: "ses_BadOwner", items: [] }));
+  }
   const changed = await until(async () => {
     const answer = await ask("PATCH", "kuvo/work-queue/items/" + id, { status: "done" }, app);
     return answer.status === 200 && answer.json.item;
@@ -3256,7 +3272,7 @@ test("a local handoff interrupted between owner files is reconciled on the next 
   assert.equal(kept.body, item.body);
 });
 
-test("an unreadable queue owner is set aside without overwriting its bytes", { timeout: 45000 }, async t => {
+test("an unreadable queue owner keeps its bytes and cannot become an empty queue on retry", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab");
   const queue = path.join(lab.home, "run", "work-queue");
@@ -3268,18 +3284,33 @@ test("an unreadable queue owner is set aside without overwriting its bytes", { t
   const add = await ask("POST", route, { owner, operation: "before-corruption", title: "Precious" }, app);
   assert.equal(add.status, 200, add.text);
   const file = path.join(queue, "queues", owner + ".json");
+  const original = readFileSync(file);
   const broken = '{"owner":"ses_BrokenQueue","items":[ cut off';
   write(file, broken);
   const refused = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
   assert.equal(refused.status, 400, refused.text);
   assert.match(refused.json.message, /Work Queue file can't be read, so nothing was changed/);
-  const folder = path.join(queue, "queues", "aside");
-  const copies = readdirSync(folder);
-  assert.equal(copies.length, 1);
-  assert.equal(readFileSync(path.join(folder, copies[0]), "utf8"), broken);
-  assert.equal(existsSync(file), false);
+  if (boxBinary().typescript) {
+    // The frozen reference sets aside corrupt owner bytes; Rust now refuses
+    // to infer that this permits an empty queue on retry.
+    const folder = path.join(queue, "queues", "aside");
+    const copies = readdirSync(folder);
+    assert.equal(copies.length, 1);
+    assert.equal(readFileSync(path.join(folder, copies[0]), "utf8"), broken);
+    assert.equal(existsSync(file), false);
+  } else {
+    const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
+    assert.equal(retry.status, 400, retry.text);
+    assert.equal(readFileSync(file, "utf8"), broken);
+    assert.equal(existsSync(path.join(queue, "queues", "aside")), false);
+    assert.notEqual((await ask("GET", "kuvo/work-queue?owner=all&glance=1")).status, 200);
+    write(file, original);
+  }
   const retry = await ask("POST", route, { owner, operation: "after-corruption", title: "New" }, app);
   assert.equal(retry.status, 200, retry.text);
+  if (!boxBinary().typescript) {
+    assert.deepEqual(readJSON(file).items.map(row => row.title).sort(), ["New", "Precious"]);
+  }
 });
 
 test("an inaccessible GitHub issue is retried only when due and node lookup failure does not mark it gone", { timeout: 45000 }, async t => {
@@ -3980,7 +4011,12 @@ test("a temporarily unreadable owner file remains in place without losing its wo
   const original = JSON.stringify({ formatVersion: 1, owner: row.owner, items: [row] });
   write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
   write(file, original);
-  const ask = studio.connect(await studio.start().ready());
+  const child = studio.start();
+  const connected = studio.connect(await child.ready());
+  const ask = async (...args) => {
+    try { return await connected(...args); }
+    catch (error) { throw new Error(`Request ${args[0]} ${args[1]} failed:\n${child.log()}`, { cause: error }); }
+  };
   chmodSync(file, 0o000);
   try {
     const refused = await ask("POST", "kuvo/work-queue/items", { operation: "temporarily-unreadable", title: "New" }, { "x-kuvo-from": "app" });
@@ -5217,3 +5253,96 @@ for (const kind of ["Claude", "Codex", "Cursor"]) {
     await agent.idles(lead);
   });
 }
+
+test("an unreadable waiting Work Queue change isn't silently forgotten while other work remains", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const { computer } = await bench(t);
+  const lab = await computer("Lab");
+  const root = path.join(lab.home, "run", "work-queue");
+  write(path.join(root, "model.json"), '{"formatVersion":1,"model":2}');
+  const file = path.join(root, "to-main", "wqm_1760000000000_abcd.json");
+  const broken = '{"id":"wqm_1760000000000_abcd","act":';
+  write(file, broken);
+  const ask = lab.connect(await lab.start().ready());
+  const read = () => ask("GET", "kuvo/work-queue?owner=all&glance=1");
+  assert.notEqual((await read()).status, 200, "A missing waiting change cannot be shown as an empty queue");
+  assert.equal(readFileSync(file, "utf8"), broken);
+  // Explicit recovery of the file, not rewriting it from a mistaken empty read.
+  rmSync(file);
+  assert.equal((await read()).status, 200);
+});
+
+test("a Work Queue whose owner folder cannot be read is not shown as empty", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("POSIX permission denial requires an unprivileged Unix account.");
+  const { computer } = await bench(t);
+  const lab = await computer("Lab");
+  const ask = lab.connect(await lab.start().ready());
+  const created = await ask("POST", "kuvo/work-queue/items",
+    { operation: "queue-unreadable-directory", title: "A confirmed item" }, { "x-kuvo-from": "app" });
+  assert.equal(created.status, 200, created.text);
+  const folder = ownQueues(lab);
+  chmodSync(folder, 0o000);
+  const read = () => ask("GET", "kuvo/work-queue?owner=all&glance=1");
+  try {
+    assert.notEqual((await read()).status, 200, "No access to the queue does not mean it is empty");
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  const restored = await read();
+  assert.equal(restored.status, 200, restored.text);
+  assert.deepEqual(restored.json.items.map(item => item.title), ["A confirmed item"]);
+});
+
+test("a malformed item in an otherwise readable owner document is not forgotten", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const { computer } = await bench(t);
+  const lab = await computer("Lab");
+  const ask = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const items = "kuvo/work-queue/items";
+  const original = await ask("POST", items, {operation: "before-malformed-row", title: "Confirmed work"}, app);
+  assert.equal(original.status, 200, original.text);
+  const file = path.join(ownQueues(lab), "usr_you.json");
+  const kept = readFileSync(file);
+  const document = JSON.parse(kept);
+  delete document.items[0].title;
+  const malformed = JSON.stringify(document);
+  write(file, malformed);
+  const read = () => ask("GET", "kuvo/work-queue?owner=all&glance=1");
+  assert.notEqual((await read()).status, 200);
+  assert.notEqual((await ask("POST", items, {operation: "after-malformed-row", title: "New work"}, app)).status, 200);
+  assert.equal(readFileSync(file, "utf8"), malformed);
+  write(file, kept);
+  assert.deepEqual((await read()).json.items.map(item => item.title), ["Confirmed work"]);
+});
+
+test("a label removal refuses an unreadable owner before changing any of the other owners", { timeout: 45000, skip: boxBinary().typescript }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const first = "ses_AOwner", last = "ses_ZOwner";
+  for (const owner of [first, last]) seedSessions(lab, {id: owner, title: owner, time: {created: 1, updated: 2}});
+  const ask = lab.connect(await lab.start().ready());
+  const app = { "x-kuvo-from": "app" };
+  const labels = "kuvo/work-queue/labels", items = "kuvo/work-queue/items";
+  const labelResponse = await ask("POST", labels, {add: "Keep this label"}, app);
+  assert.equal(labelResponse.status, 200, labelResponse.text);
+  const id = labelResponse.json.label.id;
+  for (const owner of [first, last]) {
+    const result = await ask("POST", items, {owner, operation: "label-owner-" + owner, title: owner, labels: [id]}, app);
+    assert.equal(result.status, 200, result.text);
+  }
+  const firstFile = path.join(ownQueues(lab), first + ".json");
+  const lastFile = path.join(ownQueues(lab), last + ".json");
+  const beforeFirst = readFileSync(firstFile, "utf8");
+  const beforeLast = readFileSync(lastFile, "utf8");
+  const corrupt = '{"owner":"' + last + '","items":';
+  write(lastFile, corrupt);
+  const attempt = await ask("POST", labels, {remove: id}, app);
+  assert.notEqual(attempt.status, 200, attempt.text);
+  assert.equal(readFileSync(firstFile, "utf8"), beforeFirst);
+  assert.equal(readFileSync(lastFile, "utf8"), corrupt);
+  assert.ok((await ask("GET", labels)).json.labels.some(label => label.id === id));
+  write(lastFile, beforeLast);
+  const retry = await ask("POST", labels, {remove: id}, app);
+  assert.equal(retry.status, 200, retry.text);
+  assert.deepEqual(readJSON(firstFile).items[0].labels, []);
+  assert.deepEqual(readJSON(lastFile).items[0].labels, []);
+});
