@@ -178,6 +178,8 @@ pub struct Unset {
     pub line: SharedString,
     /// Whether it's what's set now.
     pub chosen: bool,
+    /// The model it comes to, where that's known: its row has that model's mark.
+    pub model: Option<ModelRef>,
 }
 
 /// What a picker offers, in the box's order, and the rail of their providers.
@@ -282,7 +284,15 @@ impl Catalog {
 
     /// With a choice ahead of the models, for a setting that can be left to something else.
     pub fn with_unset(mut self, title: impl Into<SharedString>, line: impl Into<SharedString>, chosen: bool) -> Catalog {
-        self.unset = Some(Unset { title: title.into(), line: line.into(), chosen });
+        self.unset = Some(Unset { title: title.into(), line: line.into(), chosen, model: None });
+        self
+    }
+
+    /// The model the choice ahead of the models comes to, for its row's mark.
+    pub fn unset_model(mut self, model: Option<ModelRef>) -> Catalog {
+        if let Some(unset) = self.unset.as_mut() {
+            unset.model = model;
+        }
         self
     }
 
@@ -1275,7 +1285,11 @@ impl ModelPicker {
                     Row::Unset => {
                         let unset = self.catalog.unset.as_ref()?;
                         let line = (!unset.line.is_empty()).then(|| unset.line.clone());
-                        ("model-row-unset".to_owned(), unset.title.clone(), line, None, unset.chosen, None)
+                        let mark = unset.model.as_ref().and_then(|model| self.catalog.entries.iter().find(|entry| entry.is(&model.provider_id, &model.id))).map(|entry| {
+                            let rail = &self.catalog.rails[entry.rail];
+                            (rail.mark, rail.color)
+                        });
+                        ("model-row-unset".to_owned(), unset.title.clone(), line, mark, unset.chosen, None)
                     }
                     Row::Model(ix) => {
                         let entry = &self.catalog.entries[ix];
@@ -1294,6 +1308,10 @@ impl ModelPicker {
                 let hover_faint = ensure_minimum_contrast(c.text_faint, hover_bg, APCA_FAINT);
                 let row_group: SharedString = format!("model-row-{row}").into();
                 let star_selector = selector.replacen("model-row-", "model-star-", 1);
+                // (The first row's parts, for tests: what it says, its mark, any line after it.)
+                let unset_row = selector == "model-row-unset";
+                let unset_mark = unset_row && mark.is_some();
+                let says = format!("model-unset-says-{name}");
                 let mark = match mark {
                     Some((Some(path), color)) => kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(color.unwrap_or(muted_color)).into_any_element(),
                     Some((None, _)) => Icon::new(IconName::Sparkle).size(IconSize::Nav).color(faint_color).into_any_element(),
@@ -1316,7 +1334,7 @@ impl ModelPicker {
                         .when(selected, |d| d.bg(c.hover))
                         .hover(|d| d.bg(c.hover))
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_row(row, window, cx)))
-                        .child(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(mark))
+                        .child(div().flex().flex_none().items_center().justify_center().size(px(16.)).when(unset_mark, |d| d.debug_selector(|| "model-unset-mark".into())).child(mark))
                         .child(
                             div()
                                 .flex()
@@ -1324,9 +1342,9 @@ impl ModelPicker {
                                 .items_center()
                                 .gap(space::S1_5)
                                 .min_w_0()
-                                .child(div().min_w_0().truncate().text_ui(TypeSize::Body).text_color(name_color).when(!selected && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(name))
+                                .child(div().min_w_0().truncate().when(unset_row, |d| d.debug_selector(move || says)).text_ui(TypeSize::Body).text_color(name_color).when(!selected && hover_name != name_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_name))).child(name))
                                 .when(current, |d| d.child(div().flex_none().debug_selector(|| "model-current".into()).child(Icon::new(IconName::Check).size(IconSize::XSmall).color(muted_color))))
-                                .children(detail.map(|detail| div().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(faint_color).when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_faint))).child(detail))),
+                                .children(detail.map(|detail| div().min_w_0().truncate().when(unset_row, |d| d.debug_selector(|| "model-unset-line".into())).text_ui(TypeSize::Caption).text_color(faint_color).when(!selected && hover_faint != faint_color, |d| d.group_hover(row_group.clone(), move |s| s.text_color(hover_faint))).child(detail))),
                         )
                         // ☆ on the row under the pointer (or highlighted); ★ always where starred.
                         .children(star.map(|(ix, on)| {

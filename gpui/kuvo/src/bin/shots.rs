@@ -628,6 +628,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
+    Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
@@ -1425,7 +1427,7 @@ fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
 }
-/// New Bot, filled in by hand: a name, a job, its face, a personality and a project.
+/// New Bot, filled in by hand: a name, a job, its face and a personality.
 fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
     bots_page(workspace, cx).update(cx, |page, cx| {
@@ -1436,7 +1438,6 @@ fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         page.act(BotAct::FormColor("coral".into()), cx);
         page.act(BotAct::FormShape("gem".into()), cx);
         page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
-        page.act(BotAct::FormProject(Some("/Users/sam/Projects/website".into())), cx);
     });
 }
 /// New Bot, started from a suggestion (Compass).
@@ -5003,6 +5004,21 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
                 cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
+            // A click on New Bot's model picker, open over the page.
+            if screen.slug == "bot-new-model-picker" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("new-model-menu").copied()).expect("the model picker is drawn").center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    window.refresh();
+                })?;
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }

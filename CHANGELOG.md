@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- New Bot no longer asks where a bot’s folder goes (every bot gets its own), Cancel goes back to where you were, and the model picker’s first row reads plainly, like “Default · Claude Opus 5.5”.
 - The Remove Project dialog puts the project’s folder on a line of its own, shortened in the middle with the whole path on hover, and a choice that can’t be picked looks unavailable, with its reason right under it.
 - Remove Project works for a project on any of your computers, from its ••• or a right-click: the computer that holds it confirms in its own words, archives its sessions and can move its folder to the Trash. While that computer is off, the dialog says so and nothing is removed.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
@@ -92,7 +93,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Marketplace lists catalog integrations, added web integrations and local commands together, with an Added filter and the computer each command runs on. A link or command can be pasted to add an integration.
 
 - When making a bot, the job you write is saved, even if you started from a suggestion, and choosing the default tone clears the suggestion's personality.
-- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality, computer and folder sit in one row, each with a default, and suggestions below fill everything in with one click.
+- New Bot is redesigned: the bot's face comes first, with its colours and shapes right under it, then its name and what it should help with. Model, personality and computer sit in one row, each with a default, and suggestions below fill everything in with one click.
 
 - The menu bar shows the usage cards’ limit colours and reset times, and names the projects and bots of working and waiting conversations on your computers.
 - An agent writing to a conversation on a computer that is still starting is asked to try again, instead of being told no computer knows where it is.
