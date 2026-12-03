@@ -287,6 +287,13 @@ pub struct Composer {
     model_menu: PopoverMenuHandle,
     /// What the picker offers, worked out once for what the box last said.
     catalog: Option<Arc<Catalog>>,
+    // The session header’s selection, when the box cannot yet say its readiness.
+    header_model: Option<ModelRef>,
+    // The last name reported for that model; not part of the picker’s selectable catalog.
+    last_model_name: Option<(ModelRef, String)>,
+    model_unread: bool,
+    model_read_pending: bool,
+    deferred_context: Option<Option<ContextSize>>,
     /// Messages sent from here that the conversation doesn't have yet, in the order sent.
     outgoing: Vec<Outgoing>,
     /// Queue drafts already restored here while their acknowledgement is outstanding.
@@ -520,6 +527,11 @@ impl Composer {
             send_menu: PopoverMenuHandle::default(),
             model_menu: PopoverMenuHandle::default(),
             catalog: None,
+            header_model: None,
+            last_model_name: None,
+            model_unread: false,
+            model_read_pending: false,
+            deferred_context: None,
             outgoing: Vec::new(),
             restored_queue_receipts: HashSet::new(),
             live: read,
@@ -846,7 +858,7 @@ impl Composer {
         if self.running != running {
             self.running = running;
             // (A run's end: how full its context is now, for the ring.)
-            if !running && self.shown {
+            if !running && self.shown && self.live {
                 self.read_context(cx);
             }
             cx.notify();
@@ -869,7 +881,7 @@ impl Composer {
     /// The model the chip names: the conversation's as its box says, else the one picked here.
     pub fn model(&self) -> Option<ModelRef> {
         match &self.target {
-            Target::Session { .. } => self.models.state.as_ref().and_then(|state| state.model.clone()),
+            Target::Session { .. } => self.models.state.as_ref().map_or_else(|| self.header_model.clone(), |state| state.model.clone()),
             Target::New(_) => self.picked.clone(),
             Target::Group { .. } => None,
         }
@@ -908,10 +920,10 @@ impl Composer {
     }
 
     /// What the model chip says: the model's name, "Choose a Model", or (its model not said yet, or
-    /// not read) "Model", so one can still be picked; none before the box has said anything.
+    /// not read) "Model", so one can still be picked; a new conversation waits for its box.
     pub fn chip_label(&self) -> Option<String> {
         let model = self.model();
-        if self.models.offered.is_none() && model.is_none() {
+        if self.models.offered.is_none() && model.is_none() && !matches!(self.target, Target::Session { .. }) {
             return None;
         }
         if self.needs_model() {
@@ -919,9 +931,18 @@ impl Composer {
             let choice = self.models.offered.as_ref().and_then(|offered| offered.start_choice.as_ref());
             return Some(action.map(|action| action.label.clone()).or_else(|| choice.map(|choice| choice.label.clone())).unwrap_or_else(|| "Choose a Model".to_owned()));
         }
+        Some(self.reported_model_name().or_else(|| model.map(|model| model.id)).unwrap_or_else(|| "Model".to_owned()))
+    }
+
+    fn reported_model_name(&self) -> Option<String> {
         let named = self.models.state.as_ref().and_then(|state| state.name.clone());
+        let model = self.model();
         let listed = model.as_ref().and_then(|model| self.menu_models().into_iter().find(|offered| offered.is(model))).map(|offered| offered.name);
-        Some(named.or(listed).or_else(|| model.map(|model| model.id)).unwrap_or_else(|| "Model".to_owned()))
+        named.or(listed).or_else(|| {
+            let model = model.as_ref()?;
+            let (last, name) = self.last_model_name.as_ref()?;
+            (last.provider_id == model.provider_id && last.id == model.id).then(|| name.clone())
+        })
     }
 
     /// Whether the box offers models of another side than the conversation's, which it can't be
@@ -956,8 +977,20 @@ impl Composer {
             self.picked = models.offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
         }
         self.models = models;
+        self.header_model = None;
+        self.last_model_name = None;
+        self.model_unread = false;
+        self.remember_model_name();
         self.catalog = None;
         cx.notify();
+    }
+
+    fn remember_model_name(&mut self) {
+        if matches!(self.target, Target::Session { .. })
+            && let (Some(model), Some(name)) = (self.model(), self.reported_model_name())
+        {
+            self.last_model_name = Some((model, name));
+        }
     }
 
     /// Runs `work` off the UI thread, then `then` with what it gave.
@@ -977,6 +1010,7 @@ impl Composer {
 
     fn read_models_with(&mut self, refresh: bool, cx: &mut Context<Self>) {
         self.reads += 1;
+        self.model_read_pending = true;
         let read = self.reads;
         let (client, target, picked, folder) = (self.client.clone(), self.target.clone(), self.picked.clone(), self.offered_in());
         self.spawn(cx, move || models_of(&client, &target, picked.as_ref(), folder.as_deref(), refresh), move |this, (offered, said_all, state), cx| {
@@ -986,28 +1020,48 @@ impl Composer {
         });
     }
 
-    /// A read replaces the catalog; a missing state keeps the conversation's model chip.
+    /// A read replaces the selectable catalog; absent readiness keeps the display facts.
     fn took_models(&mut self, offered: Option<Offered>, said_all: bool, state: Option<Said>, cx: &mut Context<Self>) {
+        self.model_read_pending = false;
         let mut said_all = said_all;
         if self.picked.is_none() {
             self.picked = offered.as_ref().and_then(|offered| offered.starting.clone().flatten());
         }
         // The box alone confirms the list, including an incomplete answer.
+        self.remember_model_name();
+        let before_model = self.model();
+        let was_unread = self.model_unread;
         let catalog_changed = self.models.offered != offered;
         if catalog_changed {
             self.catalog = None;
             self.models.offered = offered;
         }
-        let before_model = self.model();
         match state {
             // While a pick is on its way, what's said of another model is of the one before.
             Some(Said::Is(state)) if self.picking.as_ref().is_some_and(|picking| state.model.as_ref() != Some(picking)) => {}
-            Some(Said::Is(state)) => self.models.state = Some(*state),
+            Some(Said::Is(state)) => {
+                self.models.state = Some(*state);
+                self.header_model = None;
+                self.model_unread = false;
+            }
             // Left out (the box can't say yet), or not read: its model and name stay, with no
             // refusal of its own (PROTOCOL.md, "A session's model"), and it's asked again.
-            Some(Said::Unsaid) => {
+            Some(Said::Unsaid(header)) => {
+                self.model_unread = true;
+                // The header may have a newer selection, but never override a fixed subagent’s
+                // actual model or a pick still on its way with the header's requested model.
+                if let Some(header) = header
+                    && self.picking.is_none() && !self.model_fixed()
+                    && before_model.as_ref() != Some(&header)
+                {
+                    self.models.state = None;
+                    self.header_model = Some(header);
+                }
                 if let Some(state) = self.models.state.as_mut() {
+                    // Clear unconfirmed readiness, not the last reported display level.
+                    let effort = state.effective_effort.take();
                     state.unsaid();
+                    state.effective_effort = effort;
                 }
                 said_all = false;
             }
@@ -1015,7 +1069,16 @@ impl Composer {
         }
         // A side that couldn't say (or a read that failed): asked again in a while, longer each
         // time, while it's on screen.
+        self.remember_model_name();
+        let recovered = self.unsaid && said_all || was_unread && !self.model_unread;
         self.unsaid = !said_all;
+        if let Some(context) = self.deferred_context.take() {
+            self.take_context_read(Ok(context), cx);
+        }
+        if recovered && self.live && self.shown && matches!(self.target, Target::Session { .. }) {
+            self.read_approval(cx);
+            self.read_context(cx);
+        }
         if said_all {
             self.retry = RETRY_FIRST;
             self.retrying = None;
@@ -1046,8 +1109,11 @@ impl Composer {
         self.took_models(offered, said_all, state, cx);
         match &self.target {
             Target::Session { id, place } => {
-                self.approval = self.client.session_approval(id).ok();
-                self.context = self.client.session_context(id, *place).ok().flatten();
+                if let Ok(approval) = self.client.session_approval(id) {
+                    self.approval = Some(approval);
+                }
+                let context = self.client.session_context(id, *place);
+                self.take_context_read(context, cx);
             }
             Target::New(_) => self.here = self.client.approval_here().ok(),
             Target::Group { .. } => {}
@@ -1071,6 +1137,9 @@ impl Composer {
             self.catalog = None;
             self.update_open_picker(cx);
             self.read_models(cx);
+            if self.live {
+                self.read_context(cx);
+            }
         }
     }
 
@@ -1153,6 +1222,8 @@ impl Composer {
                 // A read already on its way says what was before: it's left, and so is what's said
                 // of another model until the change comes back.
                 self.reads += 1;
+                self.model_read_pending = false;
+                self.deferred_context = None;
                 self.picking = Some(model.clone());
                 // Shown at once; what its box says of it comes with the next read.
                 // As without the box's word on it, until it's asked again.
@@ -2876,7 +2947,7 @@ pub fn attach_button() -> Button {
 enum Said {
     Is(Box<ModelState>),
     /// Left out (its box can't say yet), or not read.
-    Unsaid,
+    Unsaid(Option<ModelRef>),
 }
 
 /// The box's confirmed catalog, whether it is complete, and the conversation's model.
@@ -2889,7 +2960,10 @@ fn models_of(client: &BoxClient, target: &Target, picked: Option<&ModelRef>, fol
     }.ok();
     let said_all = offered.as_ref().is_some_and(Offered::is_whole);
     let state = match target {
-        Target::Session { id, .. } => Some(client.session_models(&[id.as_str()]).ok().and_then(|mut all| all.remove(id)).map_or(Said::Unsaid, |state| Said::Is(Box::new(state)))),
+        Target::Session { id, place } => Some(match client.session_models(&[id.as_str()]).ok().and_then(|mut all| all.remove(id)) {
+            Some(state) => Said::Is(Box::new(state)),
+            None => Said::Unsaid(client.session_model_reference(id, *place).ok().flatten()),
+        }),
         Target::New(_) | Target::Group { .. } => None,
     };
     (offered, said_all, state)
@@ -3293,17 +3367,36 @@ impl Composer {
     /// last known stays.
     pub fn read_context(&mut self, cx: &mut Context<Self>) {
         let Target::Session { id, place } = self.target.clone() else { return };
-        if !self.live {
-            return;
-        }
         self.context_reads += 1;
+        self.deferred_context = None;
         let (read, client) = (self.context_reads, self.client.clone());
         self.spawn(cx, move || client.session_context(&id, place), move |this, said, cx| {
-            if this.context_reads == read && let Ok(context) = said {
-                this.context = context;
-                cx.notify();
+            if this.context_reads == read {
+                this.take_context_read(said, cx);
             }
         });
+    }
+
+    fn take_context_read(&mut self, said: kuvo_box::Result<Option<ContextSize>>, cx: &mut Context<Self>) {
+        if let Ok(context) = said {
+            // During a gap in the conversation/model reads, a header can come back before
+            // its context window does. Keep the last complete reading until it can say again.
+            let incomplete = context.is_none_or(|size| size.window.is_none_or(|window| window == 0));
+            if incomplete {
+                if self.model_read_pending {
+                    // The readiness answer decides if this is a temporary omission;
+                    // its request may finish after this one.
+                    self.deferred_context = Some(context);
+                    return;
+                }
+                if self.away_line.is_some() || self.model_unread {
+                    return;
+                }
+            }
+            self.deferred_context = None;
+            self.context = context;
+            cx.notify();
+        }
     }
 
     /// The mode, on the row (#5269): its icon and name, a dot where it asks first for now; it

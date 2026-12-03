@@ -191,6 +191,7 @@ struct State {
     speeds: BTreeMap<String, Value>,
     /// Its sessions' models can't be read now (`503`).
     models_fail: bool,
+    offered_override: Option<Value>,
     /// What each conversation waits on you for, as the box words it (`kuvo/sessions/<id>/asks`).
     asks: HashMap<String, Vec<Value>>,
     /// Each conversation's queue, in the order the box shows it (`kuvo/sessions/<id>/queue`).
@@ -1811,6 +1812,16 @@ impl StandIn {
         self.state().models_fail = !readable;
     }
 
+    /// The selected model in the session's header, independent of its readiness row.
+    pub fn set_header_model(&self, session: &str, model: Value) {
+        self.state().models.insert(session.to_owned(), model);
+    }
+
+    /// An older computer's catalog, as it sends it over the wire.
+    pub fn set_offered_answer(&self, offered: Value) {
+        self.state().offered_override = Some(offered);
+    }
+
     /// Your starred models, from now on.
     pub fn set_starred(&self, starred: Vec<(&str, &str)>) {
         self.state().starred = starred.into_iter().map(|(provider, id)| json!({ "providerID": provider, "id": id })).collect();
@@ -3367,6 +3378,7 @@ impl StandIn {
                 answer(200, json!({ "sessions": told }))
             }
             ("GET", ["kuvo", "models", "offered"]) => {
+                if let Some(offered) = &state.offered_override { return answer(200, offered.clone()); }
                 let defaults = query(path, "for") == Some("defaults");
                 if state.nothing_runs {
                     return answer(200, json!({ "models": [], "known": { "engine": true, "agents": true }, "starting": null, "scoped": defaults, "startChoice": { "label": "Choose a Model", "refusal": "Choose a model to send it." } }));
@@ -4002,18 +4014,18 @@ impl StandIn {
                 let active: serde_json::Map<String, Value> = state.running.iter().map(|session| (session.clone(), json!({}))).collect();
                 answer(200, json!({ "data": active }))
             }
-            ("GET", ["api", "session", session]) if state.sessions.contains_key(*session) => {
+            ("GET", ["kuvo", "agents", "api", "session", session]) |
+            ("GET", ["api", "session", session]) if state.sessions.contains_key(*session)
+                && (!route.starts_with("kuvo/agents/") || state.agent_sessions.contains(*session)) => {
                 let mut data = json!({ "id": session });
+                if let Some(model) = state.models.get(*session) { data["model"] = model.clone(); }
                 if let Some(context) = state.contexts.get(*session) { data["context"] = context.clone(); }
                 if let Some(mut summarize) = state.summarize.get(*session).cloned() {
                     // (Its choice in use is the setting's, as a box reads it.)
                     if let Some(value) = state.settings.row_value("conversations", "compaction") { summarize["value"] = value; }
                     data["summarize"] = summarize;
                 }
-                match state.contexts.contains_key(*session) || state.summarize.contains_key(*session) {
-                    true => answer(200, json!({ "data": data })),
-                    false => answer(200, json!({ "id": session })),
-                }
+                answer(200, json!({ "data": data }))
             }
             ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
             ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
