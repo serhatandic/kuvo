@@ -2,7 +2,7 @@
 //! copy of the main's items (`copy/queues/<owner>.json`, in the queue files' own format) and how
 //! far it goes (`copy/state.json`).
 
-use crate::queue::store::{self, Error, QUEUE, Store, queue_files};
+use crate::queue::store::{self, Error, QUEUE, Store, queue_files, queue_files_checked};
 use kuvo_store::format::{Fields, ObjectFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ pub fn remove_main(store: &Store) -> Result<(), Error> {
 /// Every item in a folder of queue files, as saved.
 fn load(folder: &Path) -> Result<BTreeMap<String, Vec<Value>>, Error> {
     let mut queues = BTreeMap::new();
-    for file in queue_files(folder) {
+    for file in queue_files_checked(folder)? {
         let Some(owner) = file
             .file_stem()
             .and_then(|name| name.to_str())
@@ -118,7 +118,7 @@ fn load(folder: &Path) -> Result<BTreeMap<String, Vec<Value>>, Error> {
         else {
             continue;
         };
-        let Some(fields) = store::read(&file, QUEUE)? else {
+        let Some(fields) = store::read_owner_fields(&file, owner)? else {
             continue;
         };
         let items = store::array(fields.get("items")).to_vec();
