@@ -52,6 +52,17 @@ fn a_held_app_server_kept_for_the_next_resident_is_read_again_once_taken_up() {
         ])
         .output()
         .unwrap();
+    if !output.status.success() {
+        // A scenario that stopped early leaves its holder and app-server running.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let runtime = Runtime::for_home(&Home::new(root.path().to_owned()).unwrap());
+                stop_holders(&runtime).await;
+            });
+    }
     assert!(
         output.status.success(),
         "{}\n{}",
