@@ -1930,7 +1930,10 @@ impl Service {
         // waiting; compaction is not resumed across a resident exit.
         let mut input = line[index].clone();
         let keep = !input.is_compaction() && input.keep_for_next();
-        let prepare = input.send_now && input.start_state.is_none();
+        let durable_wake = input.metadata.as_ref().is_some_and(|metadata|
+            metadata.get("kuvo").and_then(|kuvo| kuvo.pointer("/wake/occurrence")).is_some_and(Value::is_string)
+        );
+        let prepare = (input.send_now || durable_wake) && input.start_state.is_none();
         if prepare {
             input.start_state = Some(StartState::Preparing);
         }
@@ -2164,7 +2167,7 @@ impl Service {
                 self.check_steers_soon(state, &session);
             }
             if let Ok(Some((_, held, _))) = self.store.admitted_line(&session).await {
-                for input in line.iter().filter(|input| input.send_now && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !held.contains(&input.id)) {
+                for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !held.contains(&input.id)) {
                     // In a recovered active turn, use its normal step boundary rather
                     // than interrupting work merely because the resident restarted.
                     let now = matches!(state.conversation(&session).doing, Doing::Idle);
@@ -2188,7 +2191,7 @@ impl Service {
                 .edit_line(&session, move |line| {
                     let mut changed = false;
                     for input in &mut line.inputs {
-                        if input.held && starting.as_deref() != Some(input.id.as_str()) {
+                        if input.held && input.start_state != Some(StartState::Preparing) && starting.as_deref() != Some(input.id.as_str()) {
                             input.held = false;
                             changed = true;
                         }

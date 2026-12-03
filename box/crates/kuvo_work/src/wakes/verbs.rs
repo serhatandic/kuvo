@@ -13,7 +13,7 @@ use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use super::{
     Wakes, clock,
     fire::now,
-    folder::{self, names, text},
+    folder::{names, text},
     routes::Said,
 };
 
@@ -151,7 +151,8 @@ fn first_line(file: &Path) -> String {
 
 /// What a folder has waiting, as `kuvo-wake list` lists it.
 fn listed(folder: &Path, zone: &TimeZone) -> String {
-    let canceled = |letters: &str| folder.join("inbox/cancel").join(letters).exists();
+    let canceled = |letters: &str| folder.join("inbox/cancel").join(letters).exists()
+        || !matches!(super::inbox::cancelled(folder, letters), Ok(false));
     let mut lines = Vec::new();
     for at in ["wakes", "inbox/wakes"] {
         let mut ids = names(&folder.join(at));
@@ -203,38 +204,19 @@ fn listed(folder: &Path, zone: &TimeZone) -> String {
 }
 
 /// A wake-up or watch canceled by its ID (or a wake-up's letters, which a repeating one keeps).
-fn canceled(folder: &Path, id: &str) -> Result<String, String> {
-    let letters = id.split_once('-').map_or(id, |(_, rest)| rest);
-    let letters = letters.split('-').next().unwrap_or_default();
-    let fits = !id.starts_with('-')
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '@' || c == '-');
-    let mut found = false;
-    if fits && folder::letters(letters) {
-        for name in folder::names_checked(&folder.join("wakes")).map_err(|error| format!("Couldn't list wake-ups: {error}"))? {
-            if folder::WakeName::parse(&name).is_some_and(|wake| wake.letters == letters) {
-                kuvo_store::files::remove_file_synced(&folder.join("wakes").join(name))
-                    .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
-                found = true;
-            }
-        }
-        if found {
-            kuvo_store::files::remove_file_synced(&folder.join("summaries").join(letters))
-                .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
-        }
-        let watch = folder.join("watches").join(letters);
-        if letters == id && watch.is_dir() {
-            kuvo_store::files::remove_tree_synced(&watch)
-                .map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
-            found = true;
-        }
-    }
-    if found {
-        Ok(format!("Canceled {id}."))
-    } else {
-        Err(format!("No wake-up \"{id}\". See list_wake_ups."))
-    }
+async fn canceled(folder: &Path, id: &str) -> Result<String, String> {
+    let _firing = super::fire::lock(folder, ".firing", std::time::Duration::from_secs(2)).await
+        .map_err(|_| "A wake-up is being sent. Try again in a moment.".to_owned())?;
+    let _watching = super::fire::lock(folder, ".watching", std::time::Duration::from_secs(2)).await
+        .map_err(|_| "A watch is being checked. Try again in a moment.".to_owned())?;
+    let key = super::inbox::find_key(folder, id, false)
+        .and_then(|wake| if wake.is_some() { Ok(wake) } else { super::inbox::find_key(folder, id, true) })
+        .map_err(|error| format!("Couldn't read wake-ups: {error}"))?;
+    let Some(key) = key else {
+        return Err(format!("No wake-up \"{id}\". See list_wake_ups."));
+    };
+    super::inbox::cancel(folder, &key).map_err(|error| format!("Couldn't cancel {id}: {error}"))?;
+    Ok(format!("Canceled {id}."))
 }
 
 impl Wakes {
@@ -277,7 +259,7 @@ pub(crate) async fn verb_in<F: Future<Output = Option<PathBuf>>>(
     match verb {
         Verb::List if fresh => Ok("No wake-ups scheduled.".into()),
         Verb::List => Ok(listed(&folder, &zone)),
-        Verb::Cancel { id } => canceled(&folder, &id),
+        Verb::Cancel { id } => canceled(&folder, &id).await,
         Verb::Add {
             when,
             every,

@@ -28,17 +28,13 @@ impl Reach for Stand {
     async fn stopped(&self, session: &str) -> bool {
         self.stopped.iter().any(|each| each == session)
     }
-    async fn waits_in_inbox(&self, session: &str, note: &str) -> bool {
-        self.inbox
-            .iter()
-            .any(|(id, text)| id == session && text == note)
-    }
-    async fn waits_on_box(&self, _: &str, _: &str) -> bool {
-        false
+    async fn waits_occurrence(&self, session: &str, occurrence: &str) -> Result<bool, Unreachable> {
+        Ok(self.inbox.iter().any(|(id, key)| id == session && key == occurrence))
     }
     async fn deliver(
         &self,
         session: &str,
+        _occurrence: &str,
         note: &str,
         summary: Option<&str>,
     ) -> Result<WakeDelivered, Unreachable> {
@@ -206,8 +202,13 @@ async fn a_repeating_one_still_waiting_from_last_time_isnt_sent_again() {
         "Check",
     )
     .unwrap();
+    let previous = format!("{}-Ab1-30m", NOW - 5 - 1800);
+    // The previous occurrence of this very series was accepted and remains queued.
+    files::write_atomic_through(&folder.join(".occurrences/Ab1"), &serde_json::to_vec(&Completion {
+        name: previous.clone(), next: Some(format!("{}-Ab1-30m", NOW - 5)), delivery: None, delivery_session: None,
+    }).unwrap(), &folder).unwrap();
     let engine = Stand {
-        inbox: vec![("ses_ada".into(), "Check".into())],
+        inbox: vec![("ses_ada".into(), previous)],
         ..Stand::default()
     };
     Round {
@@ -375,4 +376,27 @@ async fn a_watch_wakes_its_conversation_once_a_change_is_seen_twice() {
     assert_eq!(text(&watch.join("last")), check::sum("two"));
     assert!(!watch.join("message").exists());
     assert_eq!(text(&watch.join("next")), (NOW + 600).to_string());
+}
+
+#[tokio::test]
+async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
+    let home = home();
+    let folder = bot_folder(&home.roots, "bot_ada", "ses_ada");
+    let watch = folder.join("watches/Wt1");
+    fs::create_dir_all(&watch).unwrap();
+    for (key, value) in [("every", "5m"), ("check", "echo unchanged"), ("note", "Watch")] {
+        fs::write(watch.join(key), value).unwrap();
+    }
+    let pending = WatchPending {
+        id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), next: NOW + 300, delivery_session: None,
+    };
+    fs::write(watch.join("next"), pending.next.to_string()).unwrap();
+    fs::write(watch.join("pending-v1.json"), serde_json::to_vec(&pending).unwrap()).unwrap();
+    let engine = engine_with(&[]);
+    let env = check::environment();
+    Round { roots: &home.roots, reach: &engine, now: NOW }.watches(&Fence::Off, &env).await;
+    assert_eq!(engine.sent.lock().unwrap()[0].1, pending.message);
+    assert_eq!(text(&watch.join("last")), pending.sum);
+    assert!(!watch.join("pending-v1.json").exists());
+    assert_eq!(text(&watch.join("next")), pending.next.to_string());
 }

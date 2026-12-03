@@ -4,7 +4,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use http::StatusCode;
@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use super::{
     Wakes, clock,
-    fire::{self, FolderLock},
+    fire, inbox,
     folder::{self, Detail, Listing, WAKE_LIMIT, WATCH_LIMIT, letters, names, text},
 };
 
@@ -161,14 +161,20 @@ fn string(value: &Value) -> String {
     }
 }
 
-fn random_letters(count: usize) -> String {
+fn random_letters(folder: &Path) -> std::io::Result<String> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut bytes = vec![0u8; count];
-    let _ = getrandom::fill(&mut bytes);
-    bytes
-        .into_iter()
-        .map(|byte| char::from(ALPHABET[usize::from(byte) % ALPHABET.len()]))
-        .collect()
+    for _ in 0..32 {
+        let mut bytes = [0; 6];
+        getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+        let key: String = bytes.into_iter().map(|byte| char::from(ALPHABET[usize::from(byte) % ALPHABET.len()])).collect();
+        if inbox::find_key(folder, &key, false)?.is_none()
+            && inbox::find_key(folder, &key, true)?.is_none()
+            && !folder.join(".occurrences").join(&key).try_exists()?
+        {
+            return Ok(key);
+        }
+    }
+    Err(std::io::Error::other("Couldn't allocate a wake-up ID"))
 }
 
 /// Something `kuvo-wake` would refuse, in its words (a client shows them).
@@ -185,20 +191,20 @@ impl Wakes {
         let agents = self.inner.engine.agents_wake_engine()?;
         let found = agents.session(session).await.ok().flatten()?;
         let folder = self.roots().sessions.join(session);
-        kuvo_store::files::create_private_dirs(&folder).ok()?;
+        let home = self.roots().sessions.parent()?;
         let directory = found["location"]["directory"]
             .as_str()
             .or(found["directory"].as_str())
             .unwrap_or_default();
-        kuvo_store::files::write_atomic(&folder.join("directory"), directory.as_bytes()).ok()?;
+        kuvo_store::files::write_atomic_through(&folder.join("directory"), directory.as_bytes(), home).ok()?;
         // (Every conversation's is the coding agents': said so for a box rolled back to one that
         // reads it.)
-        kuvo_store::files::write_atomic(&folder.join("via"), b"bridge").ok()?;
+        kuvo_store::files::write_atomic_through(&folder.join("via"), b"bridge", home).ok()?;
         if found["metadata"]["kuvo.archived"] == Value::Bool(true) {
-            kuvo_store::files::write_atomic(&folder.join("paused"), b"archived").ok()?;
+            kuvo_store::files::write_atomic_through(&folder.join("paused"), b"archived", home).ok()?;
         }
         // A session file is how readers discover this folder. Publish it last.
-        kuvo_store::files::write_atomic(&folder.join("session"), session.as_bytes()).ok()?;
+        kuvo_store::files::write_atomic_through(&folder.join("session"), session.as_bytes(), home).ok()?;
         Some(folder)
     }
 
@@ -239,21 +245,21 @@ impl Wakes {
             ));
         }
         let repeat = every.map(|every| clock::kept(&zone, due, every));
+        let letters = random_letters(folder).map_err(|_| kept_in())?;
         let name = match &repeat {
-            Some(repeat) => format!("{due}-{}-{repeat}", random_letters(6)),
-            None => format!("{due}-{}", random_letters(6)),
+            Some(repeat) => format!("{due}-{letters}-{repeat}"),
+            None => format!("{due}-{letters}"),
         };
         let wakes = folder.join("wakes");
-        fs::create_dir_all(&wakes).map_err(|_| kept_in())?;
-        let letters = name.split('-').nth(1).unwrap_or_default().to_owned();
         if let Some(summary) = summary {
             let summaries = folder.join("summaries");
-            kuvo_store::files::write_atomic(&summaries.join(&letters), summary.as_bytes())
+            kuvo_store::files::write_atomic_through(&summaries.join(&letters), summary.as_bytes(), folder)
                 .map_err(|_| kept_in())?;
         }
         // An error after publication may still leave a visible occurrence;
         // retain its summary rather than erasing a possibly referenced file.
         kuvo_store::files::write_new(&wakes.join(&name), note.as_bytes()).map_err(|_| kept_in())?;
+        kuvo_store::files::sync_folder_through(&wakes, folder).map_err(|_| kept_in())?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WakeUpScheduled) });
         Ok(name)
     }
@@ -279,7 +285,7 @@ impl Wakes {
                 "You already have 20 watches. Cancel some first.".into(),
             ));
         }
-        let letters = random_letters(6);
+        let letters = random_letters(folder).map_err(|error| Said(error.to_string()))?;
         let fresh = folder.join(format!(".new-{letters}"));
         let made = (|| {
             fs::create_dir_all(&fresh)?;
@@ -291,7 +297,9 @@ impl Wakes {
                 kuvo_store::files::write_atomic(&fresh.join("summary"), summary.as_bytes())?;
             }
             fs::create_dir_all(folder.join("watches"))?;
-            kuvo_store::files::replace_synced(&fresh, &folder.join("watches").join(&letters))
+            kuvo_store::files::sync_tree(&fresh, folder)?;
+            kuvo_store::files::replace_synced(&fresh, &folder.join("watches").join(&letters))?;
+            kuvo_store::files::sync_folder_through(&folder.join("watches"), folder)
         })();
         made.map_err(|_| {
             let _ = fs::remove_dir_all(&fresh);
@@ -458,63 +466,31 @@ impl Wakes {
         if folder::moving(&folder) {
             return Err(refused(StatusCode::CONFLICT, MOVING));
         }
-        let listing = folder::read(&folder, Detail::Line);
-        let wanted = given.get("wake").and_then(Value::as_str);
-        let chosen = wanted.and_then(|wanted| {
-            listing
-                .wakes
-                .iter()
-                .find(|wake| wake.id == wanted || wake.letters == wanted)
-        });
-        if let Some(wake) = chosen.filter(|wake| letters(&wake.letters)) {
-            // A round holds the folder above around both sending and moving the file on.
-            let lock = folder
-                .parent()
-                .map(|root| root.join(".firing"))
-                .unwrap_or_default();
-            let until = Instant::now() + deadline;
-            let _held = loop {
-                if let Some(held) = FolderLock::take(lock.clone(), Duration::from_secs(600)) {
-                    break held;
-                }
-                if Instant::now() >= until {
-                    return Err(refused(
-                        StatusCode::CONFLICT,
-                        "A wake-up is being sent. Try canceling again in a moment.",
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            };
-            if caller
-                .pairing()
-                .is_some_and(|pairing| !pairing.is_current())
-            {
-                return Err(refused(
-                    StatusCode::FORBIDDEN,
-                    kuvo_peers::forward_ledger::REVOKED,
-                ));
-            }
-            if folder::moving(&folder) || self.roots().away().contains(session) {
-                return Err(refused(StatusCode::CONFLICT, MOVING));
-            }
-            cancel_wake(&folder, &wake.letters).map_err(save_refusal)?;
-            self.changed();
-            return Ok(());
+        let _firing = fire::lock(&folder, ".firing", deadline).await.map_err(|_| {
+            refused(StatusCode::CONFLICT, "A wake-up is being sent. Try canceling again in a moment.")
+        })?;
+        let _watching = fire::lock(&folder, ".watching", deadline).await.map_err(|_| {
+            refused(StatusCode::CONFLICT, "A watch is being checked. Try canceling again in a moment.")
+        })?;
+        if caller.pairing().is_some_and(|pairing| !pairing.is_current()) {
+            return Err(refused(StatusCode::FORBIDDEN, kuvo_peers::forward_ledger::REVOKED));
         }
-        let watch = given.get("watch").and_then(Value::as_str);
-        if let Some(watch) = watch.filter(|watch| letters(watch))
-            && listing.watches.iter().any(|each| each.letters == watch)
-        {
-            let path = folder.join("watches").join(watch);
-            tokio::task::spawn_blocking(move || kuvo_store::files::remove_tree_synced(&path))
-                .await.map_err(std::io::Error::other).map_err(save_refusal)?.map_err(save_refusal)?;
-            self.changed();
-            return Ok(());
+        if folder::moving(&folder) || self.roots().away().contains(session) {
+            return Err(refused(StatusCode::CONFLICT, MOVING));
+        }
+        for (field, watches) in [("wake", false), ("watch", true)] {
+            if let Some(wanted) = given.get(field).and_then(Value::as_str)
+                && let Some(key) = inbox::find_key(&folder, wanted, watches).map_err(save_refusal)?
+            {
+                inbox::cancel(&folder, &key).map_err(save_refusal)?;
+                self.changed();
+                return Ok(());
+            }
         }
         Err(empty(StatusCode::NOT_FOUND))
     }
 
-    async fn post_now(&self, session: &str, given: Map<String, Value>) -> Result<(), Refusal> {
+    async fn post_now(&self, session: &str, given: Map<String, Value>, operation: Option<&str>) -> Result<(), Refusal> {
         let folder = self
             .roots()
             .folder_of(session)
@@ -525,27 +501,28 @@ impl Wakes {
         if restore_review(&folder, &given) {
             return Err(restore_refusal());
         }
+        let _firing = fire::lock(&folder, ".firing", Duration::from_secs(2)).await.map_err(|_| {
+            refused(StatusCode::CONFLICT, "A wake-up is being sent. Try again in a moment.")
+        })?;
+        if folder::moving(&folder) || self.roots().away().contains(session) {
+            return Err(refused(StatusCode::CONFLICT, MOVING));
+        }
         let wanted = given.get("wake").and_then(Value::as_str);
         let listing = folder::read(&folder, Detail::Line);
-        let wake = wanted
-            .and_then(|wanted| {
-                listing
-                    .wakes
-                    .into_iter()
-                    .find(|wake| wake.id == wanted || wake.letters == wanted)
-            })
-            .ok_or_else(|| empty(StatusCode::NOT_FOUND))?;
-        let key = format!("{}/{}", folder.display(), wake.id);
-        if !self
-            .inner
-            .waking_now
-            .lock()
-            .expect("waking set")
-            .insert(key.clone())
-        {
-            return Ok(());
+        let wake = wanted.and_then(|wanted| listing.wakes.into_iter()
+            .find(|wake| wake.id == wanted || wake.letters == wanted));
+        let Some(wake) = wake else {
+            if let Some(wanted) = wanted.and_then(folder::WakeName::parse)
+                && fire::completed(&folder, &wanted).map_err(save_refusal)?
+            {
+                return Ok(());
+            }
+            return Err(empty(StatusCode::NOT_FOUND));
+        };
+        let occurrence = folder::WakeName::parse(&wake.id).ok_or_else(|| empty(StatusCode::NOT_FOUND))?;
+        if letters(&wake.letters) && inbox::cancel_requested(&folder, &wake.letters).map_err(save_refusal)? {
+            return Err(empty(StatusCode::NOT_FOUND));
         }
-        let _sending = Sending(self, key);
         // The whole note, as its time would send it, not the line it's listed by.
         let Some(note) = kuvo_store::files::text_of(&folder.join("wakes").join(&wake.id)) else {
             return Err(empty(StatusCode::NOT_FOUND));
@@ -556,6 +533,16 @@ impl Wakes {
                 "The coding agents are starting again. Try again in a moment.",
             )
         })?;
+        let key = if wake.every.is_some() {
+            let operation = match operation {
+                Some(operation) => operation.to_owned(),
+                None => engine.message_id().map_err(|error| refused(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?,
+            };
+            format!("now:{}:{operation}", wake.id)
+        } else { wake.id.clone() };
+        let recipient = if wake.every.is_none() {
+            fire::delivery_session(&folder, &occurrence, session).map_err(save_refusal)?
+        } else { session.to_owned() };
         let summary = if letters(&wake.letters) {
             text(&folder.join("summaries").join(&wake.letters))
                 .trim()
@@ -565,7 +552,8 @@ impl Wakes {
         };
         engine
             .deliver(
-                session,
+                &recipient,
+                &key,
                 &note,
                 Some(summary.as_str()).filter(|summary| !summary.is_empty()),
             )
@@ -577,25 +565,11 @@ impl Wakes {
                 )
             })?;
         if wake.every.is_none() {
-            cancel_wake(&folder, &wake.letters).map_err(|error| refused(StatusCode::CONFLICT,
+            fire::complete(&folder, &occurrence, None, None, Some(recipient)).map_err(|error| refused(StatusCode::CONFLICT,
                 format!("The wake-up was sent, but its schedule couldn't be cleared: {error}")))?;
         }
         self.changed();
         Ok(())
-    }
-}
-
-/// Wake Up Now's mark on one wake-up, taken off once it's done with.
-struct Sending<'a>(&'a Wakes, String);
-
-impl Drop for Sending<'_> {
-    fn drop(&mut self) {
-        self.0
-            .inner
-            .waking_now
-            .lock()
-            .expect("waking set")
-            .remove(&self.1);
     }
 }
 
@@ -637,20 +611,6 @@ fn repeat_word(every: &str) -> bool {
             && every.as_bytes()[0] != b'0'
             && every[..every.len() - 1].bytes().all(|b| b.is_ascii_digit())
             && matches!(every.as_bytes()[every.len() - 1], b'm' | b'h' | b'd' | b'w')
-}
-
-/// Takes a wake-up off the schedule by its letters, which a repeating one keeps as its time moves
-/// on, with its summary.
-fn cancel_wake(folder: &Path, wake_letters: &str) -> std::io::Result<()> {
-    if !letters(wake_letters) {
-        return Ok(());
-    }
-    for name in folder::names_checked(&folder.join("wakes"))? {
-        if folder::WakeName::parse(&name).is_some_and(|wake| wake.letters == wake_letters) {
-            kuvo_store::files::remove_file_synced(&folder.join("wakes").join(name))?;
-        }
-    }
-    kuvo_store::files::remove_file_synced(&folder.join("summaries").join(wake_letters))
 }
 
 fn save_refusal(error: std::io::Error) -> Refusal {
@@ -778,7 +738,8 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         let wakes = here.clone();
         async move {
             let session = posted(&wakes, &call)?;
-            wakes.post_now(&session, given(&call)).await?;
+            let operation = call.request.headers.get("x-kuvo-operation").and_then(|value| value.to_str().ok());
+            wakes.post_now(&session, given(&call), operation).await?;
             Ok(RouteReply::json::<200>(typed(json!({}))?))
         }
     });
