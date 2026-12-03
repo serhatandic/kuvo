@@ -24,28 +24,33 @@ export const VAULT_ITEM = object({
   created: number,
   changed: number,
   "used?": number,
+  "origin?": string,
+  "onlyOnComputer?": string,
+  "availableHere?": bool,
+  "sshPublicKey?": string,
 });
 
-/** Who a grant is for: a bot (by its id), the sessions of a project (its folder), or everyone. */
-export const VAULT_WHO = object({ "bot?": string, "project?": string, "everyone?": bool });
+/** Who a grant is for: my bots, a bot (by its id), the sessions of a project (its folder),
+ * or everyone (legacy and manually granted). */
+export const VAULT_WHO = object({ "bot?": string, "project?": string, "everyone?": bool, "bots?": bool });
 /** A grant: an item, who, and how (on its own, or asking you each time). */
-export const VAULT_GRANT = object({ item: string, who: VAULT_WHO, how: words(...GRANT_HOWS), at: number });
+export const VAULT_GRANT = object({ item: string, who: VAULT_WHO, how: words(...GRANT_HOWS), at: number, "computer?": string });
 
-/** How the vault stands: whether it's made yet, locked (a machine's after a restart, until a
- * client unlocks it), paused for everyone or for some bots (by id) or conversations that aren't a
- * bot's (by root session), with why, where its values are kept (this Mac's Keychain, or a
- * machine's encrypted store), how long activity is kept, and whether its files were changed
- * outside Kuvo Code (then it uses none of them). `agents`: whether agents may use it here (only
- * where their commands are fenced; until then it's yours alone, and agents sign in through you);
- * `agentsWaiting`: the sandbox is on, and agents started before it came on still run. */
+/** How the vault stands: made, locked (a legacy vault awaiting its old key), paused for everyone,
+ * individual items, bots or conversations (by root session), with why, and whether its files were
+ * changed outside Kuvo (then none may be used). `agents`: agents can use the vault through its
+ * broker; `sshAgent`: Kuvo's own SSH agent is available. `agentsWaiting` is legacy. */
 export const VAULT_STATE = object({
   made: bool,
   locked: bool,
   paused: bool,
   pausedBots: map(string),
+  "pausedItems?": map(string),
   store: words("keychain", "encrypted"),
   keptDays: number,
   "agents?": bool,
+  "sshAgent?": bool,
+  "sshAgentReason?": string,
   "agentsWaiting?": bool,
   "tampered?": bool,
   "generations?": map(number),
@@ -63,7 +68,8 @@ export const VAULT_GRANTS = object({ grants: list(VAULT_GRANT) });
  * session and its name, or you on a client), where it went (a site, a program, a folder), how it
  * was allowed, and why the agent said it needed it. Never a value. `mine`: the client reading it
  * did it (by who it is, not its name, which phones may share). A line an older box kept without
- * who did it has no `client`. */
+ * who did it has no `client`. `computer` and `computerKey` identify the journal; `ambiguous`
+ * means a shared holder cannot be attributed to a particular agent with certainty. */
 export const VAULT_ACTIVITY = object({
   id: string,
   at: number,
@@ -75,14 +81,18 @@ export const VAULT_ACTIVITY = object({
   "botName?": string,
   "session?": string,
   "sessionName?": string,
+  "holder?": string,
+  "ambiguous?": bool,
   "client?": string,
   "mine?": bool,
   "site?": string,
   "program?": string,
   "how?": string,
   "why?": string,
+  "computer?": string,
+  "computerKey?": string,
 });
-export const VAULT_ACTIVITIES = object({ entries: list(VAULT_ACTIVITY) });
+export const VAULT_ACTIVITIES = object({ entries: list(VAULT_ACTIVITY), "notes?": list(string) });
 
 /** What an agent asks for: to use an item it may only use by asking (`use`), or an item it needs
  * and hasn't got (`item`: what for, in its words, and where). */

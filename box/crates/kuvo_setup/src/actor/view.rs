@@ -25,6 +25,7 @@ impl Owner {
                     && old.clock == view.clock
                     && old.work_queue == view.work_queue
                     && old.marketplace == view.marketplace
+                    && old.vault_catalog == view.vault_catalog
                     && old.usage == view.usage
                     && old.access == view.access
                     && old.pending_wipes == view.pending_wipes
@@ -191,6 +192,7 @@ pub(super) fn make_view(
         secret: own.map(|own| own.secret),
         work_queue: work_queue::accepted(link),
         marketplace: marketplace::accepted(link),
+        vault_catalog: vault_catalog::accepted(link),
         usage: UsageSetup::accepted(link),
     })
 }

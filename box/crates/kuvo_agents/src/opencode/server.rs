@@ -45,6 +45,8 @@ pub struct Record {
     /// The subagents' settings it was started with (`agents`), none where it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agents: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_registration: Option<String>,
 }
 
 impl Record {
@@ -55,12 +57,37 @@ impl Record {
         )
     }
 
+    pub fn identity(&self) -> ProcessIdentity {
+        ProcessIdentity { pid: self.pid, start_identity: self.start_identity.clone() }
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!(
             "http://127.0.0.1:{}/{}",
             self.port,
             path.trim_start_matches('/')
         )
+    }
+}
+
+#[cfg(unix)]
+struct PendingSsh { home: PathBuf, id: String, keep: bool }
+
+#[cfg(unix)]
+impl Drop for PendingSsh {
+    fn drop(&mut self) {
+        if !self.keep {
+            kuvo_store::vault_ssh::retire(&self.home, &format!("opencode-{}", self.id));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn retire_ssh(home: &Path, record: &Record) {
+    if let Some(id) = record.ssh_registration.as_ref().filter(|id|
+        id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    {
+        kuvo_store::vault_ssh::retire(home, &format!("opencode-{id}"));
     }
 }
 
@@ -321,6 +348,7 @@ impl Use {
                 version: "test".into(),
                 start_identity: String::new(),
                 agents: None,
+                ssh_registration: None,
             },
         }
     }
@@ -603,6 +631,8 @@ impl Inner {
             }
             let _ = fs::remove_file(self.record_file());
             if let Some(running) = state.running.take() {
+                #[cfg(unix)]
+                retire_ssh(&self.root, &running.record);
                 running.feed.abort();
             }
             let _ = self.events.send(Arc::new(Event::own(Kind::Exited)));
@@ -651,6 +681,8 @@ impl Inner {
                 }
             }
             _ => {
+                #[cfg(unix)]
+                retire_ssh(&self.root, &record);
                 let _ = fs::remove_file(self.record_file());
             }
         }
@@ -696,6 +728,19 @@ impl Inner {
             "OPENCODE_CONFIG_CONTENT".into(),
             self.config(agents.as_ref()).await.to_string().into(),
         );
+        #[cfg(unix)]
+        let mut ssh = {
+            env.retain(|key, _| !key.eq_ignore_ascii_case("SSH_AUTH_SOCK"));
+            let mut random = [0; 6];
+            getrandom::fill(&mut random).map_err(io::Error::other)?;
+            let id = hex::encode(random);
+            let registration = kuvo_store::vault_ssh::Registration::OpenCode { id: id.clone(), process: None };
+            if let Ok(socket) = kuvo_store::vault_ssh::register(&self.root, &registration) {
+                kuvo_store::vault_ssh::ready(&self.root, &socket).await;
+                env.insert("SSH_AUTH_SOCK".into(), socket.into_os_string());
+                Some(PendingSsh { home: self.root.clone(), id, keep: false })
+            } else { None }
+        };
         let mut spawn = Spawn::new(executable.clone(), env);
         spawn.priority = Priority::Background;
         let workspace = self.root.join("workspace");
@@ -718,6 +763,13 @@ impl Inner {
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches("kuvo-"));
         let mut child = spawn.spawn_recoverable(&record_name)?;
         let identity = child.identity().clone();
+        #[cfg(unix)]
+        if let Some(ssh) = &ssh {
+            let _ = kuvo_store::vault_ssh::register(&self.root, &kuvo_store::vault_ssh::Registration::OpenCode {
+                id: ssh.id.clone(), process: Some(identity.clone())
+            });
+        }
+
         let record = Record {
             pid: identity.pid,
             port,
@@ -725,6 +777,10 @@ impl Inner {
             version: executable.parent().and_then(|folder| folder.file_name()).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             start_identity: identity.start_identity,
             agents,
+            #[cfg(unix)]
+            ssh_registration: ssh.as_ref().map(|ssh| ssh.id.clone()),
+            #[cfg(not(unix))]
+            ssh_registration: None,
         };
         // (Kept at once: a box replaced while it starts takes it up.)
         kuvo_store::files::write_atomic(&self.record_file(), &serde_json::to_vec(&record)?)?;
@@ -752,6 +808,8 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        #[cfg(unix)]
+        if let Some(ssh) = &mut ssh { ssh.keep = true; }
         self.announce(&record);
         let feed = self.clone().follow(record.clone());
         Ok(Running {
@@ -886,6 +944,8 @@ impl Inner {
         let Some(mut running) = state.running.take() else {
             return;
         };
+        #[cfg(unix)]
+        retire_ssh(&self.root, &running.record);
         running.feed.abort();
         let stopped = tokio::task::spawn_blocking(move || running.process.stop()).await;
         if matches!(stopped, Ok(Ok(()))) {

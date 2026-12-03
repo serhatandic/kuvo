@@ -6,6 +6,7 @@ mod broker;
 mod client;
 mod command;
 mod crypto;
+mod copies;
 mod encrypted;
 mod fill;
 mod helper;
@@ -21,10 +22,11 @@ mod session_asks;
 mod signed;
 #[cfg(unix)]
 mod ssh_agent;
-#[cfg(unix)]
 mod ssh_keys;
 mod store;
+mod system_key;
 mod tools;
+pub(crate) use tools::VaultToolOrigin;
 
 pub use holder::Holder;
 #[cfg(target_os = "macos")]
@@ -47,7 +49,7 @@ pub use store::{Grant, How, State, Vault, Who};
 
 use std::{borrow::Cow, fmt, io};
 
-pub const LOCKED: &str = "This computer's vault is locked since it started again. Open Kuvo Code on your Mac or iPhone to unlock it.";
+pub const LOCKED: &str = "This computer's vault is locked. Its older key is needed once, or the computer's safe store isn't available. The saved items haven't been removed.";
 pub const TAMPERED: &str = "The vault's files were changed outside Kuvo Code, so it uses none of them. Add its items again.";
 
 #[derive(Debug)]

@@ -91,7 +91,7 @@ export function isolatedEnv(root) {
     ...tied(env), HOME: account, USERPROFILE: account, TMPDIR: tmp, TEMP: tmp, TMP: tmp, TZ: "UTC",
     ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
-    KUVO_TEST_NO_POWER_ASSERTIONS: "1",
+    KUVO_TEST_NO_POWER_ASSERTIONS: "1", KUVO_TEST_VAULT_STORE: "1",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
     GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "tests@example.com",
     ...(["usage", "engine-sessions"].includes(process.env.KUVO_CONFORMANCE_AREA) ? {
