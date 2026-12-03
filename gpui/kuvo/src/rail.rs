@@ -456,6 +456,7 @@ impl Rings {
             self.on_ring = Some(ix);
             if self.card.is_some() {
                 self.card = Some(ix);
+                self.anchor.set(None);
                 self.opening = None;
             } else {
                 self.opening = Some(cx.spawn(async move |this, cx| {
@@ -463,6 +464,7 @@ impl Rings {
                     this.update(cx, |this, cx| {
                         if this.on_ring == Some(ix) {
                             this.card = Some(ix);
+                            this.anchor.set(None);
                             cx.notify();
                         }
                     })
@@ -493,6 +495,7 @@ impl Rings {
                         if this.on_ring.is_none() && !this.on_card {
                             // (Gone, it opens again as it first did: its accounts closed.)
                             this.card = None;
+                            this.anchor.set(None);
                             this.opened.clear();
                             if this.resetting.is_none() {
                                 this.confirming = None;
@@ -560,11 +563,13 @@ impl Rings {
     pub fn show_card(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.on_ring = Some(ix);
         self.card = Some(ix);
+        self.anchor.set(None);
         cx.notify();
     }
 
     fn close_card(&mut self, cx: &mut Context<Self>) {
         self.card = None;
+        self.anchor.set(None);
         self.opened.clear();
         if self.resetting.is_none() {
             self.confirming = None;
@@ -886,7 +891,15 @@ fn ring_button(ix: usize, shown: &Shown, now: f64, open: bool, updating: Option<
         // (Measured while its card is open: where the card is placed from.)
         .when(open, |ring| {
             let anchor = state.anchor.clone();
-            ring.child(canvas(move |bounds, _, _| anchor.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full())
+            ring.child(canvas(
+                move |bounds, window, _| {
+                    // (Measured differently than the card was drawn from: drawn again from this.)
+                    if anchor.replace(Some(bounds)) != Some(bounds) {
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            ).absolute().size_full())
                 .child(card_beside(shown, now, updating, state, cx))
         })
         .into_any_element()
@@ -916,7 +929,8 @@ fn card_beside(shown: &Shown, now: f64, updating: Option<String>, state: &CardSt
         .child(framed);
     // (An agent's many, which open in place, keep one edge where it is: its head level with the
     // ring's, or, from a ring too low for the rows under it, its foot: #5502.)
-    let placement = if state.raised { Placement::beside().align_end().flush() } else { Placement::beside().flush() };
+    let many = shown.item.as_ref().is_some_and(|item| !item.strip.is_empty());
+    let placement = if state.raised && many { Placement::beside().align_end().flush() } else { Placement::beside().flush() };
     Popover::new(SharedString::from(format!("ring-card-motion-{key}")), placement, content)
 }
 
