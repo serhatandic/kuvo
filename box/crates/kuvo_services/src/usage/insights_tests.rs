@@ -768,13 +768,15 @@ async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
     let at = Timestamp::now();
     let context = |model: &str| json!({"type":"turn_context","timestamp":at.to_string(),"payload":{"model":model}});
     let usage = |input: u64, output: u64| json!({"type":"event_msg","timestamp":at.to_string(),"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"output_tokens":output,"total_tokens":input+output}}}});
+    let quota = |used: u64| json!({"type":"event_msg","timestamp":at.to_string(),"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":used,"window_minutes":300}}}});
     std::fs::write(
         &log,
         format!(
-            "{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n",
             json!({"type":"session_meta","timestamp":at.to_string(),"payload":{"id":"thread"}}),
             context("gpt-5"),
-            usage(100, 10)
+            usage(100, 10),
+            quota(20)
         ),
     )
     .unwrap();
@@ -837,10 +839,16 @@ async fn codex_keeps_the_model_and_running_totals_across_unwritten_progress() {
     writeln!(writer, "{}", context("gpt-5.1")).unwrap();
     fold(&service, at.as_millisecond() + 1);
     assert_eq!(wal(), before, "a model context alone is not usage");
+    assert_eq!(reader.query_row("SELECT json_extract(body,'$.used') FROM native_limit", [], |r| r.get::<_, f64>(0)).unwrap(), 0.2);
+    writeln!(writer, "{}", quota(20)).unwrap();
+    fold(&service, at.as_millisecond() + 2);
+    assert_eq!(wal(), before, "an exact repeated quota snapshot is not new usage");
     reader.execute_batch("ROLLBACK").unwrap();
+    writeln!(writer, "{}", quota(21)).unwrap();
     writeln!(writer, "{}", usage(150, 20)).unwrap();
     fold(&service, at.as_millisecond() + 2);
     assert_eq!(rows(), vec![("gpt-5".into(), 110), ("gpt-5.1".into(), 60)]);
+    assert_eq!(reader.query_row("SELECT json_extract(body,'$.used') FROM native_limit", [], |r| r.get::<_, f64>(0)).unwrap(), 0.21);
     writeln!(writer, "{}", context("gpt-5.2")).unwrap();
     fold(&service, at.as_millisecond() + 3);
     let restarted = Service::new(home, "Fixture".into(), "fixture".into(), "fixture");
