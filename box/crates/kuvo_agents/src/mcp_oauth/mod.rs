@@ -193,6 +193,17 @@ impl McpSignIns {
         }
     }
 
+    /// Whether this separate local integration might have its own usable account.
+    /// Unknown or unreadable credentials count as present: never retire them
+    /// automatically in favor of a new shared app.
+    pub fn may_have_sign_in(&self, integration: &str) -> bool {
+        match self.store.get(integration) {
+            Ok(grant) => grant.is_some_and(|g| g.usable() || g.refresh.is_some())
+                || opencode::may_have_active_sign_in(&self.home, integration),
+            Err(_) => true,
+        }
+    }
+
     /// When you last signed in to `integration` (or it was refreshed), where it's signed in.
     pub fn signed_in_at(&self, integration: &str, server: &str) -> Option<u64> {
         self.grant(integration, server).filter(Grant::usable).map(|grant| grant.signed_at)

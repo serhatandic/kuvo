@@ -475,6 +475,41 @@ pub fn retire_opencode_marketplace(home: &Path, before: &Map<String, Value>, pen
     Ok(())
 }
 
+/// Retire only redundant old settings entries whose native projections are
+/// identical (or absent). An independently changed native entry is not an
+/// alias we can safely retire. Keep projection ownership until the next launch:
+/// a concurrent OpenCode projection may still have read the old settings.
+pub fn retire_opencode_servers(home: &Path, entries: &Map<String, Value>) -> io::Result<BTreeSet<String>> {
+    let file = desktop_file(home);
+    let mut names: BTreeSet<_> = entries.keys().cloned().collect();
+    let mut layers = Vec::new();
+    for path in [file.clone(), file.with_extension("jsonc")] {
+        let Some(fields) = read_opencode(&path)? else { continue; };
+        if let Some(servers) = fields.get("mcp").and_then(|m| m["servers"].as_object()) {
+            names.retain(|name| servers.get(name).is_none_or(|value|
+                marketplace_projection_matches(home, value, &entries[name.as_str()])));
+        }
+        layers.push((path, fields));
+    }
+    // An earlier release may not have recorded projected names at all. Keep
+    // these names owned until the next projection from the new canonical file.
+    if !names.is_empty() {
+        let marker = home.join("box/opencode-projected-mcp-v1.json");
+        let mut owned: BTreeSet<String> = files::read(&marker)?
+            .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
+            .transpose()?.unwrap_or_default();
+        owned.extend(names.iter().cloned());
+        files::write_atomic(&marker, &serde_json::to_vec(&owned).map_err(io::Error::other)?)?;
+    }
+    for (path, mut fields) in layers {
+        let Some(servers) = fields.get_mut("mcp").and_then(|m| m["servers"].as_object_mut()) else { continue; };
+        let count = servers.len();
+        servers.retain(|name, _| !names.contains(name));
+        if count != servers.len() { save_opencode(&path, &fields)?; }
+    }
+    Ok(names)
+}
+
 pub(crate) fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>>> {
     let Some(bytes) = files::read(file)? else {
         if file.symlink_metadata().is_ok() {

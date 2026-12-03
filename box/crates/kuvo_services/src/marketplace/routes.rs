@@ -40,11 +40,11 @@ use super::{
 };
 
 #[path = "custom.rs"]
-mod custom;
+pub(super) mod custom;
 #[path = "fleet.rs"]
 pub(super) mod fleet;
 #[path = "duplicates.rs"]
-mod duplicates;
+pub(super) mod duplicates;
 #[cfg(test)]
 #[path = "fleet_tests.rs"]
 mod fleet_tests;
@@ -1120,6 +1120,16 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 let id = decode_id(raw.as_deref(), false).map_err(pair_refusal)?;
                 s.refresh_installations().await.map_err(pair_refusal)?;
                 let app = s.require_app(&id).map_err(pair_refusal)?;
+                if let Some(key) = opt(&b, "computer") {
+                    let selected = s.peers.computers(&s.computer_name).into_iter().find(|c| c.key == key);
+                    if !selected.as_ref().is_some_and(|c| c.here) {
+                        let words = match selected {
+                            Some(c) => format!("Send the sign-in request to {}.", c.name),
+                            None => "The selected computer is no longer in your setup.".into(),
+                        };
+                        return Err(pair_refusal(no(409, &words)));
+                    }
+                }
                 if app.auth == "oauth" {
                     let started = s.connections.start_sign_in(&app).await.map_err(|e| pair_refusal(conn_pair(e)))?;
                     return Ok(RouteReply::json_as_kept::<202>(started));
@@ -1140,7 +1150,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, post_kuvo_marketplace_apps_id_cancel::Spec, app, |s, app, _q, b| s.connections.cancel_sign_in(&app, str_at(&b, "attempt")).map_or_else(conn_pair, |()| (200, json!({ "state": "cancelled" }))));
     reg!(routes, svc, post_kuvo_marketplace_apps_id_finish::Spec, app, |s, app, _q, b| match s.connections.finish_sign_in(&app, str_at(&b, "attempt"), str_at(&b, "address")).await {
         Err(e) => conn_pair(e),
-        Ok(()) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": s.connections.project_apps(None) })),
+        Ok(problems) => (200, json!({ "connection": s.connections.connection_state(&app), "problems": problems })),
     });
     reg!(routes, svc, get_kuvo_marketplace_agents_id::Spec, id(false), |s, id, _q, _b| match s.catalog.offered_agents().into_iter().find(|a| a.id == id) {
         None => no(404, MISSING),
