@@ -82,6 +82,22 @@ impl Window {
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
     }
+    /// The OpenCode Go mapper alone drops the rolling reset when the maker
+    /// explicitly reports an untouched five-hour session. This is an actual
+    /// idle observation, not a missing field that can inherit an old reset.
+    fn go_session_idle(&self) -> bool {
+        self.id == "rolling"
+            && self.minutes == Some(300)
+            && self.source == Source::Usage
+            && self.resets_at.is_none()
+            && self.used == 0.0
+    }
+    fn go_session_transition(&self, next: &Self) -> bool {
+        self.id == "rolling" && next.id == "rolling"
+            && self.source == Source::Usage && next.source == Source::Usage
+            && self.resets_at.is_some() != next.resets_at.is_some()
+            && (self.go_session_idle() || next.go_session_idle())
+    }
     /// Accepted observations may normalize small forward reset jitter, or keep
     /// the previously known reset when a response omitted it.
     pub(super) fn same_observation(&self, observed: &Self) -> bool {
@@ -92,7 +108,7 @@ impl Window {
             && (self.resets_at == observed.resets_at
                 || match (self.resets_at, observed.resets_at) {
                     (Some(before), Some(after)) => after >= before && after - before <= JITTER,
-                    (Some(_), None) => true,
+                    (Some(_), None) => !observed.go_session_idle(),
                     _ => false,
                 })
     }
@@ -290,6 +306,11 @@ impl Trail {
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
+            // A Go rolling session starts and stops as calls enter and leave
+            // the window. The mapper has already proved the idle placeholder
+            // from the maker's date and full period. Do not resurrect its old
+            // reset, require a second refill, or carry its old notice pace.
+            _ if old.go_session_transition(&next) => restarted = true,
             (Some(before), Some(after)) if after < before => return None,
             (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
                 // Once the old window has reset, its next is taken as first read, whenever the
@@ -448,7 +469,9 @@ impl Trail {
             return;
         }
         let replace_invalid = next.usable_at(now) && !old.usable_at(now);
-        let rank = |window: &Window| (window.source == Source::Usage, window.resets_at);
+        let rank = |window: &Window| {
+            (window.source == Source::Usage, window.go_session_idle(), window.resets_at)
+        };
         let replace_tie = next.read == old.read
             && next.usable_at(now)
             && (rank(next) > rank(old) || rank(next) == rank(old) && next.used > old.used);
@@ -484,6 +507,53 @@ impl Trail {
             *self = replacement;
         }
         self.merge_fired(candidate);
+    }
+    /// Claude's full OAuth/CLI usage reading is authoritative while fresh.
+    /// Turn events are useful when we have no current maker reading, but use
+    /// coarser reset timestamps and may report a cached limit. A later direct
+    /// read can correct those timestamps in either direction.
+    pub(super) fn claude_preference(&self, next: &Window, now: u64) -> Option<bool> {
+        let old = &self.current;
+        if next.limit_key() != old.limit_key() || !next.usable_at(now) {
+            return None;
+        }
+        match (old.source, next.source) {
+            (Source::Usage, Source::Turn) if old.fresh(now) => Some(false),
+            (Source::Turn, Source::Usage) if next.fresh(now) || next.read > old.read => Some(true),
+            (Source::Usage, Source::Usage) if next.read > old.read
+                && (next.resets_at != old.resets_at || next.used < old.used - DROP) => Some(true),
+            _ => None,
+        }
+    }
+    pub(super) fn merge_claude_accepted(&mut self, candidate: &Self, now: u64) {
+        match self.claude_preference(&candidate.current, now) {
+            Some(true) => {
+                let mut replacement = candidate.clone();
+                replacement.merge_fired(self);
+                *self = replacement;
+            }
+            Some(false) => self.merge_fired(candidate),
+            None => self.merge_accepted(candidate, now),
+        }
+    }
+    pub(super) fn observe_claude(
+        &mut self,
+        next: Window,
+        toggles: Option<&BTreeSet<Milestone>>,
+    ) -> Option<Vec<Milestone>> {
+        match self.claude_preference(&next, next.read.max(self.current.read)) {
+            Some(false) => None,
+            Some(true) => {
+                let mut replacement = Self::new(next)?;
+                replacement.merge_fired(self);
+                if toggles.is_none() {
+                    replacement.hide_notice();
+                }
+                *self = replacement;
+                Some(vec![])
+            }
+            None => self.observe_visible(next, toggles),
+        }
     }
     /// Hiding a metric makes its notice baseline dormant, without destroying
     /// the accepted reading or occurrence counters. A subsequent visible

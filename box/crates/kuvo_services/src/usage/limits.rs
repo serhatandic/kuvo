@@ -734,6 +734,11 @@ impl Service {
         accounts
             .into_iter()
             .filter(|account| {
+                // A Console OAuth login may be perfectly valid without Go;
+                // losing that product must not mark the whole Console login ended.
+                if account.service == Provider::Opencode && account.provider != "opencode-go" {
+                    return false;
+                }
                 let local = state
                     .entries
                     .get(&account.provider)

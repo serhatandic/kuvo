@@ -1173,7 +1173,23 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
     };
     let mut order = members.iter().collect::<Vec<_>>();
     order.sort_by_key(|m| std::cmp::Reverse(newest(m)));
-    let plan = order.iter().find_map(|m| m.entry.facts.plan.clone());
+    // A failed attempt updates checked, but did not read the plan.
+    // Claude keeps its last confirmed observation independently.
+    let plan = if members.first().is_some_and(|m| m.entry.account.service == Provider::Claude) {
+        order.iter()
+            .filter(|m| m.entry.facts.plan.is_some())
+            .max_by_key(|m| {
+                let facts = &m.entry.facts;
+                (facts.values_read.or_else(|| facts.problem.is_none().then_some(facts.checked).flatten())
+                    .or(facts.window_set_read),
+                 facts.problem.is_none())
+            })
+            .and_then(|m| m.entry.facts.plan.clone())
+    } else {
+        order.iter().filter(|m| m.entry.facts.problem.is_none())
+            .find_map(|m| m.entry.facts.plan.clone())
+            .or_else(|| order.iter().find_map(|m| m.entry.facts.plan.clone()))
+    };
     let balance = order
         .iter()
         .filter(|m| m.entry.facts.balance.is_some())
@@ -1244,6 +1260,7 @@ pub(super) fn merged_facts(members: &[Member]) -> crate::usage::plan_facts::Fact
         });
     Facts {
         plan,
+        window_set_read: members.iter().filter_map(|m| m.entry.facts.window_set_read).max(),
         go_entitlement,
         no_allowance: order.iter().find_map(|m| m.entry.facts.no_allowance),
         balance,

@@ -185,6 +185,46 @@ impl Claude {
     }
 }
 
+/// Anthropic calls Max 5x "Max" and Max 20x "Ultra". As in OpenUsage,
+/// the organization's own plan is authoritative, not the CLI's older cached
+/// subscription_type. A non-Max tier may carry its own multiplier.
+fn plan_name(kind: &Value, tier: &Value) -> Option<String> {
+    let kind = kind.as_str()?.trim().to_ascii_lowercase();
+    let kind = kind.strip_prefix("claude_").unwrap_or(&kind);
+    if kind.is_empty() || kind == "api" {
+        return None;
+    }
+    let tier = tier.as_str().unwrap_or_default().to_ascii_lowercase();
+    if kind == "ultra" || kind == "max" && (tier.contains("ultra") || tier.contains("20x")) {
+        return Some("Ultra".into());
+    }
+    if kind == "max" {
+        return Some("Max".into());
+    }
+    let mut title = kind
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or(String::new(), |first| {
+                format!("{}{}", first.to_uppercase(), chars.as_str())
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(multiplier) = tier
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|part| {
+            part.strip_suffix('x').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+            })
+        })
+    {
+        title.push(' ');
+        title.push_str(multiplier);
+    }
+    Some(title)
+}
+
 impl Agent for Claude {
     fn conversation_files(
         &self,
@@ -259,13 +299,14 @@ impl Agent for Claude {
             let Some(crate::roster::PlanSignIn {
                 mark: before,
                 identity,
-                ..
+                login,
             }) = self.plan_sign_in().await
             else {
                 return Ok(None);
             };
-            // No passive plan read starts a Claude process. File-owned Linux
-            // grants can be refreshed at their own hourly maker limit.
+            // A reset-only check never starts a Claude process. The resident
+            // requests a complete read when a connected client needs one.
+            // File-owned grants can be refreshed at their hourly maker limit.
             if !explicit {
                 let Some(resets) = self.grants.limits(&self.program).await else {
                     return Ok(None);
@@ -287,7 +328,7 @@ impl Agent for Claude {
                 direct.resets = Some(resets);
                 return Ok(Some(direct));
             }
-            let result = model::usage(self.program.clone()).await;
+            let result = model::usage(self.program.clone(), login, identity.clone()).await;
             let Some(crate::roster::PlanSignIn {
                 mark,
                 identity: current,
@@ -323,21 +364,49 @@ impl Agent for Claude {
                     DirectPlanStatus::Changed,
                 )));
             }
+            if answer["rate_limits_available"] != false
+                && ![
+                    "five_hour",
+                    "seven_day",
+                    "seven_day_sonnet",
+                    "seven_day_opus",
+                    "limits",
+                    "model_scoped",
+                    "extra_usage",
+                ]
+                .iter()
+                .any(|name| rate.get(*name).is_some())
+            {
+                return Ok(Some(DirectPlanReading::failed(
+                    mark,
+                    DirectPlanStatus::Changed,
+                )));
+            }
             let mut windows = vec![];
             let timestamp = |value: &Value| {
                 value
                     .as_str()
                     .and_then(|at| at.parse::<jiff::Timestamp>().ok())
                     .and_then(|at| at.as_millisecond().try_into().ok())
+                    .or_else(|| {
+                        let n = value
+                            .as_f64()
+                            .or_else(|| value.as_str()?.trim().parse().ok())?;
+                        (n.is_finite() && n > 0.).then_some(if n < 1e10 {
+                            (n * 1000.).round() as u64
+                        } else {
+                            n.round() as u64
+                        })
+                    })
             };
             let number = |value: &Value| {
                 value
                     .as_f64()
-                    .or_else(|| value.as_str()?.parse::<f64>().ok())
+                    .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
                     .filter(|v| v.is_finite())
             };
             let mut add = |id: &str, v: &Value, minutes: u32, model: Option<String>| {
-                if let Some(used) = number(&v["utilization"]) {
+                if let Some(used) = number(&v["utilization"]).or_else(|| number(&v["percent"])) {
                     if windows.iter().any(|w: &LimitWindow| w.id == id) {
                         return;
                     }
@@ -352,21 +421,18 @@ impl Agent for Claude {
             };
             add("five_hour", &rate["five_hour"], 300, None);
             add("seven_day", &rate["seven_day"], 10080, None);
-            add(
-                "seven_day_sonnet",
-                &rate["seven_day_sonnet"],
-                10080,
-                Some("Sonnet".into()),
-            );
-            add(
-                "seven_day_opus",
-                &rate["seven_day_opus"],
-                10080,
-                Some("Opus".into()),
-            );
-            for scope in rate["model_scoped"].as_array().into_iter().flatten() {
-                if let Some(model) = scope["display_name"]
+            // The raw OAuth usage endpoint reports model weekly meters in
+            // limits[]. Native get_usage may instead flatten them to model_scoped[].
+            // Prefer the current scoped shape if both are present.
+            let scoped = rate["limits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|scope| scope["kind"] == "weekly_scoped");
+            for scope in scoped.chain(rate["model_scoped"].as_array().into_iter().flatten()) {
+                if let Some(model) = scope["scope"]["model"]["display_name"]
                     .as_str()
+                    .or_else(|| scope["display_name"].as_str())
                     .filter(|name| !name.is_empty())
                 {
                     let id = format!(
@@ -380,33 +446,58 @@ impl Agent for Claude {
                     add(&id, scope, 10080, Some(model.into()));
                 }
             }
+            add(
+                "seven_day_sonnet",
+                &rate["seven_day_sonnet"],
+                10080,
+                Some("Sonnet".into()),
+            );
+            add(
+                "seven_day_opus",
+                &rate["seven_day_opus"],
+                10080,
+                Some("Opus".into()),
+            );
             let mut direct = DirectPlanReading::windows(PlanLimitReading {
                 windows,
-                sign_in: Some(mark),
+                sign_in: Some(mark.clone()),
             });
             if answer["rate_limits_available"] == false {
                 direct.status = DirectPlanStatus::NoPlan;
             }
-            direct.plan = answer["subscription_type"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| {
-                    let mut chars = s.chars();
-                    format!(
-                        "{}{}",
-                        chars.next().unwrap().to_uppercase(),
-                        chars.as_str().to_lowercase()
-                    )
-                });
+            let live_plan = match self.grants.profile_plan(&self.program, &current).await {
+                Ok(plan) => plan,
+                Err(()) => {
+                    return Ok(Some(DirectPlanReading::failed(
+                        mark.clone(),
+                        DirectPlanStatus::Changed,
+                    )));
+                }
+            };
+            direct.plan = live_plan
+                .or(self
+                    .program
+                    .profile_plan(&current, &answer["rate_limit_tier"])
+                    .await)
+                .or_else(|| plan_name(&answer["subscription_type"], &answer["rate_limit_tier"]));
             let extra = &rate["extra_usage"];
             if extra["is_enabled"] == true
-                && let Some(used) = number(&extra["used_credits"])
+                && extra["currency"].as_str().is_none_or(|code| code == "USD")
             {
+                let divisor = 10f64.powf(
+                    number(&extra["decimal_places"])
+                        .unwrap_or(2.0)
+                        .clamp(0., 8.),
+                );
                 direct.extra_usage = Some(PlanSpend {
-                    amount: used.max(0.0) / 100.0,
+                    amount: number(&extra["used_credits"])
+                        .unwrap_or(0.)
+                        .max(0.0)
+                        .round()
+                        / divisor,
                     limit: number(&extra["monthly_limit"])
                         .filter(|n| *n > 0.0)
-                        .map(|n| n / 100.0),
+                        .map(|n| n.round() / divisor),
                     resets_at: timestamp(&extra["resets_at"]),
                 });
             }
