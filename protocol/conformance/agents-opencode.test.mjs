@@ -187,6 +187,39 @@ describe("OpenCode conversations", { skip }, () => {
 
   });
 
+  test("OpenCode receives Kuvo's subagents and a deleted one no longer appears", {
+    timeout: 90000, skip: binary.typescript && "The Rust box owns subagents."
+  }, async () => {
+    const name = "review-fixture";
+    const role = {mode:"subagent",description:"Review the result.",system:"Explain what changed.",model:"codex-cli/gpt-5"};
+    const pick = async value => {
+      const saved = await call("PATCH","kuvo/config",{changes:[{path:["agents",name],value}]});
+      assert.equal(saved.status,200,saved.text);
+    };
+    const roles = async () => {
+      const server = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
+      const answer = await request({port:server.port,password:server.password},"GET","api/agent");
+      assert.equal(answer.status,200,answer.text);
+      return answer.json.data ?? answer.json;
+    };
+    const turn = async (words, reply) => {
+      script.push({text:reply});
+      const id = await begin();
+      await send(id,words);
+      await answered(id,reply);
+      await until(async () => (await messages(id)).some(row=>row.type==="idle"), "OpenCode's turn didn't end.");
+    };
+    await pick(role);
+    await turn("Use the settings", "Settings used.");
+    const found = (await roles()).find(row=>row.id===name);
+    assert.ok(found,JSON.stringify(await roles()));
+    assert.equal(found.description,role.description);
+    assert.doesNotMatch(JSON.stringify(found.model ?? {}),/codex-cli/);
+    await pick(null);
+    await turn("Use the changed settings", "Changed settings used.");
+    assert.ok(!(await roles()).some(row=>row.id===name));
+  });
+
   test("its words reach the app's feed as the model writes them, while it's still writing", { timeout: 90000 }, async () => {
     script.push({ text: [first, { wait: "opencode-rest" }, rest] });
     const id = await begin();
