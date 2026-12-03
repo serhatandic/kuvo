@@ -16,6 +16,52 @@ pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// Read a record without mistaking an unreadable entry for an absent one.
+pub fn read_record<T>(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    let Some(bytes) = read(path)? else {
+        return match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(at("reading", path, error)),
+            Ok(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} exists but cannot be read", path.display()),
+            )),
+        };
+    };
+    decode(&bytes)
+        .map(Some)
+        .map_err(|error| at("reading", path, error))
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    read_record(path, |bytes| {
+        serde_json::from_slice(bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    })
+}
+
+/// Only reconstructible state may treat a malformed record as missing.
+/// An I/O failure still prevents a subsequent save.
+pub fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    read_record(path, |bytes| {
+        Ok(serde_json::from_slice(bytes)
+            .inspect_err(|error| eprintln!("Ignoring unreadable state {}: {error}", path.display()))
+            .ok())
+    })
+    .map(Option::flatten)
+}
+
+pub fn read_text(path: &Path) -> io::Result<Option<String>> {
+    read_record(path, |bytes| {
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    })
+}
+
 pub fn text_of(path: &Path) -> Option<String> {
     fs::read(path)
         .ok()

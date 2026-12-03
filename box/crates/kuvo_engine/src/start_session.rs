@@ -38,10 +38,7 @@ struct Project {
     removed: bool,
 }
 
-#[derive(Deserialize)]
-struct Projects {
-    projects: Vec<Project>,
-}
+type Projects = kuvo_store::projects::ProjectList<Project>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Permission {
