@@ -609,9 +609,35 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
   const mac = macBox(t, binary);
   const { home, start } = mac;
   let ask = await start();
-  assert.equal((await ask("GET", "kuvo/box/rehome")).status, 200);
+  const rehome = await ask("GET", "kuvo/box/rehome");
+  assert.equal(rehome.status, 200);
+  assert.ok(!Object.hasOwn(rehome.json, "signInsWaiting"));
   assert.equal((await ask("POST", "kuvo/box/rehome", { signIns: true }, {})).status, 403);
   assert.equal((await ask("POST", "kuvo/box/rehome", { signIns: true }, header)).status, 409);
+  if (!boxBinary().typescript) {
+    assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, {})).status, 403);
+    assert.equal((await ask("POST", "kuvo/box/rehome", { signInsDismissed: true }, header)).status, 409);
+    // A copied move receipt does not make this temporary home the Mac
+    // that holds the old passwords, nor can a non-app request see the offer.
+    const receipt = path.join(home, "updates/rehome/state.json");
+    const previous = fs.existsSync(receipt) ? fs.readFileSync(receipt) : undefined;
+    try {
+      write(receipt, JSON.stringify({formatVersion: 1, state: "done", way: "move",
+        owed: ["passwords", "start"], signInsLast: {state: "failed", at: 1, kept: 1,
+          total: 1, processed: 1, skipped: [{site: "fixture.example", why: "Fixture."}]}}));
+      for (const headers of [header, {}]) {
+        const result = await ask("GET", "kuvo/box/rehome", undefined, headers);
+        assert.equal(result.status, 200);
+        assert.deepEqual(result.json.owed, ["start"]);
+        for (const field of ["signIns", "signInsWaiting", "signInsDismissed"]) {
+          assert.ok(!Object.hasOwn(result.json, field), field);
+        }
+      }
+    } finally {
+      if (previous !== undefined) write(receipt, previous);
+      else fs.unlinkSync(receipt);
+    }
+  }
   const secret = value();
   const made = await ask("POST", vault + "/items", { kind: "key", name: "Fixture credential", values: { token: secret } });
   assert.equal(made.status, 200, made.json?.message);

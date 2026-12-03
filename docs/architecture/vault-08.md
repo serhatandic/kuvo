@@ -38,17 +38,27 @@ working files. Processes running under the same user account are not isolated
 from one another, so Kuvo cannot protect against a deliberately misbehaving
 same-user process accessing that account's data or other processes.
 
-## Bring 0.7's saved website sign-ins over (existing box contract)
+## Bring 0.7's saved website sign-ins over
 
-Only show this action on the Mac where the old sign-ins were saved. Read
+Only the authenticated local app on the Mac where the old sign-ins were saved
+receives this offer and can act on it. Read
 `GET kuvo/box/rehome`. When `state: "done"`, `way: "move"` and
 `owed` includes `"passwords"`, offer the import. Explain before starting
 that macOS may ask to allow Kuvo to read the old Keychain entries. Start it
 with `POST kuvo/box/rehome`, body `{"signIns": true}` from the authenticated
 local app. A new run responds 202; an already-running run responds 200.
-Poll the status while `signIns.state` is `"asking"`. On `"done"` or
+`signInsWaiting` is a metadata-only count of old passwords when known (an
+older helper may not provide it), and
+`signInsDismissed: true` hides the offer. Set or clear that preference with
+`POST kuvo/box/rehome` and `{signInsDismissed: true}` or `{signInsDismissed: false}`.
+Poll the status while `signIns.state` is `"asking"`; `signIns.total` and
+`signIns.processed` count the sign-ins when known. On `"done"` or
 `"failed"` use `signIns.added`, `signIns.kept` and `signIns.message`
-when present. An entry that cannot be verified in the vault remains in the
+when present. `signIns.skipped` lists `{site, username?, why}` for entries
+left behind, and `signIns.failure: "denied"` distinguishes a Keychain denial
+from other failures. The currently registered helper is preferred for reading
+passwords only if it has the original app’s signing identifier; an older
+helper that cannot identify the denial leaves that field absent. An entry that cannot be verified in the vault remains in the
 older Keychain; no silent loss. Refresh the vault after the import.
 
 ## Setup-wide list and computer-local copies
@@ -63,6 +73,8 @@ New fields on an item are optional for older computers:
 - `availableHere`: whether this computer has the accepted local value.
   False can mean an item is only on another computer or this computer has
   not received its copy yet.
+- `onlyOnComputerName` and `onlyOnComputerAway`: the name of the holding
+  computer and whether it is away, when known.
 
 Add and edit use the existing item routes; supply `onlyHere: true` to keep
 its value only on the computer receiving the request, or `false` for all
@@ -86,10 +98,24 @@ with the rename recorded in its activity.
 
 The existing grant route still accepts `item`, `who`, and `how`. A shared
 project grant has a `computer` key in its returned metadata, so equal-looking
-folder paths on different computers aren't the same grant. The receiving
+folder paths on different computers aren't the same grant. `who.computerName`
+provides its display name when known. The receiving
 computer identifies the project grant's computer. Existing integration
 connection credentials remain computer-local (they are not vault-list
 items to replicate).
+
+## Vault settings page
+
+`GET kuvo/settings/vault` uses the existing settings-page description. The
+`items` list is Website Sign-ins, and `ssh-keys` is SSH Keys; older saved
+items that are neither go in `other-items` when present. Each row's `line`
+includes the box's permission summary. The page describes the holding
+computer and names the reason an action is unavailable when the item lives
+elsewhere. The `who` form includes the item's `paused` switch; Add and Edit
+include `onlyHere`. The SSH Add form offers `keySource: "paste"` or
+`"generate"`; a pasted key can be checked without creating the item. Use
+these descriptions and their actions rather than inferring permission or
+copy state in the client.
 
 ## Agent browser sign-ins and their ask cards
 
@@ -132,6 +158,18 @@ breaks. Ed25519, RSA and ECDSA private keys are supported; encrypted and
 unsupported keys return a plain refusal. `item.sshPublicKey` is the
 OpenSSH public key, safe to display and copy. The private key follows the
 same encrypted-copy and `onlyHere` rules as every other vault item.
+
+`vault.ssh-key-check` supplies optional item metadata alongside the public
+key: `sshKeyType` (Ed25519, RSA or ECDSA), `sshKeyBits` and
+`sshFingerprint` (the OpenSSH SHA256 fingerprint, including its
+`SHA256:` prefix). The fields are derived from the public key even on a
+computer without the private copy. They are absent on other vault items.
+Before Add or Edit, an authenticated client can call
+`POST kuvo/vault/ssh-key/check` with `{privateKey: <pasted multiline text>}`.
+Its 200 response contains those three fields; a 400 returns `{message}`
+with the plain reason (including advice about passphrases where relevant).
+This uses the same private-key parser as Add, does not save the private key
+or create a vault, and does not require an unlocked vault.
 
 `vault.ssh-agent` and `state.sshAgent: true` mean that a computer can
 serve SSH signatures to its agents. Native Windows can add and edit keys,
@@ -203,7 +241,7 @@ The app neither picks a computer for history nor merges anything itself.
 | Event | `params` | Client state |
 |---|---|---|
 | `Kuvo.passwordOffer` | `{targetId,id,site,items:[{id,name,username?,changed}]}` | "Use a saved password?" Show these choices only. |
-| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. |
+| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?,computer?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. `computer` names the computer running the browser. |
 | `Kuvo.passwordPromptClosed` | `{targetId,id}` | Remove that prompt (answered, dismissed, expired, changed or closed). |
 
 Send normal view commands with an `id` for a reply:
