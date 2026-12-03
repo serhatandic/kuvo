@@ -233,8 +233,7 @@ impl Shared {
 
     /// Quiet enough to stop, with the routes lock held through the decision.
     fn quiet(&self, server: &Server, routes: &HashMap<String, Route>) -> bool {
-        !self.users.any()
-            && !self.account.signing_in()
+        !self.account.signing_in()
             && lock(&server.waiting).is_empty()
             && !routes
                 .values()
@@ -758,7 +757,7 @@ impl Shared {
             // A turn or short-lived RPC starting concurrently either claims the server
             // first, or sees it marked stopped and takes the next server instead.
             let routes = self.routes();
-            if !self.quiet(&server, &routes) {
+            if self.users.any() || !self.quiet(&server, &routes) {
                 slot.outdated = Some((id, changed));
                 return;
             }
@@ -780,6 +779,8 @@ impl Shared {
             let mut slot = self.slot.lock().await;
             let mut stopping = Vec::new();
             let routes = self.routes();
+            // Short-lived users of the active server must not delay stopping a
+            // retired one. Cached conversation users claim their route instead.
             slot.retired.retain(|server| {
                 if server.closed() {
                     false

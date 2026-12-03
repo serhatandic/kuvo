@@ -691,7 +691,10 @@ impl Actor {
                 let _ = reply.send(Ok(native));
             }
             Command::ChildPrompt(native, prompt, resume, reply) => {
+                // A direct child prompt can use a cached (retired) server too.
+                self.shared.set_busy(&self.busy, true);
                 let result = self.child_prompt(&native, prompt, resume).await;
+                self.set_busy();
                 let _ = reply.send(result);
             }
             Command::PrepareChildren(reply) => {
@@ -721,6 +724,7 @@ impl Actor {
             }
             Command::Close(signed_out, reply) => {
                 let _used = self.shared.using();
+                self.shared.set_busy(&self.busy, true);
                 // Its account signed out (Codex stopped under it), or removed, or the box
                 // stopping (the turn ends as stopped, without Stop).
                 self.closing = true;
