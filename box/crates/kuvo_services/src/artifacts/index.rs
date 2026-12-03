@@ -9,7 +9,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::store::{Artifact, ArtifactHeader, Scope, Version};
+use super::{kinds::{Kind, PICTURE_EXTENSIONS}, store::{Artifact, ArtifactHeader, Scope, Version}};
 
 pub struct ArtifactIndex { log: PathBuf, db: Connection }
 
@@ -217,6 +217,7 @@ impl ArtifactIndex {
         &self,
         sessions: Option<&[String]>,
         words: &[String],
+        kind: Option<Kind>,
         from: Option<(i64, &str)>,
         mut take: impl FnMut(Artifact) -> bool,
     ) -> io::Result<()> {
@@ -234,13 +235,30 @@ impl ArtifactIndex {
             clauses.push("json_extract(body, '$.path') LIKE ? ESCAPE '\\'".to_owned());
             args.push(format!("%{escaped}%").into());
         }
-        if let Some((pinned, updated)) = from {
+        if let Some(kind) = kind {
+            let mut matches = vec!["json_extract(body, '$.kind') = json_extract(?, '$')"];
+            args.push(serde_json::to_string(&kind).map_err(io::Error::other)?.into());
+            if kind == Kind::Image {
+                for extension in PICTURE_EXTENSIONS {
+                    matches.push("lower(json_extract(body, '$.name')) LIKE ?");
+                    args.push(format!("%.{extension}").into());
+                    matches.push("lower(json_extract(body, '$.name')) = ?");
+                    args.push((*extension).to_owned().into());
+                }
+            }
+            clauses.push(format!("({})", matches.join(" OR ")));
+        }
+        if let Some((_, updated)) = from.filter(|_| kind.is_some()) {
+            clauses.push("updated <= ?".to_owned());
+            args.push(updated.to_owned().into());
+        } else if let Some((pinned, updated)) = from {
             clauses.push("(pinned < ? OR (pinned = ? AND updated <= ?))".to_owned());
             args.extend([i64::from(pinned > 0).into(), i64::from(pinned > 0).into(), updated.to_owned().into()]);
         }
         let filter = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
+        let pinned = if kind.is_some() { "" } else { "pinned DESC, " };
         let mut statement = self.db
-            .prepare(&format!("SELECT body FROM artifact{filter} ORDER BY pinned DESC, updated DESC, artifact.id DESC"))
+            .prepare(&format!("SELECT body FROM artifact{filter} ORDER BY {pinned}updated DESC, artifact.id DESC"))
             .map_err(io::Error::other)?;
         let mut rows = statement.query(rusqlite::params_from_iter(args)).map_err(io::Error::other)?;
         while let Some(row) = rows.next().map_err(io::Error::other)? {

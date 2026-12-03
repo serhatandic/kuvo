@@ -1,6 +1,6 @@
 //! What a bot asks you before it does it (PROTOCOL.md, "Work": `kuvo/work/asks`): making a
-//! project, or cloning one; and what any agent asks before it uses one of your plans' resets. Kept
-//! in `run/work/asks.json` until you answer, on whichever client you use.
+//! project, or cloning one. Kept in `run/work/asks.json` until you answer, on whichever client
+//! you use. Short-lived reset asks also appear here, from their own holder.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,8 @@ use unicode_normalization::UnicodeNormalization;
 use super::Work;
 use crate::bots::here::BotHere;
 
-const ACTIONS: &[&str] = &["makeProject", "cloneProject", "resetLimits"];
+// Reset approvals from a previous resident cannot be used.
+const ACTIONS: &[&str] = &["makeProject", "cloneProject"];
 
 /// A project's folder name, from its name: plain letters, digits, `.`, `_` and `-`.
 pub fn folder_name(name: &str) -> Option<String> {
@@ -64,7 +65,7 @@ impl Work {
     /// conversations.
     pub fn asks(&self) -> Vec<Value> {
         let root = self.settings.projects_folder();
-        self.kept_asks()
+        let mut listed: Vec<Value> = self.kept_asks()
             .into_iter()
             .filter(|each| {
                 each.get("answered").is_none_or(Value::is_null)
@@ -77,21 +78,6 @@ impl Work {
                 let listed_map = listed.as_object_mut().expect("an ask");
                 for private in ["given", "late", "answering", "answered", "toldLate", "suggested"] {
                     listed_map.remove(private);
-                }
-                if kept["action"] == "resetLimits" {
-                    listed_map.insert("folder".into(), Value::Null);
-                    let reset = &kept["reset"];
-                    if reset.is_object() {
-                        let on = reset["on"].as_str().map(|on| format!(", on {on}")).unwrap_or_default();
-                        listed_map.insert(
-                            "words".into(),
-                            json!({
-                                "title": format!("{} asks to use a reset", kept["name"].as_str().unwrap_or_default()),
-                                "body": format!("{}: 1 of {}{on}", reset["account"].as_str().unwrap_or_default(), reset["count"]),
-                            }),
-                        );
-                    }
-                    return listed;
                 }
                 let named = kept["given"]["folder"].as_str().map(PathBuf::from);
                 let folder = named.clone().or_else(|| {
@@ -109,7 +95,10 @@ impl Work {
                 }
                 listed
             })
-            .collect()
+            .chain(self.reset_asks.rows())
+            .collect();
+        listed.sort_by_key(|ask| ask["at"].as_i64().unwrap_or_default());
+        listed
     }
 }
 

@@ -762,6 +762,7 @@ async fn found_on(
             }
             let kind = match &ask.card {
                 ExternalCard::Vault(_) => ExternalAskKind::Vault,
+                ExternalCard::Reset(_) => ExternalAskKind::Reset,
             };
             found.push(Ask {
                 id: ask.card.id().to_owned(),
@@ -1105,6 +1106,7 @@ pub(crate) fn include_external(book: &mut Book, asks: &[crate::ExternalWaiting])
     for ask in asks {
         let (kind, summary) = match ask.kind {
             ExternalAskKind::Vault => ("vault", "asks for something from the vault"),
+            ExternalAskKind::Reset => ("permission", "asks to use a plan reset"),
         };
         book.insert(
             format!("{kind}:{}", ask.id),
