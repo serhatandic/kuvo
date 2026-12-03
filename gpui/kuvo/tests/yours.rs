@@ -928,6 +928,87 @@ fn an_agents_waiting_update_shows_once_names_its_computer_and_is_told_seen(cx: &
     assert_eq!(acknowledged(), 1, "told once");
 }
 
+/// Three agents' updates as a box that keeps the bell lists them (`notices.retained`), with a
+/// conversation's news that's never the bell's.
+fn kept_bell() -> Vec<serde_json::Value> {
+    let update = |id: &str, at: f64, title: &str, body: &str, service: &str, provider: &str| json!({ "id": id, "at": at, "computer": { "id": "here", "name": "This Mac" }, "notice": {
+        "title": title, "body": body, "category": "update", "thread": format!("update:{service}"),
+        "data": { "notice": id, "pending": "1", "service": service, "provider": provider, "update": "available", "action": "update", "computerID": "here", "computerName": "This Mac" } } });
+    vec![
+        update("ntc_claude", 1.0, "Claude Code 2.1.333 is available", "You have 2.1.323.", "claude", "claude-code"),
+        update("ntc_codex", 2.0, "Codex 0.172.0 is available", "You have 0.169.0.", "codex", "codex-cli"),
+        json!({ "id": "ntc_reply", "at": 3.0, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Fixer", "body": "Done.", "category": "finished", "data": { "session": "ses_1", "bell": "0" } } }),
+        json!({ "id": "ntc_limit", "at": 4.0, "computer": { "id": "here", "name": "This Mac" }, "notice": { "title": "Claude is at 90% of its weekly limit", "body": "It resets Monday.", "category": "usage", "data": {} } }),
+    ]
+}
+
+/// The bell a box keeps (#5382): opening it sees what it lists (the dot goes, on every computer)
+/// but keeps every row; each agent's update has its Update, which runs on its computer; its rows
+/// line up, the icon on its title's line; and Clear All takes them all away, for every computer.
+#[gpui::test]
+fn opening_the_bell_keeps_its_notices_and_clear_all_takes_them_away(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_agent_metadata("claude-code", json!({ "latestVersion": "2.1.333", "outdated": true, "updates": true }));
+    stand_in.keep_bell(kept_bell());
+    let (notifier, cx) = home_over(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    let keeper = BoxClient::new(stand_in.clone());
+    let frame = |stand_in: &StandIn| serde_json::from_value::<kuvo_box::notices::SetupTold>(stand_in.bell_frame()).unwrap();
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    let ids = |notifier: &Entity<Notifier>, cx: &mut VisualTestContext| notifier.read_with(cx, |notifier, _| notifier.in_kuvo().iter().map(|each| each.id.clone()).collect::<Vec<_>>());
+    assert_eq!(ids(&notifier, cx), ["ntc_limit", "ntc_codex", "ntc_claude"], "newest first, never a conversation's news");
+    assert!(shown(cx, "notifications-dot"));
+    click(cx, "notifications");
+    // Seen at once, on the box that keeps the bell: the dot goes, every row stays.
+    assert_eq!(stand_in.bell_marks().0, ["ntc_claude", "ntc_codex", "ntc_limit"]);
+    assert!(!shown(cx, "notifications-dot"));
+    for id in ["ntc_claude", "ntc_codex", "ntc_limit"] {
+        assert!(shown(cx, &format!("notifications-notice-{id}")), "{id} is still listed");
+    }
+    assert!(shown(cx, "notice-update-ntc_claude") && shown(cx, "notice-update-ntc_codex"));
+    // The rows line up: each icon in one place, as far in as the heading's words, on its title's
+    // line; and the count is the rows'.
+    let icons: Vec<Bounds<Pixels>> = ["ntc_claude", "ntc_codex", "ntc_limit"].iter().map(|id| bounds(cx, &format!("notice-{id}-icon")).expect("its icon")).collect();
+    let heading = bounds(cx, "notifications-title").expect("the heading");
+    for (icon, id) in icons.iter().zip(["ntc_claude", "ntc_codex", "ntc_limit"]) {
+        let row = bounds(cx, &format!("notice-{id}")).expect("its row");
+        assert!((icon.left() - heading.left()).abs() <= px(2.), "{id}'s icon starts with the heading: {:?} vs {:?}", icon.left(), heading.left());
+        assert!((icon.center().y - (row.top() + px(7.) + px(9.))).abs() <= px(1.), "{id}'s icon is on its title's line");
+    }
+    let mark = bounds(cx, "notice-mark-ntc_claude").expect("Claude Code's mark");
+    assert!(mark.size.width <= px(16.) && (mark.center().x - icons[0].center().x).abs() <= px(1.), "the mark sits in the icon's place, at an icon's size");
+    assert_eq!(icons[0].size.width, icons[2].size.width);
+    assert!(shown(cx, "notifications-count"));
+    // Closed and opened again (and the box saying the same, seen now): all still there.
+    click(cx, "notifications");
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "notifications-dot"));
+    click(cx, "notifications");
+    assert_eq!(ids(&notifier, cx).len(), 3);
+    // Update runs on its computer.
+    click(cx, "notice-update-ntc_claude");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/agents/api/kuvo/updates/claude-code").len(), 1);
+    assert!(shown(cx, "notice-updating-ntc_claude"));
+    // Open on one: it goes, dismissed on the box; the update under way stays as it is.
+    click(cx, "notice-open-ntc_limit");
+    assert_eq!(stand_in.bell_marks().1, ["ntc_limit"]);
+    assert_eq!(ids(&notifier, cx), ["ntc_codex", "ntc_claude"]);
+    if !shown(cx, "notifications-card") {
+        click(cx, "notifications");
+    }
+    assert!(shown(cx, "notice-updating-ntc_claude") && !shown(cx, "notifications-dot"));
+    // Clear All: every row goes, dismissed on the box for every computer, and stays gone.
+    click(cx, "notifications-clear-all");
+    assert_eq!(stand_in.bell_marks().1, ["ntc_claude", "ntc_codex", "ntc_limit"]);
+    assert!(ids(&notifier, cx).is_empty());
+    notifier.update(cx, |notifier, cx| notifier.take_setup(frame(&stand_in), Some(keeper.clone()), cx));
+    cx.run_until_parked();
+    assert!(ids(&notifier, cx).is_empty());
+    assert!(!shown(cx, "notifications-clear-all") && !shown(cx, "notifications-dot"));
+}
+
 /// An older app's one switch, off, still means none of a session's news, for each kind not set
 /// since; set, a kind follows its own setting. An older app's "always" is notifications in front
 /// too.

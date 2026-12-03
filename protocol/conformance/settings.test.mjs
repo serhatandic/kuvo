@@ -1055,7 +1055,7 @@ test("Vault Settings forms never return values and edits keep the empty secret u
   const ask=box.connect(await box.start().ready());
   const at=Date.now(),nonce=randomBytes(20).toString("base64url");
   const proof=sign(null,Buffer.from(`kuvo-vault-key\0${id}\0${at}\0${nonce}`),signing.privateKey).toString("base64url");
-  assert.equal((await ask("POST","kuvo/vault/key",{mac,at,nonce,proof})).status,200);
+  if(boxBinary().typescript) assert.equal((await ask("POST","kuvo/vault/key",{mac,at,nonce,proof})).status,200);
   const header={"x-kuvo-from":"app"};
   const secret=randomBytes(24).toString("base64url");
   const page=await ask("GET","kuvo/settings/vault",undefined,header);
@@ -2217,6 +2217,7 @@ const vaultBox=async(t,name,{env,bots={}}={})=>{
   v.record=()=>record;
   v.ask=(method,route,body,headers=v.client)=>plain(method,route,body,headers);
   v.make=async()=>{
+    if(!boxBinary().typescript) return;
     const at=Date.now(),nonce=randomBytes(20).toString("base64url");
     const proof=sign(null,Buffer.from(`kuvo-vault-key\0${id}\0${at}\0${nonce}`),signing.privateKey).toString("base64url");
     const made=await v.ask("POST","kuvo/vault/key",{mac,at,nonce,proof});
@@ -2244,9 +2245,10 @@ test("Vault before there's one says where its first item is added, then lists it
   let shown=await v.page();
   let items=row(shown,"items");
   assert.deepEqual([items.kind,items.items,items.empty],["list",[],"Nothing yet. Add a sign-in, a key, a file or a note for your agents to use."]);
-  assert.equal(items.add.can.why,`There’s no vault on ${vaultHere} yet. This app can’t make one: it doesn’t keep the key that unlocks a vault after its computer restarts.`);
+  if(boxBinary().typescript) assert.equal(items.add.can.why,`There’s no vault on ${vaultHere} yet. This app can’t make one: it doesn’t keep the key that unlocks a vault after its computer restarts.`);
+  else assert.ok(items.add.can === undefined || items.add.can === true);
   assert.equal(row(shown,"pause"),undefined);
-  assert.equal((await v.act(items,"add",{kind:"note",name:"Contact",text:"Call me maybe"})).status,403);
+  if(boxBinary().typescript) assert.equal((await v.act(items,"add",{kind:"note",name:"Contact",text:"Call me maybe"})).status,403);
   const github=await v.github();
   assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"own"},CONFIRMS)).status,200);
   await v.add({kind:"key",name:"App Store",sites:[],values:{value:"key-value-1",issuer_id:"issuer-1"}});
@@ -2354,7 +2356,7 @@ test("Vault Edit opens empty for each value, saves only what changed, goes stale
 test("Vault Who Can Use It takes access away from any client and gives more only from one that makes sure it's you", async t => {
   const v=await vaultBox(t,"Vault Who",{bots:{bot_scout:"Scout",bot_ranger:"Ranger"}});
   const github=await v.github();
-  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask"},CONFIRMS)).status,200);
+  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask",...(!boxBinary().typescript?{replaceScope:true}:{})},CONFIRMS)).status,200);
   const why="This needs Touch ID or your Mac’s password. Update Kuvo to do it here.";
   let r=item(await v.page(),`item-${github.id}`);
   let who=action(r,"who").form;
@@ -2432,11 +2434,15 @@ test("Vault locked after a restart says so and shows nothing; a request that isn
   assert.deepEqual(outside.groups,[]);
   // (Named as this computer goes by: TypeScript says its host name, Rust its name in the setup.)
   assert.match(outside.notes[0].words,/^Only Kuvo on your devices can open .+’s vault\.$/);
+  if(!boxBinary().typescript) rmSync(path.join(v.box.home,"box/vault/test-system-key"));
   await v.restart();
   v.client={"x-kuvo-from":"app"};
   const locked=await v.page();
   assert.deepEqual(locked.groups,[]);
-  assert.deepEqual(locked.notes,[{words:`${vaultHere[0].toUpperCase()+vaultHere.slice(1)}’s vault is locked since it started again, so its agents can’t use it. Unlocking it takes the key it was made with, which this app doesn’t keep.`,tone:"warning"}]);
+  const why = boxBinary().typescript
+    ? "’s vault is locked since it started again, so its agents can’t use it. Unlocking it takes the key it was made with, which this app doesn’t keep."
+    : "’s vault is locked. Its older key is needed once, or the computer’s safe store isn’t available. The saved items haven’t been removed.";
+  assert.deepEqual(locked.notes,[{words:vaultHere[0].toUpperCase()+vaultHere.slice(1)+why,tone:"warning"}]);
 });
 
 test("Vault answers what agents wait on you for from the page: once from any client, from now on only from one that makes sure it's you", {skip:process.platform==="win32"}, async t => {

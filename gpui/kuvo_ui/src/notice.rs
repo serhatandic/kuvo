@@ -148,7 +148,7 @@ impl RenderOnce for Notice {
         let icon_selector = SharedString::from(format!("{id}-icon"));
         let action_selector = SharedString::from(format!("{id}-action"));
         let icon = match self.leading {
-            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().flex().items_center().justify_center().child(leading),
+            Some(leading) => div().debug_selector(move || icon_selector.to_string()).flex_none().size(px(16.)).flex().items_center().justify_center().child(leading),
             None => div()
                 .debug_selector(move || icon_selector.to_string())
                 .flex_none()
@@ -205,9 +205,11 @@ impl RenderOnce for Notice {
                 .rounded(radius::NAV)
                 .hover(|d| d.bg(c.hover))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(space::S2)
-                .child(icon)
+                // The icon on its title's line, in one width for every row (an agent's mark too),
+                // so the words of each row start where the heading's do.
+                .child(div().flex_none().w(px(16.)).h(TypeSize::Small.line_height()).flex().items_center().justify_center().child(icon))
                 .child(
                     div()
                         .flex_1()
@@ -218,7 +220,7 @@ impl RenderOnce for Notice {
                         .child(title.truncate())
                         .children(self.detail.map(|detail| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(detail))),
                 )
-                .children(action)
+                .children(action.map(|action| div().flex_none().self_center().child(action)))
                 .into_any_element(),
         }
     }

@@ -296,6 +296,7 @@ struct Context<'a> {
     live: &'a Arc<Living>,
     p: Page,
     caller: Option<&'a str>,
+    session_bound: bool,
     rights: Access,
     permit: Option<OwnedSemaphorePermit>,
     guard: Option<Guard>,
@@ -327,6 +328,7 @@ impl<'a> Context<'a> {
         live: &'a Arc<Living>,
         p: Page,
         caller: Option<&'a str>,
+        session_bound: bool,
         rights: Access,
         permit: OwnedSemaphorePermit,
         accept_dialog: bool,
@@ -336,6 +338,7 @@ impl<'a> Context<'a> {
             live,
             p,
             caller,
+            session_bound,
             rights,
             permit: Some(permit),
             guard: None,
@@ -544,11 +547,14 @@ impl<'a> Context<'a> {
         })
     }
     async fn fill(&self, index: i64, value: &str, wanted: &str, host: &str) -> io::Result<String> {
-        self.action(
+        let result = self.action(
             "fill",
             json!({"index":index,"value":value,"wanted":wanted,"site":site_of(host)}),
         )
         .await
+        .map_err(|_| bad("The browser couldn't fill the field."))?;
+        // Do not echo page/CDP messages from an operation containing a secret.
+        Ok(if result == "ok" { result } else { "The page or field changed: nothing was filled. Take a fresh browser_snapshot and try again.".into() })
     }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
         if host_of(&self.live.address(&self.p).await).as_deref() != Some(host) {
@@ -590,12 +596,7 @@ impl<'a> Context<'a> {
         body["session"] = json!(self.caller);
         self.pause().await;
         let answer = server
-            .route(
-                http::Method::POST,
-                "kuvo/vault/fill",
-                Some(body),
-                self.cancel.clone(),
-            )
+            .vault_fill(body, self.session_bound, self.cancel.clone())
             .await;
         self.resume().await?;
         Ok(answer)
@@ -673,6 +674,7 @@ impl Browser {
         &self,
         server: &ToolServer,
         session: Option<&str>,
+        session_bound: bool,
         params: &Value,
         cancel: CancellationToken,
         progress: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
@@ -687,7 +689,7 @@ impl Browser {
             Ok(lease) => lease,
             Err(error) => return text(format!("The browser couldn't start: {error}"), true),
         };
-        let result = perform(&lease.live, server, session, params, &cancel).await;
+        let result = perform(&lease.live, server, session, session_bound, params, &cancel).await;
         match result {
             Ok(value) => value,
             Err(error) => text(format!("The browser ran into a problem: {error}"), true),
