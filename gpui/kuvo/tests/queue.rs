@@ -659,6 +659,68 @@ fn an_items_title_and_description_are_written_in_place(cx: &mut TestAppContext) 
     assert!(shown(cx, "queue-problem"));
 }
 
+/// Each of an item's notes can be edited in its place and deleted once asked (#5261): Edit and
+/// Delete show on the pointer, as the page's other rows show theirs; the box keeps each note's
+/// number, and the activity says what changed without the words.
+#[gpui::test]
+fn a_note_is_edited_in_place_and_deleted_once_asked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let sent = |stand_in: &StandIn| bodies(stand_in, "PATCH", "kuvo/work-queue/items/wqi_231");
+    let point_at = |cx: &mut VisualTestContext, selector: &str| {
+        let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "queue-chip-in-progress");
+    click(cx, "item-wqi_231");
+    let (first, second, third) = ("wqi_231-note-1", "wqi_231-note-2", "wqi_231-note-3");
+    // Edit: its words in a box in its place; ⌘↩ saves them.
+    point_at(cx, "item-note-1");
+    click(cx, &format!("note-edit-{second}"));
+    assert!(shown(cx, "note-editing") && shown(cx, "note-save"));
+    keys(cx, "cmd-a backspace");
+    cx.simulate_input("The email field keeps its value now.");
+    keys(cx, "cmd-enter");
+    assert_eq!(sent(&stand_in), vec![json!({ "noteEdit": { "id": second, "text": "The email field keeps its value now." } })]);
+    assert!(!shown(cx, "note-editing"));
+    let notes = |page: &Entity<QueueView>, cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.whole().map(|whole| whole.notes.iter().map(|note| (note.id.clone().unwrap_or_default(), note.number, note.text.clone())).collect::<Vec<_>>()).unwrap_or_default());
+    assert_eq!(notes(&page, cx)[1].2, "The email field keeps its value now.");
+    // Cancel leaves one as it was.
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-edit-{first}"));
+    cx.simulate_input(" More.");
+    click(cx, "note-cancel");
+    assert!(!shown(cx, "note-editing"));
+    assert_eq!(sent(&stand_in).len(), 1);
+    // Delete asks first: Cancel keeps it, Delete deletes it.
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-delete-{first}"));
+    assert_eq!(page.read_with(cx, |page, _| page.sheet().cloned()), Some(Sheet::DeleteNote { item: "wqi_231".into(), note: first.into() }));
+    click(cx, "sheet-cancel");
+    assert_eq!(sent(&stand_in).len(), 1);
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-delete-{first}"));
+    click(cx, "sheet-save");
+    assert_eq!(sent(&stand_in).last(), Some(&json!({ "noteDelete": { "id": first } })));
+    assert!(page.read_with(cx, |page, _| page.sheet().is_none()));
+    // The others keep the numbers the box gave them.
+    let left = notes(&page, cx);
+    assert_eq!(left.iter().map(|(id, number, _)| (id.as_str(), *number)).collect::<Vec<_>>(), [(second, Some(2)), (third, Some(3))]);
+    let activity = page.read_with(cx, |page, _| page.activity());
+    for words in ["You edited a comment", "You deleted a comment"] {
+        assert!(activity.iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words: said, .. } if said == words)), "{words}: {activity:?}");
+    }
+    // A refusal says why, in the box's words, and the box is read again.
+    let reads = stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len();
+    point_at(cx, "item-note-0");
+    click(cx, &format!("note-edit-{second}"));
+    keys(cx, "cmd-a backspace");
+    keys(cx, "cmd-enter");
+    assert!(shown(cx, "queue-problem") && shown(cx, "note-editing"));
+    assert!(stand_in.seen_at("GET", "kuvo/work-queue/items/wqi_231").len() > reads);
+}
+
 #[gpui::test]
 fn a_save_over_an_item_changed_meanwhile_keeps_what_was_written(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

@@ -506,66 +506,97 @@ impl Work {
 /// another immediately behind it does not make the session idle.
 async fn follow_queue_turns(
     engine: kuvo_engine::Engine,
-    sessions: LocalSessions,
+    mut sessions: LocalSessions,
     link: crate::queue::StartLink,
     mut events: kuvo_engine::AgentEvents,
 ) {
+    use crate::queue::Activity;
     let mut running = (*engine.running_sessions()).clone();
     for session in &running {
-        queue_activity(&engine, &sessions, &link, session, true).await;
+        queue_activity(&sessions, &link, session, Activity::Started).await;
     }
+    let mut asking = std::collections::BTreeSet::new();
+    let mut recovered = false;
+    reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
     loop {
-        let event = match events.recv().await {
-            Ok(event) => event,
-            Err(kuvo_engine::NotHeard::Missed) => {
-                // The running set lets us settle the starts we heard whose
-                // ends were missed, without guessing from a stale list.
-                let current = engine.running_sessions();
-                for session in running.difference(&current) {
-                    queue_activity(&engine, &sessions, &link, session, false).await;
-                }
-                for session in current.difference(&running) {
-                    queue_activity(&engine, &sessions, &link, session, true).await;
-                }
-                running = (*current).clone();
+        let event = tokio::select! {
+            biased;
+            event = events.recv() => event,
+            changed = sessions.changed_beyond_moments() => {
+                if !changed { return; }
+                reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
                 continue;
             }
-            Err(kuvo_engine::NotHeard::Closed) => return,
         };
-        match event.kind {
-            "session.execution.started" => {
-                running.insert(event.session.clone());
-                queue_activity(&engine, &sessions, &link, &event.session, true).await;
-            }
-            "session.idle" => {
-                if running.remove(&event.session) {
-                    queue_activity(&engine, &sessions, &link, &event.session, false).await;
+        match event {
+            Ok(event) => match event.kind {
+                "session.execution.started" => {
+                    running.insert(event.session.clone());
+                    queue_activity(&sessions, &link, &event.session, Activity::Started).await;
+                    if asking.contains(&event.session) {
+                        queue_activity(&sessions, &link, &event.session, Activity::Asked).await;
+                    }
                 }
+                "session.idle" | "session.deleted" => {
+                    running.remove(&event.session);
+                    link.session_idle(&event.session).await;
+                }
+                _ => {}
+            },
+            Err(kuvo_engine::NotHeard::Missed) => {
+                let current = engine.running_sessions();
+                for session in running.difference(&current) {
+                    link.session_idle(session).await;
+                }
+                for session in current.difference(&running) {
+                    queue_activity(&sessions, &link, session, Activity::Started).await;
+                    if asking.contains(session) {
+                        queue_activity(&sessions, &link, session, Activity::Asked).await;
+                    }
+                }
+                running = (*current).clone();
             }
-            "session.deleted" => { running.remove(&event.session); }
-            _ => {}
+            Err(kuvo_engine::NotHeard::Closed) => return,
         }
     }
 }
 
+async fn reconcile_queue_asks(
+    sessions: &LocalSessions,
+    link: &crate::queue::StartLink,
+    asking: &mut std::collections::BTreeSet<String>,
+    recovered: &mut bool,
+) {
+    use crate::queue::Activity;
+    // Asks have their own lifetime, including ones that survive a turn.
+    let catalog = sessions.catalog();
+    // The first published list may be a cached checkpoint, before asks have
+    // been read from the agents. Never treat absence there as an answer.
+    if !catalog.is_listed() || catalog.pending().iter().any(|pending| pending == "bridge") {
+        return;
+    }
+    if !*recovered {
+        asking.extend(link.waiting_sessions().await.into_iter().filter(|id| catalog.row(id).is_some_and(|row| !row.flag("away"))));
+        *recovered = true;
+    }
+    let current: std::collections::BTreeSet<String> = catalog.rows()
+        .filter(|(_, row)| row.flag("ownAsk") || row.fact("asked").is_some())
+        .map(|(id, _)| id.to_owned()).collect();
+    for session in current.difference(asking) {
+        queue_activity(sessions, link, session, Activity::Asked).await;
+    }
+    for session in asking.difference(&current) {
+        queue_activity(sessions, link, session, Activity::Answered).await;
+    }
+    *asking = current;
+}
+
 async fn queue_activity(
-    engine: &kuvo_engine::Engine,
     sessions: &LocalSessions,
     link: &crate::queue::StartLink,
     session: &str,
-    working: bool,
+    activity: crate::queue::Activity,
 ) {
-    // The session list already knows most titles. Avoid asking for its model
-    // catalog on every start; a freshly created session may not be listed yet.
     let catalog = sessions.catalog();
-    let title = if let Some(title) = catalog.title(session) {
-        title.to_owned()
-    } else if !working && let Some(source) = engine.agent_source() {
-        source.session(session).await.ok().flatten()
-            .and_then(|header| header.get("title").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_else(|| session.to_owned())
-    } else {
-        session.to_owned()
-    };
-    link.session_activity(session, &title, working).await;
+    link.session_activity(session, catalog.title(session).unwrap_or(session), activity).await;
 }

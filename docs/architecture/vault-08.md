@@ -1,0 +1,217 @@
+# Vault in 0.8
+
+## Computer-held key
+
+Rust computers advertise `vault.system-key`. For this feature the app does not
+call `POST kuvo/vault/key` (the legacy route refuses to export a system-held
+key). Add the first item directly with `POST kuvo/vault/items`: the answer
+contains `item`, not `key`. Existing authenticated client proof requirements
+still apply; do not use an agent's tool connection for client actions.
+
+`GET kuvo/vault` returns `state`, `items` and `grants`. When
+`state.made` is false and `state.locked` is false, allow adding the first
+item. A made vault opens automatically after a restart. If a legacy vault is
+locked, supply its old key once to `POST kuvo/vault/unlock` (`{key}`).
+If the old key is unavailable, show that the saved items remain intact but
+cannot be read yet. A safe store failure refuses a mutation rather than keeping
+an unprotected key. No new unlock key is handed to a client.
+
+The existing wrapped file format stays unchanged on machines, and a desktop
+Mac's existing Keychain-backed vault stays readable via Kuvo Helper. The old
+key route and the optional item-answer key field remain in the shared schema
+for earlier versions.
+
+Linux requires an available, unlocked Secret Service (via `secret-tool`); a
+headless computer with no such service reports that its safe store is
+unavailable rather than saving an unprotected key. Windows uses the current
+account's DPAPI. A legacy key is retained in the safe store only after it
+successfully authenticates the unchanged wrapped key.
+
+A healthy empty vault may be created during backup import, after the recovery
+key authenticates the archive. Uninstall that retains the computer's home
+must keep its vault readable. Full removal of the external system-store entry
+needs to follow the explicit home-removal path.
+
+Kuvo treats the computer's user account as the trust boundary. Kuvo never
+hands vault plaintext to agents, their models, their environments or their
+working files. Processes running under the same user account are not isolated
+from one another, so Kuvo cannot protect against a deliberately misbehaving
+same-user process accessing that account's data or other processes.
+
+## Bring 0.7's saved website sign-ins over (existing box contract)
+
+Only show this action on the Mac where the old sign-ins were saved. Read
+`GET kuvo/box/rehome`. When `state: "done"`, `way: "move"` and
+`owed` includes `"passwords"`, offer the import. Explain before starting
+that macOS may ask to allow Kuvo to read the old Keychain entries. Start it
+with `POST kuvo/box/rehome`, body `{"signIns": true}` from the authenticated
+local app. A new run responds 202; an already-running run responds 200.
+Poll the status while `signIns.state` is `"asking"`. On `"done"` or
+`"failed"` use `signIns.added`, `signIns.kept` and `signIns.message`
+when present. An entry that cannot be verified in the vault remains in the
+older Keychain; no silent loss. Refresh the vault after the import.
+
+## Setup-wide list and computer-local copies
+
+`vault.copies` means the authenticated client's `GET kuvo/vault` returns the
+main computer's accepted list, through whichever computer the client reaches.
+New fields on an item are optional for older computers:
+
+- `origin`: public key of the computer where it was first saved.
+- `onlyOnComputer`: public key of the computer that alone holds its secret;
+  absent for a shared item.
+- `availableHere`: whether this computer has the accepted local value.
+  False can mean an item is only on another computer or this computer has
+  not received its copy yet.
+
+Add and edit use the existing item routes; supply `onlyHere: true` to keep
+its value only on the computer receiving the request, or `false` for all
+computers (the default on Add). The list includes local-only metadata, not
+the values from a different computer. For editing/showing a local-only
+item, reach its `onlyOnComputer`; do not ask the client to transfer the
+secret. Removing an item removes it from the accepted list and retires
+the local copies as computers reconnect. A computer added later asks for
+the accepted copies. Shared values are received over authenticated encrypted
+peer mail and sealed with the receiver's vault key; the signed setup
+catalogue carries metadata and permissions only.
+
+A computer can use its last received copy while offline. Setup-wide edits
+need the current main and supported setup members; show the route's
+explanation rather than silently saving a divergent list. If a change was
+accepted but its local copy is still being kept, refresh the list rather
+than repeating Add. If an older vault is locked, its one-time key is needed
+before bringing its items over. Older separate items with duplicate names
+are both kept; the non-main copy takes a suffix with its computer name,
+with the rename recorded in its activity.
+
+The existing grant route still accepts `item`, `who`, and `how`. A shared
+project grant has a `computer` key in its returned metadata, so equal-looking
+folder paths on different computers aren't the same grant. The receiving
+computer identifies the project grant's computer. Existing integration
+connection credentials remain computer-local (they are not vault-list
+items to replicate).
+
+## Agent browser sign-ins and their ask cards
+
+`vault.browser-fill` identifies a computer whose own browser can fill a
+website sign-in. Agents name an item (or let the browser pick an allowed
+one) in `browser_sign_in`; the resident verifies the live call and current
+site, retrieves the value internally and fills the nominated fields. Raw
+`POST kuvo/vault/fill` is a compatibility endpoint for the authenticated
+local browser only, not an agent API. A request from another site is
+refused and recorded. A user decision made while the page changes cannot
+cause the password to be filled into the new page.
+
+`vault.browser-asks` adds the live card flow to `GET kuvo/asks` and its
+events stream. A sign-in card's `savedItems` is a list of `{id, name,
+username?, changed}` with suitable locally available sign-ins; no values.
+The old `saved` field is retained for earlier computers. Use
+`POST kuvo/asks/:id` with `{answer:"signIn", savedId, savedChanged}` for an
+explicit choice. A changed or deleted choice is refused; refresh the card.
+For credentials typed into a sign-in card use the existing `username`
+and `password` fields. When `offersToSave` is true, an affirmative
+`save: true` makes a website sign-in through the vault; optional
+`saveName` names it, `saveOnlyHere: true` restricts its copies. Do not
+send `save: true` without the user's consent. Never-save sites and the
+browser's offer-to-save setting apply to this actual origin. The route's
+response contains no values; its answer goes only to the waiting browser.
+
+A card can disappear while the user answers. A claimed answer is not
+delivered to a different or closed browser. If the user explicitly saved
+a sign-in but the page closed during that durable change, the sign-in
+stays saved and the response says the browser is no longer waiting.
+
+## SSH keys
+
+`vault.ssh-keys` supports adding and changing SSH private keys on every
+computer. Add a key with `POST kuvo/vault/items` and `{kind:"key", name,
+values:{private_key: <multiline pasted text>}}`, or generate one with
+`{kind:"key", name, generate:"ed25519"}`. A patch accepts the same two
+alternatives; do not send both. Pasted text retains its original line
+breaks. Ed25519, RSA and ECDSA private keys are supported; encrypted and
+unsupported keys return a plain refusal. `item.sshPublicKey` is the
+OpenSSH public key, safe to display and copy. The private key follows the
+same encrypted-copy and `onlyHere` rules as every other vault item.
+
+`vault.ssh-agent` and `state.sshAgent: true` mean that a computer can
+serve SSH signatures to its agents. Native Windows can add and edit keys,
+but returns `sshAgent: false` and `sshAgentReason` (SSH-agent use is not
+available there yet). Mac, Linux and WSL holders get a stable private
+socket in `SSH_AUTH_SOCK`, removed when the holder ends. A long macOS
+socket path uses Kuvo's private short run directory in the system temporary
+folder. If a Linux/WSL run path cannot hold a Unix socket, `sshAgent` is false
+with the reason; Kuvo does not write outside its own folders. No private key file or plaintext is supplied to an agent.
+
+Dedicated conversation holders (Claude and Cursor) have exact attribution.
+Codex threads get separate socket paths in native thread start/resume shell
+configuration. OpenCode's shared server has no supported per-session shell
+environment setting; shared holders (including Grok and Antigravity) cannot prove conversation
+identity even with one active turn, since an idle conversation may have left
+a command running. A single active root can be recorded as a hint, never as
+a scoped authorization. An ambiguous holder
+may sign only where a grant does not need conversation identity. The
+activity records the holder and any known conversation. An SSH client
+receives SSH's standard refusal; the vault activity and `vault_items` give
+the plain reason for scoped keys.
+
+## Permissions, Pause and activity
+
+`vault.grants-default` means a newly added website sign-in or SSH key has
+`{who:{bots:true}, how:"own"}` (My bots may use it). Older imported items
+keep their existing permissions; backup restores still require approval.
+`state.agents: true` means supported browser/SSH use is available, not
+that general API key, file or command injection is available. Agents have
+`vault_items` and `vault_ask`; the older command tool is
+not offered in 0.8.
+
+The `POST kuvo/vault/grants` body accepts `{item, who, how}` with `who`
+one of `{bots:true}`, `{bot:<id>}`, `{project:<absolute folder>}` or the
+older `{everyone:true}`; `how` is `"own"`, `"ask"`, or null to remove.
+For the first rule when switching to Only these bots/projects send
+`replaceScope:true` with a specific bot or project grant: the broad grants
+are retired atomically. Further specific grants need no `replaceScope`.
+A matching bot/project Ask takes precedence over a broader Own and over
+another matching scoped Own. One user's explicit once approval is still
+valid for its intended use. A key with the default grant can work from an
+ambiguous shared holder; a scoped-only key or one requiring an attributed
+Ask fails closed if its conversation cannot be identified.
+
+`vault.pause-setup` adds `POST kuvo/vault/pause` with `{paused:bool,
+item?:id, bot?:id}`; omit both selectors for all agents, or provide exactly
+one. Pause follows the same setup-wide catalogue as permissions. A local-only
+item is paused where it lives. `state.pausedItems` maps paused item IDs to
+plain reasons; `state.paused` and `state.pausedBots` retain their previous
+meaning. An offline computer can still use the item until it reconnects and
+receives the Pause. A local automatic safety pause is cleared only by an
+explicit resume for that same target.
+
+`vault.activity-merged`: `GET kuvo/vault/activity` with the existing item,
+bot, session, before and limit filters returns `{entries, notes?}`. Each
+entry has `computerKey` (ID) and `computer` (name), optional `ambiguous:true` for a
+shared SSH holder, and otherwise the existing activity
+fields (`holder` for SSH). The box reads each computer's own journal, merges
+newest first and applies the page limit. It does not replicate the journals.
+If a computer does not reply, show its quiet note alongside the entries. The
+existing exclusive timestamp `before` cursor is unchanged (equal timestamps
+at a page boundary can require a wider page).
+The app neither picks a computer for history nor merges anything itself.
+
+## Browser panel: your own password prompts
+
+`vault.browser-password-prompts` enables these events and actions on the existing `kuvo/browser/view` WebSocket. The authenticated app's open view receives them on its own socket only. Never show them as agent ask cards or send them to an agent. `targetId` is the viewed page, `id` is an opaque one-time prompt identifier (not a vault item identifier).
+
+| Event | `params` | Client state |
+|---|---|---|
+| `Kuvo.passwordOffer` | `{targetId,id,site,items:[{id,name,username?,changed}]}` | "Use a saved password?" Show these choices only. |
+| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. |
+| `Kuvo.passwordPromptClosed` | `{targetId,id}` | Remove that prompt (answered, dismissed, expired, changed or closed). |
+
+Send normal view commands with an `id` for a reply:
+
+- `Kuvo.passwordUse` with `{targetId,promptId,itemId,changed}`. Send the offered item's exact identifier and change stamp. Fills the still-current form; does not submit it. Success is `{}`; an error is a plain reason. No bot/project grant is needed for your own choice, but an item-specific Pause still applies.
+- `Kuvo.passwordSave` with `{targetId,promptId,name?,onlyHere?}`. Sending this is consent to save. Defaults to the website's name and copies on all trusted computers; `onlyHere:true` keeps it on this computer. Success is `{item: <public vault item>}`; no password is supplied by the client or returned. Uses the same durable setup-wide vault add as Settings.
+- `Kuvo.passwordDismiss` with `{targetId,promptId}` closes the prompt without filling or saving. "Never for this site" also sets the existing browser never-save setting. Do not send a password in any password prompt action.
+
+All prompts expire after two minutes, and belong to the current authenticated view connection. Closing the view, switching tabs, explicit navigation, or restarting clears them. A save offer can survive the page navigation caused by the submitted sign-in on that same viewed tab. A use offer is bound to the precise document, the original site/origin and the form fields; if any have changed, the action is refused. A stale or replayed answer is refused. Choose a unique item name before saving; a refused save also consumes the one-time offer. If a connection closes during an explicitly approved durable save, the item may already be saved; check the vault before retrying.
+
+The first implementation supports a single visible current-password field in a top-level native same-origin POST sign-in form on HTTPS (or the local test site). It offers to save only text typed/pasted into an initially empty password by this viewer, after a trusted native submit; it does not inspect a password previously filled by a bot, browser, site or another viewer. Custom/iframe/ambiguous forms, cross-origin submits and edits whose exact manual input cannot be verified are not offered for save/use. The password candidate stays only in short-lived memory, never in a prompt or log.

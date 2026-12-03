@@ -41,6 +41,7 @@ mod edit_delivery;
 mod handover;
 mod manage_facts;
 mod marketplace;
+mod vault_catalog;
 mod model_stars;
 mod predecessor;
 mod removal;
@@ -61,6 +62,7 @@ pub(crate) use removal::{Unlink, WipeProgress, wipe_progress};
 pub use device_access::{ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave};
 use handover::{Handover, HandoverReply};
 pub use marketplace::MarketplaceSetup;
+pub use vault_catalog::{VaultCatalogChanges, VaultSetup};
 pub use model_stars::ModelStar;
 pub use work_queue::{
     AcceptedQueueLabels, QueueLabel, QueueLabelLibrary, QueueNumberAllocation, QueueNumberLease,
@@ -510,6 +512,7 @@ pub(crate) struct View {
     secret: Option<[u8; 32]>,
     work_queue: Option<QueueSetup>,
     marketplace: Option<MarketplaceSetup>,
+    vault_catalog: Option<VaultSetup>,
     usage: Option<UsageSetup>,
     model_stars: Option<Vec<ModelStar>>,
     access: PairedAccess,
@@ -596,6 +599,14 @@ pub(crate) enum Command {
     Personalities(preferences::PersonalityChange),
     QueueNumberLease,
     QueueLabelsSave(work_queue::Save),
+    VaultCatalogSave {
+        setup: String,
+        epoch: u64,
+        primary: String,
+        source: String,
+        expected: u64,
+        value: Value,
+    },
     MarketplaceSave {
         expected: Option<u64>,
         value: Value,
@@ -1192,6 +1203,15 @@ impl Owner {
                 Ok(Response::ok(json!(receipt)))
             }
             Command::QueueNumberLease => Ok(Response::ok(json!(self.work_queue_number_lease()))),
+            Command::VaultCatalogSave { setup, epoch, primary, source, expected, value } => {
+                let position = &self.link.setup()?.position;
+                if position.id != setup || position.epoch != epoch || position.primary != primary
+                    || !self.link.member_list()?.boxes.iter().any(|peer| peer.key == source) {
+                    return Err(Error::Conflict);
+                }
+                let receipt = self.save(SharedKind::VaultCatalog, value, Some(expected), None).await?;
+                Ok(Response::ok(json!(receipt)))
+            }
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
             }

@@ -40,6 +40,18 @@ impl Directory {
         tokio::task::spawn_blocking(move || records(&folder, false)).await?
     }
 
+    /// A specific live Rust holder, for the authority keeping its SSH socket.
+    pub fn record(&self, id: &str) -> Option<Record> {
+        if !valid_id(id) { return None; }
+        let path = self.folder.join(format!("{id}.json"));
+        if !fs::symlink_metadata(&path).ok()?.is_file() { return None; }
+        let record: Record = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        (record.proto == PROTOCOL && record.holder == RUST_HOLDER && record.id == id
+            && record.identity.process.pid == record.pid
+            && record.identity.process.state() == ProcessState::Live
+            && record.exited.is_none()).then_some(record)
+    }
+
     /// Retention cannot distinguish an unreadable holder from one still using the files.
     /// It does not clean up stale records or write anything while checking them.
     pub(crate) async fn retention_records(&self) -> io::Result<Vec<Record>> {
@@ -267,6 +279,9 @@ fn records(folder: &Path, strict: bool) -> io::Result<Vec<Record>> {
                             serde_json::json!({}),
                         );
                     }
+                    if let Some(home) = folder.parent().and_then(Path::parent).and_then(Path::parent) {
+                        kuvo_store::vault_ssh::retire_holder(home, id);
+                    }
                     for suffix in [".json", ".journal", ".sock"] {
                         let _ = fs::remove_file(folder.join(format!("{id}{suffix}")));
                     }
@@ -336,6 +351,7 @@ impl Record {
 
 /// Dropping the connection leaves the agent running for the next resident.
 pub struct Controller {
+    pub holder_id: String,
     pub welcome: Welcome,
     pub input: ControllerInput,
     pub output: ControllerOutput,
@@ -466,6 +482,7 @@ async fn connect(
             return Err(invalid("Unexpected holder response"));
         }
         Ok(Controller {
+            holder_id: id.into(),
             welcome,
             input: ControllerInput(writer),
             output: ControllerOutput(reader),

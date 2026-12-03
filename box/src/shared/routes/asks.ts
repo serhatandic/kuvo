@@ -1,7 +1,7 @@
 // What agents ask you for while they browse (PROTOCOL.md, "Per area"): a sign-in, a code or a
 // step only you can do, as the cards over the composer show them, and a client's answer.
 
-import { bool, type Infer, list, NOTHING, object, type RouteShape, string, words } from "../shape";
+import { bool, type Infer, list, NOTHING, number, object, type RouteShape, string, words } from "../shape";
 
 /** One ask: what kind, on which site, and the machine whose browser it is (by name; left out for
  * a Mac's own), the conversation it's for and its name (`asker`), when known. A sign-in says
@@ -22,6 +22,7 @@ export const ASK = object({
   "username?": bool,
   "password?": bool,
   "saved?": list(string),
+  "savedItems?": list(object({ id: string, name: string, "username?": string, changed: number })),
   "offersToSave?": bool,
   "prompt?": string,
   "instruction?": string,
