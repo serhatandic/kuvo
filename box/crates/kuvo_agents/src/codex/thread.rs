@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex as Plain,
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
     },
     time::Duration,
 };
@@ -720,6 +720,7 @@ impl Actor {
                 let _ = reply.send(result);
             }
             Command::Close(signed_out, reply) => {
+                let _used = self.shared.using();
                 // Its account signed out (Codex stopped under it), or removed, or the box
                 // stopping (the turn ends as stopped, without Stop).
                 self.closing = true;
@@ -989,8 +990,7 @@ impl Actor {
         };
         self.turned_down = 0;
         self.answers.clear();
-        self.busy.store(true, Ordering::Relaxed);
-        self.shared.note_activity();
+        self.shared.set_busy(&self.busy, true);
         let result = self
             .begin(
                 input.id,
@@ -1198,8 +1198,7 @@ impl Actor {
         self.server = Some(server.clone());
         self.loaded = true;
         self.route();
-        self.busy.store(true, Ordering::Relaxed);
-        self.shared.note_activity();
+        self.shared.set_busy(&self.busy, true);
         let turn = note
             .state
             .as_ref()
@@ -2669,9 +2668,7 @@ impl Actor {
         let open = self.server.as_ref().is_some_and(|server| !server.closed());
         let working = self.active.is_some()
             || open && (self.terminals.keeps_working() || !self.children.is_empty());
-        if self.busy.swap(working, Ordering::Relaxed) != working {
-            self.shared.note_activity();
-        }
+        self.shared.set_busy(&self.busy, working);
     }
 
     /// Lists what it left running again (after a turn, `initial`: never during one otherwise); while

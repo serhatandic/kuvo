@@ -1884,10 +1884,24 @@ function heldCodex(home) {
   if (!fs.existsSync(folder)) return undefined;
   return fs.readdirSync(folder).filter((name) => /^[a-f\d]{12}\.json$/.test(name)).flatMap((name) => {
     try { return [JSON.parse(fs.readFileSync(path.join(folder, name), "utf8"))]; } catch { return []; }
-  }).find((record) => record.meta?.provider === provider && record.meta?.kind === "codex");
+  }).find((record) => !record.exited && record.meta?.provider === provider && record.meta?.kind === "codex");
 }
 
-test("a resident adopts a signed-in Codex holder from before sign-in identity was recorded", { timeout: 60000, skip: boxBinary().typescript }, async () => {
+function assertSameHolder(home, initial) {
+  const after = heldCodex(home);
+  assert.deepEqual([after?.pid, after?.child], [initial.pid, initial.child]);
+  assert.ok(after.generation > initial.generation);
+}
+
+async function assertHolderAfterTurn(home, initial) {
+  if (initial.meta.launchSettingsFingerprint) {
+    assertSameHolder(home, initial);
+  } else {
+    await until(() => heldCodex(home)?.child !== initial.child, "The old-settings server did not stop after finishing its turn.", 15000);
+  }
+}
+
+test("a resident safely releases an adopted Codex holder from before launch settings were recorded", { timeout: 60000, skip: boxBinary().typescript }, async () => {
   const binary = boxBinary();
   const root = scratch();
   const home = path.join(root, "box");
@@ -1924,8 +1938,8 @@ test("a resident adopts a signed-in Codex holder from before sign-in identity wa
       } catch { return undefined; }
     }, () => resident.log(), 25000);
     assert.equal(ready.pid, resident.child.pid);
-    const after = heldCodex(home);
-    assert.deepEqual([after.pid, after.child, after.generation], [initial.pid, initial.child, initial.generation + 1]);
+    await until(() => resident.log().includes("launch settings changed") && !heldCodex(home),
+      () => "The legacy holder was not released. " + resident.log(), 15000);
   } finally {
     await resident?.stop();
     await holder?.stop();
@@ -1935,7 +1949,81 @@ test("a resident adopts a signed-in Codex holder from before sign-in identity wa
   }
 });
 
-for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex background terminals" : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
+// Change a real launch argument between residents, without modifying a holder's live metadata.
+// A mixed-release run may deliberately use a predecessor without a fingerprint, so its
+// matching case is covered by the same-binary run instead.
+for (const scenario of ["quiet", "running", "matching"]) test(
+  `an adopted Codex server with ${scenario === "matching" ? "matching launch settings stays running" : "different launch settings stops " + (scenario === "quiet" ? "when already quiet" : "after its running turn")}`,
+  { timeout: 90000, skip: boxBinary().typescript || (scenario === "matching" && !!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) }, async () => {
+    const binary = boxBinary(), root = scratch(), home = path.join(root, "box"), relay = await localRelay();
+    const session = "ses_launch_settings", route = "kuvo/agents/api/session/" + session;
+    let keeper; const residents = [];
+    try {
+      privateHome(home);
+      const base = isolatedEnv(root), bin = standInCodex(base.HOME);
+      const system = process.platform === "win32" ? [path.join(base.SystemRoot, "System32"), path.dirname(binary.file)] : ["/usr/bin:/bin"];
+      const env = { ...base, KUVO_TEST_PATH_ONLY: "1", KUVO_SANDBOX: "off", KUVO_CODEX_ROOT: base.HOME, PATH: [bin, ...system].join(path.delimiter) };
+      write(path.join(home, "folder-version.json"), '{"version":23}\n');
+      seedCodexSession(home, session, { permissions: askFirst });
+      write(path.join(base.HOME, "codex-script.json"), JSON.stringify({
+        first: [
+          ...(scenario === "running" ? [{ ask: ["item/commandExecution/requestApproval", { itemId: "c1", command: "make" }] }] : []),
+          item("item/completed", { type: "agentMessage", id: "m1", text: "First finished." }),
+        ],
+        second: [item("item/completed", { type: "agentMessage", id: "m2", text: "Second finished." })],
+      }));
+      const { old, next, control } = twoReleases(binary, home, env, relay);
+      const heard = () => fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+      const askAt = async listener => (await request(listener, "GET", route + "/permission", undefined, headers)).json?.data?.[0];
+      const finished = async (listener, count) => {
+        const rows = await transcript(listener, route);
+        return idles(rows).length === count && rows;
+      };
+      try {
+        await control(["select", old]);
+        keeper = boxCommand(binary, home, env, relay, ["keep"]);
+        const first = await keptListener(home, keeper); residents.push(first.pid);
+        assert.equal((await request(first, "POST", route + "/prompt", { id: "msg_first", text: "first" }, headers)).status, 200);
+        const ask = scenario === "running" ? await until(() => askAt(first), "The first turn never asked.") : null;
+        if (!ask) await until(() => finished(first, 1), "The first turn never finished.");
+        const initial = await until(() => heldCodex(home), "No original holder.");
+        const thread = heard().find(line => line.message?.method === "turn/start").message.params.threadId;
+        if (scenario !== "matching") write(path.join(home, "box", "agents-update-themselves.json"), "true");
+        await control(["select", next]);
+        const second = await keptListener(home, keeper, first.pid); residents.push(second.pid);
+        if (ask) {
+          const again = await until(() => askAt(second), "The live turn was not adopted.");
+          assert.equal(again.id, ask.id);
+          assert.equal(heldCodex(home).child, initial.child, "The live turn must keep its server.");
+          assert.equal((await request(second, "POST", route + "/permission/" + again.id + "/reply", { decision: "once" }, headers)).status, 200);
+          const rows = await until(() => finished(second, 1), "The live turn did not finish.");
+          assert.deepEqual(idles(rows).map(row => row.outcome), ["succeeded"]);
+          assert.ok(texts(rows).includes("First finished."));
+        }
+        if (scenario !== "matching") {
+          const log = () => fs.readFileSync(path.join(home, "run", "serve.log"), "utf8");
+          await until(() => log().includes("launch settings changed") && heldCodex(home)?.child !== initial.child,
+            () => "The outdated holder was not released because its settings changed. " + log(), 15000);
+        } else {
+          assert.equal(heldCodex(home).child, initial.child);
+          assert.equal(typeof initial.meta.launchSettingsFingerprint, "string");
+        }
+        assert.equal((await request(second, "POST", route + "/prompt", { id: "msg_second", text: "second" }, headers)).status, 200);
+        const rows = await until(() => finished(second, 2), "The next turn did not finish.");
+        assert.deepEqual(idles(rows).map(row => row.outcome), ["succeeded", "succeeded"]);
+        assert.ok(texts(rows).includes("Second finished."));
+        const turns = heard().filter(line => line.message?.method === "turn/start");
+        assert.deepEqual(turns.map(line => line.message.params.threadId), [thread, thread]);
+        assert.equal(turns[0].pid === turns[1].pid, scenario === "matching");
+        assert.equal(heard().filter(line => line.message?.method === "initialize").length, scenario === "matching" ? 1 : 2);
+      } finally { await control(["off"]); }
+    } finally {
+      await keeper?.stop(); await stopPids(residents); await stopFixtureHolders(home);
+      await relay.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
+for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex background terminals before releasing an outdated server" : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
   { timeout: 90000 }, async (t) => {
     const binary = boxBinary();
     if (binary.typescript) {
@@ -1984,6 +2072,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           await until(async () => (await transcript(first, route)).at(-1)?.outcome === "succeeded", "the first turn should finish");
           const [command] = (await until(async () => { const value = await bar(first); return value?.commands?.length && value; }, "terminal should be listed")).commands;
           const initial = await until(() => { const record = heldCodex(home); return record && Object.keys(record.meta.turns ?? {}).length === 0 && record; }, "holder should have no active turn");
+          write(path.join(home, "box", "agents-update-themselves.json"), "true");
           await control(["select", next]);
           const second = await keptListener(home, keeper, first.pid);
           residents.push(second.pid);
@@ -1998,6 +2087,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
           assert.equal(heard.filter(line => line.message?.method === "turn/start").length, 1);
           assert.equal(heard.filter(line => line.message?.method === "thread/backgroundTerminals/terminate").length, 1);
+          await until(() => heldCodex(home)?.child !== initial.child, "The outdated server stayed after the background command ended.", 15000);
           return;
         }
         const asked = await until(async () => {
@@ -2042,6 +2132,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           assert.equal(afterAskTime, beforeAskTime, "The session list keeps when the agent first asked, even through a resident switch.");
           assert.equal(asked.time?.created, beforeAskTime);
         }
+        assertSameHolder(home, initial);
         const replied = await request(second, "POST", `${route}/permission/${again.id}/reply`, { decision: "once" }, headers);
         assert.ok(replied.status < 300, replied.text);
         let last;
@@ -2064,9 +2155,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
         assert.equal(heard.filter((line) => line.argv).length, 1);
         assert.equal(heard.filter((line) => line.message?.method === "initialize").length, 1);
         assert.equal(heard.filter((line) => line.message?.id === "ask-1" && line.message.method === undefined).length, 1);
-        const after = heldCodex(home);
-        assert.deepEqual([after.pid, after.child], [initial.pid, initial.child]);
-        assert.ok(after.generation > initial.generation);
+        await assertHolderAfterTurn(home, initial);
       } finally {
         await control(["off"]);
       }
@@ -2116,6 +2205,7 @@ test("a running Codex child and its parent keep the same native turns through a 
         return active.json?.data?.[parent]&&active.json?.data?.[child];
       },()=>["The replacement did not adopt both native turns.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
       assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      assertSameHolder(home, initial);
       write(path.join(base.HOME,"child-after-update"),"");
       const final=await until(async()=>{const rows=await transcript(second,childRoute);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
       assert.deepEqual(texts(final),["Before update.","After update."]);
@@ -2124,7 +2214,7 @@ test("a running Codex child and its parent keep the same native turns through a 
       write(path.join(base.HOME,"parent-after-update"),"");
       const parentRows=await until(async()=>{const rows=await transcript(second,route);return rows.at(-1)?.outcome==="succeeded"&&rows;},()=>keeper.log(),30000);
       assert.deepEqual(texts(parentRows),["Parent finished."]);
-      const after=heldCodex(home);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
+      await assertHolderAfterTurn(home, initial);
       const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
       assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
     }finally{await control(["off"]);}
@@ -2172,6 +2262,7 @@ test("a Codex child outliving its parent keeps running through a resident replac
         return !active.json?.data?.[parent]&&active.json?.data?.[child];
       },()=>["The replacement did not adopt the background child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
       assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      assertSameHolder(home, initial);
       // The successor's conversation deadline must not release a restored working child.
       await new Promise(resolve=>setTimeout(resolve,5500));
       assert.equal(heldCodex(home)?.pid,initial.pid,"The idle parent closed its working child.");
@@ -2182,7 +2273,7 @@ test("a Codex child outliving its parent keeps running through a resident replac
       assert.equal(final.filter(row=>row.type==="idle").length,1);
       assert.deepEqual(await transcript(second,route),parentRows);
       assert.deepEqual(texts(parentRows),["Parent finished."]);
-      const after=heldCodex(home);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
+      await assertHolderAfterTurn(home, initial);
       const heard=fs.readFileSync(path.join(base.HOME,"codex-heard.jsonl"),"utf8").trim().split("\n").map(JSON.parse);
       assert.equal(heard.filter(row=>row.message?.method==="turn/start").length,1);
     }finally{await control(["off"]);}
@@ -2236,6 +2327,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
         return !active.json?.data?.[parent]&&active.json?.data?.[child];
       },()=>["The replacement did not adopt the background child.",JSON.stringify(active?.json),JSON.stringify(observed),keeper.log()].join("\n"),30000);
       assert.equal((await transcript(second,childRoute)).filter(row=>row.type==="idle").length,0,"The old resident must not end the child during its handoff.");
+      assertSameHolder(home, initial);
       const restored=await until(()=>card(second,"echo other"),()=>keeper.log(),15000);
       assert.equal(restored.id,opened.id);await answerSessionAsk(second,parent,restored.id,{answer:"once"});await until(()=>answer("open"),()=>keeper.log());
       write(path.join(base.HOME,"child-ask-again"),"");const again=await until(()=>answer("again"),()=>["The child forgot its prior Always.",JSON.stringify((heard()).slice(-6)),keeper.log()].join("\n"),15000);
@@ -2247,7 +2339,7 @@ test("a Codex background child keeps its pending ask and remembered permission t
       assert.equal(final.filter(row=>row.type==="idle").length,1);
       assert.deepEqual(await transcript(second,route),parentRows);
       assert.deepEqual(texts(parentRows),["Parent finished."]);
-      const after=heldCodex(home);assert.deepEqual([after.pid,after.child],[initial.pid,initial.child]);assert.ok(after.generation>initial.generation);
+      await assertHolderAfterTurn(home, initial);
       assert.equal(heard().filter(row=>row.message?.method==="turn/start").length,1);
     }finally{await control(["off"]);}
   }finally{
