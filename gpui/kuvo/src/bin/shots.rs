@@ -2124,7 +2124,7 @@ fn flow_add(w: &mut Workspace, section: &str, window: &mut Window, cx: &mut Cont
     let Some(page) = w.client().settings_page(section).ok() else { return };
     let Some(row) = page.groups.iter().flat_map(|group| &group.rows).find(|row| row.add.as_ref().is_some_and(|add| add.form.is_some())).cloned() else { return };
     let add = row.add.clone().expect("Add");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: Box::new(add.form.expect("form")) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of(section, &row), action: add.id, form: add.form.expect("form").into() }, cx));
 }
 fn skills_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { settings(w, "skills", window, cx); }
 fn skills_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { flow_add(w, "skills", window, cx); }
@@ -2143,7 +2143,7 @@ fn mcp_form(w: &mut Workspace, name: &str, command: &str, window: &mut Window, c
     let Some(row) = w.client().settings_page("mcp").ok().and_then(|page| page.row("servers").cloned()) else { return };
     let Some(add) = row.add.clone() else { return };
     let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("mcp", &row), action: add.id.clone(), form: form.into() }, cx));
     if let Some(sheet) = view.read(cx).form().cloned() {
         sheet.update(cx, |sheet, cx| {
             sheet.set_text("name", name, cx);
@@ -2159,7 +2159,7 @@ fn agents_form(w: &mut Workspace, row: &str, action: &str, name: Option<&str>, w
     let view = settings(w, "agents", window, cx);
     let Some(at) = w.client().settings_page("agents").ok().and_then(|page| page.row(row).cloned()) else { return };
     let Some(form) = at.actions.iter().chain(at.add.iter()).find(|each| each.id == action).and_then(|each| each.form.clone()) else { return };
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("agents", &at), action: action.into(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("agents", &at), action: action.into(), form: form.into() }, cx));
     if let (Some(name), Some(sheet)) = (name, view.read(cx).form().cloned()) {
         sheet.update(cx, |sheet, cx| sheet.set_text("name", name, cx));
     }
@@ -2173,7 +2173,7 @@ fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window
     let page = w.client().settings_page("vault").ok()?;
     let row = page.row("items")?.items.iter().find(|item| item.title == title)?.clone();
     let form = row.actions.iter().find(|each| each.id == action)?.form.clone()?;
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: action.into(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: action.into(), form: form.into() }, cx));
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
@@ -2184,7 +2184,7 @@ fn vault_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("items").cloned()) else { return };
     let Some(add) = row.add.clone() else { return };
     let form = add.form.clone().expect("a form");
-    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: Box::new(form) }, cx));
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: form.into() }, cx));
     if let Some(sheet) = view.read(cx).form().cloned() {
         sheet.update(cx, |sheet, cx| {
             sheet.set_text("name", "Linear", cx);
