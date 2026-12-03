@@ -440,6 +440,8 @@ impl SideChatView {
             .accent()
             .pill()
             .disabled(!written || self.asking)
+            // (While it's asked, on Send itself: its row has no spinner, #5381.)
+            .loading(self.asking)
             .on_click(cx.listener(|this, _, _, cx| this.ask(cx)))
             .into_any_element();
         let attach = div().debug_selector(|| "side-chat-attach".into()).child(crate::composer::attach_button().on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))).into_any_element();
@@ -457,7 +459,7 @@ impl SideChatView {
                     .children(strip)
                     .child(crate::composer::field_line(self.field.clone(), [ask])),
             )
-            .child(crate::composer::row([attach], model, crate::composer::status_slot(self.asking, None, cx)))
+            .child(crate::composer::row([attach], model, None))
             .into_any_element()
     }
 }

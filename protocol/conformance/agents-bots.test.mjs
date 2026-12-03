@@ -223,3 +223,31 @@ test("New Bot saves the edited job and clears a suggestion's personality", {
     await harness.close();
   }
 });
+
+test("a bot saved in Plan runs normally without rewriting its saved mode", {skip: boxBinary().typescript, timeout: 90000}, async () => {
+  const harness = await scriptedCodex();
+  try {
+    const id = "gpt-test";
+    write(path.join(harness.home,"bin","bot-words.json"), fs.readFileSync(words));
+    write(path.join(harness.root,".codex","models_cache.json"),JSON.stringify({models:[{slug:id,display_name:"GPT Test",visibility:"list",priority:0}]}));
+    const listener = await harness.start();
+    const ask = (method,route,body) => request(listener,method,route,body,headers,45000);
+    const made = await ask("POST","kuvo/bots",{name:"Scout",model:{providerID:codex,id},request:"plan-bot"});
+    assert.equal(made.status,201,made.text);
+    const bot = made.json.bot;
+    await harness.idles(bot.session);
+    await harness.stop();
+    const sessionFile = path.join(harness.home,"agents","sessions",bot.session,"session.json");
+    const botFile = path.join(harness.home,"bots",bot.id,"bot.json");
+    write(sessionFile,JSON.stringify({...readJSON(sessionFile),agent:"plan"}));
+    write(botFile,JSON.stringify({...readJSON(botFile),mode:"plan"}));
+    await harness.start();
+    await harness.prompt(bot.session,"Do normal work");
+    await harness.idles(bot.session,2);
+    const turn = harness.sent("turn/start").find(turn=>turn.params.input?.some(part=>part.text?.includes("Do normal work")));
+    assert.ok(turn,JSON.stringify(harness.sent("turn/start")));
+    assert.equal(turn.params.collaborationMode.mode,"default");
+    assert.equal(readJSON(sessionFile).agent,"plan");
+    assert.equal(readJSON(botFile).mode,"plan");
+  } finally { await harness.close(); }
+});

@@ -57,7 +57,10 @@ impl Service {
             wanted.extend(node.parent.iter().chain(node.starters.iter()).cloned());
             headers.insert(id, (folder, session));
         }
+        let mut observed = self.observed_stamps.lock().expect("usage file observations");
+        let mut observations = Vec::new();
         let tx = db.transaction()?;
+        let changes = tx.total_changes();
         let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
         let started = seq;
         let nodes = headers
@@ -97,8 +100,14 @@ impl Service {
                     .map(|(len, mtime)| (len, mtime.map(|n| n.to_string()))))
             ));
             let checkpoint = format!("scan/rust-transcript-v1/{id}");
-            let before = get(&tx, &checkpoint)?
+            let durable = get(&tx, &checkpoint)?
                 .and_then(|v| serde_json::from_value::<TranscriptCheckpoint>(v).ok());
+            let before = durable.as_ref().map(|durable| {
+                observed
+                    .get(id)
+                    .filter(|(kept, _)| kept == durable)
+                    .map_or(durable, |(_, latest)| latest)
+            });
             let line = lineage::line_of(&tx, id)?;
             let lineage = line.root.as_str();
             let bot = line.bot.as_deref();
@@ -108,6 +117,8 @@ impl Service {
             let agent = kuvo_store::files::text_of(&folder.join("agent.json"))
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
                 .unwrap_or_default();
+            let transcript_changes = tx.total_changes();
+            let transcript_sequence = seq;
             let threads = native_index::threads(&tx, id, &agent)?;
             let header = hash(&json!([
                 session["title"],
@@ -120,10 +131,7 @@ impl Service {
                 "skills-v1-buckets-v2",
                 threads
             ]));
-            if before
-                .as_ref()
-                .is_some_and(|b| b.stamp == stamp && b.header == header)
-            {
+            if before.is_some_and(|b| b.header == header && b.stamp == stamp) {
                 continue;
             }
             let mut decoded = 0;
@@ -233,7 +241,10 @@ impl Service {
                     let thread = threads.get(account_provider).map(String::as_str);
                     if let Some(thread) = thread {
                         tx.execute(
-                            "INSERT OR REPLACE INTO native_step VALUES(?,?,?,?,?)",
+                            "INSERT INTO native_step VALUES(?,?,?,?,?)
+                     ON CONFLICT(key) DO UPDATE SET session=excluded.session,provider=excluded.provider,thread=excluded.thread,created=excluded.created
+                     WHERE native_step.session IS NOT excluded.session OR native_step.provider IS NOT excluded.provider
+                        OR native_step.thread IS NOT excluded.thread OR native_step.created IS NOT excluded.created",
                             params![key, id, account_provider, thread, created],
                         )?;
                     } else {
@@ -282,7 +293,6 @@ impl Service {
                     )?);
                 }
                 let from = before
-                    .as_ref()
                     .filter(|b| b.header == header)
                     .and_then(|b| b.cursor.as_ref())
                     .filter(|old| {
@@ -319,26 +329,51 @@ impl Service {
                     decoded += 1;
                 }
             }
-            set(
-                &tx,
-                &checkpoint,
-                &serde_json::to_value(TranscriptCheckpoint {
-                    stamp,
-                    header,
-                    cursor,
-                    decoded,
-                })?,
-            )?;
+            // A streamed fragment can advance the transcript's cursor without
+            // adding usage. Persist the checkpoint with actual index changes;
+            // otherwise remember it only in memory. A restart can safely read
+            // those uncounted fragments again from the durable cursor.
+            let next = TranscriptCheckpoint {
+                stamp,
+                header,
+                cursor,
+                decoded,
+            };
+            if durable.as_ref().is_none_or(|old| old.header != next.header)
+                || tx.total_changes() != transcript_changes
+                || seq != transcript_sequence
+            {
+                set(&tx, &checkpoint, &serde_json::to_value(next)?)?;
+                observations.push((id.clone(), None));
+            } else if let Some(durable) = durable {
+                observations.push((id.clone(), Some((durable, next))));
+            }
         }
         set(&tx, "sequence", &json!(seq))?;
-        // Native histories and engine observations have not been scanned by this reader yet.
-        set(
-            &tx,
-            "rust-portable-scan",
-            &json!({"scanned":now,"issues":[]}),
-        )?;
-        set(&tx, "rust-local-scan", &json!(now))?;
+        // The catch-up and every changed checkpoint land atomically with the data.
+        // Merely confirming that the index is up to date doesn't need a disk write.
+        if repair || tx.total_changes() != changes {
+            set(
+                &tx,
+                "rust-portable-scan",
+                &json!({"scanned":now,"issues":[]}),
+            )?;
+            set(&tx, "rust-local-scan", &json!(now))?;
+        }
         tx.commit()?;
+        // A failed transaction cannot leave remembered observations ahead of its
+        // checkpoints. Limit memory to 512 observations.
+        for (id, observation) in observations {
+            if let Some(observation) = observation {
+                if observed.len() >= 512 && !observed.contains_key(&id) {
+                    observed.pop_first();
+                }
+                observed.insert(id, observation);
+            } else {
+                observed.remove(&id);
+            }
+        }
+        self.remember_counted(now);
         Ok(lines_changed || seq != started)
     }
     /// Once opened, reads are served straight from SQLite. A query just before the first

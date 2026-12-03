@@ -1133,6 +1133,31 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   assert.equal(after.decoded,1);
   const view=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
   assert.equal(view.json.data.totals.tokens,before.json.data.totals.tokens+13);
+  // A new incomplete step advances the transcript revision but contributes no usage.
+  // It must not dirty the durable index; its completion still advances the checkpoint.
+  const pending={id:'step_pending',type:'assistant',time:{created:Date.now()},model:{providerID:'codex-cli',id:'gpt-test'},content:[]};
+  const change=(message,insert)=>{
+    const db=new DatabaseSync(transcript);
+    try{
+      const body=JSON.stringify(message);
+      if(insert)db.prepare('INSERT INTO message(position,id,body,insight) VALUES((SELECT MAX(position)+1 FROM message),?,?,?)').run(message.id,body,body);
+      else db.prepare('UPDATE message SET body=?,insight=? WHERE id=?').run(body,body,message.id);
+      return db.prepare('SELECT revision FROM insight_revision WHERE id=1').get().revision;
+    }finally{db.close();}
+  };
+  const scanned=view.json.data.coverage[0].scanned;
+  const pendingRevision=change(pending,true);
+  assert.ok(pendingRevision>newRevision);
+  await until(async()=>{
+    const r=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+    return r.json.data.coverage[0].scanned>scanned&&r.json.data.totals.calls===view.json.data.totals.calls;
+  },'The incomplete step was not observed');
+  assert.equal(checkpoint().cursor.revision,newRevision,'An incomplete step unnecessarily wrote a durable checkpoint');
+  const completeRevision=change({...pending,time:{...pending.time,completed:Date.now()},tokens:{input:20,output:10,cache:{read:0,write:0}}},false);
+  await until(()=>checkpoint()?.cursor?.revision===completeRevision,'The completed step was not counted after a no-op revision');
+  const complete=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
+  assert.equal(complete.json.data.totals.calls,view.json.data.totals.calls+1);
+  assert.equal(complete.json.data.totals.tokens,view.json.data.totals.tokens+30);
 });
 
 test('native Claude calls replace portable estimates without counting private logs or replays', async t => {

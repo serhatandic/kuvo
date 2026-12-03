@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use serde::Deserialize;
 
 mod bell_notices;
+mod bot_import;
 mod file_previews;
 mod generate;
 mod project_removal;
@@ -240,6 +241,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_session_actions(&mut answers)?;
     extend_session_unread(&mut answers)?;
     bell_notices::extend(&mut answers)?;
+    bot_import::extend(&mut answers)?;
     file_previews::extend(&mut answers)?;
     extend_edit_resend(&mut answers)?;
     project_removal::extend(&mut answers)?;

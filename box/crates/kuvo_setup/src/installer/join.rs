@@ -427,6 +427,7 @@ async fn join_at(
                                 | SharedKind::SetupAnalytics
                                 | SharedKind::SetupInstructions
                                 | SharedKind::SetupQueueUse
+                                | SharedKind::SetupSubagents
                         ) {
                             link.put(&own, kind, entry.value, None, None)?;
                         }

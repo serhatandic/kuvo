@@ -294,7 +294,7 @@ pub(crate) fn register(
                 )));
             };
             if let Some(previous) = changed {
-                let mode = if agent.is_empty() { "build" } else { agent };
+                let mode = if agent.is_empty() || agent == "plan" { "build" } else { agent };
                 let mut data = serde_json::json!({ "sessionID": id, "agent": mode });
                 if !previous.is_null() {
                     data["previous"] = previous;
