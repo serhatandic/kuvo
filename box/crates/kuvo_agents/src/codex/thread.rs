@@ -321,6 +321,8 @@ struct Loaded {
     servers: String,
     compaction: String,
     subagents: Map<String, Value>,
+    skills: Option<PathBuf>,
+    disabled_skills: Vec<PathBuf>,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -790,6 +792,11 @@ impl Actor {
         let subagents = tokio::task::spawn_blocking(move || subagents.codex(&home))
             .await?
             .unwrap_or_default();
+        let skill_set =
+            crate::skills::for_turn(&self.shared.program.home, &self.directory, sink.as_ref()).await?;
+        let (plugin, disabled_skills) = skill_set.codex_plugin(&self.shared.program.home).await?;
+        let skills = plugin.map(|folder| folder.join("skills"));
+        server.use_skills(skills.clone()).await?;
         let mut config = subagents.clone();
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
@@ -865,6 +872,8 @@ impl Actor {
             servers: servers_key,
             compaction: compaction.id(),
             subagents,
+            skills,
+            disabled_skills,
         };
         if self.native.is_some()
             && self.loaded
@@ -872,6 +881,18 @@ impl Actor {
             && !self.state.contains_key(super::rewind::KEY)
         {
             return Ok(server);
+        }
+        if !loaded.disabled_skills.is_empty()
+            || self.loaded_with.as_ref().is_some_and(|old| !old.disabled_skills.is_empty())
+        {
+            // A thread override replaces the native list, so keep Codex's own settings.
+            let native = server.rpc
+                .request("config/read", Some(json!({"includeLayers": false})), Some(LOAD))
+                .await?;
+            let mut rules = native["config"]["skills"]["config"]
+                .as_array().cloned().unwrap_or_default();
+            rules.extend(loaded.disabled_skills.iter().map(|path| json!({"path": path, "enabled": false})));
+            config.insert("skills.config".into(), json!(rules));
         }
         let common = json!({
             "cwd": self.directory, "model": model, "developerInstructions": instructions, "config": config,

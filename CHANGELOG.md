@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Skills you add in Kuvo now work in every coding agent, and turning one off turns it off everywhere. Skills belonging to other tools stay in those tools.
+
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
 
 - Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files.

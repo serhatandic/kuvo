@@ -6,6 +6,7 @@ use kuvo_os::timer_fires::{self, Timer};
 use std::{
     collections::{BTreeSet, HashMap},
     io,
+    path::PathBuf,
     sync::{
         Arc, Mutex as Plain,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -22,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, Directory, Metadata},
-    rpc::{Framing, Incoming, Options, Rpc, RpcError},
+    rpc::{Failure, Framing, Incoming, Options, Rpc, RpcError},
 };
 
 use super::{
@@ -35,10 +36,18 @@ const INITIALIZE: Duration = Duration::from_secs(30);
 /// How long a stopped app-server, or a start under way, is waited for to end.
 const ENDS: Duration = Duration::from_secs(10);
 
+#[derive(Default)]
+struct SkillRoots {
+    current: Option<Vec<PathBuf>>,
+    // A thread may still reference an earlier projection. Keep it until this server ends.
+    kept: BTreeSet<PathBuf>,
+}
+
 /// An app-server, as it runs now.
 pub(super) struct Server {
     pub id: u64,
     pub rpc: Rpc,
+    skill_roots: Mutex<SkillRoots>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
     /// Who it's signed in as: it reads its sign-in as it starts, and keeps it.
@@ -57,6 +66,38 @@ pub(super) struct Server {
 }
 
 impl Server {
+    /// Extra roots belong to the app-server, not the launching CLI or its settings.
+    /// Serialize changes from its conversations, and tell adopted servers again.
+    pub(super) async fn use_skills(&self, root: Option<PathBuf>) -> io::Result<()> {
+        let roots: Vec<_> = root.into_iter().collect();
+        let mut previous = self.skill_roots.lock().await;
+        if previous.current.as_ref() == Some(&roots) {
+            return Ok(());
+        }
+        if let Some(folder) = roots.first().and_then(|root| root.parent()) {
+            if previous.kept.insert(folder.to_owned()) {
+                self.rpc.note(Metadata::from_iter([("codexSkills".into(), json!(previous.kept))])).await;
+            }
+        }
+        match self.rpc
+            .request(
+                "skills/extraRoots/set",
+                Some(json!({"extraRoots": roots})),
+                Some(INITIALIZE),
+            )
+            .await
+        {
+            Ok(_) => previous.current = Some(roots),
+            Err(Failure::Refused(error)) if error.code == -32601 && roots.is_empty()
+                && previous.current.is_none() && previous.kept.is_empty() => {
+                // Older app-servers without extra roots can still run with no Kuvo skills.
+                previous.current = Some(Vec::new());
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
     pub(super) fn child_of(&self, child: &str, parent: &str) {
         lock(&self.children).insert(child.into(), parent.into());
     }
@@ -518,6 +559,8 @@ impl Shared {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let kept_skills = controller.welcome.meta.get("codexSkills").cloned()
+            .and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -534,6 +577,7 @@ impl Shared {
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             rpc,
+            skill_roots: Mutex::new(SkillRoots { current: None, kept: kept_skills }),
             stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),
             compaction,
