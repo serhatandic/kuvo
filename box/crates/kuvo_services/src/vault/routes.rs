@@ -48,6 +48,14 @@ impl Resident {
         os_account: &Path,
         machine: Option<String>,
     ) -> Arc<Self> {
+        Self::with_store(home, account, os_account, machine, Vault::open(home, mac, launch))
+    }
+
+    pub fn new_fixture(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>) -> Arc<Self> {
+        Self::with_store(home, account, os_account, machine, Vault::open_fixture(home))
+    }
+
+    fn with_store(home: &Path, account: PathBuf, os_account: &Path, machine: Option<String>, vault: Vault) -> Arc<Self> {
         let bots = std::env::var_os("KUVO_BOTS")
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join("bots"));
@@ -55,7 +63,7 @@ impl Resident {
         Arc::new(Self {
             changes: tokio::sync::watch::channel(0).0,
             local: Mutex::new(Local {
-                vault: Vault::open(home, mac, launch),
+                vault,
                 activity: Activity::new(home),
                 clients: Clients::new(home),
                 bots,
@@ -86,13 +94,11 @@ impl Resident {
     }
 
     pub(super) fn holder_proof(&self, nonce: &str) -> Option<String> {
-        self.local.lock().ok()?.vault.unlock_proof("holder", nonce)
+        self.with(|local| Ok(local.vault.unlock_proof("holder", nonce))).ok().flatten()
     }
 
     pub(super) fn proved_holder_client(&self, covered: &str, proof: &str) -> bool {
-        self.local
-            .lock()
-            .is_ok_and(|local| local.vault.proves_unlock("client", covered, proof))
+        self.with(|local| Ok(local.vault.proves_unlock("client", covered, proof))).unwrap_or(false)
     }
 
     pub(crate) fn settings_client(&self, request: &DispatchRequest) -> Result<VerifiedVaultClient> {
@@ -116,56 +122,32 @@ impl Resident {
         });
         self.route::<post_kuvo_vault_unlock::Spec>(routes, |local, request, _, _verified| {
             if local.vault.made() && !local.vault.on_host() {
-                let body = body(request);
-                if !body
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .is_some_and(|key| local.vault.unlock(key))
-                {
+                let given = body(request);
+                let key = given.get("key").and_then(Value::as_str).unwrap_or_default();
+                if !local.vault.unlock_legacy(key)? {
                     return Err(Error::refused(403, "That isn't this vault's key."));
                 }
             }
             Ok(json!(local.state()?))
         });
+        // Kept for mixed-version clients, but never export a system-held key.
         self.route::<post_kuvo_vault_key::Spec>(routes, |local, request, _, verified| {
-            if local.vault.on_host() {
-                return Err(Error::refused(
-                    409,
-                    "This Mac's vault is its Keychain: it has no key to give.",
-                ));
-            }
-            if local.client_as(request, verified).is_err()
-                && !local.clients.key_request(body(request))
-            {
+            if local.client_as(request, verified).is_err() && !local.clients.key_request(body(request)) {
                 return Err(Error::refused(403, CLIENTS_ONLY));
             }
-            let key = if local.vault.made() {
-                local
-                    .vault
-                    .unlock_key()
-                    .ok_or_else(|| Error::refused(423, LOCKED))?
-            } else {
-                local.vault.make()?
-            };
-            Ok(json!({ "key": key.expose() }))
+            Err(Error::refused(409, "This computer keeps its own vault key. Add an item to make the vault."))
         });
         self.route::<post_kuvo_vault_items::Spec>(routes, |local, request, _, verified| {
             let by = local.client_as(request, verified)?;
-            let key = if local.vault.made() {
-                None
-            } else {
+            if !local.vault.made() {
                 // Avoid provisioning an empty vault when the first mutation's
                 // existing audit journal already refuses it.
                 local.activity.check(&[])?;
-                Some(local.vault.make()?)
-            };
+                local.vault.make()?;
+            }
             local.require_unlocked()?;
             let item = local.vault.add_logged(body(request), millis(), Some(by))?;
-            let mut answer = json!({ "item": item });
-            if let Some(key) = key {
-                answer["key"] = json!(key.expose());
-            }
-            Ok(answer)
+            Ok(json!({ "item": item }))
         });
         self.route::<patch_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
@@ -517,7 +499,10 @@ impl kuvo_setup::backup::vault::VaultBackend for Resident {
         let mut given = item.metadata;
         given.insert("name".into(), Value::String(item.name));
         given.insert("values".into(), serde_json::to_value(item.values)?);
-        self.with(|local| local.vault.add(given, millis()).map(|_| ()))
+        self.with(|local| {
+            if !local.vault.made() { local.vault.make()?; }
+            local.vault.add(given, millis()).map(|_| ())
+        })
             .map_err(backup_error)
     }
 }

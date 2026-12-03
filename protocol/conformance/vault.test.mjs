@@ -58,16 +58,26 @@ async function create(box, secret) {
   const ask = box.connect(await proc.ready());
   assert.equal((await ask("GET", vault)).status, 403);
   const signedRequest = proof();
-  const made = await ask("POST", vault + "/key", signedRequest);
-  assert.equal(made.status, 200);
-  const key = made.json.key;
-  assert.ok(Buffer.from(key, "base64url").length === 32, "the client got an unlock key");
-  assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  let key;
+  if (boxBinary().typescript) {
+    const made = await ask("POST", vault + "/key", signedRequest);
+    assert.equal(made.status, 200);
+    key = made.json.key;
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  } else {
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 409);
+    assert.equal((await ask("POST", vault + "/key", signedRequest)).status, 403);
+  }
   const add = await ask("POST", vault + "/items", {
     kind: "login", name: "Example login", sites: ["https://EXAMPLE.test:443/go", "example.test"],
     username: "tester", values: { password: secret },
   }, header);
-  assert.equal(add.status, 200);
+  assert.equal(add.status, 200, add.text);
+  if (!boxBinary().typescript) {
+    assert.equal(add.json.key, undefined);
+    key = fs.readFileSync(path.join(box.home, "box/vault/test-system-key")).toString("base64url");
+  }
+  assert.equal(Buffer.from(key, "base64url").length, 32);
   assert.deepEqual(add.json.item.sites, ["example.test"]);
   assert.deepEqual(add.json.item.fields, ["password"]);
   assert.ok(!add.text.includes(secret), "item metadata hides the value");
@@ -99,13 +109,57 @@ test("a machine vault keeps its secret through a restart and only clients can co
   const next = box.start();
   const again = box.connect(await next.ready());
   const locked = await again("GET", vault, undefined, header);
-  assert.equal(locked.json.state.locked, true);
-  assert.deepEqual(locked.json.items, []);
-  assert.equal((await again("POST", vault + "/unlock", { key: value() })).status, 403);
-  assert.equal((await again("POST", vault + "/unlock", { key })).json.locked, false);
+  assert.equal(locked.json.state.locked, boxBinary().typescript);
+  if (boxBinary().typescript) {
+    assert.deepEqual(locked.json.items, []);
+    assert.equal((await again("POST", vault + "/unlock", { key: value() })).status, 403);
+    assert.equal((await again("POST", vault + "/unlock", { key })).json.locked, false);
+  } else {
+    assert.deepEqual(locked.json.items, [item]);
+  }
   assert.deepEqual((await again("POST", itemPath + "/same", { values: { password: secret } }, header)).json, { same: true });
   checkNoPlaintext(box.home, [secret, key]);
   assert.ok(!next.log().includes(secret) && !next.log().includes(key), "restart log hides secret material");
+});
+
+test("a legacy vault accepts its old key once and keeps the items across the next restart", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Legacy");
+  const secret = value();
+  const { proc, key, item } = await create(box, secret);
+  await proc.stop();
+  const store = path.join(box.home, "box/vault/test-system-key");
+  fs.rmSync(store);
+  const legacy = box.start();
+  const ask = box.connect(await legacy.ready());
+  assert.equal((await ask("GET", vault, undefined, header)).json.state.locked, true);
+  assert.equal((await ask("POST", vault + "/unlock", { key: value() })).status, 403);
+  assert.equal(fs.existsSync(store), false);
+  assert.equal((await ask("POST", vault + "/unlock", { key })).json.locked, false);
+  await legacy.stop();
+  const restarted = box.start();
+  const again = box.connect(await restarted.ready());
+  const listed = await again("GET", vault, undefined, header);
+  assert.equal(listed.json.state.locked, false);
+  assert.deepEqual(listed.json.items, [item]);
+  assert.deepEqual((await again("POST", vault + "/items/" + item.id + "/same", { values: { password: secret } }, header)).json, { same: true });
+});
+
+test("a malformed vault fixture refuses instead of falling back to the computer's key store", {
+  skip: boxBinary().typescript,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Invalid fixture", boxBinary(), () => ({ KUVO_TEST_VAULT_STORE: "invalid" }));
+  const ask = box.connect(await box.start().ready());
+  const answer = await ask("POST", vault + "/items", {
+    kind: "login", name: "Example", sites: ["fixture.test"], values: { password: value() },
+  }, header);
+  assert.equal(answer.status, 503);
+  assert.match(answer.json.message, /isolated home/);
+  assert.equal(fs.existsSync(path.join(box.home, "box/vault/key.json")), false);
+  assert.equal(fs.existsSync(path.join(box.home, "box/vault/test-system-key")), false);
 });
 
 test("a damaged vault activity journal refuses a mutation before changing its item", {
@@ -748,11 +802,14 @@ test("a vault point needs its own recovery key and restores fresh items without 
   const { id, recoveryKey } = exported.json;
   assert.ok(Buffer.from(recoveryKey, "base64url").length === 32 && ![key, computerKey].includes(recoveryKey), "vault point has a separate key");
   const receive = target.connect(await target.start().ready());
-  assert.equal((await receive("POST", vault + "/key", {}, header)).status, 200);
+  if (boxBinary().typescript) {
+    assert.equal((await receive("POST", vault + "/key", {}, header)).status, 200);
+  }
   for (const [key, status] of [[computerKey, 409], [recoveryKey, 200]]) {
     const reply = await receive("POST", backup + "/import", { destination, source, id, recoveryKey: key, confirm: true }, header);
     assert.equal(reply.status, status, reply.json?.message);
     if (status === 200) assert.deepEqual(reply.json, { imported: 1, skipped: [], grants: "approval required" });
+    else if (!boxBinary().typescript) assert.equal((await receive("GET", vault, undefined, header)).json.state.made, false);
   }
   const restored = await receive("GET", vault, undefined, header);
   assert.deepEqual(restored.json.grants, []);
