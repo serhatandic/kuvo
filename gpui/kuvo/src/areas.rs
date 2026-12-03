@@ -119,6 +119,8 @@ pub enum Go {
     Reinstall,
     /// Marketplace › Agents (from New Bot).
     Marketplace,
+    /// Back, as the window's Back button (New Bot's Cancel).
+    Back,
     /// Marketplace › Apps › Your Servers (from a computer's Agents tab in Settings): that
     /// computer's (its key; none: the window's).
     Servers(Option<String>),
@@ -239,6 +241,7 @@ impl AreaView {
                         // The list as the box says it now (what a change answered shows meanwhile).
                         BotsEvent::Changed => this.shown(cx),
                         BotsEvent::Marketplace => cx.emit(Go::Marketplace),
+                        BotsEvent::Back => cx.emit(Go::Back),
                     }),
                     // Its sheet dims the sidebar too: redrawn as it opens and closes.
                     cx.observe(page, |_, _, cx| cx.notify()),

@@ -596,6 +596,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
     // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
     Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
+    // A project in a long temporary folder (#5450); the same where its folder can't go to the Trash.
+    Screen { slug: "remove-project-folder-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
+    Screen { slug: "remove-project-long-path", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
+    // The same, on a computer whose box can only say it can't, as one before projects.remove.remote (#5450).
+    Screen { slug: "remove-project-kept-older", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
+    // Another computer's project, removed from here (#5451): there, and away.
+    Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
+    Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
     Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -621,6 +629,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-chat", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_chat) },
     // New Bot (#5338): empty, filled in, started from a suggestion, and in a narrow window.
     Screen { slug: "bot-new", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
+    // New Bot's model picker open: its first row, the model the box starts a bot on (#5454).
+    Screen { slug: "bot-new-model-picker", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new) },
     Screen { slug: "bot-new-filled", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_filled) },
     Screen { slug: "bot-new-suggestion", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
     Screen { slug: "bot-new-narrow", width: 620., height: 960., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bot_new_suggestion) },
@@ -772,6 +782,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Another computer's project has its menu too, Remove Project in it (#5451).
+    Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
@@ -1114,6 +1126,19 @@ fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, 
     workspace.pick_delete_folder(true, cx);
 }
 
+/// A project kept in a long temporary folder, as an agent's run can leave one.
+const LONG_FOLDER: &str = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work";
+
+/// Remove Project's confirm for a project in [`LONG_FOLDER`].
+fn remove_project_long_path(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project(LONG_FOLDER, window, cx);
+}
+
+/// Remove Project's confirm for devbox's Billing, asked from this computer.
+fn remove_project_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx);
+}
+
 /// Settings › Appearance with the Work Queue and Insights hidden from the rail.
 fn yours_appearance_sidebar(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     for slug in ["queue", "insights"] {
@@ -1417,7 +1442,7 @@ fn bot_chat_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
 }
-/// New Bot, filled in by hand: a name, a job, its face, a personality and a project.
+/// New Bot, filled in by hand: a name, a job, its face and a personality.
 fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "new", window, cx);
     bots_page(workspace, cx).update(cx, |page, cx| {
@@ -1428,7 +1453,6 @@ fn bot_new_filled(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         page.act(BotAct::FormColor("coral".into()), cx);
         page.act(BotAct::FormShape("gem".into()), cx);
         page.act(BotAct::FormPersonality(Some("preset.straight".into())), cx);
-        page.act(BotAct::FormProject(Some("/Users/sam/Projects/website".into())), cx);
     });
 }
 /// New Bot, started from a suggestion (Compass).
@@ -3802,6 +3826,23 @@ fn main() -> anyhow::Result<()> {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
                 }
             }
+            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept" | "remove-project-kept-older") {
+                use kuvo_box::transport::{Request, Transport as _};
+                let route = format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(LONG_FOLDER));
+                stand_in.send(&Request::put(route, serde_json::json!({}))).expect("a project");
+            }
+            if matches!(screen.slug, "remove-project-folder-kept" | "remove-project-kept-older") {
+                stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer.");
+                if screen.slug == "remove-project-kept-older" {
+                    stand_in.set_lacks(&["projects.remove.remote"]);
+                }
+            }
+            if screen.slug.starts_with("remove-project-elsewhere") || screen.slug == "project-menu-elsewhere" {
+                stand_in.share_setup_lists();
+                if screen.slug.ends_with("-away") {
+                    stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
+                }
+            }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
             }
@@ -4967,7 +5008,7 @@ fn main() -> anyhow::Result<()> {
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
             // right-click on the rail's Work Queue.
-            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read" | "project-menu-elsewhere") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-rail-dot" => "rail-bots",
@@ -4975,6 +5016,7 @@ fn main() -> anyhow::Result<()> {
                     "tooltip-computer-dot" => "computer-dot-key_studio",
                     "projects-menu-read-all" => "header-projects",
                     "project-menu-read" => "project-Website",
+                    "project-menu-elsewhere" => "project-Billing",
                     _ => "rail-queue",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
@@ -4983,7 +5025,7 @@ fn main() -> anyhow::Result<()> {
                 let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(name).copied()).expect("the mark is drawn").center();
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read" | "project-menu-elsewhere") {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
                         // (On the menu, as a hand would go: the button's tooltip doesn't show.)
@@ -4994,6 +5036,21 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
                 cx.advance_clock(std::time::Duration::from_millis(550));
+                cx.run_until_parked();
+                cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
+            }
+            // A click on New Bot's model picker, open over the page.
+            if screen.slug == "bot-new-model-picker" {
+                use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+                let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("new-model-menu").copied()).expect("the model picker is drawn").center();
+                cx.update_window(any, |_, window, cx| {
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    window.refresh();
+                })?;
                 cx.run_until_parked();
                 cx.update(|cx| { cx.remove_global::<kuvo::shot_points::ShotPoints>(); });
             }
