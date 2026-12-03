@@ -273,7 +273,7 @@ impl Library {
     }
 
     /// A joining computer brings live personalities only. The main's same-named one wins.
-    pub fn include_joining(&mut self, offered: &Value) -> Result<std::collections::BTreeMap<String, String>, Error> {
+    pub(crate) fn include_joining(&mut self, offered: &Value) -> Result<std::collections::BTreeMap<String, String>, Error> {
         let mut map = std::collections::BTreeMap::new();
         for entry in Self::entries(offered) {
             let Take::Live(mut entry) = entry else { continue };

@@ -39,7 +39,7 @@ impl Feed {
     }
 
     /// An account's sign-in, name or place on this computer changed.
-    pub fn account_changed(&self, provider: &crate::accounts::Provider) {
+    pub(crate) fn account_changed(&self, provider: &crate::accounts::Provider) {
         self.emit(
             "kuvo.agent.account.changed",
             serde_json::json!({"integrationID": provider.to_string()}),
@@ -49,7 +49,7 @@ impl Feed {
     /// An account changed from a client (added, renamed, removed, a key given, signed out), told
     /// to clients in the engine's words: they read their accounts again, and with `models`, the
     /// models they can pick.
-    pub fn tell_clients(&self, provider: &crate::accounts::Provider, models: bool) {
+    pub(crate) fn tell_clients(&self, provider: &crate::accounts::Provider, models: bool) {
         self.emit("integration.updated", serde_json::json!({"integrationID": provider.to_string()}));
         if models {
             self.emit("model.updated", serde_json::json!({}));

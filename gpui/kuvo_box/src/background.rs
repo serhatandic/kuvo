@@ -3,8 +3,6 @@
 //! box lists them (`kuvo/work/background/<session>`), read again as the box says it changed
 //! (`kuvo/work/background/events`). A command's output is read and it's stopped where it runs.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 use serde_json::json;
 
@@ -98,26 +96,6 @@ pub struct Background {
     pub subagents: Vec<Subagent>,
 }
 
-/// How many of each run for a session, as `kuvo/work/background` counts them.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Counted {
-    #[serde(default)]
-    pub commands: u32,
-    #[serde(default)]
-    pub subagents: u32,
-    #[serde(default)]
-    pub tasks: u32,
-    #[serde(default)]
-    pub since: f64,
-}
-
-/// Every session with something running besides its turn, by its id.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-pub struct Counts {
-    #[serde(default)]
-    pub sessions: BTreeMap<String, Counted>,
-}
-
 /// What a read of a command's output found, as Output shows it (KuvoClient's `ShellRead`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
@@ -170,11 +148,6 @@ impl BoxClient {
     pub fn follow_session_background(&self, session: &str) -> Follow<Followed<Background>> {
         let route = format!("kuvo/work/background/{}", paths::segment(session));
         follow_lines(self, format!("{route}/events"))
-    }
-
-    /// How many run for each session, now and as it changes.
-    pub fn follow_background(&self) -> Follow<Followed<Counts>> {
-        follow_lines(self, "kuvo/work/background/events".into())
     }
 
     /// Stops a command it left running: its agent hears that it ended, with what it printed.

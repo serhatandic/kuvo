@@ -154,7 +154,7 @@ pub fn default_for(appearance: Appearance) -> &'static BuiltIn {
 }
 
 /// Kuvo Light: faintly cool greys, the calm blue accent, and one amber.
-pub fn kuvo_light() -> Palette {
+pub(crate) fn kuvo_light() -> Palette {
     Palette {
         background: hex(0xF1F1F3),
         sidebar: hex(0xF8F8F9),
@@ -205,7 +205,7 @@ pub fn kuvo_light() -> Palette {
 }
 
 /// Kuvo Dark: even steps between the surfaces, quieter rings, and links in a softer blue.
-pub fn kuvo_dark() -> Palette {
+pub(crate) fn kuvo_dark() -> Palette {
     Palette {
         background: hex(0x0F0F11),
         sidebar: hex(0x151517),
@@ -360,7 +360,7 @@ pub fn dusk() -> Palette {
 }
 
 /// High Contrast Light: black text, borders you can see, stronger washes, crisp faint text.
-pub fn high_contrast_light() -> Palette {
+pub(crate) fn high_contrast_light() -> Palette {
     Palette {
         background: hex(0xEBEBEB),
         sidebar: hex(0xF5F5F5),
@@ -411,7 +411,7 @@ pub fn high_contrast_light() -> Palette {
 }
 
 /// High Contrast Dark: black, white text, visible borders, stronger washes, crisp faint text.
-pub fn high_contrast_dark() -> Palette {
+pub(crate) fn high_contrast_dark() -> Palette {
     Palette {
         background: hex(0x000000),
         sidebar: hex(0x080808),

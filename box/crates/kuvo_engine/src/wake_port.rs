@@ -13,7 +13,7 @@ use crate::{
 /// What a wake-up's message starts with, as the Mac words it.
 pub const WAKE_MARKER: &str = "[Wake-up] ";
 /// Who a wake-up waiting on the box is from, as its queue shows it.
-pub const WAKE_FROM: &str = "Wake-up";
+pub(crate) const WAKE_FROM: &str = "Wake-up";
 
 /// Why a conversation couldn't be asked or written to now; a later round tries again.
 #[derive(Debug)]

@@ -71,7 +71,7 @@ pub async fn starting_model(engine: &BotEngine) -> Option<Value> {
 
 /// What a conversation is told as a bot (its `kuvo.bot` entry): its words, `Some(None)` for none,
 /// `None` where that can't be read.
-pub async fn told_there(engine: &BotEngine, session: &str) -> Option<Option<String>> {
+pub(crate) async fn told_there(engine: &BotEngine, session: &str) -> Option<Option<String>> {
     engine.agent_told(session, "kuvo.bot").await
 }
 

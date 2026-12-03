@@ -15,7 +15,8 @@ mod servers;
 mod settings_servers;
 pub mod sign_ins;
 
-pub use places::{TOOL_SERVER_NAME, ToolPlaces};
+pub use places::ToolPlaces;
+pub(crate) use places::TOOL_SERVER_NAME;
 pub use servers::{ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
 pub use settings_servers::{EngineApi, SettingsServers};
 

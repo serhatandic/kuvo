@@ -324,7 +324,7 @@ impl Identity {
         })
     }
 
-    pub fn self_peer(&self, kind: ComputerKind, name: &str) -> Peer {
+    pub(crate) fn self_peer(&self, kind: ComputerKind, name: &str) -> Peer {
         Peer {
             key: self.public.clone(),
             sign: Some(self.sign.clone()),
@@ -389,7 +389,7 @@ impl Link {
             .ok_or(Error::Conflict)
     }
 
-    pub fn member_list(&self) -> Result<Membership, Error> {
+    pub(crate) fn member_list(&self) -> Result<Membership, Error> {
         let setup = self.setup()?;
         if self.shared_setup.as_ref() != Some(&setup.position.id) {
             return Err(Error::Invalid("shared setup scope"));
@@ -399,11 +399,11 @@ impl Link {
 
     /// Only signed, admitted former members can be historical usage origins.
     /// Keep this authority check shared by backup restore and live Insights.
-    pub fn historical_insight_origins(&self) -> Result<BTreeMap<String, String>, Error> {
+    pub(crate) fn historical_insight_origins(&self) -> Result<BTreeMap<String, String>, Error> {
         let setup = self.setup()?;
         self.historical_insight_origins_for(Some(&setup.position.id))
     }
-    pub fn historical_insight_origins_for(
+    pub(crate) fn historical_insight_origins_for(
         &self,
         scope: Option<&str>,
     ) -> Result<BTreeMap<String, String>, Error> {
@@ -647,7 +647,7 @@ impl Link {
         Ok(proof)
     }
 
-    pub fn check_capacity(&self) -> Result<(), Error> {
+    pub(crate) fn check_capacity(&self) -> Result<(), Error> {
         if serde_json::to_vec(&self.shared)
             .expect("shared values serialize")
             .len()

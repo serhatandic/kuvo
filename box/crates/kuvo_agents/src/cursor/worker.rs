@@ -23,7 +23,7 @@ use crate::{
 
 pub const CURSOR_SDK: &str = "1.5.3";
 // Retire this compatibility entry only once no supported predecessor holder remains.
-pub const PREVIOUS_CURSOR_SDK: &str = "1.0.35";
+pub(crate) const PREVIOUS_CURSOR_SDK: &str = "1.0.35";
 
 const WORKER_SCRIPT: &str = r#"import { dirname, join } from "node:path"
 import { createRequire } from "node:module"
@@ -129,7 +129,7 @@ pub struct SidecarError {
 }
 
 impl SidecarError {
-    pub fn from_rpc(error: &Value) -> Self {
+    pub(crate) fn from_rpc(error: &Value) -> Self {
         let d = error.get("data").unwrap_or(error);
         let status = d["status"].as_u64().and_then(|c| u16::try_from(c).ok());
         Self {
@@ -149,7 +149,7 @@ impl SidecarError {
     }
 }
 
-pub fn stderr_tail(text: &str, fallback: &str) -> String {
+pub(crate) fn stderr_tail(text: &str, fallback: &str) -> String {
     let lines: Vec<_> = text.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(3)..].join("\n");
     if tail.is_empty() {
@@ -159,7 +159,7 @@ pub fn stderr_tail(text: &str, fallback: &str) -> String {
     }
 }
 
-pub fn ensure_script(runtime_dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
+pub(crate) fn ensure_script(runtime_dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
     fs::create_dir_all(runtime_dir)?;
     let script = runtime_dir.join("kuvo-cursor-worker.mjs");
     if fs::read_to_string(&script).ok().as_deref() != Some(WORKER_SCRIPT) {
@@ -172,7 +172,7 @@ pub fn ensure_script(runtime_dir: &Path) -> io::Result<(PathBuf, PathBuf)> {
     Ok((script, config))
 }
 
-pub fn launch_args(script: &Path, config: &Path) -> Vec<OsString> {
+pub(crate) fn launch_args(script: &Path, config: &Path) -> Vec<OsString> {
     let mut cfg = OsString::from("--config=");
     cfg.push(config.as_os_str());
     vec![
@@ -182,7 +182,7 @@ pub fn launch_args(script: &Path, config: &Path) -> Vec<OsString> {
     ]
 }
 
-pub fn apply_cursor_dirs(env: &mut Environment, home_root: &Path) {
+pub(crate) fn apply_cursor_dirs(env: &mut Environment, home_root: &Path) {
     let cursor = home_root.join("agents/cursor");
     for (name, sub) in [
         ("CURSOR_DATA_DIR", "data"),
@@ -215,7 +215,7 @@ fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment) -> io::Re
     spawn.spawn()
 }
 
-pub async fn call_oneshot(
+pub(crate) async fn call_oneshot(
     bun: PathBuf,
     runtime_dir: PathBuf,
     env: Environment,
@@ -319,7 +319,7 @@ impl Attempt for LoginAttempt {
 pub type OnSignedIn =
     Box<dyn FnOnce(Value, Option<String>, Option<Vec<Value>>) -> io::Result<()> + Send>;
 
-pub async fn start_login(
+pub(crate) async fn start_login(
     bun: PathBuf,
     runtime_dir: PathBuf,
     env: Environment,

@@ -98,17 +98,17 @@ pub fn under<'a>(root: &str, all: &'a [Value]) -> Vec<&'a Value> {
 }
 
 /// Every session here that's someone's work, the latest first; none where a page can't be read.
-pub async fn all_work(engine: &BotEngine) -> Option<Vec<Value>> {
+pub(crate) async fn all_work(engine: &BotEngine) -> Option<Vec<Value>> {
     work_sessions(engine).await
 }
 
 /// As `all_work`, those put away too.
-pub async fn all_work_archived(engine: &BotEngine) -> Option<Vec<Value>> {
+pub(crate) async fn all_work_archived(engine: &BotEngine) -> Option<Vec<Value>> {
     super::catchup::work_sessions_as(engine, true).await
 }
 
 /// The sessions at work now.
-pub async fn working_now(engine: &BotEngine) -> HashSet<String> {
+pub(crate) async fn working_now(engine: &BotEngine) -> HashSet<String> {
     engine.running_ids().await
 }
 
@@ -465,7 +465,7 @@ impl Work {
     }
 
     /// Whether a conversation is here.
-    pub async fn has_session_here(&self, engine: &BotEngine, session: &str) -> bool {
+    pub(crate) async fn has_session_here(&self, engine: &BotEngine, session: &str) -> bool {
         let found = engine.session_data(session).await;
         found.is_ok_and(|found| found["id"] == session)
     }

@@ -9,7 +9,8 @@ pub(crate) mod turn;
 
 pub use allowance::{covers, remember};
 pub(crate) use settings::settings_object;
-pub use settings::{ConfigLocation, read_blocks};
+pub use settings::ConfigLocation;
+pub(crate) use settings::read_blocks;
 
 use crate::session::PermissionAsk;
 use serde::{Deserialize, Serialize};
