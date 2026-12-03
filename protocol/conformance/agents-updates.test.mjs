@@ -829,12 +829,20 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     codex.script("fresh codex", [["item/completed", { item: { type: "agentMessage", id: "a2", text: "Ran on v2." } }]]);
     codex.seed("ses_sbs_codex_1");
     codex.seed("ses_sbs_codex_2");
+    codex.seed("ses_sbs_codex_3");
   } }, async (box) => {
+    // A conversation already opened on the original shared server must also switch on its next turn.
+    await box.codex.prompt("ses_sbs_codex_3", "warm codex");
+    await box.codex.idles("ses_sbs_codex_3");
+    const warm = box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1);
+    assert.ok(warm);
     await box.codex.prompt("ses_sbs_codex_1", "hold codex");
-    await until(() => box.codex.sent("turn/start").length === 1, "Codex's first turn never started.");
+    await until(() => box.codex.sent("turn/start").length === 2, "Codex's held turn never started.");
     const firstStart = box.codex.heard().find((line) => line.argv);
     const v1 = stagedDirOf(box.codex.home, "codex", firstStart.script);
     assert.equal(firstStart.startedVersion, "1.0.0");
+    assert.equal(warm.pid, firstStart.pid);
+    assert.equal(box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1).pid, firstStart.pid);
 
     await box.known();
     const offered = await waitBellRow(box.listener, "codex", "available", "2.0.0");
@@ -860,10 +868,22 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     assert.ok(secondStart, "New turn should have started a new Codex process on v2");
     assert.equal(secondStart.startedVersion, "2.0.0");
     assert.equal(stagedDirOf(box.codex.home, "codex", secondStart.script), v2);
+    assert.equal(box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1).pid, secondStart.pid);
+
+    // An existing native thread resumes on the new shared server, not the old cached one.
+    await box.codex.prompt("ses_sbs_codex_3", "resume codex");
+    await box.codex.idles("ses_sbs_codex_3", 2);
+    const resumed = box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1);
+    assert.equal(resumed.pid, secondStart.pid);
+    assert.equal(resumed.message.params.threadId, warm.message.params.threadId);
+    assert.ok(fs.existsSync(path.join(box.codex.home, "run", "agents", "programs", "codex", v1)));
 
     // Release Turn 1: it finishes cleanly on v1, then v1 is automatically removed.
+    assert.equal((await box.codex.rows("ses_sbs_codex_1")).filter(row => row.type === "idle").length, 0);
     box.codex.go("codex-turn-go");
-    await box.codex.idles("ses_sbs_codex_1");
+    const ended = await box.codex.idles("ses_sbs_codex_1");
+    assert.equal(ended.find(row => row.type === "idle").outcome, "succeeded");
+    assert.ok(ended.some(row => row.type === "assistant" && row.content?.some(part => part.text === "Finished on v1.")));
     await until(() => !fs.existsSync(path.join(box.codex.home, "run", "agents", "programs", "codex", v1)),
       () => `Old Codex version ${v1} was not removed after Turn 1 finished: ${JSON.stringify(stagedDirs(box.codex.home, "codex"))}`, 15000);
     assert.deepEqual(stagedDirs(box.codex.home, "codex"), [v2]);
@@ -887,11 +907,16 @@ test("Claude Code updates side by side while a turn runs: new turns use the new 
     ]);
     claude.seed("ses_sbs_claude_1");
     claude.seed("ses_sbs_claude_2");
+    claude.seed("ses_sbs_claude_3");
     const listener = await claude.start();
 
+    await claude.prompt("ses_sbs_claude_3", "fresh claude");
+    await claude.idles("ses_sbs_claude_3");
+    const warm = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.equal(claude.heard().find(line => line.argv && line.pid === warm.pid).startedVersion, "1.0.0");
     await claude.prompt("ses_sbs_claude_1", "hold claude");
-    await until(() => claude.heard().some((line) => line.type === "user"), "Claude's first turn never started.");
-    const firstUser = claude.heard().find((line) => line.type === "user");
+    await until(() => claude.heard().filter(line => line.type === "user").length === 2, "Claude's held turn never started.");
+    const firstUser = claude.heard().filter(line => line.type === "user").at(-1);
     const firstStart = claude.heard().find((line) => line.argv && line.pid === firstUser.pid);
     const v1 = stagedDirOf(claude.home, "claude", firstStart.script);
     assert.equal(firstStart.startedVersion, "1.0.0");
@@ -915,15 +940,28 @@ test("Claude Code updates side by side while a turn runs: new turns use the new 
     // Start a new turn on another conversation while Turn 1 is still running on v1.
     await claude.prompt("ses_sbs_claude_2", "fresh claude");
     await claude.idles("ses_sbs_claude_2");
-    const secondUser = claude.heard().find((line) => line.type === "user" && line.pid !== firstUser.pid);
-    assert.ok(secondUser, "New Claude turn should have run on a new process");
+    const secondUser = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.notEqual(secondUser.pid, firstUser.pid, "New Claude turn should have run on a new process");
     const secondStart = claude.heard().find((line) => line.argv && line.pid === secondUser.pid);
     assert.equal(secondStart.startedVersion, "2.0.0");
     assert.equal(stagedDirOf(claude.home, "claude", secondStart.script), v2);
 
+    // A previously opened, quiet conversation also starts its next turn on the new version.
+    await claude.prompt("ses_sbs_claude_3", "fresh claude");
+    await claude.idles("ses_sbs_claude_3", 2);
+    const resumed = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.notEqual(resumed.pid, warm.pid);
+    const resumedStart = claude.heard().find(line => line.argv && line.pid === resumed.pid);
+    assert.equal(resumedStart.startedVersion, "2.0.0");
+    assert.equal(stagedDirOf(claude.home, "claude", resumedStart.script), v2);
+    assert.ok(fs.existsSync(path.join(claude.home, "run", "agents", "programs", "claude", v1)));
+
     // Release Turn 1: it finishes on v1, its outdated holder stops, and v1 is removed.
+    assert.equal((await claude.rows("ses_sbs_claude_1")).filter(row => row.type === "idle").length, 0);
     claude.go("claude-turn-go");
-    await claude.idles("ses_sbs_claude_1");
+    const ended = await claude.idles("ses_sbs_claude_1");
+    assert.equal(ended.find(row => row.type === "idle").outcome, "succeeded");
+    assert.ok(ended.some(row => row.type === "assistant" && row.content?.some(part => part.text === "Finished on v1.")));
     await until(() => !fs.existsSync(path.join(claude.home, "run", "agents", "programs", "claude", v1)),
       () => `Old Claude version ${v1} was not removed after Turn 1 finished: ${JSON.stringify(stagedDirs(claude.home, "claude"))}`, 15000);
     assert.deepEqual(stagedDirs(claude.home, "claude"), [v2]);
