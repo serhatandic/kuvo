@@ -321,6 +321,17 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
                 let needs = if agents { words_of("message").trim_end_matches('.').to_owned() } else { String::new() };
                 let line = match listed.len() {
                     1 => first,
+                    // OpenCode Go can keep the same key several times. These
+                    // are connection records, not independently proven plans.
+                    count if !agents && id == "opencode-go" => {
+                        let noun = if listed.iter().all(|one| one["type"] == "credential"
+                            && matches!(one["method"].as_str(), Some("key" | "api"))) {
+                            "saved key entries"
+                        } else {
+                            "connections"
+                        };
+                        format!("{first} · {count} {noun}")
+                    }
                     count => format!("{first} · {count} accounts"),
                 };
                 if needs.is_empty() { line } else { format!("{line} · {needs}") }
@@ -456,6 +467,20 @@ mod tests {
         ];
         let ids: Vec<_> = describe(&listed, true, &Default::default(), "lokum", &BTreeSet::new()).into_iter().map(|(account, _)| account["id"].as_str().unwrap().to_owned()).collect();
         assert_eq!(ids, ["claude-code", "claude-code@w0rk", "codex-cli", "antigravity"]);
+    }
+
+    #[test]
+    fn go_lists_saved_keys_not_a_count_of_subscriptions() {
+        let go = json!({
+            "id": "opencode-go", "name": "OpenCode Go", "methods": [{"type": "key"}],
+            "connections": [
+                {"type": "credential", "id": "cred_1", "label": "OpenCode Go 2", "method": "key"},
+                {"type": "credential", "id": "cred_2", "label": "OpenCode Go", "method": "key"}
+            ],
+        });
+        let (_, facts) = describe(&[go], false, &Default::default(), "Studio", &BTreeSet::new()).remove(0);
+        assert!(facts["line"].as_str().unwrap().ends_with(" · 2 saved key entries"), "{}", facts["line"]);
+        assert_eq!(facts["connections"].as_array().unwrap().len(), 2);
     }
 
     #[test]

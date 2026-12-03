@@ -251,7 +251,9 @@ fn account(value: &Value, offset: i128, now: u64, notices: bool) -> Option<Accou
             entitlement
         });
     let facts = Facts {
-        partial: false,
+        partial: value["partial"] == true,
+        window_set_read: (service == Provider::Claude).then(|| time(&value["windowSetRead"]))
+            .flatten().map(|t| clock(t, offset, now)),
         go_entitlement,
         no_allowance: value["noAllowance"].as_bool(),
         plan: words(&value["plan"], 100),
@@ -468,6 +470,9 @@ impl Book {
                 other.service == account.service
                     && other.identity.as_ref() == Some(identity)
                     && other.facts.problem.is_none()
+                    && (account.service != Provider::Claude
+                        || !other.windows.is_empty() && !other.facts.partial
+                            && other.windows.iter().all(|w| w.source == super::readings::Source::Usage))
                     && other.facts.checked.is_some_and(|at| {
                         at > 0 && at <= now && other.windows.iter().all(|w| w.fresh(now))
                     })
@@ -639,7 +644,11 @@ impl Book {
                 let mut current = old_id.as_ref().and_then(|id| trail.remove(id));
                 if let Some(existing) = current.as_mut() {
                     if let Some(candidate) = Trail::new(window) {
-                        existing.merge_accepted(&candidate, now);
+                        if account.service == Provider::Claude {
+                            existing.merge_claude_accepted(&candidate, now);
+                        } else {
+                            existing.merge_accepted(&candidate, now);
+                        }
                     }
                 } else {
                     current = Trail::new(window);

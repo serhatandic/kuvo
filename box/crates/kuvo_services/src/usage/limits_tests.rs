@@ -539,6 +539,81 @@ mod notice_and_peer_tests {
         assert_read(0.8);
     }
 
+    // Two real limits services exchange their peer readings. A direct Claude
+    // snapshot is the full maker view, whereas a turn only reports one meter.
+    #[tokio::test]
+    async fn claude_maker_snapshot_corrects_turn_values_and_resets_on_both_computers() {
+        use crate::usage::plan_facts::Facts;
+        let homes = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut services = Vec::new();
+        for (i, home) in homes.iter().enumerate() {
+            let key = format!("fixture-{i}");
+            let setup = kuvo_setup::SetupRuntime::prepare(home.path(), key.clone(), false, None)
+                .await.unwrap().start(None).unwrap();
+            services.push(Service::new(home.path().to_owned(),
+                settings::Service::new(home.path().to_owned(), setup.handle()),
+                Default::default(), key.clone(), key));
+        }
+        let [a, b] = services.as_slice() else { unreachable!() };
+        let at = START + 5 * MIN;
+        let shared = account();
+        let mut second = account();
+        second.provider = "claude-code@second".into();
+        second.account = Some("second".into());
+        second.identity = Some("0123456789abcdef".into());
+        let facts = |read| Facts { checked: Some(read), plan: Some("Max 5x".into()), ..Default::default() };
+        // A turn's rounded reset is later than the actual provider reset and
+        // the reported utilization is higher. Neither should pin the meter.
+        let turn = weekly(at - MIN, 0.94);
+        let maker = Window { source: Source::Usage, resets_at: Some(START + WEEK - MIN),
+            ..weekly(at, 0.21) };
+        let old_model = Window { id: "seven_day_opus".into(), model: Some("Opus".into()), ..turn.clone() };
+        a.observe(shared.clone(), vec![turn.clone(), old_model.clone()], at - MIN).unwrap();
+        a.observe_facts(shared.clone(), vec![maker.clone()], Some(facts(at)), at).unwrap();
+        b.observe_facts(shared.clone(), vec![turn.clone(), old_model], Some(Facts {
+            checked: Some(at - MIN), plan: Some("Pro".into()), ..Default::default()
+        }), at - MIN).unwrap();
+        b.observe(shared.clone(), vec![Window { read: at + MIN, ..turn }], at + MIN).unwrap();
+        b.observe_facts(shared.clone(), vec![], Some(Facts {
+            checked: Some(at + MIN),
+            problem: Some(crate::usage::plan_facts::Problem::changed("Claude")),
+            ..Default::default()
+        }), at + MIN).unwrap();
+        b.observe_facts(second, vec![Window { used: 0.07, ..maker.clone() }],
+            Some(facts(at)), at).unwrap();
+        let now = at + MIN;
+        a.peer_roster(&BTreeMap::from([("fixture-1".into(), "Laptop".into())]), None, now);
+        b.peer_roster(&BTreeMap::from([("fixture-0".into(), "Mini".into())]), None, now);
+        for (receiver, sender, key) in [(a,b,"fixture-1"), (b,a,"fixture-0")] {
+            let reading = Reading::from(&sender.peer_snapshot(None, now).wire(), now, None).unwrap();
+            receiver.take_peer(key, key, reading, now);
+            let answer = receiver.answer(now);
+            let rows = answer["data"]["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2, "{answer}");
+            let row = rows.iter().find(|r| r["id"] == shared.row(key)).unwrap();
+            assert_eq!(row["boxes"].as_array().unwrap().len(), 2);
+            assert_eq!(row["windows"].as_array().unwrap().len(), 1, "{row}");
+            assert_eq!(row["windows"][0]["used"], 0.21, "{row}");
+            assert_eq!(row["windows"][0]["resetsAt"], maker.resets_at.unwrap());
+            assert_eq!(row["usage"]["meters"][0]["value"], "21%");
+            assert_eq!(row["plan"], "Max 5x");
+            let other = rows.iter().find(|r| r["id"] != shared.row(key)).unwrap();
+            assert_eq!(other["windows"][0]["used"], 0.07);
+        }
+        // The next authenticated turn should not overwrite the fresh maker reading locally either.
+        a.observe(shared.clone(), vec![weekly(now + 1, 0.98)], now + 1).unwrap();
+        assert_eq!(a.answer(now + 1)["data"]["rows"][0]["windows"][0]["used"], 0.21);
+        let later = now + 12 * MIN;
+        a.observe_facts(shared, vec![], Some(Facts {
+            checked: Some(later),
+            problem: Some(crate::usage::plan_facts::Problem::changed("Claude")),
+            ..Default::default()
+        }), later).unwrap();
+        let stale = a.answer(later);
+        assert_eq!(stale["data"]["rows"][0]["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(stale["data"]["rows"][0]["plan"], "Max 5x");
+    }
+
     /// Two Claude accounts: this computer's own, and one signed in only on mini-local.
     /// Both are rows of the agent's one circle, with account names distinct from the computer that
     /// holds each one.
