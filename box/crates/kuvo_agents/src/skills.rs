@@ -683,14 +683,16 @@ async fn sweep(home: &Home) {
     let keep: std::collections::HashSet<PathBuf> = records
         .iter()
         .flat_map(|record| {
-            ["kuvoSkillSets", "codexSkills"].iter().flat_map(|key| {
-                record
-                    .meta
-                    .get(*key)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-            })
+            ["kuvoSkillSets", "codexSkills"]
+                .into_iter()
+                .flat_map(move |key| {
+                    record
+                        .meta
+                        .get(key)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                })
         })
         .filter_map(Value::as_str)
         .map(PathBuf::from)
