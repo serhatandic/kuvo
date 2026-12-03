@@ -58,6 +58,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const frames = events.frames();
   try {
     const first = (await frames.next()).value;
+    assert.deepEqual(first.setupUpdate.behindReasons, {});
     assert.equal(first.computers.find(row => row.sandbox?.id === "sandbox-1").sandbox.state, "starting");
     service.ready(bKey);
     await until(async () => (await sandbox(other))?.sandbox.state === "ready", "member sees ready");
@@ -83,12 +84,39 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const all = await call(other, "GET", "subscriptions");
   assert.equal(all.subscriptions.find(s => s.kind === "licence").status, "canceled");
   const sub = all.subscriptions.find(s => s.kind === "sandbox");
-  await call(other, "POST", "subscriptions/" + sub.id + "/change", { plan: "max", billing: "monthly" });
+  const upgraded = await call(other, "POST", "subscriptions/" + sub.id + "/change", { plan: "max", billing: "monthly" });
+  assert.deepEqual([upgraded.sandbox.plan, upgraded.sandbox.billing, upgraded.sandbox.pendingPlan, upgraded.sandbox.pendingBilling], ["max", "monthly", null, null]);
   await until(async () => (await sandbox(ask))?.sandbox.plan === "max", "main sees plan change");
-  const atRenewal = await call(ask, "POST", "subscriptions/" + sub.id + "/change", {plan:"pro",billing:"yearly"});
+  const periodOnly = await call(other, "POST", "subscriptions/" + sub.id + "/change", {plan:"max",billing:"yearly"});
+  assert.deepEqual([periodOnly.sandbox.plan, periodOnly.sandbox.billing, periodOnly.sandbox.pendingPlan, periodOnly.sandbox.pendingBilling], ["max", "monthly", "max", "yearly"]);
+  // The change response is authoritative even if subsequent list reads fail.
+  // Keep the already-known rental on both the owner and the calling member.
+  for (const client of [ask, other]) {
+    await until(async () => {
+      const row = (await sandbox(client))?.sandbox;
+      return row?.plan === "max" && row.billing === "monthly" && row.pendingPlan === "max" && row.pendingBilling === "yearly";
+    }, "both computers see the period-only schedule");
+  }
+  service.unavailable(true);
+  const atRenewal = await call(other, "POST", "subscriptions/" + sub.id + "/change", {plan:"pro",billing:"yearly"});
   assert.equal(atRenewal.sandbox.plan, "max");
   assert.equal(atRenewal.sandbox.pendingPlan, "pro");
   assert.equal(atRenewal.sandbox.pendingBilling, "yearly");
+  for (const client of [ask, other]) {
+    const rental = (await sandbox(client)).sandbox;
+    assert.deepEqual([rental.plan, rental.pendingPlan, rental.pendingBilling], ["max", "pro", "yearly"],
+      "the Computers row keeps the accepted schedule even when subscription reads fail");
+  }
+  service.unavailable(false);
+  for (const client of [ask, other]) {
+    const listed = (await call(client, "GET", "subscriptions")).subscriptions.find(s => s.id === sub.id);
+    assert.deepEqual([listed.sandbox.plan, listed.sandbox.pendingPlan, listed.sandbox.pendingBilling], ["max", "pro", "yearly"]);
+  }
+  service.renew();
+  await until(async () => {
+    const rental = (await sandbox(other))?.sandbox;
+    return rental?.plan === "pro" && rental.billing === "yearly" && rental.pendingPlan === null && rental.pendingBilling === null;
+  }, "the scheduled plan takes effect at renewal");
   service.renewalFailed();
   await until(async () => (await sandbox(ask))?.sandbox.state === "renewal_failed", "main sees renewal failed");
   service.pause();
