@@ -1281,13 +1281,19 @@ start-guard)
     [ "$(cat "$R/box.pid" 2>/dev/null)" = "$keeper" ] && { is "$keeper" "$K/bin/kuvo-start" || is "$keeper" "$K/bin/.kuvo-start-keeper"; } &&
       [ "$(previous)" = "$old" ] && [ "$(bin_target)" = "$selected" ]
   }
+  reason="No resident answered"
   while still_selected && [ "$(date +%s)" -lt "$deadline" ]; do
     if rust_release; then
       pid=$(cat "$R/link.pid" 2>/dev/null)
-      if worker_here "$pid" "$K/bin/kuvo-box serve" &&
-         (rust_command resident-info "$pid" >/dev/null 2>&1 </dev/null) && still_selected; then
-        rm -f "$R/update-cannot" "$R/previous"
-        exit 0
+      if worker_here "$pid" "$K/bin/kuvo-box serve"; then
+        if reply=$(rust_command resident-info "$pid" 2>&1 >/dev/null </dev/null) && still_selected; then
+          rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/previous"
+          exit 0
+        fi
+        reason=$(printf '%s' "$reply" | tr '\r\n' '  ' | cut -c 1-500)
+        [ -n "$reason" ] || reason="The resident did not answer the health request"
+      else
+        reason="No resident process was running"
       fi
     elif up && bridge_runs && folder_current; then
       reply="$R/.update-info.$$"
@@ -1308,7 +1314,7 @@ start-guard)
       fi
       rm -f "$reply"
       if [ "${healthy:-}" = 1 ]; then
-        rm -f "$R/update-cannot" "$R/previous"
+        rm -f "$R/update-cannot" "$R/update-cannot-reason" "$R/update-cannot-log" "$R/previous"
         exit 0
       fi
     fi
@@ -1326,7 +1332,23 @@ start-guard)
   else
     stop_for_switch "$old" || exit 1
   fi
-  (umask 077; printf '%s %s %s\n' "$(date +%s)" "$version" "$digest" >"$R/update-cannot.new") &&
+  failed_at=$(date +%s)
+  # serve.log is truncated when the prior release starts. Keep the end of
+  # the failed start privately, including a panic that happened between probes.
+  if [ -f "$R/serve.log" ]; then
+    (umask 077; {
+      printf '%s %s %s\n' "$failed_at" "$version" "$digest"
+      tail -c 65536 "$R/serve.log"
+    } >"$R/update-cannot-log.new") &&
+      mv -f "$R/update-cannot-log.new" "$R/update-cannot-log" ||
+      echo "Couldn't keep the failed trial's log." >&2
+  fi
+  # Keep the reason beside the unchanged refusal format. A diagnostic write
+  # must never prevent going back to the working release.
+  (umask 077; printf '%s %s %s\nNo resident answered within 120 seconds: %s\n' "$failed_at" "$version" "$digest" "$reason" >"$R/update-cannot-reason.new") &&
+    mv -f "$R/update-cannot-reason.new" "$R/update-cannot-reason" ||
+    echo "Couldn't record the failed trial's reason." >&2
+  (umask 077; printf '%s %s %s\n' "$failed_at" "$version" "$digest" >"$R/update-cannot.new") &&
     mv -f "$R/update-cannot.new" "$R/update-cannot" || exit 1
   [ -n "$crossing" ] || select_bin "$old" || exit 1
   sync
