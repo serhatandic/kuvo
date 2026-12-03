@@ -1048,10 +1048,11 @@ impl Composer {
             // refusal of its own (PROTOCOL.md, "A session's model"), and it's asked again.
             Some(Said::Unsaid(header)) => {
                 self.model_unread = true;
-                // The header may have a newer selection, but never override a fixed subagent’s
-                // actual model or a pick still on its way with the header's requested model.
+                // The header is a fallback when we haven't been told the actual model. It may
+                // be older than the last model state, whose selection and name we keep.
                 if let Some(header) = header
                     && self.picking.is_none() && !self.model_fixed()
+                    && self.models.state.as_ref().and_then(|state| state.model.as_ref()).is_none()
                     && before_model.as_ref() != Some(&header)
                 {
                     self.models.state = None;
