@@ -1724,6 +1724,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   const save=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
   assert.equal(save.site,"localhost");
+  assert.equal(save.computer,"Stable Chrome");
   assert.equal(save.username,"manual-fixture-user");
   assert.ok(!JSON.stringify(save).includes(manual));
   const before=await ask("GET","kuvo/vault",undefined,header);
