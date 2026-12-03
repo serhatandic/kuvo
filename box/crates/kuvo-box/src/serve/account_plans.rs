@@ -240,6 +240,23 @@ impl Account {
             .send_modify(|stamp| *stamp = stamp.wrapping_add(1));
     }
 
+    /// The change response is the authority for this known rental, even if
+    /// the next subscription-list read fails. Do not manufacture a partial list.
+    fn remember_plan_change(&self, cache: &mut RentalCache, value: &Value) {
+        cache.checked = None;
+        let Some(rental) = rental_from_subscription(value) else { return };
+        let mut known = cache.known.clone();
+        let Some(row) = known.rows.as_mut().and_then(|rows| rows.iter_mut().find(|row| row.subscription_id == rental.subscription_id)) else { return };
+        row.plan = rental.plan;
+        row.billing = rental.billing;
+        row.pending_plan = rental.pending_plan;
+        row.pending_billing = rental.pending_billing;
+        row.over_capacity = rental.over_capacity;
+        row.renews = rental.renews;
+        row.status = rental.status;
+        self.remember(cache, known);
+    }
+
     fn signed_out(&self, scope: &Option<String>) {
         let mut cache = self.cache(scope);
         self.remember(
@@ -860,6 +877,10 @@ impl Account {
         {
             return Answer::unavailable();
         }
+        if status == 200 && is_plan_change(&call.method, &call.path) {
+            let mut cache = self.cache(&scope);
+            self.remember_plan_change(&mut cache, &value);
+        }
         Answer { status, value }
     }
 
@@ -914,13 +935,7 @@ impl Account {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|sub| {
-                        let mut rental = sub["sandbox"].as_object()?.clone();
-                        rental.insert("subscriptionId".into(), sub["id"].clone());
-                        rental.insert("renews".into(), sub["periodEnd"].clone());
-                        rental.insert("status".into(), sub["status"].clone());
-                        serde_json::from_value(Value::Object(rental)).ok()
-                    })
+                    .filter_map(rental_from_subscription)
                     .collect()
             } else if answer.status == 401 && answer.value["reason"] == "signed_out" {
                 vec![]
@@ -964,6 +979,18 @@ fn account_message(reason: &str) -> &'static str {
     }
 }
 
+fn is_plan_change(method: &str, path: &str) -> bool {
+    method == "POST" && path.starts_with("kuvo/account/subscriptions/") && path.ends_with("/change")
+}
+
+fn rental_from_subscription(sub: &Value) -> Option<Rental> {
+    let mut rental = sub["sandbox"].as_object()?.clone();
+    rental.insert("subscriptionId".into(), sub["id"].clone());
+    rental.insert("renews".into(), sub["periodEnd"].clone());
+    rental.insert("status".into(), sub["status"].clone());
+    serde_json::from_value(Value::Object(rental)).ok()
+}
+
 fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
     let account = account.clone();
     registry.register::<R, _, _>(Access::Desktop, move |call| {
@@ -975,6 +1002,10 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 None
             };
             let scope = (account.setup)();
+            let owner = account.owner();
+            let remote_change = is_plan_change(R::ROUTE.method, &call.request.path)
+                && owner != account.peers.view().roster.here;
+            let revision = remote_change.then(|| account.cache(&scope).revision);
             let answer = account
                 .call(Call {
                     method: R::ROUTE.method.into(),
@@ -997,6 +1028,17 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                     known.signed_in = Some(true);
                     known.owner = account.owner().map(|key| encode(&key));
                     account.remember(&mut cache, known);
+                }
+            }
+            if answer.status == 200 && (account.setup)() == scope && account.owner() == owner
+                && let Some(revision) = revision
+            {
+                let mut cache = account.cache(&scope);
+                if cache.revision == revision {
+                    account.remember_plan_change(&mut cache, &answer.value);
+                } else {
+                    // Another result won; read the full authoritative snapshot again.
+                    cache.checked = None;
                 }
             }
             if answer.status < 400 {

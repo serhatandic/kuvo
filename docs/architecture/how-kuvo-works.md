@@ -108,6 +108,24 @@ Sparkle updates the installed desktop client. The fleet update runs on the boxes
 
 See [Kuvo on Windows](windows.md) for the WSL, native box and desktop plan.
 
+### Update All
+
+`POST kuvo/update {"now":true}` on any computer asks the main computer to advance the
+signed release already being prepared, without fetching a different release first. This
+is the same action as the older Update Now: when no usable candidate is known, it checks
+the feed instead. The main still switches automatically as soon as the preparation
+barrier permits (all reachable computers are ready, or the existing five-minute grace
+has elapsed), under its current lease. A click never bypasses verification, active-turn
+safety, or rollback; an away computer catches up when it returns. A member keeps the
+request for the main when it cannot be reached. A request for the version already running
+on the main does not initiate another check.
+
+`GET kuvo/computers` and its events include `setupUpdate` with the setup's state,
+version, away and behind computers, an optional setup-wide `reason`, and a
+`behindReasons` map keyed by computer key. A connected older computer preparing after
+another has switched is catching up, including when its release announcement was delayed.
+The old per-computer update fields and fleet summary remain for older clients.
+
 ### Chrome Stable updates (Rust box)
 
 The browser installer checks the Chrome for Testing [Stable availability list](https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json)
