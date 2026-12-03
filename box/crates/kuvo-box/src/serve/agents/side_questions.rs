@@ -70,14 +70,14 @@ pub(in crate::serve) fn register(questions: SideQuestions, routes: &mut Registry
     let service = questions.clone();
     routes.register::<Summary, _, _>(Access::DesktopOrPaired, move |_| {
         let service = service.clone();
-        async move { Ok(RouteReply::json::<200>(service.summary().await)) }
+        async move { Ok(RouteReply::json::<200>(service.summary().await.map_err(super::refuse)?)) }
     });
     let service = questions.clone();
     routes.register::<List, _, _>(Access::DesktopOrPaired, move |call| {
         let service = service.clone();
         async move {
             let session = super::turns::session_id(call.param("session"))?;
-            Ok(RouteReply::json::<200>(service.list(&session).await))
+            Ok(RouteReply::json::<200>(service.list(&session).await.map_err(super::refuse)?))
         }
     });
     let service = questions.clone();
@@ -161,7 +161,7 @@ pub(in crate::serve) fn register(questions: SideQuestions, routes: &mut Registry
         let service = service.clone();
         async move {
             let session = super::turns::session_id(call.param("session"))?;
-            Ok(RouteReply::json::<200>(service.threads(&session).await))
+            Ok(RouteReply::json::<200>(service.threads(&session).await.map_err(super::refuse)?))
         }
     });
     routes.register::<Events, _, _>(Access::DesktopOrPaired, move |call| {
@@ -170,10 +170,11 @@ pub(in crate::serve) fn register(questions: SideQuestions, routes: &mut Registry
             let session = super::turns::session_id(call.param("session"))?;
             let cancel = call.cancel.clone();
             let mut changes = service.changes();
+            service.threads(&session).await.map_err(super::refuse)?;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last = Value::Null;
                 loop {
-                    let next = service.threads(&session).await;
+                    let next = service.threads(&session).await?;
                     if next != last {
                         yield JsonLine::new(next.clone())?;
                         last = next;

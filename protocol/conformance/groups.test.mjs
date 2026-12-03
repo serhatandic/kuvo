@@ -1003,3 +1003,39 @@ test("a resumed stored group card keeps its id when the bot passes",{timeout:900
   assert.equal(rows.find(row=>row.id===prompt).metadata.kuvo.news[0].group,group,JSON.stringify(rows));
   assert.equal(rows.find(row=>row.id==="msg_pass").metadata?.kuvo?.posted,undefined);
 });
+
+// A refused transcript publication leaves a recoverable Undo and its draft.
+test("interrupted undo resumes on restart and returns the same draft", {skip:typescript,timeout:45000}, async t=>{
+  const {bench}=await import("./bench.mjs");
+  const {computer}=await bench(t,{agents:true});
+  const here=await computer("UndoRecovery");
+  const group="grp_undo",route="kuvo/groups/"+group,at=new Date().toISOString();
+  const folder=path.join(here.home,"groups",group);
+  const record=path.join(folder,"group.json"),transcript=path.join(folder,"messages.json");
+  const before=[{id:"gm_a",kind:"message",text:"Keep",time:at},{id:"gm_b",kind:"message",text:"Undo me",time:at}];
+  write(record,JSON.stringify({kuvo:1,status:"active",group:{id:group,name:"Chat",members:["bot_a"],seats:{},heard:{bot_a:"gm_b"},created:at}}));
+  write(transcript,JSON.stringify(before));
+  const first=here.start(),firstRecord=await first.ready();
+  const askFirst=(method,route,body)=>request(firstRecord,method,route,body,headers,30000);
+  assert.equal((await askFirst("GET",route)).status,200);
+  fs.unlinkSync(transcript);
+  fs.mkdirSync(transcript);
+  try {
+    const undo=await askFirst("POST",route+"/undo",{message:"gm_b"});
+    assert.equal(undo.status,503,undo.text);
+  } finally {
+    fs.rmdirSync(transcript);
+    write(transcript,JSON.stringify(before));
+  }
+  await first.stop();
+  const second=here.start(),secondRecord=await second.ready();
+  const ask=(method,route,body)=>request(secondRecord,method,route,body,headers,30000);
+  const chat=await ask("GET",route);
+  assert.equal(chat.status,200,chat.text);
+  assert.deepEqual(chat.json.messages.map(m=>m.text),["Keep"]);
+  const saved=readJSON(record).group;
+  assert.equal(saved.heard.bot_a,"gm_a");
+  assert.equal(saved.retracted.bot_a,"Undo me");
+  assert.deepEqual((await ask("POST",route+"/undo",{message:"gm_b"})).json,{text:"Undo me"});
+  assert.deepEqual(readJSON(transcript).map(m=>m.text),["Keep"]);
+});

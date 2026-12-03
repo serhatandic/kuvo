@@ -123,7 +123,7 @@ impl Runtime {
         factories: &HashMap<AgentKind, Arc<dyn Factory>>,
     ) -> io::Result<(Roster, Vec<RecoveryFailure>, Vec<AdoptedTurn>)> {
         let mut roster = Roster::default();
-        roster.reconcile(&self.accounts, factories).await?;
+        roster.reconcile_startup(&self.accounts, factories).await?;
         let (failures, turns) = self.recover_with_turns(&roster.recovery_adapters()).await?;
         Ok((roster, failures, turns))
     }
@@ -179,7 +179,7 @@ impl Runtime {
         &self,
         adapters: &HashMap<Provider, Arc<dyn Adoption>>,
     ) -> io::Result<(Vec<RecoveryFailure>, Vec<AdoptedTurn>)> {
-        let accounts = self.accounts.all().await?;
+        let accounts = self.accounts.available_at_start().await;
         let mut failed = Vec::new();
         let mut adopted = Vec::new();
         for record in self.holders.records().await? {

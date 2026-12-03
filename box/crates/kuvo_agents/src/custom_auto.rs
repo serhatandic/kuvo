@@ -122,46 +122,50 @@ impl Store {
             lock: home.join("run/auto.lock"),
         }
     }
-    fn load(&self) -> Saved {
-        let Some(raw) = files::read(&self.file)
-            .ok()
-            .flatten()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        else {
-            return Saved::default();
-        };
+    fn load(&self) -> io::Result<Saved> {
+        let Some(bytes) = files::read(&self.file)? else { return Ok(Saved::default()) };
+        let raw: serde_json::Map<String, Value> = serde_json::from_slice(&bytes)?;
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "The saved Custom Auto lists couldn't be read.");
         let mut kept = Saved::default();
-        if let Some(lists) = raw["lists"].as_array() {
-            let mut seen = BTreeSet::new();
-            let lists = lists
-                .iter()
-                .filter_map(|l| {
-                    let id = l["id"].as_str()?.to_owned();
-                    if !valid_id(&id) || !seen.insert(id.clone()) {
-                        return None;
-                    }
-                    Some(List {
-                        id,
-                        name: clean_name(l["name"].as_str().unwrap_or_default()),
-                        entries: clean_entries(&l["entries"]),
-                    })
-                })
-                .collect::<Vec<_>>();
-            if !lists.is_empty() {
-                kept.lists = lists;
+        // Before there were lists, entries were saved at the top level.
+        let entries = |value: Option<&Value>| -> io::Result<Vec<Entry>> {
+            let Some(value) = value else { return Ok(Vec::new()) };
+            let mut entries: Vec<Entry> = serde_json::from_value(value.clone())?;
+            for entry in &mut entries {
+                if entry.provider == PROVIDER {
+                    return Err(invalid());
+                }
+                if entry.variant.as_deref() == Some("") {
+                    entry.variant = None;
+                }
             }
+            Ok(fold(entries, |_| None))
+        };
+        if let Some(lists) = raw.get("lists") {
+            let lists = lists.as_array().filter(|lists| !lists.is_empty()).ok_or_else(invalid)?;
+            let mut seen = BTreeSet::new();
+            kept.lists = lists.iter().map(|list| {
+                let id = list["id"].as_str().filter(|id| valid_id(id) && seen.insert(id.to_string()))
+                    .ok_or_else(invalid)?.to_owned();
+                let name = match list.get("name") {
+                    Some(name) => clean_name(name.as_str().ok_or_else(invalid)?),
+                    None => clean_name(""),
+                };
+                Ok(List { id, name, entries: entries(list.get("entries"))? })
+            }).collect::<io::Result<Vec<_>>>()?;
         } else {
-            kept.lists[0].entries = clean_entries(&raw["entries"]);
+            kept.lists[0].entries = entries(raw.get("entries"))?;
         }
-        kept.sign_ins = serde_json::from_value(raw["sign_ins"].clone()).unwrap_or_default();
-        kept.limits = raw["limits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| serde_json::from_value::<Limit>(v.clone()).ok())
-            .filter(|l| !l.key.is_empty())
-            .collect();
-        kept
+        if let Some(sign_ins) = raw.get("sign_ins") {
+            kept.sign_ins = serde_json::from_value(sign_ins.clone())?;
+        }
+        if let Some(limits) = raw.get("limits") {
+            kept.limits = serde_json::from_value(limits.clone())?;
+            if kept.limits.iter().any(|limit| limit.key.is_empty()) {
+                return Err(invalid());
+            }
+        }
+        Ok(kept)
     }
     fn save(&self, kept: &Saved) -> io::Result<()> {
         files::write_secret(&self.file, &serde_json::to_vec_pretty(kept)?)
@@ -171,7 +175,7 @@ impl Store {
     }
     pub fn read(&self, now: i64) -> io::Result<Saved> {
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         let before = kept.limits.len();
         kept.limits.retain(|l| l.until > now);
         if kept.limits.len() != before {
@@ -288,7 +292,7 @@ impl Store {
     }
     pub fn hold(&self, hold: Limit) -> io::Result<()> {
         let _guard = self.locked()?;
-        let mut saved = self.load();
+        let mut saved = self.load()?;
         let now = crate::turn_projection::now() as i64;
         saved
             .limits
@@ -313,7 +317,7 @@ impl Store {
             return Err(Error::Invalid("Send a name."));
         }
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         kept.limits.retain(|l| l.until > now);
         let position = kept.lists.iter().position(|l| l.id == id);
         if add && position.is_some()
@@ -341,7 +345,7 @@ impl Store {
     }
     pub fn reorder(&self, ids: &[String], was: &[String], now: i64) -> Result<Saved, Error> {
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         kept.limits.retain(|l| l.until > now);
         let actual = kept.lists.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
         if was != actual {
@@ -368,7 +372,7 @@ impl Store {
     }
     pub fn remove(&self, id: &str, revision: Option<&str>, now: i64) -> Result<Saved, Error> {
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         kept.limits.retain(|l| l.until > now);
         if kept
             .lists
@@ -395,7 +399,7 @@ impl Store {
         now: i64,
     ) -> io::Result<bool> {
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         let before = kept.sign_ins.get(provider);
         let digest = |value: &String| hex::encode(Sha256::digest(value.as_bytes()));
         let seen = status
@@ -478,7 +482,7 @@ impl Store {
 
     pub fn clear(&self, provider: Option<&str>, now: i64) -> Result<(), Error> {
         let _guard = self.locked()?;
-        let mut kept = self.load();
+        let mut kept = self.load()?;
         if let Some(provider) = provider {
             kept.limits.retain(|l| l.until > now && !l.holds(provider));
         } else {

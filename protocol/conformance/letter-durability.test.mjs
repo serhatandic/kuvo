@@ -53,3 +53,61 @@ test("an answer already spooled at the cut settles its obligation without anothe
   assert.equal(readJSON(reply).text,answer);
   assert.equal(fs.readdirSync(path.dirname(reply)).filter(name=>name.endsWith(".json")).length,1);
 });
+
+test("a received answer is published once after a cut before retiring the waiting letter", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+  const {computer,relay}=await bench(t,{agents:true});
+  const here=await computer("received-answer");
+  const peer=seedPeerSetup(here.home,relay.url).member.key;
+  const id="ltr_waitingAnswer", incoming="ltr_receivedAnswer", at=Date.now();
+  const run=path.join(here.home,"run"), replies=path.join(run,"replies");
+  const waiting=path.join(replies,id+".wait"), stage=path.join(replies,id+".answer-stage");
+  const receipt=path.join(replies,id+".answered"), reply=path.join(replies,id+".json");
+  const done=path.join(run,"outbox/sending",id+".done");
+  const received={incoming,peer,at};
+  write(waiting,JSON.stringify({to:"ses_peer",from:"ses_waiter",sentTo:peer,text:"What happened?",wait:true,at}));
+  write(stage,JSON.stringify({answerReceipt:received,text:"The answer is ready.",to:"ses_waiter",from:"ses_peer",name:"Peer"}));
+  write(path.join(replies,id+".alive"),"");
+  const child=here.start();
+  await child.ready();
+  await until(()=>{
+    fs.utimesSync(path.join(replies,id+".alive"),new Date(),new Date());
+    return fs.existsSync(reply) && !fs.existsSync(stage);
+  },"The staged answer did not survive restart.",20000);
+  assert.deepEqual(readJSON(reply),{text:"The answer is ready.",to:"ses_waiter",from:"ses_peer",name:"Peer"});
+  assert.deepEqual(readJSON(receipt),received);
+  assert.equal(readJSON(done),at);
+  assert.equal(fs.existsSync(waiting),false);
+  assert.equal(fs.existsSync(stage),false);
+  // The waiting tool took its answer. A restart must not publish it again.
+  await child.stop();
+  fs.unlinkSync(reply);
+  // Journal retirement was interrupted after the tool took the published file.
+  write(stage,JSON.stringify({answerReceipt:received,text:"The answer is ready.",to:"ses_waiter",from:"ses_peer",name:"Peer"}));
+  const restarted=here.start();
+  await restarted.ready();
+  await until(()=>!fs.existsSync(stage),"The settled journal was not retired.",20000);
+  assert.equal(fs.existsSync(reply),false);
+  assert.deepEqual(readJSON(receipt),received);
+});
+
+test("a late answer claimed for its conversation survives a restart even if the tool is alive again", {skip:boxBinary().typescript, timeout:45000}, async t=>{
+  const {computer,relay}=await bench(t,{agents:true});
+  const here=await computer("claimed-answer");
+  seedPeerSetup(here.home,relay.url);
+  const id="ltr_claimedAnswer", session="ses_claimedAnswer";
+  here.agents.seed(session,{directory:here.home,title:"Waiting conversation"});
+  const replies=path.join(here.home,"run/replies"), claimed=path.join(replies,id+".forwarding");
+  const answer={text:"Late answer once.",to:session,from:"ses_peer",name:"Peer"};
+  write(claimed,JSON.stringify(answer));
+  write(path.join(replies,id+".alive"),"");
+  const child=here.start();
+  await child.ready();
+  const heard=()=>here.agents.prompts().filter(prompt=>prompt.includes(answer.text)).length;
+  await until(()=>heard()===1 && !fs.existsSync(claimed),"The claimed answer never reached the conversation.",20000);
+  await child.stop();
+  // The old claimed file survived an interrupted retirement; the stable letter ID is settled.
+  write(claimed,JSON.stringify(answer));
+  await here.start().ready();
+  await until(()=>!fs.existsSync(claimed),"The claimed answer was not retired again.",20000);
+  assert.equal(heard(),1);
+});

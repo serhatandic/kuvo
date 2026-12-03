@@ -114,3 +114,88 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
     fs.rmSync(root, {recursive: true, force: true});
   }
 });
+
+
+// OpenCode's native durable inbox and transcript can settle a lost Send Now acknowledgement.
+for (const mode of ["inbox", "message", "absent", "live-absent"]) test(`OpenCode Send Now after an interrupted native handoff: ${mode}`, {skip, timeout: 90000}, async () => {
+  const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
+  privateHome(home); fs.mkdirSync(work, { recursive: true });
+  const log = path.join(root, "heard.jsonl");
+  const env = {...isolatedEnv(root), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1"};
+  const program = path.join(home, "engine/2.2.6/opencode");
+  const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  write(program, `#!/bin/sh
+exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
+`, {mode: 0o755});
+  write(path.join(home, "folder-version.json"), '{"version":23}\n');
+  write(path.join(home, "box/opencode.json"), "{}");
+  write(log + ".steer-loss", mode);
+  const heard = () => fs.existsSync(log) ? fs.readFileSync(log,"utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const relay = await localRelay();
+  let box, nativePid;
+  try {
+    box = startBox({binary, home, env, relay});
+    let listener = await box.ready();
+    const call = (method, route, body) => request(listener, method, route, body, {"x-kuvo-from": "app"}, 45000);
+    const started = await call("POST", "kuvo/sessions", {folder: work, model: {providerID: "opencode-agent", id: "default"}});
+    assert.equal(started.status, 200, started.text);
+    const session = started.json.info?.id ?? started.json.id;
+    const route = `kuvo/sessions/${session}`;
+    const rows = async () => (await call("GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
+    const queue = async () => (await call("GET", route + "/queue?items=1")).json?.items ?? [];
+    const first = await call("POST", route + "/send", {id: "msg_first", words: "Begin work.", delivery: "steer"});
+    assert.equal(first.status, 200, first.text);
+    await until(async () => JSON.stringify(await rows()).includes("Working."), "The first native turn did not start");
+    const waiting = await call("POST", route + "/send", {id: "msg_steer", words: "Send these words now.", delivery: "queue"});
+    assert.equal(waiting.status, 200, waiting.text);
+    const sending = call("POST", route + "/queue/msg_steer/now").catch(() => undefined);
+    await until(() => heard().some(row => row.kind === "handoff-cut"), "The native handoff did not reach its cut");
+    const nativeRecord = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
+    nativePid = nativeRecord.pid;
+    if (mode === "live-absent") {
+      const native = heard().find(row => row.kind === "created").session;
+      const finished = await fetch(`http://127.0.0.1:${nativeRecord.port}/api/session/${native}/fixture-finish`, {method: "POST"});
+      assert.equal(finished.status, 200);
+      await sending;
+      const done = await until(async () => {
+        const all = await rows();
+        return all.some(row => row.type === "idle" && row.outcome === "succeeded") && all;
+      }, "The original task finished naturally, but the absent steer kept it running", 15000);
+      assert.ok(JSON.stringify(done).includes("Finished naturally."));
+      assert.equal(done.filter(row => row.id === "msg_steer").length, 0);
+      const still = await until(async () => (await queue()).find(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine ?? "")), "The absent input was not retained for Resend");
+      assert.match(still.deliveryLine, /not confirmed/i);
+      assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_steer").length, 1);
+      return;
+    }
+    box.child.kill("SIGKILL"); await box.exited; await sending;
+    // Also replace the native process: it must recover its committed data from disk.
+    await stopPids([nativePid]); nativePid = undefined;
+    box = startBox({binary, home, env, relay});
+    listener = await box.ready();
+    if (mode === "absent") {
+      const still = await until(async () => (await queue()).find(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine ?? "")), "The unconfirmed input was not retained for Resend");
+      assert.match(still.deliveryLine, /not confirmed/i);
+      await until(() => heard().some(row => row.kind === "receipt-read"), "The native receipt was never checked");
+      assert.equal((await rows()).filter(row => row.id === "msg_steer").length, 0);
+    } else {
+      const settled = await until(async () => {
+        const users = (await rows()).filter(row => row.id === "msg_steer");
+        return users.length && !(await queue()).some(item => item.id === "msg_steer") && users;
+      }, () => "The committed native input did not settle: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
+      assert.equal(settled.length, 1);
+      assert.equal(settled[0].text, "Send these words now.");
+    }
+    assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_steer").length, 1, "The interrupted native handoff was resent");
+  } finally {
+    let pid;
+    try { pid = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8")).pid; } catch {}
+    await box?.stop();
+    if (pid) await stopPids([pid]);
+    if (nativePid && nativePid !== pid) await stopPids([nativePid]);
+    await stopFixtureHolders(home);
+    await relay.close();
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});

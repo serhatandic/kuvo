@@ -228,6 +228,19 @@ impl Accounts {
         .await?
     }
 
+    /// A damaged added-account index must not prevent the resident from
+    /// opening the independent built-in accounts. Mutations still use the
+    /// strict reader and cannot replace the unreadable file.
+    pub(crate) async fn available_at_start(&self) -> Vec<Account> {
+        match self.all().await {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                eprintln!("Kuvo could not read added accounts; opening only default accounts: {error}");
+                AgentKind::ALL.map(Account::default_for).to_vec()
+            }
+        }
+    }
+
     /// The default adapter resolves its own sign-in directory.
     pub fn home(&self, account: &Account) -> Option<PathBuf> {
         if account.id == "default" || !valid_id(&account.id) {
@@ -423,14 +436,15 @@ impl Accounts {
         let Some(bytes) = files::read(&self.root.join("accounts.json"))? else {
             return Ok(Vec::new());
         };
-        let Ok(value) = serde_json::from_slice(&bytes) else {
-            return Ok(Vec::new());
-        };
-        match format::read_additive_list(FAMILY, value) {
-            Ok(rows) => Ok(rows.into_iter().filter_map(Account::from_saved).collect()),
-            Err(format::Error::Shape { .. }) => Ok(Vec::new()),
-            Err(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error)),
-        }
+        let value = serde_json::from_slice(&bytes)?;
+        let rows = format::read_additive_list(FAMILY, value)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mut seen = std::collections::HashSet::new();
+        rows.into_iter().map(|row| {
+            Account::from_saved(row)
+                .filter(|account| seen.insert(account.provider()))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The managed account index contains an unreadable account."))
+        }).collect()
     }
 
     fn save(&self, records: &[Account]) -> io::Result<()> {

@@ -237,8 +237,11 @@ impl Work {
             .filter(|folder| folder.is_dir())
             .map_or_else(|| self.settings.account().to_owned(), Path::to_path_buf);
         let (wakes, tells) = (self.list.wakes().clone(), name != "list_wake_ups");
-        // Native Windows has no shell for kuvo-wake: its verbs, done here.
-        let run: Pin<Box<dyn Future<Output = Said> + Send>> = if cfg!(windows) {
+        // Cancellation must share the resident's wake/watch locks and durable
+        // tombstone; an unlink by the legacy command cannot retire an inbox replay.
+        // Native Windows also runs the other verbs here.
+        let directly = cfg!(windows) || matches!(&native, Verb::Cancel { .. });
+        let run: Pin<Box<dyn Future<Output = Said> + Send>> = if directly {
             let (bot, owner) = (bot.map(|bot| bot.folder), owner.to_owned());
             Box::pin(async move {
                 match wakes.run_verb(bot.as_deref(), &owner, native).await {
