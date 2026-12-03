@@ -1,0 +1,19 @@
+{
+  "routines": [
+    {
+      "id": "m-one",
+      "botId": "maus-one",
+      "name": "Garden round",
+      "prompt": "Review garden notes each hour.",
+      "target": "bot",
+      "enabled": true,
+      "schedule": {
+        "type": "interval",
+        "everyMinutes": 60,
+        "anchorAt": 1794902400000
+      },
+      "runOn": "maus"
+    }
+  ],
+  "runs": []
+}

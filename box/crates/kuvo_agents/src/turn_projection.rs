@@ -308,6 +308,10 @@ impl Projection {
     }
 
     async fn write(&mut self, rows: Vec<Value>) -> io::Result<()> {
+        self.write_checkpointed(rows, false).await
+    }
+
+    async fn write_checkpointed(&mut self, rows: Vec<Value>, finished: bool) -> io::Result<()> {
         // (What streamed first, unless written anew now.)
         self.unsaved_since = None;
         let mut rows = rows;
@@ -318,13 +322,20 @@ impl Projection {
         rows.splice(0..0, earlier);
         let written = match rows.is_empty() {
             true => true,
-            false => match self.store.write_messages(&self.session, rows).await {
-                Ok(written) => written,
-                Err(error) => {
-                    self.told.clear();
-                    return Err(error);
+            false => {
+                let result = if finished {
+                    self.store.write_messages(&self.session, rows).await
+                } else {
+                    self.store.write_turn_progress(&self.session, rows).await
+                };
+                match result {
+                    Ok(written) => written,
+                    Err(error) => {
+                        self.told.clear();
+                        return Err(error);
+                    }
                 }
-            },
+            }
         };
         if written {
             self.tell();
@@ -906,7 +917,7 @@ impl TurnWriter for Projection {
                     )
                     .await?;
             }
-            self.write(rows).await?;
+            self.write_checkpointed(rows, finished).await?;
             self.update_header(&event.event).await?;
             if accepted {
                 self.settle_start().await;

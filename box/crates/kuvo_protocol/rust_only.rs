@@ -2,6 +2,9 @@
 //! None names a whole Rust-only route; Some names an added status on a shared route.
 
 pub(super) const ADDITIONS: &[(&str, Option<u16>)] = &[
+    ("GET kuvo/bot-import/sources", None),
+    ("POST kuvo/bot-import/preview", None),
+    ("POST kuvo/bot-import/apply", None),
     ("GET kuvo/file/preview", None),
     ("GET kuvo/marketplace/apps/:id/connections", None),
     ("GET kuvo/marketplace/apps/:id/duplicates", None),

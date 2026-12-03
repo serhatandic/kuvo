@@ -4,6 +4,7 @@ mod added;
 mod edit;
 pub mod elsewhere;
 mod held;
+mod import;
 pub mod here;
 pub mod job;
 pub mod kit;
@@ -37,7 +38,7 @@ use now::{Rest, Told};
 use setup::{Setup, ZoneFiles};
 
 /// What these routes answer whole.
-pub const FEATURES: &[&str] = &["bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.state"];
+pub const FEATURES: &[&str] = &["bots.import", "bots.elsewhere", "bots.held", "bots.make", "bots.make.job", "bots.state"];
 
 /// What's said while a bot runs with the coding agents, whose bridge isn't in this box yet.
 pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a few seconds.";
@@ -53,6 +54,7 @@ type GroupCleanup =
 
 struct Inner {
     home: PathBuf,
+    account: PathBuf,
     is_mac: bool,
     bots: PathBuf,
     run: PathBuf,
@@ -121,6 +123,7 @@ impl Bots {
                 bots: home.join("bots"),
                 run: home.join("run"),
                 goes: FolderGoes::of(&home, &account),
+                account,
                 machine: (!is_mac && !name.is_empty()).then_some(name),
                 computer,
                 wakes,
@@ -141,6 +144,8 @@ impl Bots {
     }
 
     pub fn register(&self, routes: &mut Registry) {
+        import::recover(self);
+        import::register(self, routes);
         routes::register(self.clone(), routes);
     }
 

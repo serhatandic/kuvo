@@ -168,7 +168,7 @@ impl Settings {
             Section::Permissions => vec!["box/approval.json"],
             Section::Advanced => vec![],
             Section::NewSessions => vec![kuvo_store::new_sessions::FILE, "run/engine.json"],
-            Section::Agents => vec!["run/engine.json"],
+            Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser => vec!["browser/settings.json", "browser/keeps-agent-tabs"],
             Section::Worktrees => vec![
                 "box/work.json",
@@ -695,7 +695,7 @@ pub fn register(
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
             let refresh = form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "refresh-models" && value == "1");
             if refresh && matches!(section, Section::Agents | Section::CustomAuto) {
-                ctx.settings.engine.refresh_settings_models(section == Section::CustomAuto).await;
+                ctx.settings.engine.refresh_settings_models(true).await;
             }
             Ok(typed(ctx.read(section).await))
         }

@@ -63,8 +63,20 @@ impl Owner {
     }
 
     pub(super) async fn tick(&mut self) -> Result<(), Error> {
+        if self.subagents_dirty && super::subagents::mirror(&self.files, &self.link).is_ok() {
+            self.subagents_dirty = false;
+            self.refresh();
+        }
+        if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary)
+            && self.link.value(SharedKind::SetupSubagents).is_none()
+            && self.files.path(kuvo_store::subagents::IMPORT).is_file()
+            && self.can_write().is_ok()
+        {
+            self.seed_subagents().await?;
+        }
+        self.offer_subagent_import().await?;
         if !self.lease_needed() {
-            self.next = None;
+            if !self.subagents_dirty { self.next = None; }
             return Ok(());
         }
         self.observe_lease().await
@@ -411,7 +423,7 @@ impl Owner {
                 let act = envelope.0.get("act");
                 let scoped = envelope.0.get("scopedAct");
                 // (A computer's own change: to the computers, or to the setup's values.)
-                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "whatsNewSeen"));
+                let own = |act: &&Value| matches!(act["area"].as_str(), Some("computers" | "analytics" | "instructions" | "queueUse" | "subagents" | "whatsNewSeen"));
                 if scoped.is_some() || act.is_some_and(|act| own(&act)) {
                     self.receive_forwarded_change(&from, act, scoped).await?;
                 }
@@ -559,6 +571,7 @@ impl Owner {
                     (!carries("setupAnalytics") || self.knows_analytics(&peer.key))
                         && (!carries("setupInstructions") || self.knows_feature(&peer.key, super::instructions::FEATURE))
                         && (!carries("setupQueueUse") || self.knows_feature(&peer.key, super::queue_use::FEATURE))
+                        && (!carries("setupSubagents") || self.knows_feature(&peer.key, super::subagents::FEATURE))
                         && (!carries("setupWhatsNewSeen") || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
                 })
             {
@@ -769,6 +782,7 @@ impl Owner {
                 .filter(|(kind, _)| **kind != SharedKind::SetupAnalytics || self.knows_analytics(&peer.key))
                 .filter(|(kind, _)| **kind != SharedKind::SetupInstructions || self.knows_feature(&peer.key, super::instructions::FEATURE))
                 .filter(|(kind, _)| **kind != SharedKind::SetupQueueUse || self.knows_feature(&peer.key, super::queue_use::FEATURE))
+                .filter(|(kind, _)| **kind != SharedKind::SetupSubagents || self.knows_feature(&peer.key, super::subagents::FEATURE))
                 .filter(|(kind, _)| **kind != SharedKind::SetupWhatsNewSeen || self.knows_feature(&peer.key, crate::WHATS_NEW_FEATURE))
                 .map(|(kind, value)| (*kind, value.clone()))
                 .collect();

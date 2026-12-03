@@ -254,13 +254,18 @@ impl Bots {
         given: Value,
         as_of: Option<AsOf<'_>>,
     ) -> Answer {
-        let authorize = as_of.and_then(|as_of| as_of.authorize);
-        let allowed = || authorize.is_none_or(|authorize| authorize());
         let Some(session) = BotHere::read(&self.inner.bots, id).map(|here| here.session) else {
             return no(404, GONE);
         };
         // (One at a time with what else tells it or writes in its folder: a retell as the engine starts.)
         let _one = self.one_at_a_time(&session).await;
+        self.change_locked(id, given, as_of).await
+    }
+
+    /// Edit under the bot's existing one-at-a-time guard.
+    pub(super) async fn change_locked(&self, id: &str, given: Value, as_of: Option<AsOf<'_>>) -> Answer {
+        let authorize = as_of.and_then(|as_of| as_of.authorize);
+        let allowed = || authorize.is_none_or(|authorize| authorize());
         // Hold the same admission claim as deletion and a move's pause
         // publication while reconciling and editing the bot.
         let claim = self.inner.run.join("bots-deleting").join(format!("{id}.lock"));

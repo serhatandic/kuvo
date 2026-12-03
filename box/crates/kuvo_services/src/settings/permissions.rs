@@ -8,7 +8,7 @@ pub(super) const ACTIONS: [(&str, &str, Option<&str>); 8] = [
     (
         "edit",
         "Edit files",
-        Some("Changing, creating or deleting files. Plan mode doesn't, by default."),
+        Some("Changing, creating or deleting files."),
     ),
     ("shell", "Run commands", Some("In the terminal.")),
     (
@@ -102,7 +102,7 @@ pub async fn read(ctx: &Context) -> Value {
                 let own_default = chosen == Some(default);
                 let mut choices = EFFECTS.into_iter().map(|(effect,title)| {
                     if effect != default { json!({"id":effect,"title":title}) }
-                    else if own_default {json!({"id":effect,"title":format!("{title} (Your Rule)"),"line":"Applies in every mode, Plan mode too."})}
+                    else if own_default {json!({"id":effect,"title":format!("{title} (Your Rule)"),"line":"Applies to every session."})}
                     else {json!({"id":effect,"title":format!("{title} (Default)")})}
                 }).collect::<Vec<_>>();
                 if let Some(chosen) = chosen.filter(|c| !EFFECTS.iter().any(|(id,_)| id == c)) {choices.push(json!({"id":chosen,"title":"Set by a Newer Engine"}));}
