@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    skill_sources::{archive_skill, archived_skill_checked, folder_skills, recover_archives, restore_archive},
+    skill_sources::{archive_skill, archived_skill_checked, stored_skills, owned_skill_path, recover_archives, restore_archive},
 };
 
 const SAVE_ERR: &str = "The main computer couldn’t save the Marketplace change.";
@@ -92,7 +92,7 @@ impl InstallationsStore {
         }
     }
 
-    pub fn project_skills(&self, state: Option<&Installations>, discovered: &[PathBuf]) -> Vec<String> {
+    pub fn project_skills(&self, state: Option<&Installations>, _discovered: &[PathBuf]) -> Vec<String> {
         let _ = kuvo_store::files::create_private_dirs(&self.marketplace_dir);
         let Ok(_guard) = OwnedLock::acquire(&self.skills.projection_lock(), Duration::from_secs(15)) else {
             return vec!["Couldn’t lock Marketplace skill projection.".into()];
@@ -105,7 +105,7 @@ impl InstallationsStore {
         // Resolve old namespace changes before scanning either side. In
         // particular, a copied source waiting for retirement is not a second
         // skill to archive (nor a conflict with a restore).
-        if let Err(e) = self.skills.recover_swaps().and_then(|()| recover_archives(&self.skills.trash_dir)) {
+        if let Err(e) = self.skills.recover_swaps().and_then(|()| recover_archives(&self.home, &self.skills.skills_dir, &self.skills.trash_dir)) {
             return vec![format!("Couldn’t recover Marketplace skills: {e}")];
         }
         let mut problems = Vec::new();
@@ -138,11 +138,11 @@ impl InstallationsStore {
             archives.sort_by(|a, b| b.0.cmp(&a.0));
             let mut returned = HashSet::new();
             for (id, rec) in archives {
-                if !restored.contains_key(rec.key.as_str()) || !returned.insert(rec.folder.clone()) { continue; }
+                if !owned_skill_path(&self.home, &self.skills.skills_dir, Path::new(&rec.folder)) || !restored.contains_key(rec.key.as_str()) || !returned.insert(rec.folder.clone()) { continue; }
                 // The archive's old marker describes its own bytes. Let the
                 // ordinary package projection replace it if the setup now
                 // wants a different revision.
-                if restore_archive(&self.skills.trash_dir, &id, &rec).is_err() {
+                if restore_archive(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &id, &rec).is_err() {
                     problems.push(format!("Couldn’t restore {} on this computer.", rec.name));
                     // An older archive can still refer to a location already
                     // restored from a newer one. Keep the other projections
@@ -157,10 +157,10 @@ impl InstallationsStore {
 
         if !removals.is_empty() {
             let only: HashSet<String> = removals.keys().map(|s| (*s).to_owned()).collect();
-            for skill in folder_skills(&self.home, &self.account_home, &self.skills.skills_dir, &self.config, discovered, Some(&only)) {
+            for skill in stored_skills(&self.home, &self.skills.skills_dir, Some(&only)) {
                 let base = skill.folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let Some(rem) = removals.get(skill.id.as_str()).or_else(|| removals.get(base.as_str())) else { continue };
-                if archive_skill(&self.skills.trash_dir, &skill.folder, &rem.name, &rem.key).is_err() {
+                if archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &skill.folder, &rem.name, &rem.key).is_err() {
                     problems.push(format!("Couldn’t move {} to Recently Deleted on this computer.", skill.title));
                     return problems;
                 }
@@ -175,7 +175,7 @@ impl InstallationsStore {
                 && kuvo_store::files::text_of(&folder.join(MARKETPLACE_SKILL)).is_some()
             {
                 let res = match removals.get(name.as_str()) {
-                    Some(rem) => archive_skill(&self.skills.trash_dir, &folder, &name, &rem.key),
+                    Some(rem) => archive_skill(&self.home, &self.skills.skills_dir, &self.skills.trash_dir, &folder, &name, &rem.key),
                     None => self.skills.retire_managed(&name),
                 };
                 if res.is_err() {
