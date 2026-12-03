@@ -80,6 +80,9 @@ const unloadAfter = (() => {
   return at < 0 ? 1800 : Number(args[at].split("=")[1]);
 })();
 const loaded = new Set();
+// Closing takes a moment (long enough here for a next message to meet it): resuming the thread
+// then is refused until it is closed, as Codex does.
+const closing = new Set();
 // Only rewind cases need durable native history and explicit history modes.
 const rewindMode = fs.existsSync(own("codex-rewind-mode")) ? fs.readFileSync(own("codex-rewind-mode"), "utf8") : null;
 const historyFile = thread => own("codex-history-" + thread + ".json");
@@ -292,7 +295,8 @@ process.stdin.on("data", (chunk) => {
       saveHistory(thread);
       answer({ thread: { id: thread, ...historyMode } });
     } else if (method === "thread/resume") {
-      if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
+      if (closing.has(params.threadId)) refuse(-32600, "thread " + params.threadId + " is closing; retry thread/resume after the thread is closed");
+      else if (read("codex-gone.json", []).includes(params.threadId)) refuse(-32600, "no rollout found for thread id " + params.threadId);
       else {
         if (!threads.has(params.threadId)) threads.set(params.threadId, rewindMode ? read("codex-history-" + params.threadId + ".json", []) : []);
         loaded.add(params.threadId);
@@ -303,11 +307,19 @@ process.stdin.on("data", (chunk) => {
     } else if (method === "thread/unsubscribe") {
       const there = loaded.has(params.threadId);
       answer({ status: there ? "unsubscribed" : "notLoaded" });
-      if (there) setTimeout(() => {
-        if (!loaded.delete(params.threadId)) return;
-        heard({ unloaded: params.threadId });
-        send({ method: "thread/closed", params: { threadId: params.threadId } });
-      }, unloadAfter * 1000).unref();
+      if (there) {
+        const closeNow = () => {
+          closing.delete(params.threadId);
+          if (!loaded.delete(params.threadId)) return;
+          heard({ unloaded: params.threadId });
+          send({ method: "thread/closed", params: { threadId: params.threadId } });
+        };
+        if (unloadAfter > 0) setTimeout(closeNow, unloadAfter * 1000).unref();
+        else {
+          closing.add(params.threadId);
+          setTimeout(closeNow, 1500).unref();
+        }
+      }
     } else if (method === "thread/turns/list") {
       if (rewindMode !== "paginated") refuse(-32601, "Unknown method");
       else {

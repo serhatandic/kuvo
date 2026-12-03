@@ -37,4 +37,5 @@ fn a_process_at_launchds_256_is_raised_and_what_it_starts_inherits_it() {
         String::from_utf8_lossy(&output.stdout).trim(),
         expected.max(256).to_string()
     );
+    setrlimit(Resource::Nofile, before).expect("put the limit back");
 }
