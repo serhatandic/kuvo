@@ -1,0 +1,46 @@
+---
+title: Get started
+description: Download Kuvo, sign in to your coding agents, and start your first session.
+updated: 2026-11-27
+---
+
+## Download
+
+Kuvo runs on Macs with Apple silicon, on macOS 26 or later.
+
+1. [Download Kuvo](https://github.com/serhatandic/kuvo-code/releases/latest/download/KuvoCode.dmg).
+2. Open the disk image and drag **Kuvo** to your Applications folder.
+3. Open Kuvo.
+
+## First launch
+
+Kuvo sets itself up on this Mac, then shows **Welcome to Kuvo**. Click **Get Started**.
+
+If an earlier Kuvo Code was on this Mac, Kuvo first moves your sessions to the new Kuvo. This takes a few minutes.
+
+<!-- picture: the Agents and plans step of the first launch -->
+
+## Sign in to your coding agents
+
+**Agents and plans** lists the coding agents Kuvo can run. Sign in to the ones you use, with the plans you already have. An agent that isn't installed yet installs from its row.
+
+- **Use an API Key Instead…** adds a key for a provider rather than a plan.
+- **Free models** need no account.
+
+If macOS needs to allow something first, Kuvo shows it next, with a button that opens System Settings.
+
+You can change all of this later in **Settings › Accounts** (⇧⌘K). See [Agents](/docs/agents/).
+
+## Pick where to work
+
+**Where to work** asks for a computer and a folder on it. Pick one of the projects Kuvo found, **Choose a Folder…**, or **Just chat, in no folder**. Kuvo's window then opens, ready for your first message. See [Sessions](/docs/sessions/).
+
+## Add your other computers
+
+Open **Computers** (⌃4) and click **Add a Machine…** to add a Mac or Linux server you reach with SSH. Its sessions and bots keep running there while your Mac is off. See [Computers](/docs/computers/).
+
+## Uninstall
+
+1. Open **Computers** and pick a computer. Click **Remove from setup…** under **Manage**.
+2. Choose **Unlink** to take it out of your setup, or **Unlink & Wipe** to also erase Kuvo, its sessions and its bots there. For your last computer, Kuvo asks you to wipe it.
+3. Quit Kuvo and move it from Applications to the Trash.
