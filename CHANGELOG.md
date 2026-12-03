@@ -13,6 +13,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - A conversation without a thinking level picked shows the level its coding agent uses, or Default when the agent does not name one.
 
 - The model picker fills again when Kuvo confirms a coding agent’s models, without restarting the app.
+- Bring your bots, memories, skills and repeating routines over from Hermes Agent, OpenClaw, OpenMausBot, OpenBot and Grok Bot, with a preview before importing and integrations turned off.
 
 - New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
 

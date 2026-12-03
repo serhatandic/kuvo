@@ -1,0 +1,18 @@
+{
+  "jobs": [
+    {
+      "id": "c-one",
+      "agentId": "main",
+      "name": "Garden round",
+      "enabled": true,
+      "schedule": {
+        "kind": "every",
+        "everyMs": 3600000
+      },
+      "payload": {
+        "kind": "agentTurn",
+        "message": "Review garden notes each hour."
+      }
+    }
+  ]
+}
