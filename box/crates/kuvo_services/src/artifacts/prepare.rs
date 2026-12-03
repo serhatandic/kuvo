@@ -5,11 +5,13 @@
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::Read,
+    io::{self, BufReader, Cursor, Read},
+    marker::PhantomData,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -39,7 +41,14 @@ pub fn read_saved_session_headers(sessions_dir: &Path) -> Vec<SavedSessionHeader
     }).collect()
 }
 
-pub fn saved_messages(folder: &Path) -> Vec<Value> {
+/// Fold the rows into the caller's small result, never hold an entire conversation
+/// in memory. A malformed legacy array contributes nothing (as before); the
+/// caller's accumulator is not published until the whole file has been read.
+pub fn fold_saved_messages<A: Default>(
+    folder: &Path,
+    mut each: impl FnMut(&mut A, Value),
+) -> A {
+    let mut found = A::default();
     // The current transcript database is authoritative even if a legacy rollback
     // array remains beside it. Its small artifacts column already contains what
     // these two readers need, without all the tool results and inline pictures.
@@ -49,9 +58,11 @@ pub fn saved_messages(folder: &Path) -> Vec<Value> {
             && let Ok(mut stmt) = conn.prepare("SELECT artifacts FROM message WHERE artifacts IS NOT NULL ORDER BY position")
             && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
         {
-            return rows.filter_map(Result::ok).filter_map(|body| serde_json::from_str(&body).ok()).collect();
+            for row in rows.filter_map(Result::ok).filter_map(|body| serde_json::from_str(&body).ok()) {
+                each(&mut found, row);
+            }
         }
-        return Vec::new();
+        return found;
     }
     let sqlite_path = folder.join("transcript-v1.sqlite");
     if sqlite_path.is_file()
@@ -59,16 +70,96 @@ pub fn saved_messages(folder: &Path) -> Vec<Value> {
         && let Ok(mut stmt) = conn.prepare("SELECT body FROM messages ORDER BY seq ASC")
         && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
     {
-        return rows.filter_map(Result::ok).filter_map(|b| serde_json::from_str(&b).ok()).collect();
+        for row in rows.filter_map(Result::ok).filter_map(|body| serde_json::from_str(&body).ok()) {
+            each(&mut found, row);
+        }
+        return found;
     }
-    let Some(val) = kuvo_store::files::text_of(&folder.join("messages.json"))
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    else { return Vec::new() };
-    match val {
-        Value::Array(items) => items,
-        Value::Object(mut map) => match map.remove("messages") { Some(Value::Array(items)) => items, _ => Vec::new() },
-        _ => Vec::new(),
+    let Ok(file) = File::open(folder.join("messages.json")) else { return found };
+    let mut json = serde_json::Deserializer::from_reader(BufReader::new(LossyUtf8::new(file)));
+    match (FoldRows(&mut each, PhantomData, true)).deserialize(&mut json) {
+        Ok(found) if json.end().is_ok() => found,
+        _ => A::default(),
     }
+}
+
+/// Legacy files were read with from_utf8_lossy. Keep that behavior without
+/// buffering the whole file, including a code point split at a read boundary.
+struct LossyUtf8<R> {
+    source: R,
+    tail: Vec<u8>,
+    decoded: Cursor<Vec<u8>>,
+}
+impl<R: Read> LossyUtf8<R> {
+    fn new(source: R) -> Self {
+        Self { source, tail: Vec::new(), decoded: Cursor::new(Vec::new()) }
+    }
+}
+impl<R: Read> Read for LossyUtf8<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() { return Ok(0); }
+        loop {
+            let n = self.decoded.read(out)?;
+            if n != 0 { return Ok(n); }
+            let mut raw = [0; 8192];
+            let kept = self.tail.len();
+            raw[..kept].copy_from_slice(&self.tail);
+            let read = self.source.read(&mut raw[kept..])?;
+            let mut end = kept + read;
+            if end == 0 { return Ok(0); }
+            self.tail.clear();
+            if read != 0
+                && let Some(last) = raw[..end].utf8_chunks().last()
+                && std::str::from_utf8(last.invalid()).is_err_and(|e| e.error_len().is_none())
+            {
+                end -= last.invalid().len();
+                self.tail.extend_from_slice(last.invalid());
+            }
+            self.decoded.get_mut().clear();
+            self.decoded.get_mut().extend_from_slice(String::from_utf8_lossy(&raw[..end]).as_bytes());
+            self.decoded.set_position(0);
+        }
+    }
+}
+
+struct FoldRows<'a, A, F>(&'a mut F, PhantomData<fn() -> A>, bool);
+impl<'de, A: Default, F: FnMut(&mut A, Value)> DeserializeSeed<'de> for FoldRows<'_, A, F> {
+    type Value = A;
+    fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<A, D::Error> {
+        de.deserialize_any(self)
+    }
+}
+impl<'de, A: Default, F: FnMut(&mut A, Value)> Visitor<'de> for FoldRows<'_, A, F> {
+    type Value = A;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array of saved messages, or an object containing one")
+    }
+    fn visit_seq<S: SeqAccess<'de>>(self, mut rows: S) -> Result<A, S::Error> {
+        let mut found = A::default();
+        while let Some(row) = rows.next_element::<Value>()? {
+            (self.0)(&mut found, row);
+        }
+        Ok(found)
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<A, M::Error> {
+        let mut found = A::default();
+        while let Some(key) = map.next_key::<String>()? {
+            if self.2 && key == "messages" {
+                found = map.next_value_seed(FoldRows(&mut *self.0, PhantomData, false))?;
+            } else {
+                // Validate even unused wrapper fields, as the old JSON reader did.
+                // Drop each one immediately, rather than retaining the object.
+                map.next_value::<Value>()?;
+            }
+        }
+        Ok(found)
+    }
+    fn visit_unit<E: serde::de::Error>(self) -> Result<A, E> { Ok(A::default()) }
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<A, E> { Ok(A::default()) }
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<A, E> { Ok(A::default()) }
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<A, E> { Ok(A::default()) }
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<A, E> { Ok(A::default()) }
+    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<A, E> { Ok(A::default()) }
 }
 
 fn file_stamp(path: &Path) -> Option<(u64, i128)> {
@@ -88,19 +179,40 @@ fn revision_key(stamps: &[Option<(u64, i128)>]) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn may_have_citations(file: &Path) -> bool {
+/// A legacy conversation with none of these markers cannot contribute to a
+/// citation or handover. Match escaped JSON conservatively as well; only a
+/// bounded buffer and a small overlap are needed, even for very long files.
+fn may_have(file: &Path, markers: &[&[u8]]) -> bool {
     let Ok(mut f) = File::open(file) else { return false };
+    let finders: Vec<_> = markers.iter().map(|marker| memchr::memmem::Finder::new(marker)).collect();
+    let keep = markers.iter().map(|marker| marker.len().saturating_sub(1)).max().unwrap_or(0);
     let (mut buf, mut overlap) = (vec![0u8; 64 * 1024], 0usize);
-    while let Ok(n) = f.read(&mut buf[overlap..]) && n > 0 {
+    loop {
+        let n = match f.read(&mut buf[overlap..]) {
+            Ok(0) => return false,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return true, // let the actual reader try
+        };
         let slice = &buf[..overlap + n];
-        if slice.windows(7).any(|w| w == b":codex-") || slice.windows(6).any(|w| w == b"cited-") || slice.windows(2).any(|w| w == b"\\u") {
-            return true;
-        }
+        if finders.iter().any(|finder| finder.find(slice).is_some()) { return true; }
         let len = slice.len();
-        overlap = len.min(6);
+        overlap = len.min(keep);
         buf.copy_within(len - overlap..len, 0);
     }
-    false
+}
+
+fn may_have_citations(file: &Path) -> bool {
+    may_have(file, &[b":codex-", b"cited-", b"\\u"])
+}
+
+pub(crate) fn may_have_handovers(folder: &Path) -> bool {
+    folder.join("messages-v1.sqlite").is_file()
+        || folder.join("transcript-v1.sqlite").is_file()
+        || may_have(&folder.join("messages.json"), &[
+            b"show_file", b"generate_image", b"cited-", b"file:",
+            crate::artifacts::attachments::ATTACHED_BLOCK.start.as_bytes(), b"\\u",
+        ])
 }
 
 pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) -> (Vec<ShownCitation>, HashMap<String, String>) {
@@ -118,10 +230,10 @@ pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) 
         let changed = previous.get(&session.id).map(String::as_str) != Some(revision.as_str());
         if changed && (files[1].is_some() || files[3].is_some() || (files[5].is_some() && may_have_citations(&session.folder.join("messages.json")))) {
             let dir = session.directory.as_deref().unwrap_or("/");
-            for mut message in saved_messages(&session.folder) {
+            let cited: HashMap<String, i64> = fold_saved_messages(&session.folder, |shown: &mut HashMap<String, i64>, mut message| {
                 // (A reply an older bridge kept with Codex's directives as words, as it reads now.)
                 kuvo_agents::codex::read_kept_reply(&mut message);
-                if message.get("type").and_then(Value::as_str) != Some("assistant") { continue; }
+                if message.get("type").and_then(Value::as_str) != Some("assistant") { return; }
                 let prefix = format!("cited-{}-", message.get("id").and_then(Value::as_str).unwrap_or(""));
                 let at = message.pointer("/time/completed").or_else(|| message.pointer("/time/created")).and_then(Value::as_i64).unwrap_or(0);
                 for part in message.get("content").and_then(Value::as_array).into_iter().flatten() {
@@ -132,6 +244,10 @@ pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) 
                     let entry = shown.entry(path).or_insert(i64::MIN);
                     if at > *entry { *entry = at; }
                 }
+            });
+            for (path, at) in cited {
+                let entry = shown.entry(path).or_insert(i64::MIN);
+                if at > *entry { *entry = at; }
             }
         }
         checkpoints.insert(session.id, revision);

@@ -1291,6 +1291,43 @@ async fn a_file_an_older_codex_reply_made_counts_as_shown() {
     assert_eq!(shown, [("/w/output/moon.pdf".to_owned(), 2_000)]);
 }
 
+#[test]
+fn older_conversations_keep_their_citations_when_read_one_message_at_a_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = temp.path().join("agents/sessions");
+    let now = 2_000;
+    let reply = serde_json::json!({"id": "msg_kept", "type": "assistant", "time": {"completed": now},
+        "model": {"providerID": "codex-cli", "id": "gpt"},
+        "content": [{"type": "text", "text": "Made :codex-file-citation{path=\"output/moon.pdf\" purpose=\"output\"} for you."},
+            {"type":"tool", "id":"part_1", "name":"shell", "state":{"output":"x".repeat(100_000)}}]});
+    let array = serde_json::to_string(&vec![reply.clone()]).unwrap();
+    let mut lossy = array.as_bytes().to_vec();
+    // Bad UTF-8 in an otherwise readable tool output must not hide the citation.
+    let at = lossy.windows(20).position(|w| w == b"xxxxxxxxxxxxxxxxxxxx").unwrap();
+    lossy[at] = 0xff;
+    let unicode = array.replace("output/moon.pdf", "output/🌙.pdf");
+    let split_at = unicode.find('🌙').unwrap();
+    let mut split = vec![b' '; 8191 - split_at];
+    split.extend_from_slice(unicode.as_bytes());
+    for (id, words) in [
+        ("ses_array", array.as_bytes().to_vec()),
+        ("ses_wrapper", serde_json::json!({"messages":[reply.clone()]}).to_string().into_bytes()),
+        ("ses_duplicate", format!("{{\"messages\":null,\"messages\":{array}}}").into_bytes()),
+        ("ses_lossy", lossy),
+        ("ses_split", split),
+        ("ses_incomplete", format!("{{\"messages\":{array}, \"unfinished\":").into_bytes()),
+    ] {
+        let folder = sessions.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session.json"), serde_json::json!({"id":id,"location":{"directory":format!("/{id}")}}).to_string()).unwrap();
+        fs::write(folder.join("messages.json"), words).unwrap();
+    }
+    let (shown, _) = kuvo_services::artifacts::prepare::citation_update(&sessions, &HashMap::new());
+    let mut shown: Vec<_> = shown.into_iter().map(|cited| (cited.path, cited.at_ms)).collect();
+    shown.sort();
+    assert_eq!(shown, [("/ses_array/output/moon.pdf".to_owned(), now), ("/ses_duplicate/output/moon.pdf".to_owned(), now), ("/ses_lossy/output/moon.pdf".to_owned(), now), ("/ses_split/output/🌙.pdf".to_owned(), now), ("/ses_wrapper/output/moon.pdf".to_owned(), now)]);
+}
+
 /// A busy output-producing agent must not rewrite the index's main pages for
 /// every version. Small commits are durable in the WAL until a batched checkpoint.
 #[tokio::test]
