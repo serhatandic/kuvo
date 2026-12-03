@@ -66,6 +66,15 @@ fn app_headers(app: &InstalledApp, home: &std::path::Path) -> Result<HeaderMap, 
 }
 
 pub fn server_name(id: &str) -> String { format!("{MARKETPLACE_SERVER_PREFIX}{id}") }
+// Keep the credential name and relay key compatible with beta.57. Only re-added
+// installations have a marker; an older main dropping that field must not erase sign-ins.
+fn matches_installation(app: &InstalledApp, values: &crate::vault::Values) -> bool {
+    app.installation.as_deref().is_none_or(|id|
+        values.get("installation").is_some_and(|marker| marker.expose() == id))
+}
+fn same_installation(a: &InstalledApp, b: &InstalledApp) -> bool {
+    a.id == b.id && a.url == b.url && a.installation == b.installation
+}
 pub fn credentials_name(app: &InstalledApp) -> String {
     format!("Marketplace · {} · {}", app.id, &sha256_hex(app.url.as_bytes())[..16])
 }
@@ -190,7 +199,8 @@ impl Connections {
         let name = credentials_name(app);
         self.vault.with_vault(|v| {
             if !v.made() || v.locked() { return Ok("locked"); }
-            Ok(if v.named(&name)?.is_some() { "ready" } else { "sign-in" })
+            let Some(item) = v.named(&name)? else { return Ok("sign-in") };
+            Ok(if app.installation.is_none() || matches_installation(app, &v.values(&item.id)?) { "ready" } else { "sign-in" })
         }).unwrap_or("locked")
     }
 
@@ -202,6 +212,9 @@ impl Connections {
                 return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None });
             };
             let values = v.values(&item.id)?;
+            if !matches_installation(app, &values) {
+                return Ok(Connection { state: ConnectionState::NotSignedIn, signed_in_at: None });
+            }
             let usable = if app.auth == "token" { values.get("token").is_some_and(|t| !t.expose().is_empty()) }
                 else {
                     values.get("oauth").and_then(|v| serde_json::from_str::<StoredOAuth>(v.expose()).ok()).is_some_and(|st| {
@@ -218,9 +231,11 @@ impl Connections {
     // A refusal belongs to the credential actually used, not a later sign-in.
     fn set_refused(&self, app: &InstalledApp, access: &str, refused: bool) {
         let _ = self.vault.with_vault(|v| {
+            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Ok(()); }
             let Some(item) = v.named(&credentials_name(app))? else { return Ok(()); };
             if item.fields.iter().any(|f| f == "refused") == refused { return Ok(()); }
             let values = v.values(&item.id)?;
+            if !matches_installation(app, &values) { return Ok(()); }
             let current = if app.auth == "token" { values.get("token").map(|s| s.expose().to_owned()) }
                 else { values.get("oauth").and_then(|s| {
                     let st: StoredOAuth = serde_json::from_str(s.expose()).ok()?;
@@ -233,12 +248,18 @@ impl Connections {
         });
     }
 
-    fn keep_credential(&self, app: &InstalledApp, record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
+    fn keep_credential(&self, app: &InstalledApp, mut record: BTreeMap<String, String>) -> Result<(), ConnectionError> {
         let host = Url::parse(&app.url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
         let name = credentials_name(app);
+        if let Some(id) = &app.installation {
+            record.insert("installation".into(), id.clone());
+        }
         let mut given = Map::from_iter([("kind".into(), json!("key")), ("name".into(), json!(name)), ("sites".into(), json!([host])), ("values".into(), json!(record))]);
         let now = VaultResident::now_millis();
         self.vault.with_vault(|v| {
+            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+                return Err(crate::vault::Error::refused(409, "The integration changed. Sign in again."));
+            }
             if let Some(before) = v.named(&name)? { given.get_mut("values").unwrap()["refused"] = Value::Null; v.change(&before.id, given, now)?; } else { v.add(given, now)?; }
             Ok(())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
@@ -256,20 +277,28 @@ impl Connections {
         let name = credentials_name(app);
         self.vault.with_vault(|v| {
             if v.locked() { return Err(crate::vault::Error::refused(423, "Unlock this computer’s vault to disconnect the app.")); }
+            if !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) {
+                return Err(crate::vault::Error::refused(409, "The integration changed. Read it again."));
+            }
             if let Some(item) = v.named(&name)? { v.remove(&item.id)?; }
             Ok(())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))
     }
 
     pub fn clean_removed_connections(&self) {
-        let Ok(state) = self.installations.read() else { return };
-        let keep: HashSet<String> = state.apps.iter().map(credentials_name).collect();
         let _ = self.vault.with_vault(|v| {
             if !v.made() || v.locked() { return Ok(()); }
+            // Read the accepted state while holding the vault lock, so a concurrent
+            // sign-in cannot be deleted by a cleaner using an older keep-set.
+            let Ok(state) = self.installations.read() else { return Ok(()) };
+            let keep: HashMap<_, _> = state.apps.iter().map(|app| (credentials_name(app), app)).collect();
             for item in v.items()? {
-                if is_cred_name(&item.name) && !keep.contains(&item.name) && item.fields.iter().any(|f| f == "token" || f == "oauth") {
-                    let _ = v.remove(&item.id);
-                }
+                if !is_cred_name(&item.name) || !item.fields.iter().any(|f| f == "token" || f == "oauth") { continue; }
+                let stale = match keep.get(&item.name) {
+                    None => true,
+                    Some(app) => app.installation.is_some() && !matches_installation(app, &v.values(&item.id)?),
+                };
+                if stale { let _ = v.remove(&item.id); }
             }
             Ok(())
         });
@@ -361,7 +390,7 @@ impl Connections {
 
     fn active_flow(&self, app: &InstalledApp, attempt: &str) -> Result<Flow, ConnectionError> {
         self.flows.lock().map_err(|_| ConnectionError::new(500, "lock poisoned"))?
-            .get(attempt).filter(|f| f.app.id == app.id && f.app.url == app.url && f.expires > now_ms()).cloned()
+            .get(attempt).filter(|f| same_installation(&f.app, app) && f.expires > now_ms()).cloned()
             .ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))
     }
 
@@ -371,7 +400,7 @@ impl Connections {
 
     pub fn cancel_sign_in(&self, app: &InstalledApp, attempt: &str) -> Result<(), ConnectionError> {
         let mut g = self.flows.lock().map_err(|_| ConnectionError::new(500, "lock poisoned"))?;
-        let f = g.get(attempt).filter(|f| f.app.id == app.id && f.app.url == app.url && f.expires > now_ms())
+        let f = g.get(attempt).filter(|f| same_installation(&f.app, app) && f.expires > now_ms())
             .ok_or_else(|| ConnectionError::new(404, "That sign-in has ended. Start again."))?;
         if f.finishing { return Err(ConnectionError::new(409, "This sign-in is finishing.")); }
         g.remove(attempt);
@@ -407,7 +436,7 @@ impl Connections {
         let Some(tokens) = tok.filter(|t| !t.access_token.is_empty()) else {
             return Err(ConnectionError::new(502, "The service didn’t return a token."));
         };
-        if !self.installations.read().ok().is_some_and(|st| st.apps.iter().any(|a| a.id == app.id && a.url == app.url)) {
+        if !self.installations.read().ok().is_some_and(|st| st.apps.iter().any(|a| same_installation(a, app))) {
             return Err(ConnectionError::new(409, "Add the app again before connecting it."));
         }
         flow.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
@@ -424,9 +453,13 @@ impl Connections {
     async fn access(&self, app: &InstalledApp) -> Result<String, ConnectionError> {
         let name = credentials_name(app);
         let vals = self.vault.with_vault(|v| {
-            if v.paused_for(None, None)?.is_some() { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
+            if v.paused_for(None, None)?.is_some() || !self.installations.read().is_ok_and(|s| s.apps.iter().any(|a| same_installation(a, app))) { return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace.")); }
             let item = v.named(&name)?.ok_or_else(|| crate::vault::Error::refused(403, "Connect this app in Marketplace."))?;
-            Ok(v.values(&item.id)?.into_iter().map(|(k, s)| (k, s.expose().to_owned())).collect::<BTreeMap<_, _>>())
+            let values = v.values(&item.id)?;
+            if !matches_installation(app, &values) {
+                return Err(crate::vault::Error::refused(403, "Connect this app in Marketplace."));
+            }
+            Ok(values.into_iter().map(|(k, s)| (k, s.expose().to_owned())).collect::<BTreeMap<_, _>>())
         }).map_err(|e| ConnectionError::new(e.status, e.message.into_owned()))?;
         if app.auth == "token" && let Some(tok) = vals.get("token").filter(|s| !s.is_empty()) { return Ok(tok.clone()); }
         let mut st: StoredOAuth = serde_json::from_str(vals.get("oauth").map(String::as_str).unwrap_or("{}")).unwrap_or_default();
