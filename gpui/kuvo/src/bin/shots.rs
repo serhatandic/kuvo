@@ -595,6 +595,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
     // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
     Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
+    // Another computer's project, removed from here (#5451): there, and away.
+    Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
+    Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "settings-yours-appearance-sidebar", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(yours_appearance_sidebar) },
     Screen { slug: "rail-menu-hide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
@@ -771,6 +774,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(bell5344_update_named) },
     Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
+    // Another computer's project has its menu too, Remove Project in it (#5451).
+    Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
@@ -1108,6 +1113,11 @@ fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &m
 fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_project_confirm(workspace, window, cx);
     workspace.pick_delete_folder(true, cx);
+}
+
+/// Remove Project's confirm for devbox's Billing, asked from this computer.
+fn remove_project_elsewhere(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx);
 }
 
 /// Settings › Appearance with the Work Queue and Insights hidden from the rail.
@@ -3787,6 +3797,12 @@ fn main() -> anyhow::Result<()> {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
                 }
             }
+            if screen.slug.starts_with("remove-project-elsewhere") || screen.slug == "project-menu-elsewhere" {
+                stand_in.share_setup_lists();
+                if screen.slug.ends_with("-away") {
+                    stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
+                }
+            }
             if screen.slug == "group-busy" {
                 stand_in.group_busy("grp_launch", "bot_docs", false);
             }
@@ -4935,7 +4951,7 @@ fn main() -> anyhow::Result<()> {
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips), or a
             // right-click on the rail's Work Queue.
-            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+            if matches!(screen.slug, "tooltip-rail-dot" | "tooltip-bot-mark" | "tooltip-computer-dot" | "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read" | "project-menu-elsewhere") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-rail-dot" => "rail-bots",
@@ -4943,6 +4959,7 @@ fn main() -> anyhow::Result<()> {
                     "tooltip-computer-dot" => "computer-dot-key_studio",
                     "projects-menu-read-all" => "header-projects",
                     "project-menu-read" => "project-Website",
+                    "project-menu-elsewhere" => "project-Billing",
                     _ => "rail-queue",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
@@ -4951,7 +4968,7 @@ fn main() -> anyhow::Result<()> {
                 let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(name).copied()).expect("the mark is drawn").center();
                 cx.update_window(any, |_, window, cx| {
                     mouse(window, cx, PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }));
-                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read") {
+                    if matches!(screen.slug, "rail-menu-hide" | "projects-menu-read-all" | "project-menu-read" | "project-menu-elsewhere") {
                         mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
                         mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1 }));
                         // (On the menu, as a hand would go: the button's tooltip doesn't show.)

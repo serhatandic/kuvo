@@ -62,13 +62,31 @@ pub const READ_PROJECT: &str = "sessions.read.project";
 /// The feature of a box that words Remove Project's confirm and offers to delete the folder.
 pub const REMOVE_PREVIEW: &str = "projects.remove";
 
-/// What Remove Project asks first, all in the box's words: its confirm, and the choice to delete
-/// the project's folder too.
+/// The feature of a box that takes Remove Project to the computer that holds the project
+/// (`computer=` on both routes). One without it ignores the computer named: never ask it to
+/// remove another computer's project.
+pub const REMOVE_REMOTE: &str = "projects.remove.remote";
+
+/// Which computer's project Remove Project is for, as this client's box is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectOn<'a> {
+    /// The box's own computer.
+    Here,
+    /// Another of your computers, by its key.
+    Computer(&'a str),
+}
+
+/// What Remove Project asks first, all in the words of the computer that holds the project: its
+/// confirm, and the choice to delete the project's folder too (none where it can't be deleted:
+/// the confirm says why).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Removal {
+    /// That computer's name, as it gives it.
+    #[serde(default)]
+    pub computer: Option<String>,
     pub confirm: RemovalConfirm,
-    #[serde(rename = "deleteFolder")]
-    pub delete_folder: DeleteFolder,
+    #[serde(rename = "deleteFolder", default)]
+    pub delete_folder: Option<DeleteFolder>,
 }
 
 /// Remove Project's question, what it comes to (the files kept), and its button.
@@ -233,24 +251,42 @@ impl BoxClient {
         Ok(())
     }
 
-    /// What Remove Project asks first, in the box's words (`GET kuvo/projects/remove`): none from
-    /// a box without it (`projects.remove`), whose client words it.
-    pub fn project_removal(&self, directory: &str) -> Result<Option<Removal>> {
-        if !self.has_feature(REMOVE_PREVIEW)? {
+    /// What Remove Project asks first, in the words of the computer that holds the project
+    /// (`GET kuvo/projects/remove`): none from a box of its own computer without it
+    /// (`projects.remove`), whose client words it. Another computer's project is asked of this
+    /// box only where it takes it there ([`REMOVE_REMOTE`]), else it needs updating; that
+    /// computer away, the box refuses in words.
+    pub fn project_removal(&self, directory: &str, on: ProjectOn) -> Result<Option<Removal>> {
+        if matches!(on, ProjectOn::Here) && !self.has_feature(REMOVE_PREVIEW)? {
             return Ok(None);
         }
-        self.get(&format!("kuvo/projects/remove?directory={}", crate::paths::query_value(directory))).map(Some)
+        let route = self.removal_route("kuvo/projects/remove", directory, on)?;
+        self.get(&route).map(Some)
     }
 
-    /// Remove Project (`DELETE kuvo/projects`): off the box's list, its sessions archived, its
-    /// settings kept. Its folder and files stay on disk, unless `delete_folder` is the folder its
-    /// confirm offered to delete ([`DeleteFolder::directory`]), picked: the box moves that to the
-    /// Trash. A box with [`REMOVE_PREVIEW`] finds the project's other folders itself; an older
-    /// one archives the sessions of the folders it's given, as it lists them. One with a session
-    /// that couldn't be archived stays, and the box says why.
-    pub fn remove_project(&self, directory: &str, delete_folder: Option<&str>) -> Result<()> {
-        let route = format!("kuvo/projects?directory={}", crate::paths::query_value(directory));
-        if self.has_feature(REMOVE_PREVIEW)? {
+    /// `route` for `directory`, naming its computer where this box can take it there.
+    fn removal_route(&self, route: &str, directory: &str, on: ProjectOn) -> Result<String> {
+        let route = format!("{route}?directory={}", crate::paths::query_value(directory));
+        let remote = self.has_feature(REMOVE_REMOTE)?;
+        Ok(match on {
+            ProjectOn::Here if remote => format!("{route}&computer=here"),
+            ProjectOn::Here => route,
+            ProjectOn::Computer(key) if remote => format!("{route}&computer={}", crate::paths::query_value(key)),
+            ProjectOn::Computer(_) => return Err(Error::NeedsUpdating { missing: vec![REMOVE_REMOTE.into()] }),
+        })
+    }
+
+    /// Remove Project (`DELETE kuvo/projects`), on the computer that holds it (`on`): off its
+    /// list, its sessions archived, its settings kept. Its folder and files stay on disk, unless
+    /// `delete_folder` is the folder its confirm offered to delete ([`DeleteFolder::directory`]),
+    /// picked: that computer moves it to the Trash. A box with [`REMOVE_PREVIEW`] finds the
+    /// project's other folders itself; an older one archives the sessions of the folders it's
+    /// given, as it lists them. One with a session that couldn't be archived stays, and the box
+    /// says why. Another computer's is asked only of a box with [`REMOVE_REMOTE`], never removed
+    /// here instead; that computer away, it's refused, not kept to do later.
+    pub fn remove_project(&self, directory: &str, on: ProjectOn, delete_folder: Option<&str>) -> Result<()> {
+        let route = self.removal_route("kuvo/projects", directory, on)?;
+        if !matches!(on, ProjectOn::Here) || self.has_feature(REMOVE_PREVIEW)? {
             let body = delete_folder.map_or_else(|| json!({}), |folder| json!({ "deleteFolder": folder }));
             let _: Value = self.value(&Request { body: Some(body), ..Request::delete(route) })?;
             return Ok(());

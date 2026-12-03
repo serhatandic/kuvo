@@ -63,9 +63,9 @@ fn removing_a_project_asks_first_in_its_boxs_words_and_the_box_takes_it_off_the_
     let folder = format!("{HOME}/Projects/website");
     let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}", kuvo_box::paths::query_value(&folder)));
+    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=here", kuvo_box::paths::query_value(&folder)));
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
-    assert_eq!(words, ("Remove Website?".to_owned(), format!("Its sessions are archived. The folder {folder} on {NAME} and its files stay on disk."), "Remove".to_owned()), "its computer named as its box names it");
+    assert_eq!(words, (format!("Remove Website on {NAME}?"), format!("Its sessions are archived. The folder {folder} on {NAME} and its files stay on disk."), "Remove".to_owned()), "its computer named as its box names it");
     assert!(shown(cx, "remove-project-delete-folder"), "the choice to delete the folder too");
     // Cancel: nothing is asked of the box, and it's still there.
     click(cx, "remove-project-cancel");
@@ -77,7 +77,7 @@ fn removing_a_project_asks_first_in_its_boxs_words_and_the_box_takes_it_off_the_
     click(cx, "remove-project-go");
     let sent = stand_in.seen_at("DELETE", "kuvo/projects");
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].path, format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(&folder)));
+    assert_eq!(sent[0].path, format!("kuvo/projects?directory={}&computer=here", kuvo_box::paths::query_value(&folder)));
     assert_eq!(sent[0].body, Some(serde_json::json!({})), "no folder is deleted unless it's picked");
     assert!(stand_in.seen_at("GET", "kuvo/projects").is_empty(), "the box finds the project's folders itself");
     assert!(!shown(cx, "remove-project-confirm"));
@@ -108,42 +108,129 @@ fn the_folder_goes_too_only_when_its_picked(cx: &mut TestAppContext) {
     assert!(!shown(cx, "project-Website"));
 }
 
-/// Where the box says the folder can't go now (an agent still working in it), the choice can't be
-/// picked and says why, in its words; Remove keeps the files.
+/// Where the box says the folder can't go now, it offers no checkbox at all: it says why once, in
+/// what the confirm comes to (#5450). Remove keeps the files.
 #[gpui::test]
-fn a_folder_that_cant_go_says_why_and_stays(cx: &mut TestAppContext) {
+fn a_folder_that_cant_go_is_said_once_and_stays(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let why = "An agent is still working in the source folder. Stop it first, then remove the project.";
     stand_in.keep_project_folders(why);
     let (workspace, cx) = open(cx, stand_in.clone());
     ask_to_remove(cx, "Website");
-    let said = workspace.read_with(cx, |workspace, _| workspace.remove_project_why_kept());
-    assert_eq!(said.as_deref(), Some(why));
-    assert!(shown(cx, "remove-project-delete-folder-why"));
-    click(cx, "remove-project-delete-folder");
-    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm").2, "Remove", "not picked");
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!(words.1, format!("Its sessions are archived. {why}"));
+    assert!(!shown(cx, "remove-project-delete-folder") && !shown(cx, "remove-project-delete-folder-why"), "no checkbox to try");
     click(cx, "remove-project-go");
     let sent = stand_in.seen_at("DELETE", "kuvo/projects");
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].body, Some(serde_json::json!({})));
 }
 
-/// A box from before it worded Remove Project (no `projects.remove`): the confirm says what it does
-/// as it always did, with no folder to delete, and the box is given the project's folders.
+/// Another computer's project has Remove Project too (#5451): asked of this computer's box with
+/// that computer named, in the words the computer that holds it gives; it removes it there.
 #[gpui::test]
-fn an_older_box_is_asked_as_before(cx: &mut TestAppContext) {
+fn another_computers_project_is_removed_there_in_its_words(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    stand_in.set_lacks(&[kuvo_box::session_actions::REMOVE_PREVIEW]);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
     let (workspace, cx) = open(cx, stand_in.clone());
-    let folder = format!("{HOME}/Projects/website");
-    ask_to_remove(cx, "Website");
-    assert!(stand_in.seen_at("GET", "kuvo/projects/remove").is_empty());
+    assert!(shown(cx, "project-Billing"));
+    ask_to_remove(cx, "Billing");
+    let folder = "/home/sam/billing";
+    let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox", kuvo_box::paths::query_value(folder)));
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
-    assert_eq!(words, ("Remove “Website” from Kuvo?".to_owned(), format!("Its sessions are archived. The folder {folder} on This Mac and its files stay on disk."), "Remove Project".to_owned()));
-    assert!(!shown(cx, "remove-project-delete-folder"));
+    assert_eq!(words, ("Remove Billing on devbox?".to_owned(), format!("Its sessions are archived. The folder {folder} on devbox and its files stay on disk."), "Remove".to_owned()));
+    assert!(shown(cx, "remove-project-delete-folder"), "devbox offers its folder too");
+
     click(cx, "remove-project-go");
     let sent = stand_in.seen_at("DELETE", "kuvo/projects");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].body, Some(serde_json::json!({ "folders": [] })));
-    assert!(!shown(cx, "project-Website"));
+    assert_eq!(sent.len(), 1, "asked of this computer's box, which takes it to devbox");
+    assert_eq!(sent[0].path, format!("kuvo/projects?directory={}&computer=key_devbox", kuvo_box::paths::query_value(folder)));
+    assert_eq!(sent[0].body, Some(serde_json::json!({})));
+    assert_eq!(devbox.seen_at("DELETE", "kuvo/projects").len(), 1, "removed on devbox");
+    assert!(!shown(cx, "remove-project-confirm") && !shown(cx, "project-Billing"));
+    assert!(shown(cx, "project-Website"), "this computer's stay");
+}
+
+/// The computer that holds it is away: Remove Project is still offered, says the box's refusal in
+/// plain words, and removes nothing; Try Again asks once more (#5451).
+#[gpui::test]
+fn an_away_computers_project_says_why_and_nothing_is_removed(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000.0, false);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    ask_to_remove(cx, "Billing");
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!(words.1, "devbox isn't answering; try again when it's back.");
+    assert_eq!(words.2, "Try Again");
+    assert!(!shown(cx, "remove-project-delete-folder"));
+    click(cx, "remove-project-go");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/projects/remove").len(), 2, "asked again");
+    assert!(stand_in.seen_at("DELETE", "kuvo/projects").is_empty() && devbox.seen_at("DELETE", "kuvo/projects").is_empty(), "nothing removed or queued");
+    assert!(shown(cx, "remove-project-confirm") && shown(cx, "project-Billing"));
+
+    // Back: asked again, it's in devbox's words, and goes.
+    stand_in.setup_back_at("key_devbox", NOW);
+    stand_in.setup_present("key_devbox");
+    click(cx, "remove-project-go");
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!((words.0.as_str(), words.2.as_str()), ("Remove Billing on devbox?", "Remove"));
+    click(cx, "remove-project-go");
+    assert_eq!(devbox.seen_at("DELETE", "kuvo/projects").len(), 1);
+}
+
+/// This computer's box from before `projects.remove.remote` can't take a removal to another
+/// computer: nothing is asked of it (never its local removal), and the confirm says why.
+#[gpui::test]
+fn an_older_box_here_never_removes_another_computers_project(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.set_lacks(&[kuvo_box::session_actions::REMOVE_REMOTE]);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    ask_to_remove(cx, "Billing");
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!(words.1, "This Mac needs a newer Kuvo to remove projects on devbox.");
+    click(cx, "remove-project-go");
+    assert!(stand_in.seen_at("GET", "kuvo/projects/remove").is_empty());
+    assert!(stand_in.seen_at("DELETE", "kuvo/projects").is_empty() && devbox.seen_at("DELETE", "kuvo/projects").is_empty());
+}
+
+/// Another computer's project the list names only by its sessions (no record of its own yet): it's
+/// still that computer's to remove, never this one's folder of the same name (#5451).
+#[gpui::test]
+fn a_project_known_only_by_its_sessions_is_still_its_computers(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.setup_projects_unrecorded();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    ask_to_remove(cx, "billing");
+    let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].path.ends_with("&computer=key_devbox"), "{}", asked[0].path);
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!(words.0, "Remove Billing on devbox?");
+}
+
+/// The other computer goes away between the confirm and Remove: the box's refusal shows, and the
+/// button reads the confirm again (Try Again) rather than sending the removal again (#5451).
+#[gpui::test]
+fn a_refused_removal_reads_the_confirm_again_before_anything_is_sent_again(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    ask_to_remove(cx, "Billing");
+    stand_in.setup_away("key_devbox", NOW - 60_000.0, false);
+    click(cx, "remove-project-go");
+    let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
+    assert_eq!((words.1.as_str(), words.2.as_str()), ("devbox isn't answering; try again when it's back.", "Try Again"));
+    assert!(devbox.seen_at("DELETE", "kuvo/projects").is_empty());
+    click(cx, "remove-project-go");
+    assert_eq!(stand_in.seen_at("DELETE", "kuvo/projects").len(), 1, "sent once, not again");
+    assert_eq!(stand_in.seen_at("GET", "kuvo/projects/remove").len(), 2, "its confirm read again");
 }
