@@ -9,8 +9,8 @@
 //! maximize and close stay in reach there too.
 
 use gpui::{
-    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, Keystroke, LayoutId,
-    MouseButton, ParentElement as _, Pixels, Position, Stateful, Style, Styled as _, Window, deferred, div, point, px,
+    AnyElement, App, Bounds, Context, Div, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
+    ParentElement as _, Pixels, Position, Stateful, Style, Styled as _, Window, deferred, div, point, px,
 };
 use kuvo_ui::ActiveTheme as _;
 
@@ -24,22 +24,27 @@ pub fn dim(cx: &App) -> Hsla {
 /// its own presses (`occlude`): where it reaches over the title bar, the strip there would move
 /// the window instead.
 ///
-/// A press on the dimmed part itself (not the card) dismisses what's over it as Escape does
-/// (#5475): each sheet already answers Escape as its Cancel does, so every one closes the same
-/// way, keeping or dropping what's typed as its Cancel does.
-pub fn backdrop(id: &'static str, cx: &App) -> Stateful<Div> {
+/// A press on the dimmed part itself (not the card) runs `dismiss`, the close the sheet itself
+/// passes when it's shown (its Cancel or close, keeping or dropping what's typed as that does):
+/// exactly that, wherever focus is (#5475), never a key sent to whatever has focus.
+pub fn backdrop(id: &'static str, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
         .size_full()
         .bg(dim(cx))
         .occlude()
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            if let Ok(escape) = Keystroke::parse("escape") {
-                window.dispatch_keystroke(escape, cx);
-            }
-        })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
         .child(title_strip())
+}
+
+/// A sheet's close, as `backdrop` and `sheet` take it: `close` run on the view that shows the
+/// sheet (the same close its Cancel runs).
+pub fn closing<T: 'static>(cx: &Context<T>, close: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let this = cx.entity().downgrade();
+    move |window, cx| {
+        this.update(cx, |this, cx| close(this, window, cx)).ok();
+    }
 }
 
 /// `backdrop` over the whole window, from wherever it's made. They all draw at one priority, so
@@ -49,9 +54,10 @@ pub(crate) fn over_window(backdrop: impl IntoElement) -> AnyElement {
     deferred(WindowSized { child: backdrop.into_any_element() }).into_any_element()
 }
 
-/// A sheet's backdrop with its card (which takes its own presses) centred, over the whole window.
-pub fn sheet(id: &'static str, card: impl IntoElement, cx: &App) -> AnyElement {
-    over_window(backdrop(id, cx).flex().items_center().justify_center().p(kuvo_ui::theme::space::S6).child(card))
+/// A sheet's backdrop with its card (which takes its own presses) centred, over the whole window;
+/// a press outside the card runs `dismiss`.
+pub fn sheet(id: &'static str, card: impl IntoElement, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    over_window(backdrop(id, dismiss, cx).flex().items_center().justify_center().p(kuvo_ui::theme::space::S6).child(card))
 }
 
 /// The strip over the title bar: it moves the window (its own presses, never the backdrop's).

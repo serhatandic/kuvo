@@ -945,7 +945,10 @@ impl Render for SettingsView {
                 cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.confirmed(cx)),
                 cx,
             );
-            sheet_keyed(card, "settings-confirm", cx)
+            sheet_keyed(card, "settings-confirm", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            }), cx)
         });
         let folder_picker = self.folder_picker.clone().map(|picker| {
             let up = picker.folder.as_ref().and_then(|folder| folder.parent.clone().filter(|parent| *parent != folder.path)).or_else(|| picker.back.clone());
@@ -1059,7 +1062,10 @@ impl Render for SettingsView {
                         }))),
                 )
                 .into_any_element();
-            sheet_keyed(card, "settings-folder-picker", cx)
+            sheet_keyed(card, "settings-folder-picker", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.folder_picker = None;
+                cx.notify();
+            }), cx)
         });
         let rename = self.rename_account.as_mut().map(|rename| {
             if std::mem::take(&mut rename.focus) {
@@ -1082,10 +1088,19 @@ impl Render for SettingsView {
                     .child(Button::new("account-rename-save", "Save").primary().disabled(blank)
                         .on_click(cx.listener(|this, _, _, cx| this.save_account_name(cx)))))
                 .into_any_element();
-            sheet_keyed(card, "account-rename", cx)
+            sheet_keyed(card, "account-rename", crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                this.rename_account = None;
+                cx.notify();
+            }), cx)
         });
-        let sign_in = self.sign_in.clone().map(|sheet_view| sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), cx));
-        let form = self.form().cloned().map(|form| sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), cx));
+        let sign_in = self.sign_in.clone().map(|sheet_view| {
+            let close = sheet_view.clone();
+            sheet_keyed(sheet_view.clone().into_any_element(), ("sign-in", sheet_view.entity_id().as_u64()), move |_, cx| close.update(cx, |this, cx| this.close(cx)), cx)
+        });
+        let form = self.form().cloned().map(|form| {
+            let cancel = form.clone();
+            sheet_keyed(form.clone().into_any_element(), ("form", form.entity_id().as_u64()), move |_, cx| cancel.update(cx, |this, cx| this.cancel(cx)), cx)
+        });
         div()
             .id("settings-page")
             .debug_selector(|| "settings-page".into())
@@ -1178,13 +1193,13 @@ pub(crate) fn confirm_card_parts(
 }
 
 /// A sheet over the window, on a dimmed backdrop that takes the clicks.
-pub(crate) fn sheet(content: AnyElement, cx: &App) -> AnyElement {
-    sheet_keyed(content, "sheet-content", cx)
+pub(crate) fn sheet(content: AnyElement, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    sheet_keyed(content, "sheet-content", dismiss, cx)
 }
 
-fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, cx: &App) -> AnyElement {
+fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
     let card = div().id((id.into(), "settings-sheet-content")).debug_selector(|| "settings-sheet-content".into()).occlude().child(content).animate_in(Direction::FromTop, true);
-    crate::overlay::sheet("settings-sheet", card, cx)
+    crate::overlay::sheet("settings-sheet", card, dismiss, cx)
 }
 
 /// A computer's page head: its name and what it is, then its tabs along the top.

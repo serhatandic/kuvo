@@ -1121,7 +1121,7 @@ impl Render for QueueView {
         let sheet = self.sheet.clone().filter(|_| self.return_to_draft.is_none()).map(|sheet| {
             let item = sheet == Sheet::New;
             let content = self.sheet_content(sheet, window, cx);
-            let layer = crate::overlay::backdrop("queue-sheet-layer", cx).flex().justify_center()
+            let layer = crate::overlay::backdrop("queue-sheet-layer", crate::overlay::closing(cx, |this: &mut Self, _, cx| this.close_sheet(cx)), cx).flex().justify_center()
                 .when(item, |d| d.items_start()).when(!item, |d| d.items_center())
                 .child(content);
             // (Not enlarged, a new item's sheet stands where it stood on the page, under the title

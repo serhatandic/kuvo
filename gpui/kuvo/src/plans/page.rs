@@ -718,7 +718,17 @@ impl PlansView {
                     )
             }
         };
-        Some(crate::overlay::sheet("plans-sheet", card.track_focus(&self.focus), cx))
+        Some(crate::overlay::sheet(
+            "plans-sheet",
+            card.track_focus(&self.focus),
+            // (Opening checkout has no Cancel: nothing to close there.)
+            crate::overlay::closing(cx, |this: &mut Self, _, cx| {
+                if !matches!(this.step, Step::Opening) {
+                    this.close(cx);
+                }
+            }),
+            cx,
+        ))
     }
 }
 
