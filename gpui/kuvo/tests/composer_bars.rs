@@ -768,6 +768,14 @@ fn activity_wakes_renders_distinct_wakeups_and_watches_subgroups(cx: &mut TestAp
     assert!(shown(cx, "activity-wake-ups"));
     assert!(shown(cx, "wake-group-wakeups") && shown(cx, "wake-wk_1"));
     assert!(shown(cx, "wake-group-watches") && shown(cx, "watch-ci"));
+    // #5504: no icon before a group's title, so a group's title and its rows' words start at the
+    // same left edge (the rows' own padding), not a column further in.
+    let (title, words) = (cx.debug_bounds("wake-group-wakeups-title").unwrap(), cx.debug_bounds("wake-wk_1-words").unwrap());
+    let (watches, watch_words) = (cx.debug_bounds("wake-group-watches-title").unwrap(), cx.debug_bounds("watch-ci-words").unwrap());
+    assert_eq!(title.left(), words.left(), "wake-ups: header and row on one edge");
+    assert_eq!(watches.left(), watch_words.left(), "watches: header and row on one edge");
+    let row = cx.debug_bounds("wake-wk_1").unwrap();
+    assert!(words.left() - row.left() <= px(12.), "the row's words start at its padding, no icon column: {row:?} / {words:?}");
 }
 
 #[gpui::test]
