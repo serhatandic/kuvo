@@ -414,6 +414,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "composer5269-bot-attachments", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_attachments) },
     Screen { slug: "composer5269-bot-working", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_working) },
     Screen { slug: "composer5269-bot-notice", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_notice) },
+    Screen { slug: "composer5381-bot-no-context", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(composer_bot_no_context) },
     // #949: a failed step, closed (one short line) and opened (all it said).
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], search: None, walks: 0, attach: &[], panel: None },
@@ -1002,6 +1003,9 @@ const SCREENS: &[Screen] = &[
     // and a quiet one, with the side panel closed and then open beside it.
     Screen { slug: "activity1130-busy", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1130-busy-panel", width: 1440., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
+    // #5380: the busy card with pictures past a row's width, two computers that didn't give their
+    // outputs, three wake-ups and eight watches, and a session row pointed at (its stop).
+    Screen { slug: "activity1130-busy-5380", width: 1440., height: 1400., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_5380) },
     Screen { slug: "activity1130-quiet", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1130-quiet-panel", width: 1440., height: 900., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_and_panel) },
     Screen { slug: "activity-context-quiet", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
@@ -1243,6 +1247,14 @@ fn conversation_activity(workspace: &mut Workspace, _: &mut Window, cx: &mut Con
     open_activity(workspace, cx);
 }
 
+/// The Activity column open, its first session's row pointed at.
+fn activity_5380(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    open_activity(workspace, cx);
+    if let Some(card) = workspace.activity().cloned() {
+        card.update(cx, |card, cx| card.point_at_session("ses_w0", cx));
+    }
+}
+
 /// The Activity column open, and the side panel opened after it from its own button.
 fn activity_and_panel(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     open_activity(workspace, cx);
@@ -1371,6 +1383,8 @@ fn composer_5269(workspace: &mut Workspace, window: &mut Window, cx: &mut Contex
             composer.update(cx, |composer, cx| composer.attach_named(paths, cx));
         }
         "notice" => composer.update(cx, |composer, cx| composer.say(Some("It didn’t stop: devbox isn’t answering"), Some("devbox isn’t answering · seen 5m"), cx)),
+        // (Its box gives no context reading, as lokum's GPT-6.1 Terra bot: #5381.)
+        "no-context" => composer.update(cx, |composer, cx| composer.take_context(None, cx)),
         _ => {}
     }
     if state != "typed" && state != "attachments" {
@@ -1388,6 +1402,7 @@ fn composer_bot_typed(w: &mut Workspace, window: &mut Window, cx: &mut Context<W
 fn composer_bot_attachments(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "attachments") }
 fn composer_bot_working(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "working") }
 fn composer_bot_notice(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "notice") }
+fn composer_bot_no_context(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { composer_5269(w, window, cx, true, "no-context") }
 
 fn bot_chat(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_area(Area::Bots, window, cx);
@@ -4306,7 +4321,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_context(session, json!({ "used": used, "window": 1_000_000, "summarizeAt": 400_000 }));
                 if session == "ses_signup" && !busy {
                     let titles: &[(&str, &str)] = &[("Check the signup forms", "working"), ("Run the browser tests", "working")];
-                    let sessions: Vec<_> = titles.iter().enumerate().map(|(ix, (title, state))| json!({ "session": format!("ses_w{ix}"), "title": title, "state": state })).collect();
+                    let sessions: Vec<_> = titles.iter().enumerate().map(|(ix, (title, state))| json!({ "session": format!("ses_w{ix}"), "title": title, "state": state, "provider": "claude-code" })).collect();
                     let asking = titles.iter().filter(|(_, state)| *state == "asking").count();
                     let commands: Vec<_> = ["npm run dev"]
                         .iter().enumerate().map(|(ix, command)| json!({ "id": format!("sh_{ix}"), "command": command, "started": NOW - 6. * 60_000. })).collect();
@@ -4452,8 +4467,8 @@ fn main() -> anyhow::Result<()> {
                 for (id, name, kind, mime, bytes) in items {
                     stand_in.add_output("ses_signup", json!({ "id": id, "path": format!("/Users/sam/Projects/website/notes/{name}"), "name": name, "kind": kind, "type": mime, "latest": { "n": 1 } }), &bytes);
                 }
-                let sessions = [("ses_w0", "Check the signup forms", "working"), ("ses_w1", "Inspect the email rate limits", "asking"), ("ses_w2", "Run the browser tests", "working")];
-                let rows: Vec<_> = sessions.iter().map(|(id, title, state)| json!({ "session": id, "title": title, "state": state })).collect();
+                let sessions = [("ses_w0", "Check the signup forms", "working", "claude-code"), ("ses_w1", "Inspect the email rate limits", "asking", "codex-cli"), ("ses_w2", "Run the browser tests", "working", "claude-code")];
+                let rows: Vec<_> = sessions.iter().map(|(id, title, state, provider)| json!({ "session": id, "title": title, "state": state, "provider": provider })).collect();
                 let commands: Vec<_> = [("npm run dev", 754_000.0), ("npx vitest --watch", 212_000.0)].iter().enumerate()
                     .map(|(index, (command, ago))| json!({ "id": format!("sh_{index}"), "command": command, "started": NOW - ago })).collect();
                 let subagents = vec![
@@ -4475,8 +4490,25 @@ fn main() -> anyhow::Result<()> {
                     json!({ "id": "q1", "question": "Why does the taken-email check run twice?", "asked": NOW - 600_000.0, "answered": NOW - 590_000.0, "state": "answered", "answer": "It's called on blur and on submit." }),
                     json!({ "id": "q2", "question": "Is the rate limit per address or per IP?", "asked": NOW - 120_000.0, "answered": NOW - 110_000.0, "state": "answered", "answer": "Per address." }),
                 ]);
+                if screen.slug == "activity1130-busy-5380" {
+                    for (ix, accent) in [[180u8, 90, 220], [230, 120, 40], [40, 170, 170]].into_iter().enumerate() {
+                        let name = format!("signup-step-{ix}.png");
+                        stand_in.add_output("ses_signup", json!({ "id": format!("art_b0{ix}"), "path": format!("/Users/sam/Projects/website/notes/{name}"), "name": name, "kind": "image", "type": "image/png", "latest": { "n": 1 } }), &still(ix % 2 == 1, accent));
+                    }
+                    stand_in.set_output_computers("ses_signup", json!([
+                        { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
+                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here." },
+                        { "id": "key_lokum", "name": "lokum-tailscale", "state": "failed", "message": "lokum-tailscale’s outputs couldn’t be read. Try again in a moment." },
+                    ]));
+                    let at = |hours: f64| NOW / 1000. + hours * 3600.;
+                    let wakes = [("Daily branch cleanup (03:00)", 7., "1d"), ("Daily branch cleanup (15:00)", 19., "1d"), ("Weekly upstream check (integrations, build tools, OpenUsage price list)", 96., "7d")]
+                        .iter().enumerate().map(|(ix, (summary, hours, every))| json!({ "id": format!("wk_{ix}"), "due": at(*hours), "every": every, "summary": summary, "cancelKey": format!("wk_{ix}") })).collect();
+                    let watches = ["Watch for stuck sessions (no activity for 90+ min)", "Watch the Mini's memory pressure", "Watch for stalled test processes", "Watch the relay's queue", "Watch lokum's disk", "Watch the nightly build", "Watch the update feed", "Watch the Work Queue's Immediate items"]
+                        .iter().enumerate().map(|(ix, summary)| json!({ "letters": format!("w{ix}"), "next": at(0.05 * (ix as f64 + 1.)), "every": "15m", "summary": summary })).collect();
+                    stand_in.set_session_wakes("ses_signup", wakes, watches);
+                }
                 match screen.slug {
-                    "activity1127-all" | "activity1127-customize" | "activity1130-busy" | "activity1130-busy-panel" => stand_in.set_activity_card(&[("side-chats", true)]),
+                    "activity1127-all" | "activity1127-customize" | "activity1130-busy" | "activity1130-busy-panel" | "activity1130-busy-5380" => stand_in.set_activity_card(&[("side-chats", true)]),
                     "activity1127-few" => stand_in.set_activity_card(&[("outputs", false), ("subagents", false), ("wake-ups", false)]),
                     _ => {}
                 }
