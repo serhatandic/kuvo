@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
+import { offShape } from "./match.mjs";
 import { boxBinary, openLine, request, until, write } from "./adapter.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
 
@@ -58,11 +59,22 @@ function repository(here, name, linked = false) {
 const node = (state, draft, review, mergeable, check, head = sha) => ({
   number: 17, url: "https://github.com/example/app/pull/17", title: "A feature",
   state, isDraft: draft, reviewDecision: review, mergeable, headRefOid: head,
+  baseRefName: "main",
+  latestOpinionatedReviews: {pageInfo:{hasNextPage:false},nodes: review === "REVIEW_REQUIRED" ? [] : [
+    {author:{login:"alice"},authorCanPushToRepository:true,state:"APPROVED",submittedAt:"2026-12-03T07:00:00Z"},
+    {author:{login:"bob"},authorCanPushToRepository:true,state:review,submittedAt:"2026-12-03T08:00:00Z"},
+    {author:{login:"visitor"},authorCanPushToRepository:false,state:review,submittedAt:"2026-12-03T09:00:00Z"},
+  ]},
   updatedAt: "2026-12-03T08:00:00Z", createdAt: new Date().toISOString(),
   headRepositoryOwner: {login:"example"}, headRepository: {nameWithOwner:"example/app"},
   additions: 7, deletions: 2,
   commits: {nodes:[{commit:{statusCheckRollup:{contexts:{
-    checkRunCountsByState:[{state:check,count:2}],statusContextCountsByState:[{state:"SUCCESS",count:1}]
+    nodes:[
+      {__typename:"CheckRun",name:"build",status:check === "IN_PROGRESS" ? check : "COMPLETED",conclusion:check === "IN_PROGRESS" ? null : check},
+      {__typename:"StatusContext",context:"lint",state:check === "IN_PROGRESS" ? "PENDING" : check},
+      {__typename:"StatusContext",context:"format",state:"SUCCESS"},
+    ],
+    checkRunCountsByState:[{state:check,count:1}],statusContextCountsByState:check === "SUCCESS" ? [{state:"SUCCESS",count:2}] : [{state:"SUCCESS",count:1},{state:check === "IN_PROGRESS" ? "PENDING" : check,count:1}]
   }}}}]},
 });
 const trace = here => {
@@ -107,8 +119,13 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
     return row?.pull?.state === state && row.pull;
   }, `Never saw ${state}`, 15000);
   const draft = await pull("draft");
-  assert.deepEqual(draft.checks, {state:"pending",passed:1,failed:0,pending:2});
+  const list = await request(record,"GET","kuvo/sessions/list",undefined,app);
+  assert.equal(offShape("GET","kuvo/sessions/list",list),null);
+  assert.deepEqual(draft.checks, {state:"pending",passed:1,failed:0,pending:2,pendingNames:["build","lint"]});
   assert.equal(draft.reviewDecision, "review_required");
+  assert.equal(draft.baseBranch,"main");
+  assert.equal(draft.approvalCount,0);
+  assert.equal(draft.reviewer,undefined);
   assert.equal(draft.mergeable, undefined);
   assert.equal(draft.url, "https://github.com/example/app/pull/17");
   assert.equal(draft.title, "A feature");
@@ -124,7 +141,9 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
   const failing = await pull("open");
   assert.equal(failing.reviewDecision,"changes_requested");
   assert.equal(failing.mergeable,false);
-  assert.deepEqual(failing.checks,{state:"failing",passed:1,failed:2,pending:0});
+  assert.equal(failing.reviewer,"bob");
+  assert.equal(failing.approvalCount,1);
+  assert.deepEqual(failing.checks,{state:"failing",passed:1,failed:2,pending:0,failedNames:["build","lint"]});
   states(here, {feature:node("OPEN",false,"APPROVED","MERGEABLE","SUCCESS","new-head")});
   push(here, first, "feature");
   const approved = await until(async () => {
@@ -132,11 +151,17 @@ test("one CLI read covers several sessions, and a pushed branch's PR changes on 
     return fact?.reviewDecision === "approved" && fact;
   }, "Approval not refreshed",15000);
   assert.equal(approved.mergeable,true);
+  assert.equal(approved.reviewer,"bob");
+  assert.equal(approved.approvalCount,3);
   assert.equal(approved.headSha,"new-head");
   assert.deepEqual(approved.checks,{state:"passing",passed:3,failed:0,pending:0});
   states(here, {feature:node("MERGED",false,"APPROVED","UNKNOWN","SUCCESS","new-head")});
   push(here, first, "feature");
-  assert.equal((await pull("merged")).number,17);
+  const merged = await pull("merged");
+  assert.equal(merged.number,17);
+  assert.equal(merged.baseBranch,"main");
+  assert.equal(merged.reviewer,"bob");
+  assert.equal(merged.approvalCount,3);
   git(here.env, first, "switch", "-c", "another");
   const switched = await until(async () => {
     const row=await local(record,"ses_feature");
