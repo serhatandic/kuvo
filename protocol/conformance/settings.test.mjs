@@ -2429,6 +2429,27 @@ test("Vault Who Can Use It takes access away from any client and gives more only
   }
 });
 
+test("Vault removing an Ask rule that would reveal an Own permission requires confirmation", {skip:boxBinary().typescript}, async t => {
+  const v=await vaultBox(t,"Vault Inherited Permission",{bots:{bot_scout:"Scout"}});
+  const github=await v.github();
+  assert.equal((await v.ask("POST","kuvo/vault/grants",{item:github.id,who:{bot:"bot_scout"},how:"ask"},CONFIRMS)).status,200);
+  const id=`item-${github.id}`;
+  let r=item(await v.page(),id);
+  const field=()=>action(r,"who").form.fields.find(f=>f.id==="bot-bot_scout");
+  assert.deepEqual(field().choices.map(c=>c.id),["ask"]);
+  assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"no"})).status,403);
+  let grants=(await v.ask("GET","kuvo/vault/grants")).json.grants;
+  assert.ok(grants.some(g=>g.who.bot==="bot_scout"&&g.how==="ask"));
+  assert.ok(grants.some(g=>g.who.bots===true&&g.how==="own"));
+  v.client=CONFIRMS;
+  r=item(await v.page(),id);
+  assert.equal(field().choices.find(c=>c.id==="no").verified,true);
+  assert.equal((await v.act(r,"who",{...opened(r,"who"),"bot-bot_scout":"no"})).status,200);
+  grants=(await v.ask("GET","kuvo/vault/grants")).json.grants;
+  assert.ok(!grants.some(g=>g.who.bot==="bot_scout"));
+  assert.ok(grants.some(g=>g.who.bots===true&&g.how==="own"));
+});
+
 test("Vault Pause stops every agent's use and lets a paused bot go on; the page follows without a value", async t => {
   const v=await vaultBox(t,"Vault Pause",{bots:{bot_scout:"Scout"}});
   const github=await v.github();

@@ -279,6 +279,14 @@ fn how_of(grants: &[&Grant], who: &Who, here: Option<&str>) -> &'static str {
         })
         .unwrap_or("no")
 }
+// An Ask can be a restriction on an otherwise permitted use. Removing it
+// may expose an Own rule for the same call, even when the other rule names
+// a project instead of a bot (or when a shared holder is ambiguous).
+fn needs_confirmation(grants: &[&Grant], now: &str, wanted: &str) -> bool {
+    rank(wanted) > rank(now)
+        || (now == "ask" && wanted == "no"
+            && grants.iter().any(|grant| grant.how == How::Own))
+}
 fn grant_summary(known: &Facts, item: &Item) -> String {
     let grants = known.grants.iter().filter(|grant| grant.item == item.id).collect::<Vec<_>>();
     if grants.is_empty() { return "No one".into(); }
@@ -336,10 +344,10 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
             ("no", if matches!(who, Who::Everyone { .. }) {"No"} else {"No Separate Rule"}),
         ]
         .into_iter()
-        .filter(|(id, _)| confirms || rank(id) <= rank(now))
+        .filter(|(id, _)| confirms || !needs_confirmation(&grants, now, id))
         .map(|(id, title)| {
             let mut choice = json!({"id":id,"title":title});
-            if rank(id) > rank(now) {
+            if needs_confirmation(&grants, now, id) {
                 choice["verified"] = json!(true);
             }
             choice
@@ -1310,7 +1318,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                     return Err(stale(read(ctx).await));
                 }
                 let now = how_of(&grants, &who, known.computer_key.as_deref());
-                if rank(how) > rank(now) && !confirms(ctx) {
+                if needs_confirmation(&grants, now, how) && !confirms(ctx) {
                     return Err(refused(StatusCode::FORBIDDEN, CANT_CONFIRM));
                 }
                 if now != how {
