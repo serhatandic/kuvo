@@ -6,7 +6,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const SKILL_FILE_LIMIT: usize = 64 * 1024;
 pub const SKILL_MAX_FILES: usize = 100;
@@ -178,6 +178,9 @@ pub struct InstalledApp {
     pub headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<bool>,
+    /// A new installation of the same endpoint must not inherit a removed one's sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
 }
 
 pub fn valid_headers(headers: &BTreeMap<String, String>) -> bool {
@@ -232,6 +235,9 @@ pub struct Installations {
     pub format: u32,
     pub apps: Vec<InstalledApp>,
     pub skills: Vec<InstalledSkill>,
+    /// Removed names stay reserved for a *new* installation identity, not for duplicate checks.
+    #[serde(rename = "removedApps", default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_apps: BTreeSet<String>,
     #[serde(
         rename = "removedSkills",
         default,
@@ -246,6 +252,7 @@ impl Default for Installations {
             format: 1,
             apps: Vec::new(),
             skills: Vec::new(),
+            removed_apps: BTreeSet::new(),
             removed_skills: None,
         }
     }
@@ -273,6 +280,8 @@ pub fn valid_installed_app(a: &InstalledApp) -> bool {
         && non_empty(&a.summary, 200)
         && is_endpoint(&a.url)
         && valid_headers(&a.headers)
+        && a.installation.as_ref().is_none_or(|id| id.len() == 36
+            && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')))
         && matches!(a.auth.as_str(), "open" | "token" | "oauth")
         && matches!(a.origin.as_str(), "catalog" | "custom")
 }
@@ -317,7 +326,8 @@ pub fn parse_installations(val: Option<&Value>) -> Result<Installations, String>
     }
     let parsed: Installations =
         serde_json::from_value(val.clone()).map_err(|_| CORRUPT.to_owned())?;
-    if parsed.apps.iter().all(valid_installed_app)
+    if parsed.removed_apps.iter().all(|id| is_item_id(id))
+        && parsed.apps.iter().all(valid_installed_app)
         && parsed.skills.iter().all(valid_installed_skill)
         && parsed
             .removed_skills

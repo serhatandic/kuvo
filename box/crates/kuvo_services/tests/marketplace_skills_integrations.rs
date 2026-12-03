@@ -145,6 +145,7 @@ async fn bundled_catalog_png_logos_catalog_skill_install_and_bot_scope_projectio
             InstalledSkill { name: "review-changes".into(), files: vec![pack_file("SKILL.md", b"# a")], source: None, origin: "created".into(), version: None },
             InstalledSkill { name: "other-skill".into(), files: vec![pack_file("SKILL.md", b"# b")], source: None, origin: "created".into(), version: None },
         ],
+        removed_apps: Default::default(),
         removed_skills: None,
     };
     project_bot_scope(&bot_ws, &scope, &state).unwrap();
@@ -768,6 +769,7 @@ New bytes.
     };
     let state = Installations {
         skills: vec![wanted.clone()],
+        removed_apps: Default::default(),
         removed_skills: Some(vec![RemovedSkill {
             name: name.into(), key: key.into(), restored: Some(true), builtin: None, managed: None,
         }]),
