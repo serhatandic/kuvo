@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Work Queue status pills stay in one row that scrolls sideways, with even spacing around them.
 - The Skills page no longer has "Other Places" (Add Place): the buttons at the top add skills.
 - Clicking the dimmed backdrop behind a sheet or dialog (New Skill and the others) closes it, the same as Cancel.
 - Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
