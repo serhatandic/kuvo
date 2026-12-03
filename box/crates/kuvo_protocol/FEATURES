@@ -16,5 +16,6 @@ sign-in.forward
 work-queue.lifecycle
 work-queue.main
 work-queue.move
+work-queue.notes.edit
 work-queue.pages
 work-queue.preferences

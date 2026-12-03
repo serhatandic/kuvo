@@ -159,6 +159,9 @@ impl Writer {
             None => false,
         };
         self.check_join_references(item, &body, after_move).await?;
+        if super::notes::changing(&body) && !self.peers.view().advertises(&main, "work-queue.notes.edit") {
+            return Err(bad("Update the main computer before changing a note."));
+        }
         if request.path.starts_with("kuvo/work-queue/import") {
             // (The Markdown files named are on this computer: their text goes along.)
             let given = body["files"].clone();
@@ -183,7 +186,7 @@ impl Writer {
             .filter_map(|(name, value)| Some((name.as_str().to_owned(), value.to_str().ok()?.into())))
             .collect();
         // (A paired device's change isn't kept to send later: its grant is checked here, now.)
-        let shown = if paired { None } else { self.shown_for_app(request, &body, item).await? };
+        let shown = if paired || super::notes::changing(&body) { None } else { self.shown_for_app(request, &body, item).await? };
         let path = if let Some(id) = self.item_id(item).await? {
             let rest = request.path.strip_prefix("kuvo/work-queue/items/").unwrap_or_default();
             let suffix = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
@@ -279,6 +282,9 @@ impl Writer {
         {
             return Ok(Some(tools::said("The main computer does not support automatic Work Queue updates.")));
         }
+        if super::notes::changing(args) && !self.peers.view().advertises(&main, "work-queue.notes.edit") {
+            return Err(bad("Update the main computer before changing a note."));
+        }
         let mut args = args.clone();
         if let Some(id) = self.item_id(item.as_deref()).await? {
             args["item"] = id.into();
@@ -315,7 +321,7 @@ impl Writer {
                     ..Shown::default()
                 })
             }
-            "queue_update" => match self.item_id(item.as_deref()).await? {
+            "queue_update" if !super::notes::changing(&args) => match self.item_id(item.as_deref()).await? {
                 Some(id) => {
                     // A delayed automatic change is conditional on what the
                     // authority keeps then; don't hide a newer protected status
@@ -395,9 +401,9 @@ impl Writer {
         let name = computer["name"].as_str().unwrap_or_default().to_owned();
         if after_move && shown.is_none() {
             // (The main doesn't have it yet, and this can't wait for it to.)
-            return Err(Refusal::new(
+            return Err(Refusal::json(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("It's on its way to {name} with this computer's other items: try again in a moment, once it's there."),
+                json!({"message":format!("It's on its way to {name} with this computer's other items: try again in a moment, once it's there."),"computer":computer}),
             ));
         }
         // (One made while others wait goes after them, in order; one that can't wait goes now.)
@@ -414,9 +420,9 @@ impl Writer {
             }
         }
         let Some(shown) = shown else {
-            return Err(Refusal::new(
+            return Err(Refusal::json(
                 StatusCode::SERVICE_UNAVAILABLE,
-                format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again once it's back."),
+                json!({"message":format!("{name} keeps the Work Queue and didn't answer, so this may not have been done. Try again once it's back."),"computer":computer}),
             ));
         };
         let entry = Waiting { id, at: now, act, session, main: name.clone(), shown };

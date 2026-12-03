@@ -42,16 +42,14 @@ impl Revisions {
             json!({"position":row["order"],"status":row["status"]}),
         );
         let mut notes = array(row.get("notes")).to_vec();
-        for (index, note) in notes
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, note)| note.is_object())
-        {
-            if !note["id"].is_string() {
-                note["id"] = key(json!([item, index, note["at"], note["by"], note["text"]])).into();
+        let high = super::super::notes::identify(
+            item, &mut notes, row["noteSequence"].as_u64().unwrap_or(0),
+        );
+        row["noteSequence"] = high.into();
+        for note in &notes {
+            if let Some(id) = note["id"].as_str().filter(|_| note["text"].is_string()) {
+                fields.insert(format!("note:{id}"), note["text"].clone());
             }
-            let id = note["id"].as_str().expect("note id");
-            fields.insert(format!("note:{id}"), note["text"].clone());
         }
         row["notes"] = notes.into();
         let old = row
@@ -109,6 +107,9 @@ impl Revisions {
         let current = history.versions.last().expect("observed revision");
         let head = &current.fields;
         history.choices.retain_mut(|choice| {
+            if choice.field.starts_with("note:") && !head.contains_key(&choice.field) {
+                return false;
+            }
             let accepted = at(head, &choice.field);
             if &choice.accepted == accepted {
                 return true;
@@ -265,6 +266,12 @@ impl History {
 
     pub fn revision(&self) -> &str {
         &self.current().revision
+    }
+
+    pub fn missing_note(&self, fields: &Fields) -> bool {
+        fields.keys().any(|field| {
+            field.starts_with("note:") && !self.current().fields.contains_key(field)
+        })
     }
 
     pub fn view(&self) -> Value {
