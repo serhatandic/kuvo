@@ -16,7 +16,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use super::{InlineBlock, TextField};
-use crate::theme::{ActiveTheme, TypeSize, UI_FONT};
+use crate::theme::{ActiveTheme, MONO_FONT, TypeSize, UI_FONT};
 
 /// The type a field's text is set in: its size (the body's unless told otherwise) and, where it
 /// has one of its own, its weight.
@@ -24,11 +24,13 @@ use crate::theme::{ActiveTheme, TypeSize, UI_FONT};
 pub(super) struct FieldType {
     pub size: TypeSize,
     pub weight: Option<gpui::FontWeight>,
+    /// Set in the monospaced face (a key, a code).
+    pub mono: bool,
 }
 
 impl Default for FieldType {
     fn default() -> Self {
-        FieldType { size: TypeSize::Body, weight: None }
+        FieldType { size: TypeSize::Body, weight: None, mono: false }
     }
 }
 
@@ -295,7 +297,7 @@ fn shape_runs(
     kind: FieldType, window: &Window, apart: &[(Range<usize>, Apart)], accent: Hsla,
 ) -> (SmallVec<[WrappedLine; 1]>, Vec<usize>, Vec<Pixels>, Pixels) {
     let style = window.text_style();
-    let mut font = gpui::Font { family: UI_FONT.into(), ..style.font() };
+    let mut font = gpui::Font { family: if kind.mono { MONO_FONT } else { UI_FONT }.into(), ..style.font() };
     if let Some(weight) = kind.weight {
         font.weight = weight;
     }

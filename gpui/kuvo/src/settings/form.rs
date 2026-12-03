@@ -136,6 +136,12 @@ fn is_locked(field: &Field) -> bool {
     field.why_not().is_some() || field.verified
 }
 
+/// A field whose text wraps: one of lines, or a value in type to read whole and not change (a
+/// public key).
+fn wraps(field: &Field) -> bool {
+    field.kind == FieldKind::Lines || (field.mono && is_locked(field))
+}
+
 fn pairs_of(value: Option<&Value>) -> Vec<(String, String)> {
     value.and_then(Value::as_array).map(|list| list.iter().map(|each| (text_of(each.get("key")), text_of(each.get("value")))).collect()).unwrap_or_default()
 }
@@ -179,13 +185,13 @@ impl FormSheet {
         for field in &form.fields {
             match field.kind {
                 FieldKind::Text | FieldKind::Lines | FieldKind::Folder => {
-                    let multi = field.kind == FieldKind::Lines;
-                    let entity = sheet.text_field(field.placeholder.clone().unwrap_or_default(), multi, false, text_of(field.value.as_ref()), is_locked(field), cx);
+                    let multi = wraps(field);
+                    let entity = sheet.text_field_set(field.placeholder.clone().unwrap_or_default(), multi, false, field.mono, text_of(field.value.as_ref()), is_locked(field), cx);
                     sheet.texts.insert(field.id.clone(), entity);
                 }
                 // Opens empty, its placeholder showing; hidden as it's typed (a note's lines aren't).
                 FieldKind::Secret => {
-                    let entity = sheet.text_field(field.placeholder.clone().unwrap_or_default(), field.multi, !field.multi, String::new(), is_locked(field), cx);
+                    let entity = sheet.text_field_set(field.placeholder.clone().unwrap_or_default(), field.multi, !field.multi, field.mono, String::new(), is_locked(field), cx);
                     sheet.texts.insert(field.id.clone(), entity);
                 }
                 FieldKind::Pairs => {
@@ -201,8 +207,16 @@ impl FormSheet {
     }
 
     fn text_field(&mut self, placeholder: String, multi: bool, masked: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
+        self.text_field_set(placeholder, multi, masked, false, text, disabled, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_field_set(&mut self, placeholder: String, multi: bool, masked: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
             let mut field = TextField::new(cx).bare().placeholder(placeholder);
+            if mono {
+                field = field.mono();
+            }
             if multi {
                 field = field.multi_line(2, 6).submits_on_enter(false);
             }
@@ -715,9 +729,9 @@ impl FormSheet {
                     let text = entity.read(cx).text().to_owned();
                     div()
                         .flex()
-                        .items_center()
                         .gap(space::S2)
-                        .child(div().flex_1().min_w_0().child(framed(format!("settings-form-{id}-field"), entity, field.kind == FieldKind::Lines, true, cx)))
+                        .items_start()
+                        .child(div().flex_1().min_w_0().child(framed(format!("settings-form-{id}-field"), entity, wraps(field), true, cx)))
                         .child(Button::new(SharedString::from(format!("settings-form-{id}-copy")), "Copy").size(ButtonSize::Small).on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()))))
                         .into_any_element()
                 }

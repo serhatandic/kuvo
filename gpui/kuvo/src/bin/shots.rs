@@ -536,6 +536,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-narrow", width: 860., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(changes) },
     // The side panel (#796), each tab as it shows, as draft 1 drew them.
     Screen { slug: "panel-browser", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    // Your own password prompts, under the address bar (#966).
+    Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-terminal-refused", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_terminal) },
     Screen { slug: "panel-new-tab", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(panel_new_tab) },
@@ -863,6 +866,17 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-who", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_who) },
     Screen { slug: "settings-vault-add", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_add) },
     Screen { slug: "settings-vault-locked", width: 1280., height: 800., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-search", width: 1280., height: 1100., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_search) },
+    Screen { slug: "settings-vault-empty", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-public-key", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_public_key) },
+    Screen { slug: "settings-vault-ssh-refused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_refused) },
+    Screen { slug: "settings-vault-ssh-ok", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_ok) },
+    Screen { slug: "settings-vault-ssh-make", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_ssh_make) },
+    Screen { slug: "settings-vault-import-explain", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_import_explain) },
+    Screen { slug: "settings-vault-import-asking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-import-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-import-why", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_import_why) },
+    Screen { slug: "settings-vault-import-denied", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-narrow", width: 760., height: 1400., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "market-servers-narrow", width: 760., height: 1000., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(mcp_list) },
     // Settings › Agents (`kuvo/settings/agents`), as the real box answered it: the built-in agents
@@ -2171,12 +2185,50 @@ fn vault_list(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
 fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
     let view = settings(w, "vault", window, cx);
     let page = w.client().settings_page("vault").ok()?;
-    let row = page.row("items")?.items.iter().find(|item| item.title == title)?.clone();
+    let row = ["items", "ssh-keys"].iter().filter_map(|list| page.row(list)).flat_map(|list| list.items.iter()).find(|item| item.title == title)?.clone();
     let form = row.actions.iter().find(|each| each.id == action)?.form.clone()?;
     view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: action.into(), form: form.into() }, cx));
     view.read(cx).form().cloned()
 }
 fn vault_item(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "edit", window, cx); }
+/// An SSH key's sheet: its public key in type, with Copy.
+fn vault_public_key(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub Deploy Key", "edit", window, cx); }
+/// A thousand sign-ins, searched by a username.
+fn vault_search(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.filter_list("row-items", "user12", cx));
+}
+/// Add SSH Key: a key pasted (`key`: with a passphrase, or one that's fine), or one to be made.
+fn vault_ssh(w: &mut Workspace, key: Option<&str>, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("ssh-keys").cloned()) else { return };
+    let Some(add) = row.add.clone() else { return };
+    let form = add.form.clone().expect("a form");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", &row), action: add.id.clone(), form: form.into() }, cx));
+    if let Some(sheet) = view.read(cx).form().cloned() {
+        sheet.update(cx, |sheet, cx| {
+            sheet.set_text("name", "GitHub Deploy Key", cx);
+            match key {
+                Some(key) => sheet.set_text("private_key", key, cx),
+                None => sheet.pick("keySource", serde_json::json!("generate"), cx),
+            }
+        });
+    }
+}
+const SHOT_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACB6t053RmG/JtZCdqelnGa+0MuzhHQvX1GtDb+S5tAAAAJhR5mVmUeZl\nZgAAAAtzc2gtZWQyNTUxOQAAACB6t053RmG/JtZCdqelnGa+0MuzhHQvX1GtDb+S5t\n-----END OPENSSH PRIVATE KEY-----";
+fn vault_ssh_refused(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, Some(&SHOT_KEY.replace("AAAABG5vbmUAAAAEbm9uZQ", "AAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0aes256-ctr")), window, cx); }
+fn vault_ssh_ok(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, Some(SHOT_KEY), window, cx); }
+fn vault_ssh_make(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_ssh(w, None, window, cx); }
+/// Bring Over…: the Keychain explained before anything starts.
+fn vault_import_explain(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::OldSignIns(kuvo::settings::OldSignIns::Start { asked: false }), cx));
+}
+/// Why some of them stayed in the Keychain.
+fn vault_import_why(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "vault", window, cx);
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::OldSignIns(kuvo::settings::OldSignIns::Why), cx));
+}
 fn vault_who(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_sheet(w, "GitHub", "who", window, cx); }
 /// Add Item, a sign-in typed into, its password too short so far.
 fn vault_add(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4176,10 +4228,40 @@ fn main() -> anyhow::Result<()> {
                 stand_in.show_agents();
             }
             if screen.slug.starts_with("settings-vault") {
+                use serde_json::json;
                 stand_in.show_vault();
                 if screen.slug == "settings-vault-locked" {
                     stand_in.with_vault(|vault| vault.locked = true);
                 }
+                // The Mac that has Kuvo 0.7's passwords, and where bringing them over stands.
+                let moved = |more: serde_json::Value| {
+                    let mut rehome = json!({ "state": "done", "way": "move", "owed": ["passwords"], "signInsWaiting": 42 });
+                    for (key, value) in more.as_object().into_iter().flatten() {
+                        rehome[key] = value.clone();
+                    }
+                    rehome
+                };
+                let skipped = json!([
+                    { "site": "github.com", "username": "octo-old@example.com", "why": "Already in the vault as “GitHub”: the one there was kept." },
+                    { "site": "192.168.1.20:8080", "why": "No website address." },
+                    { "site": "intranet.acme.dev", "username": "sam", "why": "The password could not be read exactly." }
+                ]);
+                let rehome = match screen.slug {
+                    "settings-vault" | "settings-vault-narrow" | "settings-vault-empty" | "settings-vault-import-explain" => Some(moved(json!({}))),
+                    "settings-vault-import-asking" => Some(moved(json!({ "signIns": { "state": "asking", "total": 45, "processed": 12 } }))),
+                    "settings-vault-import-done" | "settings-vault-import-why" => Some(moved(json!({ "owed": [], "signIns": { "state": "done", "added": 42, "kept": 0, "skipped": skipped } }))),
+                    "settings-vault-import-denied" => Some(moved(json!({ "signIns": { "state": "failed", "message": "Keychain access was denied.", "failure": "denied" } }))),
+                    _ => None,
+                };
+                stand_in.with_vault(|vault| {
+                    vault.rehome = rehome;
+                    if screen.slug == "settings-vault-empty" {
+                        vault.empty();
+                    }
+                    if screen.slug == "settings-vault-search" {
+                        vault.with_sign_ins(1000);
+                    }
+                });
             }
             if screen.slug == "compaction-running" { stand_in.running_compaction(); }
             if screen.slug == "activity-foreground-command" {
@@ -4452,7 +4534,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug == "bot-waiting" {
                 stand_in.refuse_bot_edit("bot_scout", "studio-mini", "studio-mini has no personality “Ship’s Cook”.");
             }
-            if screen.slug == "panel-browser" {
+            if screen.slug.starts_with("panel-browser") {
                 stand_in.set_elsewhere(true);
                 stand_in.browser_pages(serde_json::json!({ "active": "P", "pages": [{ "targetId": "P", "url": "http://localhost:3000/signup", "title": "", "loading": false, "canGoBack": true, "canGoForward": false, "working": false }] }));
             }
@@ -5080,12 +5162,21 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
-            if screen.slug == "panel-browser" {
+            if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));
                 let mut jpeg = Vec::new();
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80).encode_image(&picture).expect("a picture");
                 shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": 480, "height": 600, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                if screen.slug == "panel-browser-save-password" {
+                    shell.browser_says("Kuvo.passwordSaveOffer", serde_json::json!({ "targetId": "P", "id": "s1", "site": "localhost:3000", "username": "sam@example.com", "computer": "devbox" }));
+                }
+                if screen.slug == "panel-browser-use-password" {
+                    shell.browser_says("Kuvo.passwordOffer", serde_json::json!({ "targetId": "P", "id": "o1", "site": "localhost:3000", "items": [
+                        { "id": "v_1", "name": "Website (test account)", "username": "sam@example.com", "changed": 1 },
+                        { "id": "v_2", "name": "Website (admin)", "username": "admin@example.com", "changed": 1 }
+                    ] }));
+                }
                 cx.run_until_parked();
             }
             if screen.slug == "panel-terminal" {

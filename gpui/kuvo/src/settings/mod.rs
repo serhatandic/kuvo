@@ -40,6 +40,7 @@ use crate::areas::Reading;
 use crate::updates::Updates;
 
 pub use rows::{Act, At, Block, Control, Leading, Levels, Meter, Notice, Push, Row, Shared, Tone, UpdateAct, keyboard};
+pub use old_sign_ins::OldSignIns;
 use form::{FormEvent, FormSheet};
 
 /// How soon a section the box says is waiting on its coding agents' restart is read again.
@@ -1024,6 +1025,15 @@ impl SettingsView {
     }
 
     /// The line under a row on the page open, as drawn.
+    /// A list's search, typed (for shots): it shows what it finds.
+    pub fn filter_list(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
+        self.list_filters.insert(key.to_owned(), text.to_owned());
+        self.rebuild(cx);
+        if let Some((field, _, _)) = self.fields.get(key) {
+            field.update(cx, |field, cx| field.set_text(text, cx));
+        }
+    }
+
     pub fn row_title(&self, key: &str) -> Option<String> {
         self.items.iter().flat_map(Item::rows).find(|row| row.key == key).map(|row| row.title.clone())
     }
