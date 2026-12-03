@@ -6,6 +6,17 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Computers shows the update's reasons in the box's own words, in the header line and on a computer that's behind, and a sandbox's plan card says when its billing changes at renewal.
+- Settings › Usage has two new rows for sessions: auto-archive inactive sessions (off, or after 7, 14, 30 or 90 days) and auto-archive after the pull request is merged.
+- Outputs shows how many outputs there really are (not the first page's 200), its last picture says how many more there are and opens all of them, and an older computer that can't count shows no number.
+- The Activity panel no longer says "Last known activity" at its top.
+- A conversation that can't take messages (such as a Codex subagent) no longer offers + , attach, mode or model pickers: its row shows only its model and level, and one line with the way to the conversation to write in.
+- Work Queue status pills stay in one row that scrolls sideways, with even spacing around them.
+- The Skills page no longer has "Other Places" (Add Place): the buttons at the top add skills.
+- Clicking the dimmed backdrop behind a sheet or dialog (New Skill and the others) closes it, the same as Cancel.
+- Wake-ups & Watches no longer has a clock and an eye icon taking a column: headers and rows use the panel's full width.
+- In a provider's usage popup, opening a second account's details no longer moves the popup away from the pointer, so it stays open and both accounts can be read at once.
+- With two notices above the composer, the model and mode controls keep their width instead of shrinking away.
 - Anonymous usage reports are checked against the published event list on our own server before they reach OpenPanel; invalid values and client addresses are never forwarded.
 - Update All prioritizes the release already being prepared, and Computers describes why a computer is behind or catching up. Sandbox changes say which plan and billing period take effect at renewal.
 

@@ -1037,6 +1037,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "activity1127-all", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-few", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-customize", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(activity_customizing) },
+    // #5505: Outputs says how many there are in all (not the page's 200), and its last picture how many more.
+    Screen { slug: "outputs5505-totals", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity) },
     Screen { slug: "activity1127-folded", width: 1280., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(conversation_activity_folded) },
     // Activity as its own column right of the chat (#5120, D1's quiet list): a busy conversation
     // and a quiet one, with the side panel closed and then open beside it.
@@ -4357,7 +4359,7 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("c2a-") || screen.slug.starts_with("p1") {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                 let three = || vec![
-                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z"),
+                    Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
                     Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z"),
                     Sandbox::new("scratch", "starter", "monthly", "starting", "2027-01-03T00:00:00.000Z"),
                 ];
@@ -4373,7 +4375,8 @@ fn main() -> anyhow::Result<()> {
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);
-                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }] }));
+                    stand_in.setup_update(serde_json::json!({ "state": "updating", "version": "0.8.0-beta.44", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [{ "key": "key_devbox", "name": "devbox" }],
+                        "reason": "devbox is getting 0.8.0-beta.44 now; studio-mini updates when it’s back.", "behindReasons": { "key_devbox": "It’s getting 0.8.0-beta.44 now, and switches with your other computers." } }));
                 } else {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
@@ -4563,6 +4566,27 @@ fn main() -> anyhow::Result<()> {
                             "kind": "document", "type": "text/plain", "latest": { "n": 1 }
                         }), b"notes");
                     }
+                }
+            }
+            if screen.slug == "outputs5505-totals" {
+                use serde_json::json;
+                stand_in.enable_output_kind_filter();
+                let png = |r: u8, g: u8, b: u8| {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    image::RgbaImage::from_pixel(160, 100, image::Rgba([r, g, b, 255])).write_to(&mut out, image::ImageFormat::Png).expect("a picture");
+                    out.into_inner()
+                };
+                for ix in 0..260 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_doc_{ix:020}"), "path": format!("/Users/sam/Projects/website/notes/note-{ix}.md"), "name": format!("note-{ix}.md"),
+                        "kind": "document", "type": "text/markdown", "latest": { "n": 1 }
+                    }), b"notes");
+                }
+                for ix in 0..40u8 {
+                    stand_in.add_output("ses_signup", json!({
+                        "id": format!("art_img_{ix:020}"), "path": format!("/Users/sam/Projects/website/shots/pic-{ix}.png"), "name": format!("pic-{ix}.png"),
+                        "kind": "image", "type": "image/png", "latest": { "n": 1 }
+                    }), &png(60 + ix * 4, 120, 220 - ix * 3));
                 }
             }
             if screen.slug == "conversation-activity-pictures" {

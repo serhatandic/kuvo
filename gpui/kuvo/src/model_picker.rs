@@ -1945,6 +1945,33 @@ pub struct ChipWords {
 /// The model chip, opening `picker` (`ModelPicker`) above it: the composer's and a side chat's.
 pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui::menu::PopoverMenuHandle, picker: impl Fn(&mut V, &mut Window, &mut Context<V>) -> Entity<ModelPicker> + 'static, cx: &mut Context<V>) -> AnyElement {
     let c = cx.theme().colors.clone();
+    let trigger = chip_trigger(&words, if disabled { ChipMode::Held } else { ChipMode::Open }, &c, cx);
+    if disabled {
+        // (Held: it says the model, and opens nothing.)
+        return div().flex().flex_shrink_1().min_w_0().child(trigger).into_any_element();
+    }
+    let this = cx.entity().downgrade();
+    kuvo_ui::menu::PopoverMenu::view("model-menu", trigger, move |window, cx| this.update(cx, |this, cx| picker(this, window, cx)).expect("its view opens its picker")).with_handle(handle.clone()).above().centered().shrinks().into_any_element()
+}
+
+/// How the model chip is drawn: opening the picker, held (dimmed, opening nothing), or only
+/// saying what's so, as plain as the row's other words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChipMode {
+    Open,
+    Held,
+    Said,
+}
+
+/// The model chip with its words and no picker: the model and its level in a conversation that
+/// takes no messages, where nothing on the row changes anything.
+pub fn model_chip_said(words: ChipWords, cx: &App) -> AnyElement {
+    let c = cx.theme().colors.clone();
+    div().flex().flex_shrink_1().min_w_0().child(chip_trigger(&words, ChipMode::Said, &c, cx)).into_any_element()
+}
+
+fn chip_trigger(words: &ChipWords, mode: ChipMode, c: &kuvo_ui::theme::Colors, _cx: &App) -> gpui::Stateful<gpui::Div> {
+    let (disabled, said) = (mode == ChipMode::Held, mode == ChipMode::Said);
     let mark = words.provider.as_deref().and_then(|provider| {
         let (_, path) = kuvo_ui::icon::provider_mark(provider)?;
         Some(kuvo_ui::icon::Mark::new(path).icon_size(IconSize::Nav).color(kuvo_ui::icon::provider_mark_color(provider).unwrap_or(c.icon)).into_any_element())
@@ -1954,7 +1981,7 @@ pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui
         (Some(effort), None) => format!("{} · {effort}", words.name).into(),
         (None, None) => words.name.clone().into(),
     };
-    let trigger = div()
+    div()
         .id("model-chip")
         .debug_selector(|| "model-chip".into())
         .relative()
@@ -1967,8 +1994,11 @@ pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui
         .rounded(radius::NAV)
         .text_ui(TypeSize::Small)
         .when(disabled, |d| d.opacity(0.5))
-        .when(!disabled, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
-        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).shortcut("⇧⌘M").build(cx))
+        .when(mode == ChipMode::Open, |d| d.cursor_pointer().hover(|d| d.bg(c.hover)))
+        .tooltip(move |_, cx| {
+            let tip = kuvo_ui::menu::Tooltip::new(tip.clone());
+            (if said { tip } else { tip.shortcut("⇧⌘M") }).build(cx)
+        })
         .children(mark.map(|mark| div().flex_none().child(mark)))
         // In a tight row the name gives up its room first, then the effort (#975).
         .child(div().debug_selector({
@@ -1979,13 +2009,7 @@ pub fn model_chip<V: 'static>(words: ChipWords, disabled: bool, handle: &kuvo_ui
             let selector = format!("model-chip-effort-{effort}");
             move || selector
         }).min_w_0().flex_shrink(0.001).truncate().text_color(c.text_muted).child(effort)))
-        .children(words.holding.is_some().then(|| div().absolute().top(px(3.)).right(px(3.)).size(px(6.)).rounded_full().bg(c.warning)));
-    if disabled {
-        // (Held: it says the model, and opens nothing.)
-        return div().flex().flex_shrink_1().min_w_0().child(trigger).into_any_element();
-    }
-    let this = cx.entity().downgrade();
-    kuvo_ui::menu::PopoverMenu::view("model-menu", trigger, move |window, cx| this.update(cx, |this, cx| picker(this, window, cx)).expect("its view opens its picker")).with_handle(handle.clone()).above().centered().shrinks().into_any_element()
+        .children(words.holding.is_some().then(|| div().absolute().top(px(3.)).right(px(3.)).size(px(6.)).rounded_full().bg(c.warning)))
 }
 
 /// A setting's model, as a settings row draws a choice (Settings › Models, a bot's): what's chosen,

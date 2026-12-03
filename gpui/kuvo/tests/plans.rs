@@ -151,6 +151,29 @@ fn a_plan_with_the_licence_says_the_separate_one_ends(cx: &mut TestAppContext) {
     assert!(!shown(cx, "plans-pick-licence-picked"), "a licence held isn't offered again");
 }
 
+/// A plan or billing that changes at renewal says so on its card, billing as the box says it
+/// (monthly or yearly) next to the plan.
+#[gpui::test]
+fn a_sandbox_changing_its_plan_or_billing_at_renewal_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(vec![
+        Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
+        Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z").changing(None, Some("yearly")),
+        Sandbox::new("plain", "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z").changing(Some("pro"), None),
+    ], Licence::Included));
+    let (workspace, page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+    cx.run_until_parked();
+    click(cx, "rail-computers");
+    let plan = |cx: &mut VisualTestContext, key: &str| {
+        click(cx, &format!("computer-key_sb_{key}"));
+        page.read_with(cx, |page, _| page.said("sandbox-plan")).map(|(_, words)| words).unwrap_or_default()
+    };
+    assert!(plan(cx, "ci-runner").starts_with("Changes to Max, billed monthly, at renewal"), "plan and billing");
+    assert!(plan(cx, "big-builds").starts_with("Changes to Max, billed yearly, at renewal"), "billing alone");
+    assert!(plan(cx, "plain").starts_with("Changes to Pro at renewal"), "plan alone, as before");
+}
+
 /// Sandboxes are computers: listed among yours with their plan, one getting ready says so; a
 /// sandbox's page has its plan with Change Plan, which changes it through the box, and Cancel
 /// Sandbox…, asked first. No quiet offer once one's rented.
