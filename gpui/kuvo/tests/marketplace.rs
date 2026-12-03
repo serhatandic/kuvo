@@ -638,6 +638,16 @@ fn removing_a_command_removes_it_from_its_computer(cx: &mut TestAppContext) {
     assert!(!shown(cx, "market-app-sheet") && !shown(cx, "market-item-local:mini-key:postgres"));
 }
 
+/// #5474: the Skills page has no "Other Places" (Add Place): its buttons at the top add skills.
+#[gpui::test]
+fn the_skills_page_has_no_other_places(cx: &mut TestAppContext) {
+    let (_, _, cx) = open(cx, Sample::InUse);
+    click(cx, "rail-marketplace");
+    click(cx, "market-section-skills");
+    assert!(shown(cx, "market-chip-your-skills"), "the skills page itself");
+    assert!(!shown(cx, "market-place-add"), "no Add Place, though the box still says its places");
+}
+
 #[gpui::test]
 fn agents_and_skills_have_chips_too(cx: &mut TestAppContext) {
     let (_, workspace, cx) = open(cx, Sample::InUse);
