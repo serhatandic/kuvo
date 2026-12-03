@@ -86,6 +86,8 @@ struct State {
     peers: HashMap<String, StandIn>,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
+    /// Test fixture: the computer names the unread targets in the merged list.
+    names_unread_targets: bool,
     delivery_enabled: bool,
     /// It edits a waiting message in its place (`queue.edit`): a message steered in while the
     /// agent works waits for its next step in the queue, as the box lists it.
@@ -112,7 +114,12 @@ struct State {
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
     /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
-    reads_refused: Option<String>,
+    reads_refused: Option<Response>,
+    /// An older OpenCode conversation not yet imported into the portable store.
+    unread_before_import: HashSet<String>,
+    /// An older box whose directory watch missed a read write: its inventory keeps the old mark.
+    stale_after_read: HashSet<String>,
+    stale_unread: HashMap<String, Value>,
     /// It doesn't answer (asleep, off, offline): every request fails.
     down: bool,
     /// It's from before it took the release its app carries the moment its work ended, saying how
@@ -337,6 +344,11 @@ impl StandIn {
         self.state().setup_lists = true;
     }
 
+    /// The stand-in names the unread root sessions in its merged list, as the new box does.
+    pub fn name_unread_targets(&self) {
+        self.state().names_unread_targets = true;
+    }
+
     /// The local box accepts sends even when their owner isn't reachable.
     pub fn enable_delivery(&self) {
         self.state().delivery_enabled = true;
@@ -471,6 +483,20 @@ impl StandIn {
             }
             facts["on"] = on(row, row["actions"].as_array().map_or_else(|| json!(["open", "manage"]), |actions| json!(actions)));
             listing["sessions"][id] = facts;
+        }
+        if self.state().names_unread_targets {
+            let targets: Vec<_> = listing["sessions"].as_object().into_iter().flatten()
+                .filter(|(_, facts)| matches!(facts["kind"].as_str(), Some("project" | "chat"))
+                    && facts["archived"] != true && facts["away"] != true && facts["on"]["away"] != true
+                    && facts["unread"].is_number())
+                .map(|(id, facts)| {
+                    let mut target = json!({"session":id,"root":id,"unread":facts["unread"]});
+                    if let Some(project) = facts["project"].as_str() {
+                        target["project"] = json!(project);
+                    }
+                    target
+                }).collect();
+            listing["unreadSessions"] = json!(targets);
         }
         listing
     }
@@ -629,15 +655,31 @@ impl StandIn {
     /// It has a reply you haven't read in `session` (its row's blue dot), since `at`.
     pub fn unread(&self, session: &str, at: f64) {
         let mut state = self.state();
+        state.stale_unread.remove(session);
         if let Some(facts) = state.sessions.get_mut(session) {
             facts["unread"] = json!(at);
         }
         state.list_changed();
     }
 
-    /// It refuses Mark All as Read, in these words (its conversations can't be read now).
+    /// An unread legacy OpenCode conversation, imported only when its transcript is read.
+    pub fn unread_before_import(&self, session: &str) {
+        self.state().unread_before_import.insert(session.to_owned());
+    }
+
+    /// Its inventory can miss the change after this conversation was read.
+    pub fn stale_after_read(&self, session: &str) {
+        self.state().stale_after_read.insert(session.to_owned());
+    }
+
+    /// It refuses Mark All as Read, in these words.
     pub fn refuse_reads(&self, why: &str) {
-        self.state().reads_refused = Some(why.to_owned());
+        self.state().reads_refused = Some(answer(503, json!({"message": why})).unwrap());
+    }
+
+    /// It refuses Mark All as Read with an older server's or intermediary's raw answer.
+    pub fn refuse_reads_as(&self, status: u16, body: &[u8]) {
+        self.state().reads_refused = Some(Response { status, content_type: None, body: body.to_vec() });
     }
 
     /// Whether `session` has a reply you haven't read, as its box has it.
@@ -2213,7 +2255,13 @@ impl State {
         let sessions = serde_json::from_value(json!(self.sessions)).unwrap_or_default();
         let listed_projects = serde_json::from_value(json!(projects)).unwrap_or_default();
         let order: Vec<String> = kuvo_box::sessions::sidebar(&sessions, &listed_projects).projects.into_iter().map(|group| group.directory).collect();
-        json!({ "at": self.at.to_string(), "full": full, "sessions": self.sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups })
+        let mut listed_sessions = self.sessions.clone();
+        for (id, unread) in &self.stale_unread {
+            if let Some(facts) = listed_sessions.get_mut(id) {
+                facts["unread"] = unread.clone();
+            }
+        }
+        json!({ "at": self.at.to_string(), "full": full, "sessions": listed_sessions, "projects": projects, "projectOrder": order, "startProject": order.first(), "needsYou": self.needs_you(), "archivedGroups": groups })
     }
 
     /// The computer's name, as its `kuvo/info` says it.
@@ -2891,8 +2939,11 @@ impl StandIn {
         // Mark All as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
         if (method, route) == ("POST", "kuvo/sessions/read") {
-            if let Some(why) = &state.reads_refused {
-                return answer(503, json!({ "message": why }));
+            if state.lacks.iter().any(|name| name == "sessions.read") {
+                return answer(405, json!({}));
+            }
+            if let Some(refusal) = &state.reads_refused {
+                return Ok(refusal.clone());
             }
             let project = query(path, "project").map(decoded);
             let mut read = 0;
@@ -3060,7 +3111,7 @@ impl StandIn {
             ("GET", ["kuvo", "info"]) => {
                 let mut features: Vec<&str> = kuvo_box::gate::REQUIRED.to_vec();
                 features.extend([
-                    "queue", "asks", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
+                    "queue", "asks", "groups", "file.info", "sign-in.return", "sign-in.forward", "sessions.move", kuvo_box::session_actions::REMOVE_PREVIEW, "sessions.read", kuvo_box::session_actions::READ_PROJECT, kuvo_box::accounts::ACCOUNT_CATALOG,
                     kuvo_box::accounts::SIGN_IN_ACTION, kuvo_box::folders::FOLDER_PATHS, kuvo_box::folders::FILE_TEXT_PATH,
                     kuvo_box::sessions::LIST_START, kuvo_box::models::MODEL_DEFAULTS, kuvo_box::models::MODEL_START_CHOICE,
                     kuvo_box::marketplace::INTEGRATIONS,
@@ -3074,6 +3125,7 @@ impl StandIn {
                 if state.delivery_enabled { features.push(kuvo_box::queue::DELIVERY_FEATURE); }
                 if state.edits_in_place { features.push(kuvo_box::queue::EDIT_FEATURE); }
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS]); }
+                if state.names_unread_targets { features.push("sessions.unread"); }
                 features.push(crate::insights::SUMMARY);
                 features.push(kuvo_box::bots::MAKE_JOB);
                 features.retain(|name| !state.lacks.iter().any(|lacks| lacks == name));
@@ -3340,6 +3392,21 @@ impl StandIn {
             ("GET", ["kuvo", "sessions", session, "actions"]) => {
                 let (status, value) = state.session_actions_response(session);
                 answer(status, value)
+            }
+            ("POST", ["kuvo", "sessions", session, "read"]) => {
+                if state.unread_before_import.contains(*session) {
+                    return answer(404, json!({"message": "That conversation isn't here."}));
+                }
+                let Some(facts) = state.sessions.get_mut(*session) else {
+                    return answer(404, json!({"message": "That conversation isn't here."}));
+                };
+                let unread = facts.as_object_mut().unwrap().remove("unread");
+                let read = unread.is_some();
+                if state.stale_after_read.contains(*session) && let Some(unread) = unread {
+                    state.stale_unread.insert((*session).to_owned(), unread);
+                }
+                state.list_changed();
+                answer(200, json!({"read": read}))
             }
             ("POST", ["kuvo", "sessions", session, "pin"]) => {
                 let session = (*session).to_owned();
@@ -3840,7 +3907,12 @@ impl StandIn {
                     false => answer(200, json!({ "id": session })),
                 }
             }
-            ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session) => {
+            ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
+            ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
+                && (!route.starts_with("kuvo/agents/") || state.unread_before_import.contains(*session) || state.agent_sessions.contains(*session)) => {
+                if route.starts_with("kuvo/agents/") && state.unread_before_import.remove(*session) {
+                    state.agent_sessions.insert((*session).to_owned());
+                }
                 let all = state.messages.get(*session).cloned().unwrap_or_default();
                 let limit: usize = query(path, "limit").and_then(|limit| limit.parse().ok()).unwrap_or(100);
                 // Newest first; the cursor is how many of the newest are behind it.
