@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     hold::TurnNote,
-    rpc::{Failure, RpcError},
+    rpc::{Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Answer, Delivery, EventEnvelope, Field, FieldKind, FormOption, Limit, Outcome,
@@ -49,6 +49,27 @@ pub(super) const ASKING_WORDS: &str = "Outside Plan mode, ask the user with requ
 const LOAD: Duration = Duration::from_secs(60);
 const STEER: Duration = Duration::from_secs(30);
 const STOP: Duration = Duration::from_secs(10);
+
+/// `thread/resume`, asked again while Codex is still closing the thread (its unload, now at once
+/// after a `thread/unsubscribe`, may not be done when the next message arrives). Refused as
+/// "closing" is no sign the thread is gone, so it never becomes a new thread without its history.
+async fn resume_thread(rpc: &Rpc, params: Value) -> Result<Value, Failure> {
+    let mut attempts = 0;
+    loop {
+        match rpc
+            .request("thread/resume", Some(params.clone()), Some(LOAD))
+            .await
+        {
+            Err(Failure::Refused(error))
+                if attempts < 100 && error.message.to_lowercase().contains("is closing") =>
+            {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
 /// Trying again to reach a sleep that turned it down: after this long, then twice that, up to the
 /// last.
 const STEER_AGAIN: Duration = Duration::from_secs(1);
@@ -854,11 +875,7 @@ impl Actor {
             let mut resume = common.clone();
             resume["threadId"] = json!(native);
             resume["excludeTurns"] = json!(true);
-            let resumed = match server
-                .rpc
-                .request("thread/resume", Some(resume.clone()), Some(LOAD))
-                .await
-            {
+            let resumed = match resume_thread(&server.rpc, resume.clone()).await {
                 Ok(answer) => Some(answer),
                 Err(Failure::Refused(error))
                     if error.message.to_lowercase().contains("archived")
