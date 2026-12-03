@@ -26,6 +26,8 @@ pub struct Item {
     pub username: Option<String>,
     pub fields: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_public_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readable: Option<bool>,
@@ -61,6 +63,7 @@ impl Item {
             sites: Vec::new(),
             username: None,
             fields: Vec::new(),
+            ssh_public_key: None,
             file_name: None,
             readable: None,
             sign_in_only: None,
@@ -135,6 +138,25 @@ impl Item {
             self.sign_in_only = (value.as_bool() == Some(true)).then_some(true);
         }
         Ok(self)
+    }
+
+    pub(super) fn finish_values(&mut self, values: &mut Values, given: &Map<String, Value>) -> Result<()> {
+        let generate = given.get("generate").map(|value| value.as_str().ok_or_else(|| Error::refused(400, "Kuvo generates Ed25519 SSH keys."))).transpose()?;
+        if self.kind != Kind::Key && (generate.is_some() || values.contains_key("private_key")) {
+            return Err(Error::refused(400, "Save an SSH private key as a key item."));
+        }
+        if generate.is_some() && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) {
+            return Err(Error::refused(400, "Paste a key or generate one, not both."));
+        }
+        self.ssh_public_key = super::ssh_keys::prepare(values, generate)?;
+        self.fields = values.keys().cloned().collect();
+        Ok(())
+    }
+
+    pub(super) fn key_matches(&self, values: &Values) -> bool {
+        self.ssh_public_key.as_ref().is_none_or(|public| {
+            self.kind == Kind::Key && values.get("private_key").and_then(|secret| super::ssh_keys::Key::read(secret).ok()).and_then(|key| key.public_openssh().ok()).as_ref() == Some(public)
+        })
     }
 
     /// A copied record from another setup cannot become a new local original.

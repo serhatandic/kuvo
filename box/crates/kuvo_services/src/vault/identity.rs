@@ -288,25 +288,6 @@ impl Reader {
         }
     }
 
-    #[cfg(unix)]
-    pub async fn folder_bot(&self, folder: &Path) -> Option<Bot> {
-        let bots = self.bots.clone();
-        let folder = folder.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let id = folder
-                .strip_prefix(&bots)
-                .ok()?
-                .components()
-                .next()?
-                .as_os_str()
-                .to_str()?;
-            Bot::read(&bots, id)
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {
         if !session_id(id) {
             return None;

@@ -18,6 +18,8 @@ sign-in.forward
 vault.browser-asks
 vault.browser-fill
 vault.copies
+vault.ssh-agent
+vault.ssh-keys
 vault.system-key
 work-queue.lifecycle
 work-queue.main

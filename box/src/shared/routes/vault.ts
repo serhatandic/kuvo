@@ -27,6 +27,7 @@ export const VAULT_ITEM = object({
   "origin?": string,
   "onlyOnComputer?": string,
   "availableHere?": bool,
+  "sshPublicKey?": string,
 });
 
 /** Who a grant is for: a bot (by its id), the sessions of a project (its folder), or everyone. */
@@ -49,6 +50,8 @@ export const VAULT_STATE = object({
   store: words("keychain", "encrypted"),
   keptDays: number,
   "agents?": bool,
+  "sshAgent?": bool,
+  "sshAgentReason?": string,
   "agentsWaiting?": bool,
   "tampered?": bool,
   "generations?": map(number),
@@ -78,6 +81,7 @@ export const VAULT_ACTIVITY = object({
   "botName?": string,
   "session?": string,
   "sessionName?": string,
+  "holder?": string,
   "client?": string,
   "mine?": bool,
   "site?": string,

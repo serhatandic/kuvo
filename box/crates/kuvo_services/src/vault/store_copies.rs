@@ -446,8 +446,9 @@ impl Vault {
             Edit::Add(mut given) => {
                 let mut item = Item::new(&given, &catalogue.items, now)?;
                 let mut values = Values::new();
+                if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
                 items::merge(&mut values, items::changes(given.remove("values"), false)?);
-                item.fields = values.keys().cloned().collect();
+                item.finish_values(&mut values, &given)?;
                 let id = item.id.clone();
                 (Some(item), Some(values), id, None)
             }
@@ -476,8 +477,12 @@ impl Vault {
                         error
                     }
                 })?;
-                items::merge(&mut values, items::changes(given.remove("values"), true)?);
-                item.fields = values.keys().cloned().collect();
+                let changes = items::changes(given.remove("values"), true)?;
+                if given.contains_key("generate") && changes.iter().any(|(field, _)| field == "private_key") { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
+                if !changes.is_empty() || given.contains_key("generate") {
+                    items::merge(&mut values, changes);
+                    item.finish_values(&mut values, &given)?;
+                }
                 (Some(item), Some(values), id, previous.revision.clone())
             }
             Edit::Remove(id) => {
@@ -532,6 +537,9 @@ impl Vault {
         let revision = kuvo_wire::keys::encode(&*crypto::random::<16>()?);
         let old_id = item.id.clone();
         let values = self.values(&old_id)?;
+        if let Some(secret) = values.get("private_key") {
+            item.ssh_public_key = super::super::ssh_keys::Key::read(secret).and_then(|key| key.public_openssh()).ok();
+        }
         if catalogue.items.iter().any(|kept| kept.id == item.id) {
             item.id = items::new_id("v_")?;
         }
@@ -689,7 +697,7 @@ impl Vault {
         here: &str,
     ) -> Result<()> {
         check_id(&item.id)?;
-        if values.keys().ne(item.fields.iter()) {
+        if values.keys().ne(item.fields.iter()) || !item.key_matches(&values) {
             return Err(bad_intent());
         }
         self.make_for_copy()?;

@@ -321,6 +321,8 @@ struct Loaded {
     servers: String,
     compaction: String,
     subagents: Map<String, Value>,
+    #[cfg(unix)]
+    ssh_socket: Option<PathBuf>,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -799,6 +801,21 @@ impl Actor {
             "shell_environment_policy.set.OPENCODE_SESSION_ID".into(),
             json!(self.session),
         );
+        #[cfg(unix)]
+        let ssh_socket = if let Some(process) = server.holder_process.clone() {
+            let home = self.shared.program.home.root();
+            let registration = kuvo_store::vault_ssh::Registration::Thread {
+                holder: server.holder_id.clone(),
+                process,
+                session: self.session.clone(),
+            };
+            let socket = kuvo_store::vault_ssh::register(home, &registration).ok();
+            if let Some(path) = &socket {
+                kuvo_store::vault_ssh::ready(home, path).await;
+                config.insert("shell_environment_policy.set.SSH_AUTH_SOCK".into(), json!(path));
+            }
+            socket
+        } else { None };
         let mut tools_key = None;
         let mut servers_key = String::new();
         if let Some(relay) = &self.relay {
@@ -865,6 +882,8 @@ impl Actor {
             servers: servers_key,
             compaction: compaction.id(),
             subagents,
+            #[cfg(unix)]
+            ssh_socket,
         };
         if self.native.is_some()
             && self.loaded

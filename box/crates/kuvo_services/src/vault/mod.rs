@@ -22,7 +22,6 @@ mod session_asks;
 mod signed;
 #[cfg(unix)]
 mod ssh_agent;
-#[cfg(unix)]
 mod ssh_keys;
 mod store;
 mod system_key;
