@@ -9,7 +9,7 @@ use std::{
 };
 
 use kuvo_os::process::{Spawn, Stdio};
-use kuvo_store::{format, home::Home, layout};
+use kuvo_store::{files, format, home::Home, layout};
 use reqwest::blocking::{Body, Client};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +38,56 @@ pub fn owns_sign_ins_home(home: &Home, account: &Path) -> bool {
         .zip(account.canonicalize().ok())
         .is_some_and(|(parent, account)| parent == account)
         && is_account_home(home, account).unwrap_or(false)
+}
+
+/// A metadata-only count. The old helper may not support the verb; in that
+/// case leave the count unknown rather than reading passwords to count them.
+pub fn sign_ins_waiting(home: &Home, account: &Path) -> Option<usize> {
+    if !owns_sign_ins_home(home, account) || super::unfinished(home).ok()?.is_some() {
+        return None;
+    }
+    let disk = Disk(home.root().into());
+    let state = disk.path(STATE).ok()?;
+    let format = format::ObjectFormat::additive("Rehome state");
+    let read = || Some(Value::Object(format.read(&state).ok()??.fields));
+    if !owed(&read()?) {
+        return None;
+    }
+    let layout_lock = layout::lock_for_move(home, Duration::from_millis(100)).ok()?;
+    let _move_lock = take_rehome(&disk, Duration::from_millis(100)).ok()?;
+    drop(layout_lock);
+    let record = read()?;
+    if !owed(&record) {
+        return None;
+    }
+    let (keys, _) = keys_for(&record, account, home.root()).ok()?;
+    waiting_count(&keys)
+}
+
+pub fn set_sign_ins_dismissed(home: &Home, account: &Path, dismissed: bool) -> Result<(), Error> {
+    if !owns_sign_ins_home(home, account) {
+        return Err(std::io::Error::other(
+            "There are no saved sign-ins to bring over on this computer.",
+        )
+        .into());
+    }
+    let disk = Disk(home.root().into());
+    let state = format::ObjectFormat::additive("Rehome state")
+        .read(&disk.path(STATE)?)?
+        .map(|object| Value::Object(object.fields))
+        .unwrap_or_default();
+    if state["state"] != "done" || state["way"] != "move" {
+        return Err(
+            std::io::Error::other("There is no saved sign-in offer on this computer.").into(),
+        );
+    }
+    let path = disk.path("updates/rehome/sign-ins.dismissed")?;
+    if dismissed {
+        files::write_secret(&path, b"true")?;
+    } else {
+        files::remove_file_synced(&path)?;
+    }
+    Ok(())
 }
 
 /// This verb is invoked on purpose. Ordinary startup never calls kuvo-keys
@@ -72,27 +122,42 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
     if !owed(&record) {
         return Ok(outcome("nothing", None));
     }
-    let mut counts = Counts::default();
+    let mut counts = Counts::new(&disk)?;
+    counts.publish()?;
+    let mut denied = false;
     let answer = keys_for(&record, account, home.root())
         .and_then(|(keys, origin)| {
             let prefs = preferences::read(&origin).unwrap_or_default();
+            counts.total = waiting_count(&keys);
+            counts.publish().map_err(|_| FAILED)?;
+            let keys = keys.first().ok_or(NO_APP)?;
             let (ok, reply) = keys.run("passwords", &[], None, Duration::from_secs(1800), 64 << 20)?;
             if !ok || reply.logins.is_none() {
                 return Err(match reply.reason.as_deref() {
+                    Some("denied") => {
+                        denied = true;
+                        "macOS didn't allow Kuvo to read the saved sign-ins. Nothing was moved. Try again and choose Always Allow."
+                    }
                     Some("locked") => "Your Mac's Keychain is locked. Unlock it, then try again.",
                     Some("not-allowed") => "macOS didn't let Kuvo read them. Try again: when macOS asks whether kuvo-keys may use each one, enter your Mac's password and click Always Allow.",
                     _ => FAILED,
                 });
             }
             let logins = reply.logins.unwrap_or_default();
+            counts.total = Some(logins.len());
+            counts.publish().map_err(|_| FAILED)?;
             if logins.is_empty() {
                 return Ok(());
             }
             let vault = Vault::wait(home.root()).ok_or(FAILED)?;
-            transfer(&vault, &keys, logins, &Value::Object(prefs), &mut counts)
+            transfer(&vault, keys, logins, &Value::Object(prefs), &mut counts)
         });
     let (result, message) = if let Err(message) = answer {
-        record["signInsLast"] = json!({"state":"failed","at":now(),"message":message});
+        record["signInsLast"] = counts.receipt("failed");
+        record["signInsLast"]["message"] = json!(message);
+        if denied {
+            record["signInsLast"]["failure"] = json!("denied");
+        }
         ("failed", Some(message.into()))
     } else {
         let mut notes = record["dropped"].as_array().cloned().unwrap_or_default();
@@ -110,16 +175,30 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
         if let Some(owed) = record["owed"].as_array_mut() {
             owed.retain(|part| part != "passwords");
         }
-        record["signInsLast"] = json!({"state":"done","at":now(),"added":counts.added,"kept":counts.kept + counts.short});
+        record["signInsLast"] = counts.receipt("done");
         ("done", None)
     };
     record["formatVersion"] = json!(1);
     write_json(&state, &record, true)?;
+    drop(counts);
     drop(move_lock);
     Ok(outcome(result, message))
 }
 
-fn keys_for(record: &Value, account: &Path, home: &Path) -> Result<(Keys, PathBuf), &'static str> {
+fn waiting_count(keys: &[Keys]) -> Option<usize> {
+    keys.iter().find_map(|keys| {
+        let (ok, reply) = keys
+            .run("password-count", &[], None, Duration::from_secs(3), 1 << 20)
+            .ok()?;
+        if ok { reply.count } else { None }
+    })
+}
+
+fn keys_for(
+    record: &Value,
+    account: &Path,
+    home: &Path,
+) -> Result<(Vec<Keys>, PathBuf), &'static str> {
     let app: App = serde_json::from_value(record["app"].clone()).map_err(|_| NO_APP)?;
     let origin = account.join("Library/Application Support/run.kuvo.code");
     if app.id != "run.kuvo.code" || record["from"].as_str().map(Path::new) != Some(origin.as_path())
@@ -134,33 +213,103 @@ fn keys_for(record: &Value, account: &Path, home: &Path) -> Result<(Keys, PathBu
         .ok()
         .flatten()
         .and_then(|record| record.desktop);
-    let executable = [Some(app.bundle), desktop]
-        .into_iter()
-        .flatten()
-        .filter(|bundle| {
-            bundle.is_absolute()
-                && super::bundle_id(bundle).is_ok_and(|id| {
-                    matches!(id.as_str(), "run.kuvo.code" | "run.kuvo.code.desktop")
-                })
-        })
-        .map(|bundle| bundle.join("Contents/MacOS/kuvo-keys"))
-        .find(|path| path.is_file())
-        .ok_or(NO_APP)?;
-    Ok((
-        Keys {
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for (registered, bundle) in [(false, Some(app.bundle)), (true, desktop)] {
+        let Some(bundle) = bundle.filter(|bundle| bundle.is_absolute()) else {
+            continue;
+        };
+        let Ok(id) = super::bundle_id(&bundle) else {
+            continue;
+        };
+        if !matches!(id.as_str(), "run.kuvo.code" | "run.kuvo.code.desktop") {
+            continue;
+        }
+        let executable = bundle.join("Contents/MacOS/kuvo-keys");
+        if !executable.is_file() || !seen.insert(executable.clone()) {
+            continue;
+        }
+        let keys = Keys {
             executable,
             account: account.into(),
             home: home.into(),
-        },
-        origin,
-    ))
+        };
+        // The current desktop with the original identifier is signed as the
+        // same application (scripts/build-helper.sh and sign-desktop-app.sh).
+        // Prefer it to get the current count and prompt-result protocol. A
+        // differently named desktop is a different Keychain identity: preserve
+        // the original app's priority for secrets, but allow a count fallback.
+        if registered && id == app.id {
+            candidates.insert(0, keys);
+        } else {
+            candidates.push(keys);
+        }
+    }
+    if candidates.is_empty() {
+        return Err(NO_APP);
+    }
+    Ok((candidates, origin))
 }
 
-#[derive(Default)]
 struct Counts {
     added: usize,
     short: usize,
     kept: usize,
+    total: Option<usize>,
+    processed: usize,
+    skipped: Vec<Value>,
+    path: PathBuf,
+    owner: kuvo_os::process::ProcessIdentity,
+}
+
+impl Counts {
+    fn new(disk: &Disk) -> Result<Self, Error> {
+        Ok(Self {
+            added: 0,
+            short: 0,
+            kept: 0,
+            total: None,
+            processed: 0,
+            skipped: Vec::new(),
+            path: disk.path("updates/rehome/sign-ins.progress.json")?,
+            owner: kuvo_os::process::ProcessIdentity::read(std::process::id())?
+                .ok_or_else(|| std::io::Error::other("Couldn't identify the import process."))?,
+        })
+    }
+
+    fn receipt(&self, state: &str) -> Value {
+        let mut result = json!({"state":state,"at":now(),"added":self.added,"kept":self.kept + self.short,
+            "processed":self.processed,"skipped":self.skipped});
+        if let Some(total) = self.total {
+            result["total"] = json!(total);
+        }
+        result
+    }
+
+    fn publish(&self) -> Result<(), Error> {
+        files::write_secret(
+            &self.path,
+            &serde_json::to_vec(&json!({
+                "owner":self.owner,"progress":self.receipt("asking")
+            }))
+            .map_err(std::io::Error::other)?,
+        )?;
+        Ok(())
+    }
+
+    fn skip(&mut self, login: &Login, why: &str) {
+        let mut entry = json!({"site":login.host,"why":why});
+        if !login.account.is_empty() {
+            entry["username"] = json!(login.account);
+        }
+        self.skipped.push(entry);
+    }
+}
+
+impl Drop for Counts {
+    fn drop(&mut self) {
+        let _ = files::remove_file_synced(&self.path);
+    }
 }
 
 #[derive(Deserialize)]
@@ -178,6 +327,7 @@ fn secret<'de, D: Deserializer<'de>>(reader: D) -> Result<Zeroizing<String>, D::
 #[derive(Deserialize)]
 struct KeyReply {
     reason: Option<String>,
+    count: Option<usize>,
     logins: Option<Vec<Login>>,
 }
 
@@ -383,14 +533,27 @@ fn transfer(
             duplicates.insert(pair);
         }
     }
-    for login in &logins {
+    for (index, login) in logins.iter().enumerate() {
+        // Count completed items, including skipped ones; this is published
+        // before the next item can block on a slow operation.
+        tally.processed = index;
+        tally.publish().map_err(|_| FAILED)?;
         if login.host.is_empty() {
+            tally.kept += 1;
+            tally.skip(login, "No website address.");
             continue;
         }
-        if login.password.contains('\u{fffd}')
-            || duplicates.contains(&(&login.host, &login.account))
-        {
+        if login.password.contains('\u{fffd}') {
             tally.kept += 1;
+            tally.skip(login, "The password could not be read exactly.");
+            continue;
+        }
+        if duplicates.contains(&(&login.host, &login.account)) {
+            tally.kept += 1;
+            tally.skip(
+                login,
+                "More than one sign-in has this website and username.",
+            );
             continue;
         }
         let existing = items.iter().find(|item| {
@@ -405,6 +568,7 @@ fn transfer(
         } else {
             if login.password.encode_utf16().count() < 4 {
                 tally.short += 1;
+                tally.skip(login, "The password has fewer than four characters.");
                 continue;
             }
             let name = free_name(&login.host, &login.account, &taken);
@@ -436,6 +600,7 @@ fn transfer(
             )?;
             if code == 400 {
                 tally.kept += 1;
+                tally.skip(login, "The vault could not accept this sign-in.");
                 continue;
             }
             if code != 200 {
@@ -469,6 +634,10 @@ fn transfer(
         }
         if !result["same"].as_bool().ok_or(FAILED)? {
             tally.kept += 1;
+            tally.skip(
+                login,
+                "The vault already has a different password for this sign-in.",
+            );
             continue;
         }
         if prefs["passwords.agentSignIn"]
@@ -501,7 +670,13 @@ fn transfer(
                 return Err(FAILED);
             }
             tally.kept += 1;
+            tally.skip(
+                login,
+                "The original password changed and stays in the Keychain.",
+            );
         }
     }
+    tally.processed = logins.len();
+    tally.publish().map_err(|_| FAILED)?;
     Ok(())
 }

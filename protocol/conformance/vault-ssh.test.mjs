@@ -2,7 +2,7 @@
 // program signs through that inherited socket: no private key is staged for it.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -26,6 +26,10 @@ test("pasting a private key preserves its lines and generation returns only a pu
   const generated = await ask("POST", vault + "/items", { kind: "key", name: "Generated", generate: "ed25519" }, app);
   assert.equal(generated.status, 200, generated.text);
   assert.match(generated.json.item.sshPublicKey, /^ssh-ed25519 [A-Za-z0-9+/=]+/);
+  const fingerprint = key => "SHA256:" + createHash("sha256").update(Buffer.from(key.split(" ")[1], "base64")).digest("base64").replace(/=+$/, "");
+  assert.equal(generated.json.item.sshKeyType, "Ed25519");
+  assert.equal(generated.json.item.sshKeyBits, 256);
+  assert.equal(generated.json.item.sshFingerprint, fingerprint(generated.json.item.sshPublicKey));
   assert.ok(!generated.text.includes("PRIVATE KEY"));
   const bad = await ask("POST", vault + "/items", { kind: "key", name: "Invalid generation", generate: "dsa" }, app);
   assert.equal(bad.status, 400, bad.text);
@@ -45,8 +49,71 @@ test("pasting a private key preserves its lines and generation returns only a pu
   const imported = await ask("POST", vault + "/items", { kind: "key", name: "Pasted", values: { private_key: pasted } }, app);
   assert.equal(imported.status, 200, imported.text);
   assert.equal(imported.json.item.sshPublicKey.split(" ").slice(0, 2).join(" "), publicKey);
+  assert.equal(imported.json.item.sshFingerprint, fingerprint(publicKey));
+  assert.equal(imported.json.item.sshKeyType, "Ed25519");
+  assert.equal(imported.json.item.sshKeyBits, 256);
+  const listing = (await ask("GET", vault, undefined, app)).json;
+  const listed = listing.items.find(item => item.id === imported.json.item.id);
+  assert.equal(listed.sshFingerprint, imported.json.item.sshFingerprint);
+  const changed = await ask("PATCH", vault + "/items/" + generated.json.item.id, { values: { private_key: pasted } }, app);
+  assert.equal(changed.status, 200, changed.text);
+  assert.equal(changed.json.item.sshFingerprint, fingerprint(publicKey));
   assert.deepEqual((await ask("POST", vault + "/items/" + imported.json.item.id + "/same", { values: { private_key: pasted } }, app)).json, { same: true });
   assert.ok(!imported.text.includes("PRIVATE KEY"));
+});
+
+test("checking pasted SSH keys needs a client and never makes or changes a vault", { skip: !rust, timeout: 30000 }, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault SSH checks");
+  const proc = box.start();
+  const ask = box.connect(await proc.ready());
+  const route = vault + "/ssh-key/check";
+  const before = await ask("GET", vault, undefined, app);
+  assert.equal(before.status, 200, before.text);
+  assert.equal(before.json.state.made, false);
+  assert.ok(!fs.existsSync(path.join(box.home, "box/vault/items.json")));
+  const fixtures = [
+    ["ed25519", {}, "Ed25519", 256],
+    ["rsa", { modulusLength: 2048 }, "RSA", 2048],
+    ["ec", { namedCurve: "P-256" }, "ECDSA", 256],
+    ["ec", { namedCurve: "P-384" }, "ECDSA", 384],
+    ["ec", { namedCurve: "P-521" }, "ECDSA", 521],
+  ];
+  for (const [algorithm, options, type, bits] of fixtures) {
+    const { privateKey } = generateKeyPairSync(algorithm, options);
+    const pasted = privateKey.export({ type: "pkcs8", format: "pem" });
+    const check = await ask("POST", route, { privateKey: pasted }, app);
+    assert.equal(check.status, 200, check.text);
+    assert.equal(check.json.sshKeyType, type);
+    assert.equal(check.json.sshKeyBits, bits);
+    assert.match(check.json.sshFingerprint, /^SHA256:[A-Za-z0-9+/]{43}$/);
+    assert.ok(!check.text.includes("PRIVATE KEY"));
+  }
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const encrypted = privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "fixture-passphrase" });
+  const denied = await ask("POST", route, { privateKey: encrypted }, app);
+  assert.equal(denied.status, 400, denied.text);
+  assert.match(denied.json.message, /has a passphrase.*ssh-keygen -p/);
+  const invalid = await ask("POST", route, { privateKey: "not a key" }, app);
+  assert.equal(invalid.status, 400, invalid.text);
+  assert.match(invalid.json.message, /isn't a private key/);
+  const pasted = privateKey.export({ type: "pkcs8", format: "pem" });
+  const unauthorized = await ask("POST", route, { privateKey: pasted });
+  assert.equal(unauthorized.status, 403, unauthorized.text);
+  const after = await ask("GET", vault, undefined, app);
+  assert.deepEqual(after.json, before.json);
+  assert.ok(!fs.existsSync(path.join(box.home, "box/vault/items.json")));
+  const checked = await ask("POST", route, { privateKey: pasted }, app);
+  const made = await ask("POST", vault + "/items", { kind: "key", name: "Checked", values: { private_key: pasted } }, app);
+  assert.equal(made.status, 200, made.text);
+  for (const field of ["sshKeyType", "sshKeyBits", "sshFingerprint"]) {
+    assert.equal(made.json.item[field], checked.json[field]);
+  }
+  const login = await ask("POST", vault + "/items", { kind: "login", name: "Fixture", sites: ["fixture.test"], values: { password: "fixture-password" } }, app);
+  assert.equal(login.status, 200, login.text);
+  for (const field of ["sshKeyType", "sshKeyBits", "sshFingerprint"]) {
+    assert.ok(!(field in login.json.item));
+  }
 });
 
 test("a bot's real holder signs with a vault key through its inherited private socket", { skip: !rust || !unix, timeout: 30000 }, async t => {
