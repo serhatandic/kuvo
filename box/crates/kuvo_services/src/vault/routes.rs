@@ -30,6 +30,7 @@ pub struct Resident {
     changes: tokio::sync::watch::Sender<u64>,
     pub(super) broker: super::broker::Broker,
     fleet: OnceLock<Arc<super::copies::Fleet>>,
+    peers: OnceLock<kuvo_peers::setup_lists::Reader>,
 }
 
 pub(super) struct Local {
@@ -40,6 +41,61 @@ pub(super) struct Local {
 }
 
 impl Resident {
+    pub fn attach_computers(&self, peers: kuvo_peers::setup_lists::Reader) {
+        let _ = self.peers.set(peers);
+    }
+
+    pub(crate) fn computer_name(&self) -> Option<String> {
+        let name = self.peers.get()?.view().roster.name.clone();
+        (!name.is_empty()).then_some(name)
+    }
+
+    // Display-only names come from the current accepted roster, never from
+    // grants or catalogues supplied by a client.
+    pub(super) fn label_grants(&self, value: &mut Value) {
+        let Some(peers) = self.peers.get() else { return };
+        let view = peers.view();
+        if let Some(grants) = value["grants"].as_array_mut() {
+            for grant in grants {
+                if !grant["who"]["project"].is_string() {
+                    continue;
+                }
+                let name = match grant["computer"].as_str() {
+                    None => Some(view.roster.name.as_str()),
+                    Some(key) => kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| {
+                        if view.roster.here == Some(key) {
+                            Some(view.roster.name.as_str())
+                        } else {
+                            view.roster.member(&key).map(|member| member.name.as_str())
+                        }
+                    }),
+                };
+                if let Some(name) = name.filter(|name| !name.is_empty()) {
+                    grant["who"]["computerName"] = json!(name);
+                }
+            }
+        }
+    }
+
+    pub(super) fn label_items(&self, value: &mut Value) {
+        let Some(peers) = self.peers.get() else { return };
+        let view = peers.view();
+        if let Some(items) = value["items"].as_array_mut() {
+            for item in items {
+                let Some(key) = item["onlyOnComputer"].as_str() else { continue };
+                if key == "here" || kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| view.roster.here == Some(key)) {
+                    if !view.roster.name.is_empty() { item["onlyOnComputerName"] = json!(view.roster.name); }
+                    item["onlyOnComputerAway"] = json!(false);
+                } else if let Some(key) = kuvo_wire::keys::decode_exact::<32>(key)
+                    && let Some(member) = view.roster.member(&key)
+                {
+                    if !member.name.is_empty() { item["onlyOnComputerName"] = json!(member.name); }
+                    item["onlyOnComputerAway"] = json!(!view.relay_connected || view.standing(key, peers.now()).away());
+                }
+            }
+        }
+    }
+
     pub fn new(
         home: &Path,
         mac: bool,
@@ -70,6 +126,7 @@ impl Resident {
             }),
             broker,
             fleet: OnceLock::new(),
+            peers: OnceLock::new(),
         })
     }
 
@@ -144,7 +201,9 @@ impl Resident {
         let grants = self.keep_grant_with_scope(id, who, how, now, vec![entry], replace_scope).await?;
         let grants = if self.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().is_some() { grants }
             else { tokio::task::block_in_place(|| self.with(|local| local.grants()))? };
-        Ok(json!({"grants":grants}))
+        let mut value = json!({"grants":grants});
+        self.label_grants(&mut value);
+        Ok(value)
     }
 
     async fn client_pause(self: &Arc<Self>, request: &DispatchRequest, verified: Option<&VerifiedVaultClient>) -> Result<Value> {
@@ -277,6 +336,27 @@ impl Resident {
             local.require_unlocked()?;
             let item = local.vault.add_logged(body(request), millis(), Some(by))?;
             Ok(json!({ "item": item.public() }))
+        });
+        let resident = self.clone();
+        routes.register::<post_kuvo_vault_ssh_key_check::Spec, _, _>(Access::Any, move |call| {
+            let resident = resident.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    // No vault provisioning, recovery, replication or change notice for
+                    // validation. Only the caller's proof and the supplied text matter.
+                    let verified = call.extension::<VerifiedVaultClient>().is_some();
+                    let secret = super::Secret::new(call.body.private_key);
+                    if !verified {
+                        let mut local = resident.local.lock()
+                            .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
+                        local.clients.client_without_unlock(&call.request, true)
+                            .ok_or_else(|| Error::refused(403, CLIENTS_ONLY))?;
+                    }
+                    typed::<post_kuvo_vault_ssh_key_check::Spec, 200>(
+                        super::ssh_keys::SshDescription::check(secret)?
+                    )
+                }).await.map_err(|_| refusal(Error::refused(503, "The vault's resident stopped.")))?
+            }
         });
         self.route::<patch_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
@@ -428,6 +508,8 @@ impl Resident {
                             value["grants"] = json!(grants);
                         }
                     }
+                    if list { resident.label_items(&mut value); }
+                    if list || grants_list { resident.label_grants(&mut value); }
                     if call.request.method != http::Method::GET { resident.vault_changed(); }
                     typed::<R, 200>(value)
                 })
