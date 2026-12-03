@@ -432,9 +432,7 @@
       "Get beta updates"
     ],
     "platforms": [
-      "mac",
-      "linux",
-      "windows"
+      "mac"
     ]
   },
   {
@@ -446,9 +444,7 @@
       "Check for updates automatically"
     ],
     "platforms": [
-      "mac",
-      "linux",
-      "windows"
+      "mac"
     ]
   },
   {
@@ -923,7 +919,7 @@
       "{computer}",
       "Accounts",
       "{account}",
-      "Sign in",
+      "Sign In",
       "Sign in with ChatGPT"
     ],
     "platforms": [
@@ -943,6 +939,57 @@
       "mac",
       "linux",
       "windows"
+    ]
+  },
+  {
+    "question": "Where do I sign in to a coding-agent account?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "{computer}",
+      "Accounts",
+      "{account}",
+      "Sign In"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "How do I check for app updates from the menu?",
+    "path": [
+      "Menu bar",
+      "Kuvo",
+      "Check for Updates…"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "Where do I turn automatic update downloads on?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Download and install automatically"
+    ],
+    "platforms": [
+      "mac"
+    ]
+  },
+  {
+    "question": "Where do I Check Now for app updates?",
+    "path": [
+      "Sidebar",
+      "Settings",
+      "Updates",
+      "Check Now"
+    ],
+    "platforms": [
+      "mac"
     ]
   }
 ]
