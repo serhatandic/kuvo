@@ -594,10 +594,29 @@ pub(super) fn fold_file(
             (position, ordinal, event)
         })
         .collect::<Vec<_>>();
-    let limits = limits
+    let mut limits = limits
         .into_iter()
         .filter(|w| w.read >= now.saturating_sub(20 * 60_000) as u64)
         .collect::<Vec<_>>();
+    if !rewritten && before.is_some() && !limits.is_empty() {
+        // Repeated token_count records can carry exactly the quota snapshot
+        // already kept (same window and reading time). The last observation
+        // wins if an append contains different bodies with the same key.
+        let newest = limits.into_iter()
+            .map(|window| ((window.id.clone(), window.read), window))
+            .collect::<BTreeMap<_, _>>();
+        let mut query = db.prepare_cached("SELECT provider,body FROM native_limit WHERE source=? AND window=? AND read=?")?;
+        limits = Vec::new();
+        for ((id, read), window) in newest {
+            let body = serde_json::to_string(&window)?;
+            let kept = query.query_row(params![source, id, read], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }).optional()?;
+            if kept.as_ref().is_none_or(|(provider, previous)| provider != &root.provider || previous != &body) {
+                limits.push(window);
+            }
+        }
+    }
     // A SQLite maker or a rewritten log must still be read to verify its usage.
     // Compare its compact records, not its mutable file timestamps or transcript words.
     let unchanged = if rewritten && before.is_some() {
