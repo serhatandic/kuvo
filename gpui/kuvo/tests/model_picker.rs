@@ -581,3 +581,151 @@ fn the_composer_names_its_agents_implicit_thinking_level(cx: &mut TestAppContext
     composer.update(cx, |composer, cx| composer.read_at_once(cx));
     assert_eq!(words(cx).as_deref(), Some("Default"));
 }
+
+// Both ordinary sessions and bots use the same composer, but open through different workspace
+// paths. Drive each against the older wire shape and across a computer going away and returning.
+fn open_for_model_continuity(cx: &mut TestAppContext, stand_in: StandIn, bot: bool) -> (Entity<kuvo::conversation::ConversationView>, &mut VisualTestContext) {
+    let (workspace, cx) = conversation(cx, stand_in);
+    if bot {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx));
+        cx.run_until_parked();
+    }
+    let view = workspace.read_with(cx, |workspace, _| {
+        if bot { workspace.bot_chat().unwrap().1.clone() } else { workspace.conversation().unwrap().clone() }
+    });
+    (view, cx)
+}
+
+fn assert_controls(view: &Entity<kuvo::conversation::ConversationView>, cx: &mut VisualTestContext, name: &str, effort: &str, percent: u32) {
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    composer.read_with(cx, |composer, _| {
+        assert_eq!(composer.chip_label().as_deref(), Some(name));
+        assert_eq!(composer.chip_words(name.into()).effort.as_deref(), Some(effort));
+        assert!(composer.approval().is_some());
+    });
+    for selector in ["attach", "model-chip", "mode-chip", &format!("model-chip-name-{name}"), &format!("model-chip-effort-{effort}"), &format!("composer-context-{percent}")] {
+        assert!(bounds(cx, selector).is_some_and(|bounds| bounds.size.width > px(0.)), "{selector} isn't visible");
+    }
+}
+
+fn controls_with_legacy_catalog(cx: &mut TestAppContext, bot: bool) {
+    // beta.56 can leave out the model's readiness row while the header still carries its
+    // selection, including an explicit variant. Neither side's catalog is known yet.
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let session = if bot { "ses_mira" } else { "ses_signup" };
+    if bot {
+        stand_in.add_agent_session(session);
+    }
+    stand_in.set_approvals(true, None);
+    let empty = json!({"models": [], "known":{"engine":false,"agents":false}, "scoped":true});
+    stand_in.set_offered_answer(empty.clone());
+    stand_in.set_model_state(session, Value::Null);
+    stand_in.set_context(session, json!({"used":76000,"window":200000}));
+    let (view, cx) = open_for_model_continuity(cx, stand_in.clone(), bot);
+    // No name has been reported yet: the ID is the box's selected model, not a guessed default.
+    assert_controls(&view, cx, "claude-opus-5-5", "High", 38);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    // Eventually the engine can say, but the agents' side still can't; the name comes from
+    // the reported catalog, then remains when that list can't be read again.
+    stand_in.set_offered_answer(json!({
+        "models": [{"providerID":"anthropic", "id":"claude-opus-5-5", "name":"Claude Opus 5.5", "side":"engine", "efforts":["low","high"], "aliases":[]}],
+        "known":{"engine":true,"agents":false}, "scoped":true
+    }));
+    composer.update(cx, |composer, cx| composer.read_models(cx));
+    cx.run_until_parked();
+    assert_controls(&view, cx, "Claude Opus 5.5", "High", 38);
+    stand_in.set_offered_answer(empty);
+    composer.update(cx, |composer, cx| composer.read_models(cx));
+    cx.run_until_parked();
+    assert_controls(&view, cx, "Claude Opus 5.5", "High", 38);
+    assert!(composer.read_with(cx, |composer, _| composer.menu_models().is_empty()), "unconfirmed catalog choices aren't kept");
+}
+
+#[gpui::test]
+fn an_older_computers_unconfirmed_catalog_still_names_a_sessions_model(cx: &mut TestAppContext) {
+    controls_with_legacy_catalog(cx, false);
+}
+
+#[gpui::test]
+fn an_older_computers_bot_keeps_its_reported_model_without_a_complete_catalog(cx: &mut TestAppContext) {
+    controls_with_legacy_catalog(cx, true);
+}
+
+fn controls_survive_restart(cx: &mut TestAppContext, bot: bool) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let session = if bot { "ses_mira" } else { "ses_signup" };
+    if bot {
+        stand_in.add_agent_session(session);
+    }
+    stand_in.set_approvals(true, None);
+    let model = json!({"providerID":"anthropic","id":"claude-opus-5-5"});
+    let state = |effort| json!({"model":model,"name":"Claude Opus 5.5","runs":true,"effectiveEffort":effort});
+    stand_in.set_header_model(session, model.clone());
+    stand_in.set_model_state(session, state("medium"));
+    stand_in.set_context(session, json!({"used":76000,"window":200000}));
+    let (view, cx) = open_for_model_continuity(cx, stand_in.clone(), bot);
+    assert_controls(&view, cx, "Claude Opus 5.5", "Medium", 38);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    let client = view.read_with(cx, |view, _| view.client().clone());
+    let mut found = kuvo::conversation::read_now(&client, session).unwrap();
+    stand_in.set_down(true);
+    found.apply(&json!({"type":"model.updated","data":{}}));
+    let mut away = found.clone();
+    away.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_mini".into(), name: "Mini".into() },
+        last_seen: None,
+        updating: true,
+        back_at: None,
+    });
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away.clone()), cx));
+    cx.run_until_parked();
+    composer.update(cx, |composer, cx| {
+        composer.read_approval(cx);
+        composer.read_context(cx);
+    });
+    cx.run_until_parked();
+    assert_controls(&view, cx, "Claude Opus 5.5", "Medium", 38);
+    assert!(composer.read_with(cx, |composer, _| composer.menu_models().is_empty()), "a failed catalog isn't offered");
+    // Its box answers again, but before its model readiness and context window are available.
+    stand_in.set_down(false);
+    stand_in.set_model_state(session, Value::Null);
+    stand_in.set_context(session, json!({"used":76000}));
+    away.apply(&json!({"type":"model.updated","data":{}}));
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(away), cx));
+    composer.update(cx, |composer, cx| composer.read_context(cx));
+    cx.run_until_parked();
+    assert_controls(&view, cx, "Claude Opus 5.5", "Medium", 38);
+    // The conversation follows the box again: all reads happen through the production return path.
+    stand_in.set_model_state(session, state("high"));
+    stand_in.set_context(session, json!({"used":100000,"window":200000}));
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(found), cx));
+    cx.run_until_parked();
+    assert_controls(&view, cx, "Claude Opus 5.5", "High", 50);
+    // Once the computer can say, a genuine missing context measurement no longer shows a ring.
+    stand_in.set_context(session, Value::Null);
+    composer.update(cx, |composer, cx| composer.read_context(cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "composer-status"));
+    assert!(shown(cx, "model-chip") && shown(cx, "model-chip-effort-High") && shown(cx, "mode-chip"));
+}
+
+#[gpui::test]
+fn a_sessions_controls_stay_while_its_computer_restarts(cx: &mut TestAppContext) {
+    controls_survive_restart(cx, false);
+}
+
+#[gpui::test]
+fn a_bots_controls_stay_while_its_computer_restarts(cx: &mut TestAppContext) {
+    controls_survive_restart(cx, true);
+}
+
+#[gpui::test]
+fn a_session_opened_while_its_computer_is_away_still_has_its_model_control(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = conversation(cx, stand_in.clone());
+    stand_in.set_down(true);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_limits", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "model-chip") && shown(cx, "model-chip-name-Model") && shown(cx, "attach"));
+    assert!(!shown(cx, "composer-status"), "no context reading has ever been received");
+}

@@ -1245,6 +1245,8 @@ impl ConversationView {
     pub fn take(&mut self, update: ConversationUpdate, cx: &mut Context<Self>) {
         match update {
             ConversationUpdate::Conversation(conversation) => {
+                let first = !self.read && conversation.away.is_none();
+                let returned = conversation.away.is_none() && (self.away.is_some() || self.problem.is_some());
                 self.problem = None;
                 self.away = conversation.away.clone();
                 let line = self.away_line();
@@ -1292,8 +1294,12 @@ impl ConversationView {
                 self.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_place(place, cx);
-                    if read_models {
+                    if read_models || returned || first && composer.reads() {
                         composer.read_models(cx);
+                    }
+                    if returned || composer.reads() && (first || read_models) {
+                        composer.read_approval(cx);
+                        composer.read_context(cx);
                     }
                 });
             }
