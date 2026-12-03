@@ -5,6 +5,7 @@
 use std::{path::Path, time::Duration};
 
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::{Caller, Said, calls::RowsThere, refused, said};
 use crate::work::{
@@ -286,7 +287,7 @@ impl Work {
         if let Some(bot) = bot {
             ask["bot"] = json!(bot.id);
             if self.bot_allows(&bot.id, action) && (named.is_some() || root.is_some()) {
-                let (text, failed) = self.do_work(&ask, false).await;
+                let (text, failed) = self.do_work(&ask).await;
                 return Said {
                     text,
                     refused: failed,
@@ -326,6 +327,7 @@ impl Work {
         &self,
         caller: Option<&Caller>,
         args: &Map<String, Value>,
+        cancel: &CancellationToken,
     ) -> Said {
         let Some(caller) = caller else {
             return refused("Only a conversation on this computer can use a reset from here.");
@@ -338,6 +340,23 @@ impl Work {
         else {
             return refused("Say which account (account), as plan_limits lists it.");
         };
+        if args.get("withdraw") == Some(&Value::Bool(true)) {
+            // A saved row ID still works after an account disappears. If given a short
+            // account name instead, resolve it exactly as the original reset request does.
+            let mut withdrawn = self.reset_asks.withdraw(&caller.session, wanted);
+            if !withdrawn
+                && let Some(resets) = &self.resets
+                && let Ok(row) = resets.find(wanted).await
+                && let Some(id) = row["id"].as_str()
+            {
+                withdrawn = self.reset_asks.withdraw(&caller.session, id);
+            }
+            return if withdrawn {
+                said("The pending reset ask was withdrawn.")
+            } else {
+                refused("No pending reset ask for that account in this conversation.")
+            };
+        }
         let Some(resets) = self.resets.as_ref() else {
             return refused("The coding agents aren't running here now, so no reset can be used.");
         };
@@ -372,36 +391,14 @@ impl Work {
         if let Some(refills) = offer.get("refills") {
             reset["refills"] = refills.clone();
         }
-        let mut ask = json!({"action":"resetLimits","session":caller.session,"name":caller.name,"project":name,"given":{"name":name,"reset":reset}});
-        if let Some(bot) = caller.works_for() {
-            ask["bot"] = json!(bot.bot);
-        }
-        let Ok(id) = self.ask_work(ask, None, None, None) else {
-            return refused("Couldn't ask the user: this computer couldn't keep the ask.");
-        };
-        let wait = {
-            Duration::from_millis(
-                std::env::var("KUVO_WORK_ASK_WAIT")
-                    .ok()
-                    .and_then(|s| s.parse().ok())
-                    .filter(|n| *n > 0)
-                    .unwrap_or(600_000),
-            )
-        };
-        match self.answer_of(&id, wait).await {
-            Some(answer) => Said {
-                text: answer["text"].as_str().unwrap_or_default().to_owned(),
-                refused: answer["isError"] == true,
-                delivery: None,
-                started_session: None,
-                answered_session: None,
-                send_result: None,
-            },
-            None => said(format!(
-                "The user hasn't answered yet: it stays asked on {}, and you'll hear when they answer. Carry on with what you can meanwhile.",
-                self.settings.here()
-            )),
-        }
+        let bot = caller.works_for();
+        let wait = Duration::from_millis(
+            std::env::var("KUVO_WORK_ASK_WAIT").ok().and_then(|s| s.parse().ok())
+                .filter(|n| *n > 0).unwrap_or(600_000),
+        );
+        let (text, error) = self.reset_asks.ask(&caller.session, &caller.name,
+            bot.as_ref().map(|bot| bot.bot.as_str()), reset, wait, cancel).await;
+        if error { refused(text) } else { said(text) }
     }
 
     /// What's asked, kept for the user to answer (one open card a conversation for each
@@ -422,12 +419,8 @@ impl Work {
                 !each["answered"].is_object()
                     && each["session"] == ask["session"]
                     && each["action"] == ask["action"]
-                    && if ask["action"] == "resetLimits" {
-                        each["given"]["reset"]["row"] == ask["given"]["reset"]["row"]
-                    } else {
-                        each["project"].as_str().unwrap_or_default().to_lowercase()
-                            == project.to_lowercase()
-                    }
+                    && each["project"].as_str().unwrap_or_default().to_lowercase()
+                        == project.to_lowercase()
             });
             if let Some(same) = same {
                 same.as_object_mut().map(|same| same.shift_remove("late"));
@@ -453,11 +446,6 @@ impl Work {
                     .unwrap_or(project.clone())
             );
             ask["folder"] = json!(folder);
-            if ask["action"] == "resetLimits" {
-                ask["folder"] = Value::Null;
-                ask["folderName"] = json!("");
-                ask["reset"] = ask["given"]["reset"].clone();
-            }
             ask["at"] = json!(jiff::Timestamp::now().as_millisecond());
             asks.push(ask.clone());
             id
