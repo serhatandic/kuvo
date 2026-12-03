@@ -55,6 +55,15 @@ impl Cached {
 #[derive(Default)]
 pub struct Reader {
     cache: Mutex<Cached>,
+    profile: Mutex<Option<CachedProfile>>,
+}
+struct CachedProfile {
+    mark: String,
+    at: u64,
+    /// The live maker profile, when it answered. Only these non-secret fields
+    /// stay in memory, never its bearer.
+    identity: Option<String>,
+    plan: Option<String>,
 }
 fn now() -> u64 {
     jiff::Timestamp::now().as_millisecond().max(0) as u64
@@ -264,6 +273,66 @@ impl Reader {
         }
         cache.status.clone().map(|g| (sign, g))
     }
+    /// Ask the same file-owned sign-in's maker profile, at most hourly for
+    /// a token. Mac Keychain credentials are deliberately left to Claude Code.
+    /// A known disagreement with the local account record rejects the reading.
+    pub async fn profile_plan(
+        &self,
+        program: &Program,
+        identity: &str,
+    ) -> Result<Option<String>, ()> {
+        let Some(sign) = sign_in(program).await else {
+            return Ok(None);
+        };
+        let at = now();
+        let mut cached = self.profile.lock().await;
+        if cached
+            .as_ref()
+            .is_none_or(|old| old.mark != sign.mark || at.saturating_sub(old.at) >= HOUR)
+        {
+            let profile = async {
+                let client = client().ok()?;
+                let response = headers(client.get(endpoint("oauth/profile")), &sign)
+                    .send()
+                    .await
+                    .ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                response.json::<Value>().await.ok()
+            }
+            .await;
+            let maker_identity = profile.as_ref().and_then(|profile| {
+                let account = text(&profile["account"]["uuid"])?.to_ascii_lowercase();
+                let organization = text(&profile["organization"]["uuid"])
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                Some(format!("anthropic:{account}|{organization}"))
+            });
+            let plan = profile.as_ref().and_then(|profile| {
+                super::plan_name(
+                    &profile["organization"]["organization_type"],
+                    &profile["organization"]["rate_limit_tier"],
+                )
+            });
+            *cached = Some(CachedProfile {
+                mark: sign.mark,
+                at,
+                identity: maker_identity,
+                plan,
+            });
+        }
+        let kept = cached.as_ref().expect("profile lookup");
+        if kept
+            .identity
+            .as_ref()
+            .is_some_and(|maker| maker != identity)
+        {
+            return Err(());
+        }
+        Ok(kept.identity.as_ref().and(kept.plan.clone()))
+    }
+
     pub async fn limits(&self, program: &Program) -> Option<ResetInventory> {
         self.get(program, false).await.map(|(_, g)| g.view(now()))
     }

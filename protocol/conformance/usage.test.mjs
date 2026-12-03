@@ -463,7 +463,7 @@ test('engine credential plans are read with their own sign-ins and display bound
     '/openrouterKey':{data:{limit:null,is_free_tier:false}},
     '/openrouterCredits':{data:{total_credits:20,total_usage:7.5}},
     '/zai':{data:{limits:[{type:'TOKENS_LIMIT',unit:3,number:5,percentage:12,nextResetTime:reset*1000},{type:'TIME_LIMIT',currentValue:40,usage:100}]}},
-    '/opencodeGo':{usage:{rolling:{percent:9,resetsAt:new Date(reset*1000).toISOString()},weekly:{percent:21,resetsAt:new Date(now+4*86400000).toISOString()}}}
+    '/opencodeGo':{usage:{rolling:{percent:9,resetsAt:new Date(reset*1000).toISOString()},weekly:{percent:21,resetsAt:new Date(now+4*86400000).toISOString()},monthly:{percent:34,resetsAt:new Date(now+20*86400000).toISOString()}}}
   };
   let rejectRouter=false;
   const provider=http.createServer((req,res)=>{
@@ -1561,7 +1561,7 @@ test('OpenCode Go limits read the engine’s saved credentials without starting 
   const maker=http.createServer((request,response)=>{
     if(request.url==='/opencodeGo'&&request.headers.authorization==='Bearer fixture-go-db')requests++;
     response.writeHead(200,{'Content-Type':'application/json'});
-    response.end(JSON.stringify({usage:{rolling:{percent:22,resetsAt:new Date(now+7200000).toISOString()}}}));
+    response.end(JSON.stringify({usage:{rolling:{percent:22,resetsAt:new Date(now+7200000).toISOString()},weekly:{percent:12,resetsAt:new Date(now+4*86400000).toISOString()},monthly:{percent:8,resetsAt:new Date(now+20*86400000).toISOString()}}}));
   });
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
   t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
@@ -4026,12 +4026,12 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config'),other=path.join(claude.home,'agents','claude','accounts','a1');
   write(path.join(claude.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'claude',id:'a1',label:'Work'}]));
   const signIn=(folder,id,token)=>{
-    write(path.join(folder,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:id,organizationUuid:'fixture-org'}}));
+    write(path.join(folder,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:id,organizationUuid:'fixture-org',organizationType:'claude_max',rateLimitTier:folder===own?'default_claude_max_20x':'default_claude_max_5x'}}));
     write(path.join(folder,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:token,expiresAt:Date.now()+3600000}}));
   };
   signIn(own,'fixture-default','fixture-token-default');signIn(other,'fixture-work','fixture-token-work');
   const reset=new Date(Date.now()+7200000).toISOString();
-  const windows=(folder,plan,short,long,spend)=>write(path.join(folder,'claude-usage.json'),JSON.stringify({subscription_type:plan,rate_limits_available:true,rate_limits:{five_hour:{utilization:short,resets_at:reset},seven_day:{utilization:long,resets_at:reset},...(folder===own?{model_scoped:[{display_name:'Fable',utilization:7,resets_at:reset}]}:{}),extra_usage:{is_enabled:true,used_credits:spend,monthly_limit:5000}}}));
+  const windows=(folder,plan,short,long,spend)=>write(path.join(folder,'claude-usage.json'),JSON.stringify({subscription_type:plan,rate_limits_available:true,rate_limits:{five_hour:{utilization:short,resets_at:reset},seven_day:{utilization:long,resets_at:reset},...(folder===own?{limits:[{kind:'weekly_scoped',scope:{model:{display_name:'Fable'}},percent:7,resets_at:Date.parse(reset)},{kind:'weekly_scoped',scope:{model:{display_name:'Opus'}},percent:11,resets_at:Date.parse(reset)/1000}]}:{}),extra_usage:{is_enabled:true,used_credits:spend,monthly_limit:5000}}}));
   windows(own,'max',42,17,1234);windows(other,'pro',71,29,500);
   let listener=await claude.start();const base='kuvo/agents/api/kuvo/limits';
   const reads=()=>claude.heard().filter(r=>r.request?.subtype==='get_usage');
@@ -4042,15 +4042,15 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   assert.equal(reads().length,0);
   const data=await ask();const byProvider=d=>Object.fromEntries(d.accounts.map(a=>[a.provider,a]));
   const accounts=byProvider(data);const identity=id=>crypto.createHash('sha256').update('kuvo-code plan limits account v1\nanthropic:'+id+'|fixture-org').digest('hex').slice(0,16);
-  for(const [id,folder,plan,short,long,spend,who] of [['claude-code',own,'Max',.42,.17,12.34,'fixture-default'],['claude-code@a1',other,'Pro',.71,.29,5,'fixture-work']]){
+  for(const [id,folder,plan,short,long,spend,who] of [['claude-code',own,'Ultra',.42,.17,12.34,'fixture-default'],['claude-code@a1',other,'Max',.71,.29,5,'fixture-work']]){
     const account=accounts[id];assert.ok(account,JSON.stringify(data));assert.equal(account.plan,plan);assert.equal(account.identity,identity(who));
     assert.equal(account.windows.find(w=>w.id==='five_hour').used,short);assert.equal(account.windows.find(w=>w.id==='seven_day').used,long);
     assert.deepEqual(account.extras.find(e=>e.id==='extra_usage'),{kind:'capped',id:'extra_usage',name:'Extra Usage',amount:spend,limit:50,unit:'usd'});
     const invocation=claude.heard().find(r=>r.argv&&r.env?.CLAUDE_CONFIG_DIR===folder&&reads().some(q=>q.pid===r.pid));assert.ok(invocation,JSON.stringify(claude.heard()));
     assert.equal(invocation.env.CLAUDE_CODE_OAUTH_TOKEN,undefined);assert.equal(invocation.env.ANTHROPIC_API_KEY,undefined);
   }
-  assert.deepEqual(accounts['claude-code'].windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['five_hour',.42,300,Date.parse(reset)],['seven_day',.17,10080,Date.parse(reset)],['seven_day_fable',.07,10080,Date.parse(reset)]]);
-  assert.equal(accounts['claude-code'].windows.at(-1).model,'Fable');
+  assert.deepEqual(accounts['claude-code'].windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['five_hour',.42,300,Date.parse(reset)],['seven_day',.17,10080,Date.parse(reset)],['seven_day_fable',.07,10080,Date.parse(reset)],['seven_day_opus',.11,10080,Date.parse(reset)]]);
+  assert.equal(accounts['claude-code'].windows.at(-2).model,'Fable');
   if(process.platform==='darwin')for(const id of ['claude-code','claude-code@a1']){
     const why=accounts[id].extras.find(e=>e.id==='resets').message;assert.match(why,/Linux computer/);
     const row=data.rows.find(r=>r.provider===id);const refused=await request(listener,'POST',base+'/reset',{row:row.id});assert.equal(refused.status,409,refused.text);assert.equal(refused.json.message,why);
@@ -4061,6 +4061,12 @@ test('each Claude account refreshes its own plan without passing tokens and keep
   assert.ok(!JSON.stringify(shortLine.words).includes('lasts until reset'));
   assert.equal(reads().length,2);
   for(const secret of ['fixture-default','fixture-work','fixture-org','fixture-token-default','fixture-token-work','fixture-injected-token'])assert.ok(!JSON.stringify(data).includes(secret));
+  // A malformed non-null meter is a failed snapshot, not evidence the
+  // account no longer has a weekly allowance.
+  write(path.join(other,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:70,resets_at:reset},seven_day:{utilization:'malformed',resets_at:reset}}}));
+  const malformed=byProvider(await ask())['claude-code@a1'];
+  assert.equal(malformed.problem?.kind,'failed');
+  assert.deepEqual(malformed.windows,accounts['claude-code@a1'].windows);
   fs.unlinkSync(path.join(other,'claude-usage.json'));
   const failed=await ask();const kept=byProvider(failed)['claude-code@a1'];assert.equal(failed.refreshFailed,false,'The other account succeeded');assert.equal(kept.problem?.kind,'failed',JSON.stringify(kept));
   assert.deepEqual(kept.windows,accounts['claude-code@a1'].windows);assert.deepEqual(kept.extras,accounts['claude-code@a1'].extras);
@@ -5040,7 +5046,7 @@ test('Cursor history parses the shared maker pages, prices ordinary context, and
 
 test('OpenCode hosted usage prices the shared billed corpus and keeps known channels when a database is unreadable',async t=>{
   const fs=await import('node:fs'),{DatabaseSync}=await import('node:sqlite'),http=await import('node:http');const {computer}=await bench(t);
-  const maker=http.createServer((req,res)=>{assert.equal(req.url,'/opencodeGo');assert.equal(req.headers.authorization,'Bearer fixture-go-hosted');res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({usage:{rolling:{percent:25,resetsAt:new Date(Date.now()+3600000).toISOString()}}}));});
+  const maker=http.createServer((req,res)=>{assert.equal(req.url,'/opencodeGo');assert.equal(req.headers.authorization,'Bearer fixture-go-hosted');res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({usage:{rolling:{percent:25,resetsAt:new Date(Date.now()+3600000).toISOString()},weekly:{percent:12,resetsAt:new Date(Date.now()+4*86400000).toISOString()},monthly:{percent:8,resetsAt:new Date(Date.now()+20*86400000).toISOString()}}}));});
   await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
   const box=await computer('HostedCorpus',undefined,folder=>({...isolated(folder),KUVO_TEST_USAGE_BASE:'http://127.0.0.1:'+maker.address().port+'/'}));
   const fixture=name=>new URL('../../box/test/fixtures/usage/'+name,import.meta.url);const expected=JSON.parse(fs.readFileSync(fixture('opencode-hosted-expected.json'),'utf8'));
@@ -5488,4 +5494,130 @@ test('Cursor displays unified plan usage and keeps different failure reasons in 
   assert.equal(expired.problem.kind,'expired');
   assert.equal(expired.usage.problemOn.name,'CursorReading');
   assert.ok(expired.card.note.includes('Sign-in expired on CursorReading'));
+});
+
+test('Claude uses its OAuth organization plan and rejects usage for a different signed-in account',async t=>{
+  if(boxBinary().typescript)return t.skip('Exercises the Rust Claude file-owned profile reader.');
+  const http=await import('node:http');
+  const {scriptedClaude}=await import('./claude.mjs');
+  const org='00000000-0000-4000-8000-000000000001',account='fixture-profile-account';
+  const maker=http.createServer((req,res)=>{
+    const url=new URL(req.url,'http://127.0.0.1');
+    const same=req.headers.authorization==='Bearer fixture-profile-first';
+    res.writeHead(200,{'Content-Type':'application/json'});
+    if(url.pathname==='/claude/oauth/profile'){
+      res.end(JSON.stringify({account:{uuid:same?account:'fixture-different-account'},organization:{uuid:org,organization_type:'claude_max',rate_limit_tier:'default_claude_max_5x'}}));
+    }else{
+      res.end('{}');
+    }
+  });
+  await new Promise(resolve=>maker.listen(0,'127.0.0.1',resolve));
+  t.after(()=>new Promise(resolve=>{maker.close(resolve);maker.closeAllConnections();}));
+  const claude=await scriptedClaude();t.after(()=>claude.close());
+  claude.env.KUVO_TEST_USAGE_BASE='http://127.0.0.1:'+maker.address().port+'/';
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
+  write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:account,organizationUuid:org,organizationType:'claude_pro'}}));
+  const sign=token=>write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:token,expiresAt:Date.now()+3600000}}));
+  sign('fixture-profile-first');
+  const reset=new Date(Date.now()+7200000).toISOString();
+  const usage=used=>write(path.join(own,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:used,resets_at:reset},seven_day:{utilization:19,resets_at:reset}}}));
+  usage(23);
+  const listener=await claude.start(),base='kuvo/agents/api/kuvo/limits';
+  const read=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data;};
+  const refresh=async()=>{const r=await request(listener,'POST',base+'/refresh',{});assert.equal(r.status,200,r.text);return until(async()=>{const data=await read();return !data.refreshPending&&data.rows.find(r=>r.provider==='claude-code');},'Claude plan did not settle');};
+  const first=await refresh();
+  assert.equal(first.plan,'Max');assert.equal(first.windows.find(w=>w.id==='five_hour').used,.23);
+  // The native process itself must not report another organization's quota.
+  const init=path.join(own,'claude-usage-account.json');
+  write(init,JSON.stringify({accountUuid:account,organizationUuid:'fixture-different-org'}));
+  usage(98);
+  const wrongInit=await refresh();
+  assert.equal(wrongInit.plan,'Max');assert.equal(wrongInit.windows.find(w=>w.id==='five_hour').used,.23);
+  assert.equal(wrongInit.problem.kind,'failed');
+  (await import('node:fs')).unlinkSync(init);
+  // A token replacement can precede Claude Code's local OAuth profile update.
+  // A different account's returned reading must not overwrite this one.
+  sign('fixture-profile-other');usage(97);
+  const refused=await refresh();
+  assert.equal(refused.plan,'Max');assert.equal(refused.windows.find(w=>w.id==='five_hour').used,.23);
+  assert.equal(refused.problem.kind,'failed');
+});
+
+test('opening the limits feed reads a complete Claude plan after a turn reported only one window',async t=>{
+  if(boxBinary().typescript)return t.skip('Exercises the Rust native reader on client demand.');
+  const {scriptedClaude,result}=await import('./claude.mjs');
+  const {openLine}=await import('./adapter.mjs');
+  const claude=await scriptedClaude({signedIn:true});t.after(()=>claude.close());
+  const own=claude.env.CLAUDE_CONFIG_DIR??=path.join(claude.env.HOME,'claude-config');
+  write(path.join(own,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:'fixture-turn-only',organizationUuid:'fixture-org',organizationType:'claude_max'}}));
+  write(path.join(own,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-turn-only',expiresAt:Date.now()+3600000}}));
+  const id='ses_claude_complete_usage',base='kuvo/agents/api/kuvo/limits';claude.seed(id);
+  const listener=await claude.start(),reset=Math.floor(Date.now()/1000)+7200;
+  claude.script('warn',[{type:'rate_limit_event',rate_limit_info:{status:'allowed_warning',rateLimitType:'five_hour',utilization:.89,resetsAt:reset}},result(['$UUID'])]);
+  await claude.prompt(id,'warn');await claude.idles(id);
+  const get=async()=>{const r=await request(listener,'GET',base);assert.equal(r.status,200,r.text);return r.json.data.rows.find(r=>r.provider==='claude-code');};
+  const partial=await until(async()=>{const r=await get();return r?.windows.some(w=>w.id==='five_hour'&&w.used===.89)&&r;},'Claude turn window was not recorded');
+  assert.equal(partial.windows.length,1);
+  write(path.join(own,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{five_hour:{utilization:24,resets_at:reset},seven_day:{utilization:39,resets_at:reset+172800}}}));
+  const line=await openLine(listener,'',base+'/events',{},15000);t.after(()=>line.close());
+  const complete=await until(async()=>{const r=await get();return r?.windows.some(w=>w.id==='seven_day')&&r;},'The open feed did not read the complete Claude plan');
+  assert.equal(complete.plan,'Max');
+  assert.deepEqual(complete.windows.map(w=>[w.id,w.used,w.resetsAt]),[['five_hour',.24,reset*1000],['seven_day',.39,(reset+172800)*1000]]);
+});
+
+test('each Claude account refreshes its own plan across two computers with one shared and one separate subscription', {timeout:90000}, async t=>{
+  if(boxBinary().typescript)return t.skip('Rust native usage reader and peer identity merge.');
+  const {claudeEnvironment,stopFixtureHolders}=await import('./claude.mjs');
+  const {isolatedEnv}=await import('./adapter.mjs');
+  const {computer,leases}=await bench(t);
+  const env=folder=>claudeEnvironment(boxBinary(),path.join(folder,'box'),{...isolatedEnv(folder),...isolated(folder)},{signedIn:true,turns:true});
+  const a=await computer('ClaudeMini',undefined,env),b=await computer('ClaudeLaptop',undefined,env);
+  const at=Date.now(),session=at+7200000,week=at+3*86400000;
+  const seed=(folder,id,tier,short,long,fable)=>{
+    write(path.join(folder,'.claude.json'),JSON.stringify({oauthAccount:{accountUuid:id,organizationUuid:'org-'+id,organizationType:'claude_max',rateLimitTier:tier}}));
+    write(path.join(folder,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-'+id,expiresAt:at+3600000}}));
+    write(path.join(folder,'claude-usage.json'),JSON.stringify({subscription_type:'pro',rate_limits_available:true,rate_limits:{
+      five_hour:{utilization:short,resets_at:new Date(session).toISOString()},
+      seven_day:{utilization:long,resets_at:new Date(week).toISOString()},
+      limits:[{kind:'weekly_scoped',scope:{model:{display_name:'Fable'}},percent:fable,resets_at:week}]
+    }}));
+  };
+  seed(a.env.CLAUDE_CONFIG_DIR,'main','default_claude_max_20x',21,40,5);
+  const other=path.join(a.home,'agents','claude','accounts','second');
+  write(path.join(a.home,'agents','accounts.json'),JSON.stringify([{formatVersion:1},{kind:'claude',id:'second',label:'Second'}]));
+  seed(other,'second','default_claude_max_5x',7,19,0);
+  const ar=a.start(),ac=a.connect(await ar.ready()),base='kuvo/agents/api/kuvo/limits';
+  const setup=await ac('GET','kuvo/setup'),invite=await ac('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+  assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Mini lease missing');
+  const joined=await b.join(invite.json.code);assert.equal(joined.code,0,joined.log);
+  seed(b.env.CLAUDE_CONFIG_DIR,'main','default_claude_max_20x',21,40,5);
+  const br=b.start(),bc=b.connect(await br.ready());
+  const read=async call=>(await call('GET',base)).json.data;
+  const refresh=async call=>{
+    assert.equal((await call('POST',base+'/refresh',{})).status,200);
+    return until(async()=>{const d=await read(call);return !d.refreshPending&&d;},'Claude read did not settle');
+  };
+  await refresh(ac);await refresh(bc);
+  for(const call of [ac,bc]){
+    const rows=await until(async()=>{
+      const d=await read(call),rows=d.rows.filter(r=>r.service==='claude');
+      return rows.length===2&&rows.every(r=>r.windows.length===3)&&rows.some(r=>r.boxes.length===2)&&rows;
+    },'Both real Claude account rows did not arrive');
+    const shared=rows.find(r=>r.boxes.length===2), separate=rows.find(r=>r.boxes.length===1);
+    assert.equal(shared.plan,'Ultra');assert.equal(separate.plan,'Max');
+    assert.notEqual(shared.id,separate.id);
+    assert.deepEqual(shared.windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['five_hour',.21,300,session],['seven_day',.4,10080,week],['seven_day_fable',.05,10080,week]]);
+    assert.deepEqual(separate.windows.map(w=>[w.id,w.used,w.minutes,w.resetsAt]),[['five_hour',.07,300,session],['seven_day',.19,10080,week],['seven_day_fable',0,10080,week]]);
+    // The raw/ledger values are all used (as OpenUsage); the rail's versioned
+    // left fields are all remaining. No weekly/model-specific meter is inverted.
+    for(const row of [shared,separate]){
+      assert.deepEqual(row.usage.meters.filter(m=>m.window).map(m=>[m.window,m.value]),
+        row.windows.map(w=>[w.id,Math.round(w.used*100)+'%']));
+      assert.deepEqual(row.card.lines.map(l=>[l.window,Math.round(l.left*100),l.words[0].text]),
+        row.windows.map(w=>[w.id,Math.round((1-w.used)*100),Math.round((1-w.used)*100)+'% left']));
+    }
+
+  }
+  await Promise.all([ar.stop(),br.stop()]);
+  await Promise.all([stopFixtureHolders(a.home),stopFixtureHolders(b.home)]);
 });

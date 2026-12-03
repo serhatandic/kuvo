@@ -230,20 +230,46 @@ fn probe(program: Program) -> io::Result<(Vec<Info>, HashMap<String, u64>)> {
 }
 
 /// A plan read asks Claude itself; it never extracts the Mac's OAuth token.
-pub(super) async fn usage(program: Program) -> io::Result<Value> {
+pub(super) async fn usage(
+    program: Program,
+    login: Option<String>,
+    identity: String,
+) -> io::Result<Value> {
     kuvo_os::process::wait_for_background_memory().await;
     tokio::task::spawn_blocking(move || {
         ask_native(program, false, |asking| {
-            if !matches!(
-                asking.ask(
-                    "usage-init",
-                    json!({"subtype":"initialize"}),
-                    Duration::from_secs(20)
-                )?,
-                wire::ReplyBody::Success { .. }
-            ) {
+            let wire::ReplyBody::Success { response, .. } = asking.ask(
+                "usage-init",
+                json!({"subtype":"initialize"}),
+                Duration::from_secs(20),
+            )?
+            else {
                 return Err(io::Error::other(
                     "Claude Code didn't initialize for its plan reading.",
+                ));
+            };
+            // The CLI can initialize with another logged-in account if its
+            // saved OAuth profile lags a sign-in change. Reject disagreement
+            // whenever this version of the CLI supplies account metadata.
+            let account = &response["account"];
+            let (uuid, organization) = identity
+                .strip_prefix("anthropic:")
+                .and_then(|raw| raw.split_once('|'))
+                .unwrap_or_default();
+            let mismatch = |reported: &Value, expected: &str| {
+                !expected.is_empty()
+                    && reported.as_str().is_some_and(|raw| {
+                        !raw.trim().is_empty() && !raw.trim().eq_ignore_ascii_case(expected)
+                    })
+            };
+            if mismatch(&account["accountUuid"], uuid)
+                || mismatch(&account["organizationUuid"], organization)
+                || login
+                    .as_deref()
+                    .is_some_and(|email| mismatch(&account["email"], email))
+            {
+                return Err(io::Error::other(
+                    "Claude Code initialized with a different account.",
                 ));
             }
             match asking.ask(

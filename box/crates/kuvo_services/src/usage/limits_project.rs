@@ -312,6 +312,37 @@ impl Service {
                 book.groups.remove(&id);
                 continue;
             }
+            if group.entry.account.service == Provider::Claude {
+                use super::super::readings::Source;
+                // A complete maker inventory establishes which scoped
+                // meters exist, even after its next attempt fails. Older
+                // peer-only meters cannot reappear as it gets stale.
+                let inventory = |member: &view::Member| {
+                    let entry = &member.entry;
+                    entry.facts.window_set_read.or_else(|| {
+                        // Older computers do not mail the explicit marker.
+                        let read = entry.facts.meter_read()?;
+                        (!entry.facts.partial && !entry.trails.is_empty()
+                            && entry.trails.values().all(|trail| {
+                                trail.current.source == Source::Usage && trail.current.read == read
+                            })).then_some(read)
+                    })
+                };
+                if let Some((checked, full)) = group.members.iter()
+                    .filter_map(|member| Some((inventory(member)?, member)))
+                    .max_by_key(|(checked, _)| *checked)
+                {
+                    let keys = full.entry.trails.values()
+                        .map(|trail| trail.current.limit_key()).collect::<BTreeSet<_>>();
+                    group.candidates.retain(|id, trails| {
+                        keys.contains(id) || trails.iter().any(|trail| {
+                            trail.current.read > checked
+                                && (trail.current.source == Source::Usage
+                                    || now.saturating_sub(checked) >= super::super::readings::FRESH_WINDOW_MS)
+                        })
+                    });
+                }
+            }
             let had = book.groups.contains_key(&id);
             if paired
                 || group.boxes.len() > 1
@@ -319,7 +350,11 @@ impl Service {
                 || group.candidates.values().any(|c| c.len() > 1)
             {
                 let agreed = book.groups.entry(id.clone()).or_default();
-                reconcile_account_trails(agreed, &mut group.candidates, now);
+                if group.entry.account.service == Provider::Claude {
+                    reconcile_claude_trails(agreed, &mut group.candidates, now);
+                } else {
+                    reconcile_account_trails(agreed, &mut group.candidates, now);
+                }
                 if group.entry.account.service == Provider::Codex {
                     recover_empty_codex_week(agreed, &group.members, now);
                 }
@@ -557,6 +592,24 @@ pub(super) fn reconcile_account_trails(
         for candidate in candidates {
             if let Some(current) = agreed.get_mut(id) {
                 current.merge_accepted(candidate, now);
+            } else {
+                agreed.insert(id.clone(), candidate.clone());
+            }
+        }
+    }
+}
+/// Claude turn events are a fallback, not a newer full maker snapshot.
+fn reconcile_claude_trails(
+    agreed: &mut BTreeMap<String, Trail>,
+    candidates: &mut BTreeMap<String, Vec<Trail>>,
+    now: u64,
+) {
+    agreed.retain(|id, _| candidates.contains_key(id));
+    for (id, candidates) in candidates {
+        candidates.sort_by_key(|t| t.current.read);
+        for candidate in candidates {
+            if let Some(current) = agreed.get_mut(id) {
+                current.merge_claude_accepted(candidate, now);
             } else {
                 agreed.insert(id.clone(), candidate.clone());
             }

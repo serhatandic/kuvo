@@ -11,6 +11,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 - Session pull request information includes the target branch, names of failing and running checks, and review details.
 
 - Signing in to an integration works on computers without a vault yet, reports the actual connection status, and retires old duplicate OAuth server entries once the shared connection is ready.
+- Claude usage uses the account’s own plan and current limits, including model-specific weekly limits.
+- OpenCode Go shares readings for the same confirmed sign-in across computers and distinguishes saved keys from subscriptions.
 
 - Integrations you connect work at once in conversations already running.
 - A renewed subscription shows as active again without reconnecting.

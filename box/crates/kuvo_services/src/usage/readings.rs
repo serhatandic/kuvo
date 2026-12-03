@@ -82,6 +82,27 @@ impl Window {
     pub fn expired(&self, now: u64) -> bool {
         self.resets_at.is_some_and(|at| at <= now)
     }
+    /// The OpenCode Go mapper alone drops the rolling reset when the maker
+    /// explicitly reports an untouched five-hour session. This is an actual
+    /// idle observation, not a missing field that can inherit an old reset.
+    fn go_session_idle(&self) -> bool {
+        self.id == "rolling"
+            && self.minutes == Some(300)
+            && self.source == Source::Usage
+            && self.resets_at.is_none()
+            && self.used == 0.0
+    }
+    fn go_session_pair(&self, next: &Self) -> bool {
+        self.id == "rolling" && next.id == "rolling"
+            && self.minutes == Some(300) && next.minutes == Some(300)
+            && self.source == Source::Usage && next.source == Source::Usage
+    }
+    fn go_session_reanchored(&self, next: &Self) -> bool {
+        self.go_session_pair(next)
+            && self.resets_at != next.resets_at
+            && (self.resets_at.is_some() || self.go_session_idle())
+            && (next.resets_at.is_some() || next.go_session_idle())
+    }
     /// Accepted observations may normalize small forward reset jitter, or keep
     /// the previously known reset when a response omitted it.
     pub(super) fn same_observation(&self, observed: &Self) -> bool {
@@ -91,8 +112,9 @@ impl Window {
             && self.source == observed.source
             && (self.resets_at == observed.resets_at
                 || match (self.resets_at, observed.resets_at) {
-                    (Some(before), Some(after)) => after >= before && after - before <= JITTER,
-                    (Some(_), None) => true,
+                    (Some(before), Some(after)) => after >= before && after - before <= JITTER
+                        || self.source == Source::Usage && before.abs_diff(after) <= 2_000,
+                    (Some(_), None) => !observed.go_session_idle(),
                     _ => false,
                 })
     }
@@ -287,9 +309,23 @@ impl Trail {
             return None;
         }
         next.used = next.used.clamp(0.0, 1.0);
+        // Go rounds its rolling reset to seconds. Preserve the warning and
+        // pace history for that same instant, in either direction.
+        if old.go_session_pair(&next)
+            && old.resets_at.zip(next.resets_at)
+                .is_some_and(|(before, after)| before.abs_diff(after) <= 2_000)
+        {
+            next.resets_at = old.resets_at;
+        }
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
+            // Go's rolling reset follows the oldest call, not a fixed
+            // five-hour period. The next maker answer can be reanchored even
+            // if this computer missed an intervening idle reading. The
+            // mapper proves the idle placeholder; neither transition is an
+            // uncorroborated refill of the previous window.
+            _ if old.go_session_reanchored(&next) => restarted = true,
             (Some(before), Some(after)) if after < before => return None,
             (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
                 // Once the old window has reset, its next is taken as first read, whenever the
@@ -448,7 +484,9 @@ impl Trail {
             return;
         }
         let replace_invalid = next.usable_at(now) && !old.usable_at(now);
-        let rank = |window: &Window| (window.source == Source::Usage, window.resets_at);
+        let rank = |window: &Window| {
+            (window.source == Source::Usage, window.go_session_idle(), window.resets_at)
+        };
         let replace_tie = next.read == old.read
             && next.usable_at(now)
             && (rank(next) > rank(old) || rank(next) == rank(old) && next.used > old.used);
@@ -484,6 +522,80 @@ impl Trail {
             *self = replacement;
         }
         self.merge_fired(candidate);
+    }
+    /// Claude's full OAuth/CLI usage reading is authoritative while fresh.
+    /// Turn events are useful when we have no current maker reading, but use
+    /// coarser reset timestamps and may report a cached limit. A later direct
+    /// read can correct those timestamps in either direction.
+    fn normalize_claude_reset(&self, next: &mut Window) {
+        // The maker can vary the fractional seconds of a reset between
+        // direct responses. It remains the same window (and notice history).
+        if self.current.source == Source::Usage && next.source == Source::Usage
+            && self.current.resets_at.zip(next.resets_at)
+                .is_some_and(|(old, new)| old.abs_diff(new) <= 2_000)
+        {
+            next.resets_at = self.current.resets_at;
+        }
+    }
+    fn claude_preference(&self, next: &Window, now: u64) -> Option<bool> {
+        let old = &self.current;
+        if next.limit_key() != old.limit_key() || !next.usable_at(now) {
+            return None;
+        }
+        match (old.source, next.source) {
+            (Source::Usage, Source::Turn) if old.fresh(now) => Some(false),
+            (Source::Turn, Source::Usage) if next.fresh(now) || next.read > old.read => Some(true),
+            (Source::Usage, Source::Usage) if next.read > old.read
+                && next.resets_at != old.resets_at => Some(true),
+            _ => None,
+        }
+    }
+    pub(super) fn merge_claude_accepted(&mut self, candidate: &Self, now: u64) {
+        let mut candidate = candidate.clone();
+        self.normalize_claude_reset(&mut candidate.current);
+        match self.claude_preference(&candidate.current, now) {
+            Some(true) => {
+                let mut replacement = candidate.clone();
+                replacement.merge_fired(self);
+                *self = replacement;
+            }
+            Some(false) => self.merge_fired(&candidate),
+            None => self.merge_accepted(&candidate, now),
+        }
+    }
+    pub(super) fn observe_claude(
+        &mut self,
+        mut next: Window,
+        toggles: Option<&BTreeSet<Milestone>>,
+    ) -> Option<Vec<Milestone>> {
+        self.normalize_claude_reset(&mut next);
+        match self.claude_preference(&next, next.read.max(self.current.read)) {
+            Some(false) => None,
+            Some(true) => {
+                let mut replacement = Self::new(next)?;
+                replacement.merge_fired(self);
+                if toggles.is_none() {
+                    replacement.hide_notice();
+                }
+                *self = replacement;
+                Some(vec![])
+            }
+            None => {
+                let direct_correction = self.current.source == Source::Usage && next.source == Source::Usage
+                    && next.read > self.current.read && next.resets_at == self.current.resets_at
+                    && next.used < self.current.used - DROP;
+                let result = self.observe_visible(next.clone(), toggles);
+                if result.is_none() && direct_correction {
+                    let candidate = Self::new(next)?;
+                    self.merge_accepted(&candidate, candidate.current.read);
+                    if toggles.is_none() {
+                        self.hide_notice();
+                    }
+                    return Some(vec![]);
+                }
+                result
+            }
+        }
     }
     /// Hiding a metric makes its notice baseline dormant, without destroying
     /// the accepted reading or occurrence counters. A subsequent visible

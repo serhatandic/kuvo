@@ -315,6 +315,10 @@ impl Service {
             }
         }
         entry.account = account;
+        let complete_claude_read = entry.account.service == Provider::Claude
+            && !windows.is_empty()
+            && windows.iter().all(|w| w.source == super::super::readings::Source::Usage)
+            && facts.as_ref().is_some_and(|facts| !facts.partial && facts.problem.is_none());
         if let Some(started) = maker_started {
             // A turn can hear a new quota while a maker request is in flight.
             // An answer to the earlier request cannot supersede that window.
@@ -396,7 +400,7 @@ impl Service {
                     _ => true,
                 });
                 entry.facts.extras.extend(facts.extras);
-                if entry.facts.checked.is_none() {
+                if entry.facts.checked.is_none() && entry.account.service != Provider::Claude {
                     entry.facts.checked = facts.checked;
                     entry.facts.next = facts.next;
                 }
@@ -419,6 +423,8 @@ impl Service {
                     if entry.no_allowance()
                         || entry.facts.balance.is_some()
                         || !entry.facts.extras.is_empty()
+                        || entry.account.service == Provider::Claude
+                            && (entry.facts.plan.is_some() || !entry.trails.is_empty())
                     {
                         entry.facts.values_read = entry.facts.meter_read();
                     }
@@ -445,6 +451,8 @@ impl Service {
                 entry.trails.retain(|id, trail| {
                     present.contains(&trail.current.limit_key())
                         || trail.current.source == super::super::readings::Source::Turn
+                            && (entry.account.service != Provider::Claude
+                                || maker_started.is_some_and(|started| trail.current.read >= started))
                         || facts.partial
                             && trail
                                 .current
@@ -457,6 +465,13 @@ impl Service {
                     BTreeSet::new()
                 };
                 let mut facts = facts;
+                if entry.account.service == Provider::Claude {
+                    facts.window_set_read = if complete_claude_read {
+                        facts.checked
+                    } else {
+                        entry.facts.window_set_read
+                    };
+                }
                 if facts.partial && !entry.no_allowance() {
                     if facts.balance.is_none() && entry.facts.balance.is_some() {
                         facts.balance = entry.facts.balance.clone();
@@ -466,6 +481,13 @@ impl Service {
                         facts.extras = entry.facts.extras.clone();
                         facts.values_read = entry.facts.meter_read();
                     }
+                }
+                if entry.account.service == Provider::Claude {
+                    facts.plan_read = if facts.plan.is_some() {
+                        facts.checked
+                    } else {
+                        entry.facts.plan_read.or(entry.facts.meter_read())
+                    };
                 }
                 if facts.plan.is_none() && !entry.no_allowance() {
                     facts.plan = entry.facts.plan.clone();
@@ -504,7 +526,12 @@ impl Service {
             let prior_id = equivalent_trail(&entry.trails, &window);
             let mut local = prior_id.as_ref().and_then(|id| entry.trails.remove(id));
             if let Some(trail) = local.as_mut() {
-                if let Some(fired) = trail.observe_visible(window.clone(), local_toggles.as_ref()) {
+                let observed = if entry.account.service == Provider::Claude {
+                    trail.observe_claude(window.clone(), local_toggles.as_ref())
+                } else {
+                    trail.observe_visible(window.clone(), local_toggles.as_ref())
+                };
+                if let Some(fired) = observed {
                     trail.codex_account_proven =
                         entry.account.service == Provider::Codex && heard && !require_current;
                     facts.extend(fired.into_iter().map(|m| {
@@ -543,7 +570,12 @@ impl Service {
                 if let Some(local) = local.as_ref() {
                     shared.merge_fired(local);
                 }
-                if let Some(fired) = shared.observe_visible(window, toggles.as_ref()) {
+                let observed = if entry.account.service == Provider::Claude {
+                    shared.observe_claude(window, toggles.as_ref())
+                } else {
+                    shared.observe_visible(window, toggles.as_ref())
+                };
+                if let Some(fired) = observed {
                     for m in fired {
                         if let Some(local) = local.as_mut() {
                             local.merge_fired(&shared);

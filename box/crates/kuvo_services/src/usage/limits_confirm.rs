@@ -385,7 +385,11 @@ impl Service {
             // request; unlike a direct maker request, an old refusal isn't
             // a reason to keep it held until the credential changes.
             let can_renew = account.service == Provider::Grok && account.account.is_some();
-            if entry.facts.next.is_some_and(|at| at > now)
+            let only_claude_turns_or_grants = account.service == Provider::Claude
+                && entry.facts.problem.is_none()
+                && entry.facts.plan.is_none()
+                && entry.trails.values().all(|t| t.current.source == super::super::readings::Source::Turn);
+            if entry.facts.next.is_some_and(|at| at > now) && !only_claude_turns_or_grants
                 || !can_renew
                     && entry.facts.problem.as_ref().is_some_and(|p| {
                         matches!(
@@ -448,6 +452,10 @@ impl Service {
         state.entries.get(provider).is_some_and(|entry| {
             !entry.no_allowance()
                 && (entry.trails.values().any(|t| !t.current.fresh(now))
+                    || entry.account.service == Provider::Claude
+                        && entry.trails.values().all(|t| t.current.source == super::super::readings::Source::Turn)
+                        && (entry.facts.next.is_none_or(|at| at <= now)
+                            || entry.facts.problem.is_none() && entry.facts.plan.is_none())
                     || entry.account.service == Provider::Codex
                         && !super::observe::log_admitted(&state, &entry.account)
                         && entry.facts.next.is_none_or(|at| at <= now))

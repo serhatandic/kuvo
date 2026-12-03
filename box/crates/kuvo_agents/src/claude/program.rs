@@ -316,6 +316,31 @@ impl Program {
         .flatten()
     }
 
+    /// Claude Code's saved OAuth profile describes the organization whose limits
+    /// this login uses. The CLI's usage command may still return the older
+    /// subscription type (for example Pro after upgrading to Max).
+    pub(super) async fn profile_plan(
+        &self,
+        identity: &str,
+        reported_tier: &serde_json::Value,
+    ) -> Option<String> {
+        let path = self.record_home()?.join(".claude.json");
+        let record: serde_json::Value =
+            serde_json::from_slice(&tokio::fs::read(path).await.ok()?).ok()?;
+        let account = &record["oauthAccount"];
+        let uuid = account["accountUuid"].as_str()?.trim().to_lowercase();
+        let organization = account["organizationUuid"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if format!("anthropic:{uuid}|{organization}") != identity {
+            return None;
+        }
+        let tier = account.get("rateLimitTier").filter(|value| value.is_string()).unwrap_or(reported_tier);
+        super::plan_name(&account["organizationType"], tier)
+    }
+
     pub fn scratch(&self) -> PathBuf {
         self.home.run().join("agents/tmp")
     }
