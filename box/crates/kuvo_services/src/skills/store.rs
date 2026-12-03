@@ -15,6 +15,7 @@ use kuvo_protocol::routes::{
     post_kuvo_skill_trash_id_restore, put_kuvo_skills_name,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -136,6 +137,15 @@ impl SkillStore {
     }
     pub fn trash_record_path(&self, id: &str) -> PathBuf { self.trash_dir.join(format!(".{id}.json")) }
 
+    pub(crate) fn projection_lock(&self) -> PathBuf { self.home.join("box/marketplace/skills.lock") }
+
+    pub(crate) fn mutation_lock(&self) -> io::Result<kuvo_store::locks::OwnedLock> {
+        let guard = kuvo_store::locks::OwnedLock::acquire(&self.projection_lock(), Duration::from_secs(15))?;
+        self.recover_swaps()?;
+        crate::marketplace::skill_sources::recover_archives(&self.trash_dir)?;
+        Ok(guard)
+    }
+
     pub fn skill_folders(&self) -> Vec<String> {
         let mut list: Vec<String> = kuvo_store::files::list_of(&self.skills_dir).into_iter().filter_map(|o| o.into_string().ok())
             .filter(|n| !n.starts_with('.') && fs::metadata(self.skills_dir.join(n)).is_ok_and(|m| m.is_dir())).collect();
@@ -166,9 +176,12 @@ impl SkillStore {
             let expires = entry.deleted.saturating_add(SKILL_TRASH_DAYS * 86_400);
             let due = if expires <= now {
                 let p = self.trash_dir.join(&id);
-                let removed = fs::remove_dir_all(&p).or_else(|_| fs::remove_file(&p));
-                let _ = fs::remove_file(self.trash_record_path(&id));
-                if removed.is_ok() || fs::symlink_metadata(&p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
+                let in_move = self.trash_dir.join(format!(".{id}.move.json"));
+                // Never retire an archive whose move is still being recovered.
+                if let Ok(_guard) = kuvo_store::locks::OwnedLock::acquire(&self.projection_lock(), Duration::ZERO)
+                    && matches!(fs::symlink_metadata(&in_move), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                    && files::remove_tree_synced(&p).and_then(|()| files::remove_file_synced(&self.trash_record_path(&id))).is_ok()
+                { continue; }
                 now.saturating_add(86_400)
             } else { expires };
             next = Some(next.map_or(due, |old: i64| old.min(due)));
@@ -195,20 +208,106 @@ impl SkillStore {
         entries.into_iter().map(|(_, _, v)| v).collect()
     }
 
+    /// The old package stays named beside the new one until the replacement
+    /// is durable. This is also the rollback rule on platforms without an
+    /// atomic directory exchange. Only the marketplace projection lock runs
+    /// managed swaps and recovery.
+    pub(crate) fn recover_swaps(&self) -> io::Result<()> {
+        for entry in files::list_checked(&self.skills_dir)? {
+            let Some(name) = entry.to_str().and_then(|n| n.strip_prefix('.')) else { continue };
+            if let Some(skill) = name.strip_suffix(".kuvo-retiring").filter(|name| is_item_id(name)) {
+                let marker = self.skills_dir.join(&entry);
+                require_intent(&marker)?;
+                self.finish_retirement(skill, &marker)?;
+                continue;
+            }
+            let Some(skill) = name.strip_suffix(".kuvo-installing").filter(|name| is_item_id(name)) else { continue };
+            let marker = self.skills_dir.join(&entry);
+            require_intent(&marker)?;
+            let target = self.skills_dir.join(skill);
+            let prior = self.skills_dir.join(format!(".{skill}.kuvo-before"));
+            let stage = self.skills_dir.join(format!(".{skill}.kuvo-next"));
+            let has_prior = match fs::symlink_metadata(&prior) {
+                Ok(meta) if meta.is_dir() => true,
+                Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+            match fs::symlink_metadata(&target) {
+                Ok(meta) if meta.is_dir() && files::read(&target.join(MARKETPLACE_SKILL))?.is_some() => {
+                    seal_package(&target)?;
+                }
+                Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill named {skill} is already installed."))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if has_prior {
+                        seal_package(&prior)?;
+                        files::replace_synced(&prior, &target)?;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            files::remove_tree_synced(&prior)?;
+            files::remove_tree_synced(&stage)?;
+            files::remove_file_synced(&marker)?;
+        }
+        Ok(())
+    }
+
+    /// Retire the published name first. A partial recursive removal can never
+    /// leave a package without its managed marker visible as an unmanaged skill.
+    pub(crate) fn retire_managed(&self, name: &str) -> io::Result<()> {
+        let target = self.skills_dir.join(name);
+        let retired = self.skills_dir.join(format!(".{name}.kuvo-retired"));
+        let marker = self.skills_dir.join(format!(".{name}.kuvo-retiring"));
+        require_absent(&retired)?;
+        files::write_new(&marker, b"1")?;
+        files::replace_synced(&target, &retired)?;
+        self.finish_retirement(name, &marker)
+    }
+
+    fn finish_retirement(&self, name: &str, marker: &Path) -> io::Result<()> {
+        let retired = self.skills_dir.join(format!(".{name}.kuvo-retired"));
+        // A failed rename barrier may have published the hidden name already.
+        // Seal it (and the absence of the visible name) before cleanup.
+        files::sync_parent(&retired)?;
+        files::remove_tree_synced(&retired)?;
+        files::remove_file_synced(marker)
+    }
+
     pub fn write_skill_package(&self, skill: &SkillPackage, managed: Option<&str>) -> Result<(), SkillFailure> {
         let ok = if managed.is_some() { is_item_id(&skill.name) && valid_skill_files(&skill.files) }
             else { is_skill_folder(&skill.name) && skill.files.iter().any(|f| f.path == "SKILL.md") };
         if !ok { return Err(SkillFailure::new(422, "That skill’s files could not be verified.")); }
+        // Managed callers already serialize through the Marketplace projector.
+        let _guard = if managed.is_none() {
+            let guard = self.mutation_lock().map_err(|e| SkillFailure::new(502, e.to_string()))?;
+            Some(guard)
+        } else { None };
         let target = self.skills_dir.join(&skill.name);
-        let replacing = target.exists();
-        if replacing && (managed.is_none() || kuvo_store::files::text_of(&target.join(MARKETPLACE_SKILL)).is_none()) {
+        let replacing = match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_dir() => true,
+            Ok(_) => return Err(SkillFailure::new(409, format!("A skill named {} is already installed on this computer.", skill.name))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(SkillFailure::new(502, e.to_string())),
+        };
+        if replacing && (managed.is_none() || files::read(&target.join(MARKETPLACE_SKILL)).map_err(|e| SkillFailure::new(502, e.to_string()))?.is_none()) {
             return Err(SkillFailure::new(409, format!("A skill named {} is already installed on this computer.", skill.name)));
         }
         let mut nonce = [0u8; 8];
-        let _ = getrandom::fill(&mut nonce);
-        let staging = self.skills_dir.join(format!(".{}.kuvo-new-{}", skill.name, hex::encode(nonce)));
-        let prev = PathBuf::from(format!("{}-before", staging.display()));
+        getrandom::fill(&mut nonce).map_err(|e| SkillFailure::new(502, e.to_string()))?;
+        let staging = self.skills_dir.join(if managed.is_some() {
+            format!(".{}.kuvo-next", skill.name)
+        } else {
+            format!(".{}.kuvo-new-{}", skill.name, hex::encode(nonce))
+        });
+        let prev = self.skills_dir.join(format!(".{}.kuvo-before", skill.name));
+        let marker = self.skills_dir.join(format!(".{}.kuvo-installing", skill.name));
         let res = (|| -> io::Result<()> {
+            if managed.is_some() {
+                require_absent(&staging)?;
+                require_absent(&prev)?;
+                files::write_new(&marker, b"1")?;
+            }
             for f in &skill.files {
                 let bytes = STANDARD.decode(&f.data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
                 kuvo_store::files::write_atomic(&staging.join(&f.path), &bytes)?;
@@ -217,12 +316,19 @@ impl SkillStore {
                 kuvo_store::files::write_atomic(&staging.join(SKILL_SOURCE_FILE), &serde_json::to_vec(src).map_err(io::Error::other)?)?;
             }
             if let Some(m) = managed { kuvo_store::files::write_atomic(&staging.join(MARKETPLACE_SKILL), m.as_bytes())?; }
-            if replacing { fs::rename(&target, &prev)?; }
-            if let Err(err) = fs::rename(&staging, &target) { if replacing { let _ = fs::rename(&prev, &target); } return Err(err); }
-            if replacing { let _ = fs::remove_dir_all(&prev); }
+            seal_package(&staging)?;
+            if replacing {
+                seal_package(&target)?;
+                files::replace_synced(&target, &prev)?;
+            }
+            files::replace_synced(&staging, &target)?;
+            if replacing { files::remove_tree_synced(&prev)?; }
+            if managed.is_some() { files::remove_file_synced(&marker)?; }
             Ok(())
         })();
-        let _ = fs::remove_dir_all(&staging);
+        // A managed swap's staged/previous names are its recovery evidence.
+        // Never clean them on an ambiguous publication failure.
+        if managed.is_none() && res.is_err() { let _ = files::remove_tree_synced(&staging); }
         res.map_err(|e| SkillFailure::new(502, e.to_string()))
     }
 
@@ -240,7 +346,7 @@ impl SkillStore {
     /// one by that name now, nor beside one found elsewhere by it, which it would hide: one the
     /// engine lists (the one put away, which it can list a moment longer, doesn't count), or one
     /// in a folder every agent reads skills from, which is how they're found while it's stopped.
-    pub async fn restore_trashed(&self, id: &str) -> Result<String, (StatusCode, Value)> {
+    pub async fn restore_trashed(self: &Arc<Self>, id: &str) -> Result<String, (StatusCode, Value)> {
         let Some(parsed) = skill_trash_entry(id) else { return Err(refused(StatusCode::BAD_REQUEST, "That isn’t an entry in Recently Deleted.")); };
         let away = self.trash_dir.join(id);
         if !fs::metadata(&away).is_ok_and(|m| m.is_dir()) { return Err((StatusCode::NOT_FOUND, json!({}))); }
@@ -258,8 +364,13 @@ impl SkillStore {
         if let Some(file) = found {
             return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} {}, so this one can’t be restored under that name.", self.skill_place(file.to_str()))));
         }
-        fs::create_dir_all(&self.skills_dir).and_then(|()| kuvo_store::files::replace_synced(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
-        Ok(name)
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = store.mutation_lock().map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            if back.exists() { return Err(refused(StatusCode::CONFLICT, format!("There’s a skill called {name} now. Delete it first to restore this one."))); }
+            fs::create_dir_all(&store.skills_dir).and_then(|()| seal_package(&away)).and_then(|()| files::replace_synced(&away, &back)).map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            Ok(name)
+        }).await.map_err(|e| refused(StatusCode::BAD_GATEWAY, e.to_string()))?
     }
 
     /// Where a skill's file is, in words: "built in", "in ~/.claude/skills", or elsewhere.
@@ -298,6 +409,26 @@ impl SkillStore {
         })
     }
 
+}
+
+fn require_absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("A skill staging entry already exists at {}.", path.display()))),
+    }
+}
+
+fn require_intent(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() || files::read(path)?.as_deref() != Some(b"1") {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid skill operation marker"));
+    }
+    files::seal_file(path)
+}
+
+fn seal_package(path: &Path) -> io::Result<()> {
+    files::sync_tree(path, path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    files::sync_parent(path)
 }
 
 pub fn now_secs() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
@@ -339,17 +470,22 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             if !is_skill_folder(&name) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn’t a skill’s name.")); }
             let (folder, body) = (s.skills_dir.join(&name), serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null));
             let file = folder.join("SKILL.md");
-            check_guards(&folder, &file, &body)?;
             let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty())
-                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, r#"Send the skill's SKILL.md as {"text": …}."#))?;
-            if body.get("new").and_then(Value::as_bool) == Some(true) {
-                if skill_name(&name) != name { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Names use lowercase letters a to z, digits and hyphens.")); }
-                if folder.exists() || s.engine_skills().await.iter().any(|e| e.id == name) { return Err(Refusal::new(StatusCode::CONFLICT, format!("There’s a skill called {name} already."))); }
-            } else if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
-            else if s.skill_sources().contains_key(&name) { return Err(Refusal::new(StatusCode::CONFLICT, format!("{name} came from GitHub, so it isn’t edited here."))); }
-            fs::create_dir_all(&folder).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            kuvo_store::files::write_atomic(&file, text.as_bytes()).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            Ok(RouteReply::json::<200>(put_kuvo_skills_name::Status200 {}))
+                .ok_or_else(|| Refusal::new(StatusCode::BAD_REQUEST, r#"Send the skill's SKILL.md as {"text": …}."#))?.to_owned();
+            let is_new = body.get("new").and_then(Value::as_bool) == Some(true);
+            let engine_conflict = is_new && s.engine_skills().await.iter().any(|e| e.id == name);
+            tokio::task::spawn_blocking(move || {
+                let _guard = s.mutation_lock().map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                check_guards(&folder, &file, &body)?;
+                if is_new {
+                    if skill_name(&name) != name { return Err(Refusal::new(StatusCode::BAD_REQUEST, "Names use lowercase letters a to z, digits and hyphens.")); }
+                    if folder.exists() || engine_conflict { return Err(Refusal::new(StatusCode::CONFLICT, format!("There’s a skill called {name} already."))); }
+                } else if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
+                else if s.skill_sources().contains_key(&name) { return Err(Refusal::new(StatusCode::CONFLICT, format!("{name} came from GitHub, so it isn’t edited here."))); }
+                fs::create_dir_all(&folder).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                kuvo_store::files::write_atomic(&file, text.as_bytes()).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                Ok(RouteReply::json::<200>(put_kuvo_skills_name::Status200 {}))
+            }).await.map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?
         }
     });
     let s = store.clone();
@@ -359,14 +495,18 @@ pub fn register(routes: &mut Registry, store: Arc<SkillStore>) {
             let name = decode_param(raw.as_deref())?;
             if !is_skill_folder(&name) { return Err(Refusal::new(StatusCode::BAD_REQUEST, "That isn’t a skill’s name.")); }
             let (folder, body) = (s.skills_dir.join(&name), serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null));
-            check_guards(&folder, &folder.join("SKILL.md"), &body)?;
-            if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
-            fs::create_dir_all(&s.trash_dir).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            let mut when = now_secs();
-            while s.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
-            kuvo_store::files::replace_synced(&folder, &s.trash_dir.join(format!("{name}-{when}"))).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
-            s.clear_skill_trash(now_secs());
-            Ok(RouteReply::json::<200>(delete_kuvo_skills_name::Status200 {}))
+            tokio::task::spawn_blocking(move || {
+                let guard = s.mutation_lock().map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                check_guards(&folder, &folder.join("SKILL.md"), &body)?;
+                if !folder.exists() { return Err(Refusal::json(StatusCode::NOT_FOUND, json!({}))); }
+                fs::create_dir_all(&s.trash_dir).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                let mut when = now_secs();
+                while s.trash_dir.join(format!("{name}-{when}")).exists() { when += 1; }
+                seal_package(&folder).and_then(|()| files::replace_synced(&folder, &s.trash_dir.join(format!("{name}-{when}")))).map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
+                drop(guard);
+                s.clear_skill_trash(now_secs());
+                Ok(RouteReply::json::<200>(delete_kuvo_skills_name::Status200 {}))
+            }).await.map_err(|e| Refusal::new(StatusCode::BAD_GATEWAY, e.to_string()))?
         }
     });
     let s = store.clone();
