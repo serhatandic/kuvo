@@ -215,7 +215,7 @@ impl Conversation {
         self.send(|reply| Command::RestoreIdle(saved, store, feed, owner, parent_active, reply))
             .await
     }
-    pub async fn prepare_children(&self) -> io::Result<()> {
+    pub(crate) async fn prepare_children(&self) -> io::Result<()> {
         self.send(Command::PrepareChildren).await
     }
 

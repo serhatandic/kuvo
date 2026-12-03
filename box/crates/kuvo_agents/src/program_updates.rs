@@ -28,7 +28,7 @@ use futures_util::future::{BoxFuture, FutureExt, Shared};
 use kuvo_os::process::{Spawn, Stdio};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
-pub use versions::{compare_versions, homebrew_keg, npm_global_prefix, version_in};
+pub(crate) use versions::{compare_versions, homebrew_keg, npm_global_prefix, version_in};
 
 /// How often what you have is read again, unless asked anew.
 const CHECKED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
@@ -798,11 +798,6 @@ impl ProgramUpdates {
     /// Whether its program is updating now.
     pub fn is_updating(&self, program: &str) -> bool {
         lock(&self.running).contains_key(program)
-    }
-
-    /// Whether any is: a newer resident waits for it.
-    pub fn any_updating(&self) -> bool {
-        !lock(&self.running).is_empty()
     }
 
     /// How its update stands, on `installed`: one about an older version, or an hour old (unless

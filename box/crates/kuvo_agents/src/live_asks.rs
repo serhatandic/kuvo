@@ -179,7 +179,7 @@ impl LiveAsks {
     /// The resident makes way for the next, which asks again: from now on
     /// nothing waiting is answered here, not even turned down as the
     /// resident goes, so the agent hears only the next resident's answer.
-    pub async fn keep_unanswered(&self) -> io::Result<()> {
+    pub(crate) async fn keep_unanswered(&self) -> io::Result<()> {
         self.call(Command::Keep).await
     }
 
@@ -281,7 +281,7 @@ impl TurnAsks {
 
     /// Withdraw every ask of the turn still waiting (it's stopping), keeping the turn open for
     /// what its agent says as it stops.
-    pub async fn cancel_all(&self) -> io::Result<()> {
+    pub(crate) async fn cancel_all(&self) -> io::Result<()> {
         self.book
             .call(|reply| Command::End(self.session.clone(), self.turn.clone(), reply))
             .await
