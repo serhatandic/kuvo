@@ -150,14 +150,12 @@ impl HomeFacts {
     pub(crate) fn read(disk: &Disk) -> Result<Self, Error> {
         let kind =
             files::read(&disk.path("box/kind")?)?.and_then(|bytes| String::from_utf8(bytes).ok());
-        let link = crate::json_at::<Value>(&disk.path("run/link.json")?)
-            .ok()
-            .flatten();
+        let link = kuvo_store::link::read::<serde_json::Map<String, Value>>(&disk.path(kuvo_store::link::PATH)?)?;
         let card = crate::json_at::<Value>(&disk.path("run/setup-card.json")?)
             .ok()
             .flatten();
         let identity = metadata(&disk.path("box/keys")?)?.is_some()
-            || link.is_some_and(|link| link.is_object())
+            || link.is_some()
             || card.is_some_and(|card| card["self"].is_object());
         Ok(Self { kind, identity })
     }

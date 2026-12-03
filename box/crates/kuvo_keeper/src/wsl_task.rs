@@ -199,7 +199,7 @@ exit 0"#,
 /// The task's keeper starts from Windows: its saved PATH keeps only Linux folders.
 fn keep_linux_path(home: &Home) -> io::Result<()> {
     let launch = home.run().join("launch.env");
-    let Some(env) = files::text_of(&launch) else {
+    let Some(env) = files::read_text(&launch)? else {
         return Ok(());
     };
     let linux: Vec<String> = env

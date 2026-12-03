@@ -117,9 +117,13 @@ impl Service {
             let bot_name = line.name.as_deref();
             // A session's updated timestamp changes on each turn, but its attribution
             // usually does not. Only that relevant header signature forces re-attribution.
-            let agent = kuvo_store::files::text_of(&folder.join("agent.json"))
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_default();
+            let agent = match kuvo_agents::session_store::read_agent(folder) {
+                Ok(saved) => Value::Object(saved),
+                Err(error) => {
+                    eprintln!("{error}");
+                    continue;
+                }
+            };
             let transcript_changes = tx.total_changes();
             let transcript_sequence = seq;
             let threads = native_index::threads(&tx, id, &agent)?;

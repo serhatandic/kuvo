@@ -69,7 +69,7 @@ pub use work_queue::{
     QueueSetup,
 };
 
-pub(crate) const LINK: &str = "run/link.json";
+pub(crate) use kuvo_store::link::PATH as LINK;
 const CARD: &str = "run/setup-card.json";
 const WELCOME: &str = "run/welcomed.json";
 const ATTACHED: &str = "run/app-attached.json";
@@ -788,8 +788,9 @@ impl Owner {
             && next
                 .member_list()
                 .is_ok_and(|roster| roster.devices().next().is_none());
+        let before = self.link.clone();
         let (written, subagents_dirty) = tokio::task::spawn_blocking(move || {
-            write_link(&files, &next, kind)?;
+            update_link(&files, &before, &mut next, kind)?;
             if position_changed && let Err(error) = subagents::prepare_scope(&files, &next) {
                 eprintln!("keeping local subagents: {error}");
             }

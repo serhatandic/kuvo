@@ -452,12 +452,9 @@ impl AgentPlaces {
             .filter_map(|folder| folder.canonicalize().ok())
             .collect();
         let own = directory.and_then(|folder| folder.canonicalize().ok());
-        let projects: Value = fs::read(home.join("box/projects.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        let others = store::array(projects.get("projects"))
-            .iter()
+        let projects = kuvo_store::projects::ProjectList::<Value>::read(&home.join("box/projects.json"))
+            .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+        let others = projects.projects.iter()
             .find(|project| {
                 directory.is_some_and(|directory| {
                     project["directory"].as_str().map(Path::new) == Some(directory)

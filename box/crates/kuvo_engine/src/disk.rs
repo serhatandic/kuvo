@@ -17,12 +17,9 @@ pub(crate) fn write(path: &Path, value: &impl serde::Serialize) -> io::Result<()
     kuvo_store::files::write_atomic(path, &serde_json::to_vec(value)?)
 }
 
-pub(crate) async fn read<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match tokio::fs::read(path).await {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+pub(crate) async fn read<T: serde::de::DeserializeOwned + Send + 'static>(path: &Path) -> io::Result<Option<T>> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || kuvo_store::files::read_json(&path)).await?
 }
 
 pub(crate) async fn durable(
