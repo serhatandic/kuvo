@@ -158,10 +158,10 @@ impl StoreInner {
 impl StoreInner {
     /// Outputs (what was made in a conversation) in the order a page lists them, as the index
     /// reads them (`ArtifactIndex::ordered`): one record of each file, the first in that order
-    /// (pinned, else the latest changed), given to `take` while it wants more.
-    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], from: Option<(i64, &str)>, mut take: impl FnMut(Summary) -> bool) {
+    /// (pinned, else the latest changed; filtered kinds by latest change alone), given to `take` while it wants more.
+    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, mut take: impl FnMut(Summary) -> bool) {
         let mut files = HashSet::new();
-        let _ = self.artifacts.ordered(sessions, words, from, |artifact| {
+        let _ = self.artifacts.ordered(sessions, words, kind, from, |artifact| {
             if artifact.where_.sessions.is_empty()
                 || !artifact.versions.iter().any(|v| v.before != Some(true))
                 || !files.insert(self.file_of(&artifact).to_owned())
@@ -175,9 +175,9 @@ impl StoreInner {
 
 impl ArtifactStore {
     /// Outputs in a page's order, read only as far as `take` wants (`StoreInner::ordered_outputs`).
-    pub fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], from: Option<(i64, &str)>, take: impl FnMut(Summary) -> bool) {
+    pub fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, from: Option<(i64, &str)>, take: impl FnMut(Summary) -> bool) {
         if let Some(inner) = self.history() {
-            inner.lock().unwrap().ordered_outputs(sessions, words, from, take);
+            inner.lock().unwrap().ordered_outputs(sessions, words, kind, from, take);
         }
     }
 }

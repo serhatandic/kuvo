@@ -60,6 +60,7 @@ pub struct Seen {
 enum Followed {
     Wakes,
     Outputs,
+    OutputPictures,
     Asks,
     Queue,
 }
@@ -218,6 +219,7 @@ struct State {
     outputs: HashMap<String, Vec<Value>>,
     /// How each computer answered for a conversation's outputs (`computers`), where set.
     output_computers: HashMap<String, Value>,
+    output_kind_filter: bool,
     output_bytes: HashMap<String, Vec<u8>>,
     /// Its Work Queue.
     queue: queue::Queue,
@@ -1393,6 +1395,10 @@ impl StandIn {
         self.state().bots.elsewhere.retain(|each| each["id"] != json!(bot));
     }
 
+    pub fn enable_output_kind_filter(&self) {
+        self.state().output_kind_filter = true;
+    }
+
     pub fn add_output(&self, session: &str, artifact: Value, bytes: &[u8]) {
         let mut state = self.state();
         let id = artifact["id"].as_str().expect("artifact id");
@@ -1400,6 +1406,7 @@ impl StandIn {
         state.output_bytes.insert(format!("kuvo/artifacts/{id}/versions/{version}"), bytes.to_vec());
         state.outputs.entry(session.to_owned()).or_default().push(artifact);
         state.told(session, Followed::Outputs);
+        state.told(session, Followed::OutputPictures);
     }
 
     /// From now on `session`'s outputs say how each computer answered (`computers`, as a box words
@@ -1408,6 +1415,7 @@ impl StandIn {
         let mut state = self.state();
         state.output_computers.insert(session.to_owned(), computers);
         state.told(session, Followed::Outputs);
+        state.told(session, Followed::OutputPictures);
     }
 
     /// Sign-ins under way are forgotten, as by an engine that started over.
@@ -2325,8 +2333,20 @@ impl State {
     }
 
     /// A conversation's outputs, as `kuvo/setup/outputs` lists them.
-    fn outputs_of(&self, session: &str) -> Value {
-        let mut page = json!({ "artifacts": self.outputs.get(session).cloned().unwrap_or_default(), "next": null });
+    fn outputs_of(&self, session: &str, pictures: bool, before: Option<&str>) -> Value {
+        let mut artifacts = self.outputs.get(session).cloned().unwrap_or_default();
+        if pictures {
+            artifacts.retain(|a| a["kind"] == "image" || a["name"].as_str().is_some_and(crate::image_viewer::is_image_path));
+        }
+        let next = if self.output_kind_filter {
+            let start = before.and_then(|offset| offset.parse::<usize>().ok()).unwrap_or(0).min(artifacts.len());
+            artifacts.drain(..start);
+            if artifacts.len() > 200 {
+                artifacts.truncate(200);
+                Some((start + 200).to_string())
+            } else { None }
+        } else { None };
+        let mut page = json!({ "artifacts": artifacts, "next": next });
         if let Some(computers) = self.output_computers.get(session) {
             page["computers"] = computers.clone();
         }
@@ -2337,7 +2357,8 @@ impl State {
     fn followed(&self, session: &str, what: Followed) -> String {
         match what {
             Followed::Wakes => self.wake_schedule(session),
-            Followed::Outputs => self.outputs_of(session),
+            Followed::Outputs => self.outputs_of(session, false, None),
+            Followed::OutputPictures => self.outputs_of(session, true, None),
             Followed::Asks => json!({ "asks": self.asks.get(session).cloned().unwrap_or_default() }),
             Followed::Queue => json!({ "paused": self.paused.contains(session), "held": [], "items": self.queues.get(session).cloned().unwrap_or_default(), "line": self.queue_lines.get(session), "deliveryLine": self.delivery_line(session) }),
         }
@@ -2791,7 +2812,7 @@ impl StandIn {
         // (The setup's Outputs: here, the one computer's; `kuvo/artifacts` is a box's own.)
         if method == "GET" && matches!(route, "kuvo/setup/outputs" | "kuvo/artifacts") {
             let session = query(path, "session").map(decoded).unwrap_or_default();
-            return answer(200, state.outputs_of(&session));
+            return answer(200, state.outputs_of(&session, query(path, "kind") == Some("picture"), query(path, "before")));
         }
         if method == "GET" && let Some(bytes) = state.output_bytes.get(route) {
             return Ok(Response { status: 200, content_type: Some("application/octet-stream".into()), body: bytes.clone() });
@@ -3117,6 +3138,7 @@ impl StandIn {
                     kuvo_box::marketplace::INTEGRATIONS,
                 ]);
                 features.extend(state.queue.features());
+                if state.output_kind_filter { features.push("outputs.kind"); }
                 if !state.before_update_here { features.push("computers.update.here"); }
                 if !state.before_previews { features.push(kuvo_box::attachments::PREVIEW_FEATURE); }
                 if state.areas.fleet.is_some() { features.push(crate::fleet::FEATURE); }
@@ -4187,7 +4209,7 @@ impl Transport for StandIn {
         let followed = match parts.as_slice() {
             ["kuvo", "sessions", session, "asks", "events"] => Some((*session, Followed::Asks)),
             ["kuvo", "sessions", session, "queue", "events"] => Some((*session, Followed::Queue)),
-            ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, Followed::Outputs)),
+            ["kuvo", "setup", "outputs", "events"] => output_session.as_deref().map(|session| (session, if query(&request.path, "kind") == Some("picture") { Followed::OutputPictures } else { Followed::Outputs })),
             ["kuvo", "wakes", session, "events"] => {
                 if self.state().down {
                     return Err(kuvo_box::Error::Unreachable("The computer is away.".into()));
