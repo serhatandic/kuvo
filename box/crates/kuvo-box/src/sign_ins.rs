@@ -14,12 +14,19 @@ use serde_json::Value;
 
 pub fn register(routes: &mut Registry, home: Home) {
     let queried = home.clone();
-    routes.register::<status::Spec, _, _>(Access::Any, move |_| {
+    routes.register::<status::Spec, _, _>(Access::Any, move |call| {
         let home = queried.clone();
+        let local_app = local_app(&call.request.caller);
         async move {
-            let status = tokio::task::spawn_blocking(move || kuvo_move::rehome_status(&home))
-                .await
-                .map_err(|_| failed())?;
+            let status = tokio::task::spawn_blocking(move || {
+                if local_app {
+                    local_status(&home)
+                } else {
+                    hide_sign_ins(kuvo_move::rehome_status(&home))
+                }
+            })
+            .await
+            .map_err(|_| failed())?;
             Ok(RouteReply::json::<200>(
                 serde_json::from_value(status).map_err(|_| failed())?,
             ))
@@ -30,19 +37,33 @@ pub fn register(routes: &mut Registry, home: Home) {
         let home = home.clone();
         let starting = starting.clone();
         async move {
-            if !matches!(
-                call.request.caller,
-                Caller::Local(Transport::Http {
-                    origin: LocalOrigin::App,
-                    ..
-                })
-            ) {
+            if !local_app(&call.request.caller) {
                 return Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "Your saved sign-ins come over from Kuvo on the Mac they were saved on.",
                 ));
             }
             let body = serde_json::from_slice::<Value>(&call.request.body).unwrap_or_default();
+            if let Some(dismissed) = body["signInsDismissed"].as_bool() {
+                let status = tokio::task::spawn_blocking(move || {
+                    let _guard = starting.lock().map_err(|_| failed())?;
+                    let account = Account::current().map_err(|_| failed())?.home;
+                    kuvo_move::mac::set_sign_ins_dismissed(&home, &account, dismissed).map_err(
+                        |_| {
+                            Refusal::new(
+                                StatusCode::CONFLICT,
+                                "Kuvo couldn't change the saved sign-in offer on this computer.",
+                            )
+                        },
+                    )?;
+                    Ok::<_, Refusal>(local_status(&home))
+                })
+                .await
+                .map_err(|_| failed())??;
+                return Ok(RouteReply::json::<200>(
+                    serde_json::from_value(status).map_err(|_| failed())?,
+                ));
+            }
             if body["signIns"] != true {
                 return Err(Refusal::new(
                     StatusCode::BAD_REQUEST,
@@ -63,6 +84,45 @@ pub fn register(routes: &mut Registry, home: Home) {
             })
         }
     });
+}
+
+fn local_app(caller: &Caller) -> bool {
+    matches!(
+        caller,
+        Caller::Local(Transport::Http {
+            origin: LocalOrigin::App,
+            ..
+        })
+    )
+}
+
+fn hide_sign_ins(mut status: Value) -> Value {
+    if let Some(owed) = status["owed"].as_array_mut() {
+        owed.retain(|part| part != "passwords");
+    }
+    if let Some(fields) = status.as_object_mut() {
+        for field in ["signIns", "signInsDismissed", "signInsWaiting"] {
+            fields.remove(field);
+        }
+    }
+    status
+}
+
+fn local_status(home: &Home) -> Value {
+    let mut status = kuvo_move::rehome_status(home);
+    let account = Account::current().ok().map(|account| account.home);
+    if let Some(account) =
+        account.filter(|account| kuvo_move::mac::owns_sign_ins_home(home, account))
+    {
+        if status["signIns"]["state"] != "asking" {
+            if let Some(count) = kuvo_move::mac::sign_ins_waiting(home, &account) {
+                status["signInsWaiting"] = count.into();
+            }
+        }
+    } else {
+        return hide_sign_ins(status);
+    }
+    status
 }
 
 fn launch(home: &Home) -> Result<(bool, Value), Refusal> {

@@ -44,6 +44,23 @@ impl Clients {
         request: &DispatchRequest,
         consume: bool,
     ) -> Option<String> {
+        self.client_without_unlock(request, consume).or_else(|| {
+            request
+                .headers
+                .get("x-kuvo-vault-key")
+                .and_then(|header| header.to_str().ok())
+                .filter(|key| vault.unlock(key))
+                .map(|_| "mac".into())
+        })
+    }
+
+    /// Validating a pasted key needs client authority, but must never adopt
+    /// a legacy vault key as a side effect of authenticating that client.
+    pub(super) fn client_without_unlock(
+        &mut self,
+        request: &DispatchRequest,
+        consume: bool,
+    ) -> Option<String> {
         if matches!(
             request.caller,
             Caller::Local(Transport::Http {
@@ -72,12 +89,7 @@ impl Clients {
                 return Some(format!("mac:{mac}"));
             }
         }
-        request
-            .headers
-            .get("x-kuvo-vault-key")
-            .and_then(|header| header.to_str().ok())
-            .filter(|key| vault.unlock(key))
-            .map(|_| "mac".into())
+        None
     }
 
     pub(crate) fn key_request(&mut self, given: serde_json::Map<String, serde_json::Value>) -> bool {

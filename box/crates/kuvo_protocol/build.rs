@@ -12,9 +12,12 @@ mod bot_import;
 mod file_previews;
 mod generate;
 mod project_removal;
+mod rehome_import;
 mod queue_preferences;
 mod session_prs;
 mod marketplace_fleet;
+mod vault_ssh;
+mod vault_display;
 #[allow(dead_code)] // The generated table uses the borrowed forms in the library.
 #[path = "src/shape.rs"]
 mod shape;
@@ -256,6 +259,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     extend_info(&mut answers, &native)?;
     extend_activity(&mut answers)?;
     extend_outputs(&mut answers)?;
+    rehome_import::extend(&mut answers)?;
     extend_send_result(&mut answers)?;
     extend_session_actions(&mut answers)?;
     extend_session_unread(&mut answers)?;
@@ -267,6 +271,8 @@ fn build() -> Result<(), Box<dyn Error>> {
     project_removal::extend(&mut answers)?;
     queue_preferences::extend(&mut answers)?;
     marketplace_fleet::extend(&mut answers)?;
+    vault_ssh::extend(&mut answers)?;
+    vault_display::extend(&mut answers)?;
     features.extend(native);
     features.sort();
 

@@ -72,6 +72,8 @@ public struct KeychainMove: Sendable {
         /// The Keychain wouldn't list or give out an item (what it said: unlocked, this is most often
         /// `errSecInteractionNotAllowed`, macOS would have asked whether this program may use it).
         case refused(String, OSStatus)
+        /// An interactive authorization question was cancelled or refused.
+        case denied(String, OSStatus)
         /// An item couldn't be made, or taken away.
         case unchanged(String, OSStatus)
         /// A copy the originals can't go without isn't there.
@@ -87,7 +89,7 @@ public struct KeychainMove: Sendable {
         public var errorDescription: String? {
             switch self {
             case .locked(let item): "Your Keychain is locked, so \(item) wasn’t read or changed."
-            case .refused(let item, let status): "Your Keychain didn’t give out \(item) (OSStatus \(status))."
+            case .refused(let item, let status), .denied(let item, let status): "Your Keychain didn’t give out \(item) (OSStatus \(status))."
             case .unchanged(let item, let status): "Your Keychain didn’t take the change to \(item) (\(status))."
             case .copyMissing(let item): "The box’s copy of \(item) isn’t in your Keychain, so the app’s stays."
             case .originalsRemain(let item): "Kuvo Code’s own \(item) is still in your Keychain: it goes before the box moves back."
