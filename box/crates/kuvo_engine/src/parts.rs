@@ -377,7 +377,7 @@ pub(crate) fn register(routes: &mut Registry) {
     });
 }
 
-const PHONE_NOTE: &str = "They read your reply on a small screen, and can't open file paths, links to files on the computer or Kuvo Code's side panel there. Keep your reply short and easy to read on a phone. To show them a file (a picture, a chart, a PDF, a document you made or found), use show_file: it puts the file in this conversation, where they see it. A widget (show_widget) shows there too: keep it narrow, and make it work with taps rather than hovering.";
+const PHONE_NOTE: &str = "They read your reply on a small screen, and can't open file paths, links to files on the computer or Kuvo Code's side panel there. Keep your reply short and easy to read on a phone. To show them a file (a picture, a chart, a PDF, a document you made or found), use show_file: it puts the file in this conversation, where they see it.";
 
 pub(crate) struct Message {
     pub text: String,
@@ -665,6 +665,21 @@ fn given_comment(value: &Value) -> Option<Comment<'_>> {
         snippet: value["snippet"].as_str()?,
         text: value["text"].as_str()?.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::*;
+
+    #[test]
+    fn phone_prompt_only_recommends_supported_conversation_content() {
+        let mut given = Map::new();
+        let mut text = "Show me the report".to_owned();
+        raw_prompt_parts(&mut given, &mut text, true);
+        assert!(text.contains("use show_file"));
+        assert!(!text.to_lowercase().contains("widget"), "{text}");
+        assert!(!text.to_lowercase().contains("mermaid"), "{text}");
+    }
 }
 
 #[cfg(test)]

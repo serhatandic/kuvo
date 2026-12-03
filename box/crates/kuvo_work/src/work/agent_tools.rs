@@ -185,7 +185,10 @@ impl Work {
                 if !AGENT_TOOLS.contains(&name) {
                     let message = format!(
                         "Send {{name, arguments, session}}: name one of {}.",
-                        AGENT_TOOLS.join(", ")
+                        // Keep the hidden tool callable by agents with older tool lists,
+                        // but don't offer it until the app can draw widgets.
+                        AGENT_TOOLS.iter().copied().filter(|tool| *tool != "show_widget")
+                            .collect::<Vec<_>>().join(", ")
                     );
                     return Err(Refusal::json(
                         StatusCode::BAD_REQUEST,
