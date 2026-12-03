@@ -92,11 +92,13 @@ impl Window {
             && self.resets_at.is_none()
             && self.used == 0.0
     }
-    fn go_session_transition(&self, next: &Self) -> bool {
+    fn go_session_reanchored(&self, next: &Self) -> bool {
         self.id == "rolling" && next.id == "rolling"
+            && self.minutes == Some(300) && next.minutes == Some(300)
             && self.source == Source::Usage && next.source == Source::Usage
-            && self.resets_at.is_some() != next.resets_at.is_some()
-            && (self.go_session_idle() || next.go_session_idle())
+            && self.resets_at != next.resets_at
+            && (self.resets_at.is_some() || self.go_session_idle())
+            && (next.resets_at.is_some() || next.go_session_idle())
     }
     /// Accepted observations may normalize small forward reset jitter, or keep
     /// the previously known reset when a response omitted it.
@@ -307,11 +309,12 @@ impl Trail {
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
-            // A Go rolling session starts and stops as calls enter and leave
-            // the window. The mapper has already proved the idle placeholder
-            // from the maker's date and full period. Do not resurrect its old
-            // reset, require a second refill, or carry its old notice pace.
-            _ if old.go_session_transition(&next) => restarted = true,
+            // Go's rolling reset follows the oldest call, not a fixed
+            // five-hour period. The next maker answer can be reanchored even
+            // if this computer missed an intervening idle reading. The
+            // mapper proves the idle placeholder; neither transition is an
+            // uncorroborated refill of the previous window.
+            _ if old.go_session_reanchored(&next) => restarted = true,
             (Some(before), Some(after)) if after < before => return None,
             (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
                 // Once the old window has reset, its next is taken as first read, whenever the

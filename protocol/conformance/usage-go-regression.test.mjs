@@ -200,7 +200,8 @@ test('OpenCode Go ended entitlement supersedes an older reading kept from an off
   rolling=12;rollingReset=new Date(captured+5*3600000-60000).toISOString();
   await refresh(remoteCall);
   assert.deepEqual([(await session(remoteCall)).used,(await session(remoteCall)).resetsAt],[.12,Date.parse(rollingReset)]);
-  await until(async()=>{const w=await session(call);return w?.used===.12&&w.resetsAt===Date.parse(rollingReset);},'The new rolling window did not replace the idle one');
+  let latest;
+  await until(async()=>{latest=await read(call);const w=latest.rows.find(r=>r.provider==='opencode-go')?.windows.find(w=>w.id==='rolling');return w?.used===.12&&w.resetsAt===Date.parse(rollingReset);},()=> 'The new rolling window did not replace the idle one: '+JSON.stringify(latest.rows.filter(r=>r.service==='opencode')));
   await remote.stop();
   ended = true;
   const expired = await refresh(call);

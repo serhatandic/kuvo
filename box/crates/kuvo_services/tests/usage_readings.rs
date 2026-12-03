@@ -26,6 +26,16 @@ fn toggles() -> BTreeSet<Milestone> {
     .into()
 }
 #[test]
+fn a_go_rolling_read_reanchors_even_if_this_computer_missed_the_idle_window() {
+    let first = Window { id: "rolling".into(), ..reading(START, 0.22, START + 60 * MIN) };
+    let mut trail = Trail::new(first.clone()).unwrap();
+    let next = Window { used: 0.12, read: START + MIN,
+        resets_at: Some(START + 300 * MIN), ..first };
+    assert_eq!(trail.observe(next.clone(), &toggles()), Some(vec![]));
+    assert_eq!(trail.current, next);
+}
+
+#[test]
 fn a_new_read_of_an_old_window_and_a_single_fake_refill_do_not_replace_the_reading() {
     let mut trail = Trail::new(reading(START + 120 * MIN, 0.8, RESET)).unwrap();
     assert_eq!(
