@@ -13,6 +13,7 @@
 
 mod element;
 mod keys;
+mod prompts;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -155,6 +156,8 @@ pub struct BrowserView {
     selects_address: bool,
     /// Where you type goes back to the page on the next frame (after Return or Escape in the field).
     refocus: bool,
+    /// Your own password prompts, for any of the pages (the one shown draws its bubble).
+    prompts: Vec<prompts::Shown>,
     _reader: Option<Task<()>>,
     _address: Subscription,
 }
@@ -227,6 +230,7 @@ impl BrowserView {
             editing: false,
             selects_address: false,
             refocus: false,
+            prompts: Vec::new(),
             _reader: None,
             _address: watch,
         };
@@ -515,8 +519,11 @@ impl BrowserView {
                             }
                         }
                     }
+                    self.prompt_answered(id, refused.clone());
                     self.answered(id, refused);
                 }
+                ViewMessage::Prompt(prompt) => self.took_prompt(prompt),
+                ViewMessage::PromptClosed { target_id, id } => self.prompt_closed(&target_id, &id),
                 ViewMessage::PanelTabs(_) => {}
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } | ViewMessage::Other { .. } => {}
             }
@@ -644,6 +651,8 @@ impl BrowserView {
         self.going = None;
         self.pressed = None;
         self.drawn = None;
+        // (Prompts belong to the connection: a new one is offered its own.)
+        self.prompts.clear();
         self.viewports.clear();
         if let Some(picture) = self.picture.take() {
             self.retired.push(picture.image);
@@ -1208,7 +1217,7 @@ impl Render for BrowserView {
                         .child(empty("No Pages Open", "No page is open in this computer’s browser. Pages open here as agents browse.", None, cx))
                         .into_any_element()
                 } else {
-                    self.page_area(cx).into_any_element()
+                    div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()
                 };
                 root.child(self.bar(cx))
                     .when_some(refused, |root, why| {
