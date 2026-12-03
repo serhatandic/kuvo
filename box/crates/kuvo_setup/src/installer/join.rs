@@ -433,9 +433,8 @@ async fn join_at(
                         }
                     }
                     if released {
-                        let setup = link.setup()?;
-                        link.extra
-                            .insert("releasedSetup".into(), json!(setup.position.id));
+                        let setup = link.setup()?.position.id.clone();
+                        link.extra.insert("releasedSetup".into(), json!(setup));
                     }
                 }
             }

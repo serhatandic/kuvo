@@ -182,12 +182,7 @@ pub(super) fn make_view(
         },
         clock: preferences::clock(files, link, name)?,
         zone: preferences::zone(files, link)?.map(|zone| zone.with_rules()),
-        link_id: link
-            .extra
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned),
+        link_id: link.id.as_deref().filter(|id| !id.is_empty()).map(str::to_owned),
         secret: own.map(|own| own.secret),
         work_queue: work_queue::accepted(link),
         marketplace: marketplace::accepted(link),

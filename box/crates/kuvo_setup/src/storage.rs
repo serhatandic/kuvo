@@ -36,6 +36,11 @@ impl Files {
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
+    pub fn lock_link(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
+        let path = self.path(kuvo_store::link::PATH);
+        kuvo_store::link::lock(&path).map_err(|error| file_error(&path, "lock", error))
+    }
+
     pub fn names(&self, relative: &str) -> Result<Vec<String>, Error> {
         let path = self.path(relative);
         let entries = match fs::read_dir(&path) {

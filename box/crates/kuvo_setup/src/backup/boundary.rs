@@ -11,10 +11,7 @@ use crate::{
     storage::Files,
 };
 use kuvo_peers::moves::BackupFences;
-use kuvo_store::{
-    declarations::{self, Backup},
-    locks::StaleLock,
-};
+use kuvo_store::declarations::{self, Backup};
 use kuvo_wire::{
     documents::{self, Kind},
     keys::encode,
@@ -209,12 +206,7 @@ impl Boundary {
         setup: SetupHandle,
         roots: super::inventory::Roots,
     ) -> Result<Self> {
-        let _guard = StaleLock::acquire(
-            &files.path("run/.link.lock"),
-            std::time::Duration::ZERO,
-            std::time::Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )?;
+        let _guard = kuvo_store::link::lock(&files.path(LINK))?;
         Self::read(files, setup, roots, false)
     }
 

@@ -90,10 +90,15 @@ pub(crate) fn is_mac(run: &Path) -> bool {
 }
 
 pub(super) fn checkpointed(run: &Path) -> bool {
-    super::read_json::<Value>(&run.join("link.json"))
-        .ok()
-        .flatten()
-        .is_some_and(|link| link["setup"]["checkpointed"] == true && link["setup"]["aside"] != true)
+    match kuvo_store::link::read::<kuvo_store::link::Link>(&run.join("link.json")) {
+        Ok(link) => link.and_then(|link| link.setup)
+            .is_some_and(|setup| setup.checkpointed && !setup.aside),
+        Err(error) => {
+            // Do not fall back to the less strict legacy move protocol.
+            eprintln!("{error}");
+            true
+        }
+    }
 }
 
 pub(super) fn supports_moves(view: &View, key: &str, checkpointed: bool) -> bool {

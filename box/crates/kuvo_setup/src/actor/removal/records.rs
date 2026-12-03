@@ -2,15 +2,15 @@
 use super::*;
 
 pub(super) fn released_link(before: &Link, setup: &Setup, key: &str) -> Link {
-    let mut link = Link {
+    let mut link = Link(kuvo_store::link::Link {
         key: before.key.clone(),
         sign: before.sign.clone(),
         secret: before.secret.clone(),
         relay: before.relay.clone(),
         name: before.name.clone(),
         devices_disabled: before.devices_disabled,
-        ..Link::default()
-    };
+        ..Default::default()
+    });
     for field in [
         "startsFromOthers",
         "formerDeviceRevocations",

@@ -136,27 +136,22 @@ impl Held {
 
 /// This box's link as the holder reads it (`run/link.json`): its secret, and the setup it follows
 /// (its id, and whether it's managed).
-struct Link {
+struct HeldLink {
     secret: Option<[u8; 32]>,
     setup: Option<(String, bool)>,
 }
 
 /// What `link` (`run/link.json`) says, with this computer's secret: a Mac's box keeps it in your
 /// Keychain, never in a file there, so on a Mac it's the one its setup holds.
-fn link_of(link: &Value, is_mac: bool, setup: &dyn super::setup::Setup) -> Link {
+fn link_of(link: &kuvo_store::link::Link, is_mac: bool, setup: &dyn super::setup::Setup) -> HeldLink {
     let secret = if is_mac {
         setup.own_secret()
     } else {
-        link["secret"]
-            .as_str()
-            .and_then(kuvo_wire::keys::decode_exact)
+        link.secret.as_deref().and_then(kuvo_wire::keys::decode_exact)
     };
-    let setup = &link["setup"];
-    let setup = (setup["id"].is_string() && setup["aside"] != true).then(|| {
-        let id = setup["id"].as_str().unwrap_or_default().to_owned();
-        (id, setup["managed"] == true)
-    });
-    Link { secret, setup }
+    let setup = link.setup.as_ref().filter(|setup| !setup.aside)
+        .map(|setup| (setup.id.clone(), setup.managed));
+    HeldLink { secret, setup }
 }
 
 fn now_ms() -> i64 {
@@ -193,7 +188,7 @@ fn seal_with(value: &Value, secret: &[u8; 32]) -> String {
     encode(&seal.finalize().into_bytes())
 }
 
-fn sealed(given: Option<&str>, value: &Value, link: &Link) -> bool {
+fn sealed(given: Option<&str>, value: &Value, link: &HeldLink) -> bool {
     let (Some(given), Some(secret)) = (given, &link.secret) else {
         return false;
     };
@@ -206,9 +201,6 @@ fn sealed(given: Option<&str>, value: &Value, link: &Link) -> bool {
             == 0
 }
 
-fn read_json(file: &Path) -> Option<Value> {
-    kuvo_store::files::text_of(file).and_then(|text| serde_json::from_str(&text).ok())
-}
 
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
@@ -298,9 +290,10 @@ impl Bots {
         self.held_dir().join(format!("{bot}.json"))
     }
 
-    fn link(&self) -> Link {
-        let link = read_json(&self.inner.run.join("link.json")).unwrap_or_default();
-        link_of(&link, self.inner.is_mac, self.inner.setup.as_ref())
+    fn link(&self) -> Option<HeldLink> {
+        let link = kuvo_store::link::read::<kuvo_store::link::Link>(&self.inner.run.join("link.json"))
+            .map_err(|error| eprintln!("{error}")).ok()?.unwrap_or_default();
+        Some(link_of(&link, self.inner.is_mac, self.inner.setup.as_ref()))
     }
 
     /// The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
@@ -317,7 +310,7 @@ impl Bots {
         None
     }
 
-    fn read_held(&self, bot: &str, link: &Link) -> io::Result<Option<Held>> {
+    fn read_held(&self, bot: &str, link: &HeldLink) -> io::Result<Option<Held>> {
         let file = self.held_file(bot);
         let Some(bytes) = kuvo_store::files::read(&file)? else { return Ok(None) };
         let held: Held = serde_json::from_slice(&bytes)
@@ -338,7 +331,7 @@ impl Bots {
         Ok(Some(held))
     }
 
-    fn write_held(&self, mut held: Held, link: &Link) -> io::Result<Held> {
+    fn write_held(&self, mut held: Held, link: &HeldLink) -> io::Result<Held> {
         let secret = link.secret.as_ref().ok_or_else(|| io::Error::other("The computer's secret isn't available"))?;
         held.seal = Some(seal_with(&held.sealed_parts(), secret));
         let text = serde_json::to_string(&held)?;
@@ -347,7 +340,7 @@ impl Bots {
     }
 
     /// Every edit held here, as kept (unsealed ones left out), the oldest first.
-    fn all_held(&self, link: &Link) -> Vec<Held> {
+    fn all_held(&self, link: &HeldLink) -> Vec<Held> {
         let mut all: Vec<Held> = crate::wakes::folder::names(&self.held_dir())
             .iter()
             .filter_map(|name| name.strip_suffix(".json").filter(|bot| is_bot(bot)))
@@ -436,7 +429,7 @@ impl Bots {
             .unwrap_or_else(|| "another computer".into())
     }
 
-    fn stopped_why(held: &Held, link: &Link) -> Option<String> {
+    fn stopped_why(held: &Held, link: &HeldLink) -> Option<String> {
         if let Some(stopped) = &held.stopped {
             return Some(stopped.clone());
         }
@@ -451,7 +444,7 @@ impl Bots {
         }
     }
 
-    fn waits_of(view: &View, held: &Held, link: &Link) -> Option<String> {
+    fn waits_of(view: &View, held: &Held, link: &HeldLink) -> Option<String> {
         if let Some(stopped) = Self::stopped_why(held, link) {
             return Some(stopped);
         }
@@ -469,7 +462,7 @@ impl Bots {
         ))
     }
 
-    fn view_of(view: &View, held: &Held, link: &Link, known: &HashMap<String, Value>) -> Value {
+    fn view_of(view: &View, held: &Held, link: &HeldLink, known: &HashMap<String, Value>) -> Value {
         let mut said =
             json!({ "bot": held.bot, "box": held.to, "computer": Self::name_of(view, held) });
         bot_of(&mut said, known.get(&held.bot).or(held.known.as_ref()));
@@ -487,7 +480,7 @@ impl Bots {
     /// What's held here for your other computers, and what they refused lately, as `kuvo/bots`
     /// lists them; neither while this box can't tell its own from what's planted (no secret).
     pub(super) fn held_lists(&self, view: &View) -> Option<(Vec<Value>, Vec<Value>)> {
-        let link = self.link();
+        let link = self.link()?;
         link.secret?;
         let now = now_ms();
         let known = Self::known_elsewhere(view, now);
@@ -545,7 +538,9 @@ impl Bots {
         if !is_bot(bot) {
             return no(404, GONE);
         }
-        let link = self.link();
+        let Some(link) = self.link() else {
+            return no(503, "The computer's secret isn't available");
+        };
         let view = self.inner.peers.view();
         let keeper = Self::keeper_of(&view, bot, on, None);
         let named = match (removed, on) {
@@ -858,7 +853,7 @@ impl Bots {
         }
         let mut next = None;
         let mut pending = false;
-        let link = self.link();
+        let Some(link) = self.link() else { return (false, None) };
         let view = self.inner.peers.view();
         for mut held in self.all_held(&link) {
             if Self::stopped_why(&held, &link).is_some() {
@@ -1024,7 +1019,7 @@ impl Bots {
         if !is_edit(id) || !is_bot(bot) {
             return;
         }
-        let link = self.link();
+        let Some(link) = self.link() else { return };
         let Some(_lock) = self.held_lock().await else {
             return;
         };
@@ -1170,7 +1165,7 @@ impl Bots {
         self.held_dir().join("refused.json")
     }
 
-    fn read_refused(&self, now: i64, link: &Link) -> io::Result<Vec<Value>> {
+    fn read_refused(&self, now: i64, link: &HeldLink) -> io::Result<Vec<Value>> {
         let file = self.refused_file();
         let Some(bytes) = kuvo_store::files::read(&file)? else {
             return Ok(Vec::new());
@@ -1192,7 +1187,7 @@ impl Bots {
             .collect())
     }
 
-    fn write_refused(&self, mut refused: Vec<Value>, link: &Link) -> io::Result<()> {
+    fn write_refused(&self, mut refused: Vec<Value>, link: &HeldLink) -> io::Result<()> {
         if refused.is_empty() {
             return remove_if_present(&self.refused_file());
         }
@@ -1206,7 +1201,7 @@ impl Bots {
         )
     }
 
-    fn drop_refusal(&self, bot: &str, refused: Vec<Value>, link: &Link) -> io::Result<()> {
+    fn drop_refusal(&self, bot: &str, refused: Vec<Value>, link: &HeldLink) -> io::Result<()> {
         if refused.iter().any(|each| each["bot"] == bot) {
             self.write_refused(
                 refused
@@ -1316,7 +1311,8 @@ impl Bots {
             return self.mail(sender, answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into()))).await;
         }
         let scope = given.get("scope").filter(|_| scoped);
-        let setup = self.link().setup.map(|(id, _)| id);
+        let Some(link) = self.link() else { return };
+        let setup = link.setup.map(|(id, _)| id);
         if scoped
             && (scope
                 .and_then(|scope| submitter_of_value(&scope["submitter"]))
@@ -1326,7 +1322,7 @@ impl Bots {
             return;
         }
         let authority = || {
-            let link = self.link();
+            let Some(link) = self.link() else { return PairingState::Checking };
             if !scoped {
                 return if link.setup.is_some_and(|(_, managed)| managed) {
                     PairingState::Checking
@@ -1691,7 +1687,7 @@ mod tests {
     fn a_macs_bots_take_its_secret_from_its_setup_as_its_link_file_has_none() {
         // (A Mac's link file never holds its secret: without one, its other computers' bots go unlisted.)
         let link = json!({ "setup": { "id": "set_one" } });
-        let read = link_of(&link, true, &Holding([7; 32]));
+        let read = link_of(&serde_json::from_value(link).unwrap(), true, &Holding([7; 32]));
         assert_eq!(read.secret, Some([7; 32]));
         assert_eq!(read.setup, Some(("set_one".to_owned(), false)));
     }
@@ -1699,7 +1695,7 @@ mod tests {
     #[test]
     fn a_machines_bots_take_the_secret_its_link_file_keeps() {
         let link = json!({ "secret": kuvo_wire::keys::encode(&[9; 32]), "setup": { "id": "set_one", "managed": true } });
-        let read = link_of(&link, false, &Holding([7; 32]));
+        let read = link_of(&serde_json::from_value(link).unwrap(), false, &Holding([7; 32]));
         assert_eq!(read.secret, Some([9; 32]));
         assert_eq!(read.setup, Some(("set_one".to_owned(), true)));
     }
