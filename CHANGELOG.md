@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Activity shows the model provider on sessions from older computers as soon as their rows appear.
+
 - Session and bot composers keep their model, thinking level and context while their computer restarts, and read the last reported selection when its model list is not ready.
 
 - Kuvo uses less memory when starting and catching up on older conversations, the Library and Outputs, especially on computers with a long history.
