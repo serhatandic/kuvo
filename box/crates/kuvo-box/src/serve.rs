@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 mod found;
 mod features;
+mod session_prs;
 mod help;
 mod library_artifacts;
 mod marketplace;
@@ -272,6 +273,7 @@ pub async fn run(
         .map(|(_, accounts)| accounts.feed().clone());
     let mut agent_handover = None;
     let mut agent_turns = None;
+    let mut agent_reads = None;
     let mut carrying = None;
     let mut side_questions = None;
     let mut routes = Registry::new();
@@ -374,7 +376,7 @@ pub async fn run(
         let rows = kuvo_agents::account_rows::AccountRows::new(home.to_owned(), accounts.clone());
         found::register(Some(rows.clone()), engine.clone(), &mut routes);
         agents::rows::register(home.to_owned(), rows, Some(runs.clone()), sessions.clone(), peers.reader(), &mut routes);
-        agents::sessions::register_reads(inventory.clone(), &mut routes);
+        agent_reads = Some(inventory.clone());
         agent_turns = Some((runs, accounts.feed().clone()));
         engine
             .with_agent_model_source(Arc::new(agents::Models {
@@ -432,6 +434,10 @@ pub async fn run(
     let sessions = engine.register_with_merged_pages(&mut routes, move |project, shown, step| {
         kuvo_peers::routes::merged_project_page(&pages, project, shown, step)
     });
+    if let Some(inventory) = agent_reads {
+        agents::sessions::register_reads(inventory, sessions.clone(), &mut routes);
+    }
+    let session_prs = tokio::spawn(session_prs::follow(sessions.clone(), peers.reader().view().roster.local().name));
     if let Some((runs, feed)) = agent_turns {
         agents::turns::register(runs, feed, engine.clone(), sessions.clone(), &mut routes);
     }
@@ -1265,6 +1271,7 @@ pub async fn run(
     }
     peer_waiting_source.abort();
     let _ = peer_waiting_source.await;
+    session_prs.abort();
     session_source.abort();
     queue_waiting_source.abort();
     let _ = queue_waiting_source.await;

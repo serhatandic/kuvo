@@ -9,5 +9,6 @@ pub mod notices;
 pub mod queue;
 pub mod read_all;
 pub mod session_mentions;
+pub use queue::session_prs;
 pub mod wakes;
 pub mod work;

@@ -7,6 +7,8 @@ mod follow;
 mod list;
 pub(crate) mod projects;
 mod pulls;
+mod session_branch;
+pub use session_branch::{SessionBranch, SessionGit, session_branch};
 mod removal;
 pub use removal::Removal;
 mod routes;
