@@ -5170,6 +5170,47 @@ async function nativeQueueMcp(home, session, name, args, claim) {
   return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
 }
 
+test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 }, async t => {
+  if (boxBinary().typescript) return t.skip("Rust native MCP");
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const session = "ses_ToolFields";
+  lab.agents.seed(session, { title: "Tool fields" });
+  const ask = lab.connect(await lab.start().ready());
+  const call = async (name, args) => {
+    await lab.agents.holdTurn(session, { name, args });
+    return nativeQueueMcp(lab.home, session, name, args, session);
+  };
+  const invalid = await call("queue_add", { title: "Must not be saved", lane: "Immediate" });
+  assert.equal(invalid.isError, true);
+  assert.match(invalid.content[0].text, /queue_add has no 'lane'; use labels: \["Immediate"\]/);
+  assert.match(invalid.content[0].text, /Valid parameters: .*labels/);
+  const before = await ask("GET", "kuvo/work-queue?owner=all");
+  assert.equal(before.json.items.some(item => item.title === "Must not be saved"), false);
+  const valid = await call("queue_add", { title: "Saved correctly" });
+  assert.equal(valid.isError, false, JSON.stringify(valid));
+  assert.equal((await ask("GET", "kuvo/work-queue?owner=all")).json.items.some(item => item.title === "Saved correctly"), true);
+  for (const name of ["browser_snapshot", "schedule_wake_up", "start_session"]) {
+    const refused = await call(name, { stray: true });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, new RegExp(name + " has no 'stray'"));
+  }
+  const nested = await call("queue_import", { items: [{ number: 171, title: "Must not import", lane: "Immediate" }] });
+  assert.equal(nested.isError, true);
+  assert.match(nested.content[0].text, /queue_import has no 'items\[0\]\.lane'/);
+  const legacyImport = await call("queue_import", { items: [{ number: 171, title: "Old import", category: "Done" }] });
+  assert.equal(legacyImport.isError, false, JSON.stringify(legacyImport));
+  assert.match(legacyImport.content.map(c => c.text).join("\n"), /Warning: queue_import accepts the older 'category'/);
+  assert.equal((await ask("GET", "kuvo/work-queue/items/171")).json.item.status, "done");
+  // Older tool definitions advertised wait on send_message and start_session.
+  // A stale caller still gets the ordinary answer, with a warning.
+  const legacy = await call("start_session", { task: "Legacy caller", title: "Legacy caller", chat: true, model: "grok-cli/acp-test", wait: false, mode: "build" });
+  assert.equal(legacy.isError, false, JSON.stringify(legacy));
+  assert.match(legacy.content[0].text, /Started "Legacy caller"/);
+  assert.match(legacy.content.map(c => c.text).join("\n"), /Warning: start_session no longer uses 'mode', 'wait'/);
+  await lab.agents.finishTurn(session);
+});
+
 async function nativeQueueChild(t, askFirst = false, extraRules = []) {
   const { computer } = await bench(t, { agents: true });
   const studio = await computer("Studio");
