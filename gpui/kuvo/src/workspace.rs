@@ -580,6 +580,18 @@ impl Workspace {
                 Go::Session(session) => this.open_session_now(session, window, cx),
                 Go::Sessions => this.show_area(Area::Sessions, window, cx),
                 Go::Marketplace => this.show_marketplace(crate::marketplace::Section::Agents, window, cx),
+                // New Bot let go of (Bots opens on its list next time), then Back; nowhere to go
+                // back to, the Bots list.
+                Go::Back => {
+                    view.update(cx, |view, cx| view.select(None, cx));
+                    // (Whether it moved, by where it is: a place gone since is dropped as it goes.)
+                    let place = |this: &Self| this.history.get(this.at).map(|step| step.nav.clone());
+                    let here = place(this);
+                    this.go_back(window, cx);
+                    if place(this) == here {
+                        this.area_picked(&view, window, cx);
+                    }
+                }
                 Go::Servers(computer) => {
                     let on = computer.as_deref().and_then(|key| this.area_view(Area::Settings)?.read(cx).settings()?.read(cx).computer_client(key));
                     this.marketplace.update(cx, |view, cx| view.show_servers_on(on, cx));
