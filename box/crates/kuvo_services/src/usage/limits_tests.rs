@@ -1113,7 +1113,7 @@ mod notice_and_peer_tests {
         );
         assert_eq!(lent.accounts.len(), 1);
         assert!(
-            off.peer_refresh_targets(at)
+            off.peer_refresh_targets_for(at, false)
                 .values()
                 .flatten()
                 .all(|id| !id.contains("antigravity"))

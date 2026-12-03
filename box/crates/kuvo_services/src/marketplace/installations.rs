@@ -57,7 +57,7 @@ impl InstallationsStore {
         }
     }
 
-    pub fn setup_state(&self) -> Option<kuvo_setup::MarketplaceSetup> { self.setup.as_ref().and_then(SetupHandle::marketplace_setup) }
+    pub(crate) fn setup_state(&self) -> Option<kuvo_setup::MarketplaceSetup> { self.setup.as_ref().and_then(SetupHandle::marketplace_setup) }
 
     pub fn read(&self) -> Result<Installations, String> {
         if let Some(shared) = self.setup_state() { return parse_installations(shared.value.as_ref()); }

@@ -118,7 +118,7 @@ impl Refusals {
     pub fn denied(&self, kind: Kind, secret: &str) -> bool {
         self.denied_hash(kind, &fingerprint(secret))
     }
-    pub fn denied_hash(&self, kind: Kind, hash: &str) -> bool {
+    pub(crate) fn denied_hash(&self, kind: Kind, hash: &str) -> bool {
         self.loaded
             .as_ref()
             .is_some_and(|s| s.set(kind).contains(hash))
@@ -132,7 +132,7 @@ impl Refusals {
     ) -> Result<(), Problem> {
         self.refuse_hash(root, account, kind, &fingerprint(secret))
     }
-    pub fn refuse_hash(
+    pub(crate) fn refuse_hash(
         &mut self,
         root: &Path,
         account: &str,

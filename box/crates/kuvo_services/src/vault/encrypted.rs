@@ -117,7 +117,7 @@ impl Encrypted {
             .map(|keys| Secret::new(URL_SAFE_NO_PAD.encode(*keys.unlock)))
     }
 
-    pub fn unlock_proof(&self, tag: &str, nonce: &str) -> Option<String> {
+    pub(crate) fn unlock_proof(&self, tag: &str, nonce: &str) -> Option<String> {
         let keys = self.keys.as_ref()?;
         Some(URL_SAFE_NO_PAD.encode(*crypto::hmac(
             &*keys.unlock,
@@ -125,7 +125,7 @@ impl Encrypted {
         )))
     }
 
-    pub fn proves_unlock(&self, tag: &str, nonce: &str, proof: &str) -> bool {
+    pub(crate) fn proves_unlock(&self, tag: &str, nonce: &str, proof: &str) -> bool {
         self.unlock_proof(tag, nonce)
             .is_some_and(|expected| bool::from(expected.as_bytes().ct_eq(proof.as_bytes())))
     }
@@ -160,7 +160,7 @@ impl Encrypted {
         })
     }
 
-    pub fn put_values(&self, id: &str, values: &Values) -> Result<()> {
+    pub(crate) fn put_values(&self, id: &str, values: &Values) -> Result<()> {
         check_id(id)?;
         let key = &self.require_keys()?.store;
         let exposed: BTreeMap<_, _> = values
@@ -174,7 +174,7 @@ impl Encrypted {
             .map_err(|error| Error::disk("Couldn't write the vault's encrypted values.", error))
     }
 
-    pub fn delete_values(&self, id: &str) -> Result<()> {
+    pub(crate) fn delete_values(&self, id: &str) -> Result<()> {
         check_id(id)?;
         files::remove_file_synced(&self.folder.join("values").join(id))
             .map_err(|error| Error::disk("Couldn't remove the vault's encrypted values.", error))
