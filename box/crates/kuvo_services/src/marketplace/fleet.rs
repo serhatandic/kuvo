@@ -79,7 +79,7 @@ impl MarketplaceService {
         if !c.available {
             return no(503, "That computer is away.");
         }
-        if !c.supports_fleet {
+        if !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
             return no(
                 501,
                 "Update this computer before signing in across computers.",
@@ -132,7 +132,7 @@ impl MarketplaceService {
     async fn computer_connection(&self, app: &InstalledApp, c: &MarketplaceComputer) -> Connection {
         let state = if !c.available {
             ConnectionState::Away
-        } else if !c.supports_fleet {
+        } else if !c.supports_fleet || (app.installation.is_some() && !c.supports_app_snapshot) {
             ConnectionState::Unavailable
         } else {
             let (status, value) = self.on_computer(c, "connection", app, json!({})).await;
