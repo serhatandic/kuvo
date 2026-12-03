@@ -6,6 +6,7 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- The Remove Project dialog puts the project’s folder on a line of its own, shortened in the middle with the whole path on hover, and a choice that can’t be picked looks unavailable, with its reason right under it.
 - Remove Project works for a project on any of your computers, from its ••• or a right-click: the computer that holds it confirms in its own words, archives its sessions and can move its folder to the Trash. While that computer is off, the dialog says so and nothing is removed.
 - Computers supplies one setup-wide update state, actual system types, the last time away computers were seen, and the conversations and bots at work there.
 - Work Queue attachments are kept when an edit cannot be saved; a group chat can recover a bot's report after restarting while that bot's computer is offline. An unreadable Library index no longer causes saved image copies to be removed. Vault changes keep their item details and values together through an interrupted save. A completed Edit and Resend is not undone by an interrupted cleanup.

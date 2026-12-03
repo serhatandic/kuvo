@@ -7,11 +7,17 @@
 //! the open confirm. (A box of this computer from before `projects.remove` has no words or choice
 //! of its own: the confirm says what it does, as it always did.)
 
-use gpui::{AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{
+    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px,
+};
 use kuvo_box::session_actions::{ProjectOn, Removal};
 use kuvo_ui::{ActiveTheme, StyledType, TypeSize, small::Checkbox, theme::space};
 
 use crate::workspace::Workspace;
+
+/// How long a folder's own line is at most before it's cut in its middle (in characters).
+const FOLDER_LINE: usize = 48;
 
 /// The confirm open for a project: which (its key in the list), what it's called, its folder and
 /// computer as the words say them (`on`: another computer's key), the words of the computer that
@@ -151,6 +157,12 @@ impl Workspace {
         choice.message.clone().filter(|_| !choice.can)
     }
 
+    /// The open confirm's folder on its own line: as it's shown, and whole (its tooltip), for tests.
+    pub fn remove_project_folder_line(&self) -> Option<(String, String)> {
+        let removing = self.removing_project.as_ref()?;
+        Self::remove_message(removing).contains(&removing.folder).then(|| (middle_cut(&removing.folder, FOLDER_LINE), removing.folder.clone()))
+    }
+
     fn remove_title(removing: &Removing) -> String {
         match &removing.words {
             Some(words) => words.confirm.title.clone(),
@@ -260,8 +272,39 @@ impl Workspace {
         .detach();
     }
 
+    /// What the confirm comes to, its folder on a line of its own (one line, cut in its middle,
+    /// whole on hover) so a long one never breaks the sentence around it.
+    fn render_remove_message(removing: &Removing, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors.clone();
+        let message = Self::remove_message(removing);
+        let part = |selector: &'static str, words: &str| div().debug_selector(move || selector.into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words.trim().to_owned());
+        let Some((before, after)) = message.split_once(removing.folder.as_str()).filter(|_| !removing.folder.is_empty()) else {
+            return part("remove-project-message", &message).into_any_element();
+        };
+        let whole = SharedString::from(removing.folder.clone());
+        let line = div()
+            .id("remove-project-folder")
+            .debug_selector(|| "remove-project-folder".into())
+            .w_full()
+            .min_w_0()
+            .truncate()
+            .text_mono(TypeSize::Caption)
+            .text_color(c.text)
+            .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(whole.clone()).build(cx))
+            .child(middle_cut(&removing.folder, FOLDER_LINE));
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S1)
+            .child(part("remove-project-message", before))
+            .child(line)
+            .children((!after.trim().is_empty()).then(|| part("remove-project-message-after", after)))
+            .into_any_element()
+    }
+
     /// The choice of the computer that holds it to delete the folder too: its checkbox, and why
-    /// it can't be picked now where it can't (an older box's way to say so).
+    /// it can't be picked now where it can't (an older box's way to say so), the muted line
+    /// right under its label.
     fn render_delete_folder(removing: &Removing, cx: &mut Context<Self>) -> Option<AnyElement> {
         let choice = removing.words.as_ref()?.delete_folder.as_ref()?;
         let c = cx.theme().colors.clone();
@@ -274,21 +317,23 @@ impl Workspace {
                     workspace.update(cx, |workspace, cx| workspace.pick_delete_folder(on, cx)).ok();
                 }
             });
+        // (Under the label: the box's 16 px and the gap after it.)
         let why = choice.message.clone().filter(|_| !choice.can).map(|message| {
-            div().debug_selector(|| "remove-project-delete-folder-why".into()).pl(px(24.)).text_ui(TypeSize::Small).text_color(c.text_faint).child(message)
+            div().pl(px(16.) + space::S2).child(div().debug_selector(|| "remove-project-delete-folder-why".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(message))
         });
-        Some(div().flex().flex_col().gap(space::S1).pt(space::S1).child(checkbox).children(why).into_any_element())
+        Some(div().flex().flex_col().gap(space::S0_5).pt(space::S1).child(checkbox).children(why).into_any_element())
     }
 
     /// The confirm, over the window, while one is open.
     pub(crate) fn render_remove_project(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let removing = self.removing_project.clone()?;
-        let words = (Self::remove_title(&removing), Self::remove_message(&removing), Self::remove_label(&removing));
+        let (title, label) = (Self::remove_title(&removing), Self::remove_label(&removing));
+        let message = Self::render_remove_message(&removing, cx);
         let choice = Self::render_delete_folder(&removing, cx);
-        let card = crate::settings::page::confirm_card_with(
+        let card = crate::settings::page::confirm_card_parts(
             crate::settings::page::ConfirmIds { card: "remove-project-confirm", cancel: "remove-project-cancel", go: "remove-project-go" },
             &removing.focus,
-            words,
+            (title, message, label),
             choice,
             cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.close_remove_project(cx)),
             cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -300,5 +345,50 @@ impl Workspace {
             cx,
         );
         Some(crate::overlay::sheet("remove-project-sheet", card, cx))
+    }
+}
+
+/// `path` in at most `most` characters, cut in its middle at its folders' edges: its first folders
+/// and its last ones, with … between (its own name always whole).
+fn middle_cut(path: &str, most: usize) -> String {
+    let parts: Vec<&str> = path.split('/').collect();
+    if path.chars().count() <= most || parts.len() < 3 {
+        return path.to_owned();
+    }
+    let shown = |head: usize, tail: usize| format!("{}/…/{}", parts[..head].join("/"), parts[parts.len() - tail..].join("/"));
+    let (mut head, mut tail) = (1, 1);
+    // (An absolute path's first part is empty: its first folder comes with it.)
+    if parts[0].is_empty() && parts.len() > 3 && shown(2, 1).chars().count() <= most {
+        head = 2;
+    }
+    let mut grow_tail = true;
+    loop {
+        let (next_head, next_tail) = if grow_tail { (head, tail + 1) } else { (head + 1, tail) };
+        let fits = next_head + next_tail < parts.len() && shown(next_head, next_tail).chars().count() <= most;
+        if fits {
+            (head, tail) = (next_head, next_tail);
+        } else {
+            let (other_head, other_tail) = if grow_tail { (head + 1, tail) } else { (head, tail + 1) };
+            if other_head + other_tail >= parts.len() || shown(other_head, other_tail).chars().count() > most {
+                break;
+            }
+            (head, tail) = (other_head, other_tail);
+        }
+        grow_tail = !grow_tail;
+    }
+    let cut = shown(head, tail);
+    if cut.chars().count() < path.chars().count() { cut } else { path.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::middle_cut;
+
+    #[test]
+    fn a_long_folder_is_cut_in_its_middle_at_its_folders_edges() {
+        let folder = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work";
+        assert_eq!(middle_cut(folder, 48), "/private/var/…/T/run.kuvo.code/agents/mc4-work");
+        assert_eq!(middle_cut("/Users/sam/Projects/website", 48), "/Users/sam/Projects/website");
+        assert_eq!(middle_cut("/a/very-long-folder-name-that-is-its-own-name-and-more", 20), "/a/very-long-folder-name-that-is-its-own-name-and-more");
     }
 }

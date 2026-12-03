@@ -595,6 +595,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "remove-project-confirm", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_confirm) },
     // The box's words for Remove Project, with its choice to delete the folder too, picked (#5344).
     Screen { slug: "remove-project-delete-folder", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_delete_folder) },
+    // A project in a long temporary folder (#5450); the same where its folder can't go to the Trash.
+    Screen { slug: "remove-project-folder-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
+    Screen { slug: "remove-project-long-path", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
+    // The same, on a computer whose box can only say it can't, as one before projects.remove.remote (#5450).
+    Screen { slug: "remove-project-kept-older", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_long_path) },
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], search: None, walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
@@ -1113,6 +1118,14 @@ fn remove_project_confirm(workspace: &mut Workspace, window: &mut Window, cx: &m
 fn remove_project_delete_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     remove_project_confirm(workspace, window, cx);
     workspace.pick_delete_folder(true, cx);
+}
+
+/// A project kept in a long temporary folder, as an agent's run can leave one.
+const LONG_FOLDER: &str = "/private/var/folders/x7/k2m9q4h81n_5d0rlw3c6tj8g0000gn/T/run.kuvo.code/agents/mc4-work";
+
+/// Remove Project's confirm for a project in [`LONG_FOLDER`].
+fn remove_project_long_path(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.ask_remove_project(LONG_FOLDER, window, cx);
 }
 
 /// Remove Project's confirm for devbox's Billing, asked from this computer.
@@ -3795,6 +3808,17 @@ fn main() -> anyhow::Result<()> {
                 use kuvo_box::transport::{Request, Transport as _};
                 for _ in 0..10 {
                     stand_in.send(&Request::post("kuvo/sessions", serde_json::json!({}))).expect("a chat");
+                }
+            }
+            if matches!(screen.slug, "remove-project-long-path" | "remove-project-folder-kept" | "remove-project-kept-older") {
+                use kuvo_box::transport::{Request, Transport as _};
+                let route = format!("kuvo/projects?directory={}", kuvo_box::paths::query_value(LONG_FOLDER));
+                stand_in.send(&Request::put(route, serde_json::json!({}))).expect("a project");
+            }
+            if matches!(screen.slug, "remove-project-folder-kept" | "remove-project-kept-older") {
+                stand_in.keep_project_folders("Its source folder isn’t available as a directory on this computer.");
+                if screen.slug == "remove-project-kept-older" {
+                    stand_in.set_lacks(&["projects.remove.remote"]);
                 }
             }
             if screen.slug.starts_with("remove-project-elsewhere") || screen.slug == "project-menu-elsewhere" {

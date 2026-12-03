@@ -1131,6 +1131,23 @@ pub(crate) fn confirm_card_with(
     go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    let message = div().text_ui(TypeSize::Small).text_color(cx.theme().colors.text_muted).child(message).into_any_element();
+    confirm_card_parts(ids, focus, (title, message, label), choice, cancel, escape, go, cx)
+}
+
+/// A confirm (as [`confirm_card_with`]) whose words under its question are drawn by the asker (a
+/// folder on a line of its own, say).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn confirm_card_parts(
+    ids: ConfirmIds,
+    focus: &gpui::FocusHandle,
+    (title, message, label): (String, AnyElement, String),
+    choice: Option<AnyElement>,
+    cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    escape: impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static,
+    go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let c = &cx.theme().colors;
     let card = ids.card;
     div()
@@ -1149,7 +1166,7 @@ pub(crate) fn confirm_card_with(
         .border_color(c.border)
         .shadow(cx.theme().elevated_shadow())
         .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child(title))
-        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(message))
+        .child(message)
         .children(choice)
         .child(div().flex().justify_end().gap(space::S2).pt(space::S2).child(Button::new(ids.cancel, "Cancel").on_click(cancel)).child(Button::new(ids.go, label).destructive().on_click(go)))
         .into_any_element()
