@@ -195,7 +195,7 @@ async fn read_here(dispatcher: &Dispatcher, path: String, cancel: CancellationTo
 
 /// A conversation's read on the computer that owns it: from its own list for where it is, and
 /// from its engine for its pages and events (those of this conversation only).
-pub async fn own_conversation(
+pub(crate) async fn own_conversation(
     reader: &Reader,
     dispatcher: &Dispatcher,
     session: &str,

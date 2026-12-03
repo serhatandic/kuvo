@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Where batches go: our own ingest, which holds OpenPanel's secret (docs/architecture/telemetry.md).
-pub const ENDPOINT: &str = "https://api.kuvo.run/analytics/v1/batch";
+pub(crate) const ENDPOINT: &str = "https://api.kuvo.run/analytics/v1/batch";
 /// How long events wait to go together.
 const BATCH: Duration = Duration::from_secs(180);
 const BATCH_EVENTS: usize = 100;
