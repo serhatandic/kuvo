@@ -16,22 +16,13 @@ pub fn register(routes: &mut Registry, home: Home) {
     let queried = home.clone();
     routes.register::<status::Spec, _, _>(Access::Any, move |call| {
         let home = queried.clone();
-        let desktop = Access::Desktop.admits(&call.request.caller);
+        let local_app = local_app(&call.request.caller);
         async move {
             let status = tokio::task::spawn_blocking(move || {
-                if desktop {
+                if local_app {
                     local_status(&home)
                 } else {
-                    let mut status = kuvo_move::rehome_status(&home);
-                    if let Some(receipt) = status["signIns"].as_object_mut() {
-                        for field in ["total", "processed", "skipped", "failure"] {
-                            receipt.remove(field);
-                        }
-                    }
-                    if let Some(fields) = status.as_object_mut() {
-                        fields.remove("signInsDismissed");
-                    }
-                    status
+                    hide_sign_ins(kuvo_move::rehome_status(&home))
                 }
             })
             .await
@@ -46,13 +37,7 @@ pub fn register(routes: &mut Registry, home: Home) {
         let home = home.clone();
         let starting = starting.clone();
         async move {
-            if !matches!(
-                call.request.caller,
-                Caller::Local(Transport::Http {
-                    origin: LocalOrigin::App,
-                    ..
-                })
-            ) {
+            if !local_app(&call.request.caller) {
                 return Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "Your saved sign-ins come over from Kuvo on the Mac they were saved on.",
@@ -101,6 +86,28 @@ pub fn register(routes: &mut Registry, home: Home) {
     });
 }
 
+fn local_app(caller: &Caller) -> bool {
+    matches!(
+        caller,
+        Caller::Local(Transport::Http {
+            origin: LocalOrigin::App,
+            ..
+        })
+    )
+}
+
+fn hide_sign_ins(mut status: Value) -> Value {
+    if let Some(owed) = status["owed"].as_array_mut() {
+        owed.retain(|part| part != "passwords");
+    }
+    if let Some(fields) = status.as_object_mut() {
+        for field in ["signIns", "signInsDismissed", "signInsWaiting"] {
+            fields.remove(field);
+        }
+    }
+    status
+}
+
 fn local_status(home: &Home) -> Value {
     let mut status = kuvo_move::rehome_status(home);
     let account = Account::current().ok().map(|account| account.home);
@@ -113,13 +120,7 @@ fn local_status(home: &Home) -> Value {
             }
         }
     } else {
-        if let Some(owed) = status["owed"].as_array_mut() {
-            owed.retain(|part| part != "passwords");
-        }
-        if let Some(fields) = status.as_object_mut() {
-            fields.remove("signIns");
-            fields.remove("signInsDismissed");
-        }
+        return hide_sign_ins(status);
     }
     status
 }
