@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Vault changes and the activity that records them recover together after an interrupted save, without recording the same change twice.
+
 - A group chat recovers an answer still owed by another computer after restarting, without asking its bot twice. An interrupted Stop remains owed to the computer running the bot.
 
 - When the main computer changes, Work Queue items and their copies recover together after an interruption, and a confirmed later change is kept until the new main has it.

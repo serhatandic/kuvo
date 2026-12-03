@@ -81,6 +81,7 @@ impl Resident {
             .lock()
             .map_err(|_| Error::refused(503, "The vault's resident stopped."))?;
         local.vault.prime()?;
+        local.vault.recover_if_pending()?;
         work(&mut local)
     }
 
@@ -150,12 +151,16 @@ impl Resident {
         });
         self.route::<post_kuvo_vault_items::Spec>(routes, |local, request, _, verified| {
             let by = local.client_as(request, verified)?;
-            let key = (!local.vault.made())
-                .then(|| local.vault.make())
-                .transpose()?;
+            let key = if local.vault.made() {
+                None
+            } else {
+                // Avoid provisioning an empty vault when the first mutation's
+                // existing audit journal already refuses it.
+                local.activity.check(&[])?;
+                Some(local.vault.make()?)
+            };
             local.require_unlocked()?;
-            let item = local.vault.add(body(request), millis())?;
-            local.note(Action::Added, Some(&item), None, None, by)?;
+            let item = local.vault.add_logged(body(request), millis(), Some(by))?;
             let mut answer = json!({ "item": item });
             if let Some(key) = key {
                 answer["key"] = json!(key.expose());
@@ -165,15 +170,13 @@ impl Resident {
         self.route::<patch_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
             local.require_unlocked()?;
-            let item = local.vault.change(id, body(request), millis())?;
-            local.note(Action::Changed, Some(&item), None, None, by)?;
+            let item = local.vault.change_logged(id, body(request), millis(), Some(by))?;
             Ok(json!({ "item": item }))
         });
         self.route::<delete_kuvo_vault_items_id::Spec>(routes, |local, request, id, verified| {
             let by = local.client_as(request, verified)?;
             local.require_unlocked()?;
-            let item = local.vault.remove(id)?;
-            local.note(Action::Removed, Some(&item), None, None, by)?;
+            local.vault.remove_logged(id, Some(by), millis())?;
             Ok(json!({}))
         });
         self.route::<get_kuvo_vault_items_id_values::Spec>(routes, |local, request, id, verified| {
@@ -225,8 +228,9 @@ impl Resident {
                 .map(|value| serde_json::from_value::<How>(value.clone()))
                 .transpose().map_err(|_| Error::refused(400, "A grant is “own” (on its own) or “ask” (asks each time), or null to take it away."))?;
             let bot = if let Who::Bot { bot } = &who { Some(bot.clone()) } else { None };
-            local.vault.set_grant(id, who, how, millis())?;
-            local.note(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot, given.get("how").and_then(Value::as_str).map(str::to_owned), by)?;
+            let now = millis();
+            let entry = Entry::client(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot, given.get("how").and_then(Value::as_str).map(str::to_owned), by, now)?;
+            local.vault.set_grant(id, who, how, now, vec![entry])?;
             Ok(json!({ "grants": local.grants()? }))
         });
         self.route::<post_kuvo_vault_pause::Spec>(routes, |local, request, _, verified| {
@@ -243,20 +247,19 @@ impl Resident {
                             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
                 })
                 .map(str::to_owned);
-            local
-                .vault
-                .set_paused(paused, bot.as_deref(), "Paused by you.")?;
-            local.note(
+            let entry = Entry::client(
                 if paused {
                     Action::Paused
                 } else {
                     Action::Resumed
                 },
                 None,
-                bot,
+                bot.clone(),
                 None,
                 by,
+                millis(),
             )?;
+            local.vault.set_paused(paused, bot.as_deref(), "Paused by you.", entry)?;
             Ok(json!(local.state()?))
         });
         self.route::<get_kuvo_vault_activity::Spec>(routes, |local, request, _, verified| {
@@ -279,6 +282,7 @@ impl Resident {
                     _ => (),
                 }
             }
+            local.vault.recover_if_pending()?;
             Ok(json!({ "entries": local.activity.list(filter, &by, millis())? }))
         });
     }

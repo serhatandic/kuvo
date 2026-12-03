@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 use super::{
     Encrypted, Error, File, Generation, Item, Result, Secret, Signed, TAMPERED, Values, check_id,
-    crypto::{self, Key}, items, signed::Writer,
+    activity::{Action, Activity, Entry}, crypto::{self, Key}, items, signed::Writer,
 };
 
 pub struct Vault {
@@ -71,6 +71,8 @@ struct Transaction {
     pause: Option<Plan<Pause>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     values: Option<ValueChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    activity: Vec<Entry>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -260,6 +262,9 @@ impl Vault {
     }
 
     fn start_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+        if !transaction.activity.is_empty() {
+            Activity::new(&self.home).check(&transaction.activity)?;
+        }
         self.keep_transaction(transaction)?;
         self.apply_transaction(transaction)
     }
@@ -294,10 +299,13 @@ impl Vault {
             return files::seal_state(&path).map_err(|error| Error::disk("Couldn't settle the vault transaction.", error));
         };
         files::seal_file(&path).map_err(|error| Error::disk("Couldn't seal the vault transaction.", error))?;
+        if !transaction.activity.is_empty() {
+            Activity::new(&self.home).check(&transaction.activity)?;
+        }
         self.apply_transaction(&transaction)
     }
 
-    fn recover_if_pending(&mut self) -> Result<()> {
+    pub(super) fn recover_if_pending(&mut self) -> Result<()> {
         if self.file_key().is_some() && self.read_transaction()?.is_some() {
             let _writer = Writer::acquire(&self.home)?;
             self.recover_locked()?;
@@ -370,6 +378,10 @@ impl Vault {
         if let Some(ValueChange::Remove { id }) = &transaction.values {
             self.delete_values(id)?;
         }
+        let mut activity = Activity::new(&self.home);
+        for entry in &transaction.activity {
+            activity.note_locked(entry)?;
+        }
         files::remove_file_synced(&self.home.join(TRANSACTION))
             .map_err(|error| Error::disk("Couldn't retire the vault transaction.", error))
     }
@@ -403,7 +415,11 @@ impl Vault {
         Ok(index.and_then(|index| items.into_iter().nth(index)))
     }
 
-    pub fn add(&mut self, mut given: Map<String, Value>, now: u64) -> Result<Item> {
+    pub fn add(&mut self, given: Map<String, Value>, now: u64) -> Result<Item> {
+        self.add_logged(given, now, None)
+    }
+
+    pub(super) fn add_logged(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
@@ -428,12 +444,17 @@ impl Vault {
         item.fields = values.keys().cloned().collect();
         current.push(item.clone());
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
-            values: Some(ValueChange::Put { id: item.id.clone(), values }), ..Default::default() };
+            values: Some(ValueChange::Put { id: item.id.clone(), values }),
+            activity: client_activity(Action::Added, &item, by, now)?, ..Default::default() };
         self.start_transaction(&transaction)?;
         Ok(item)
     }
 
-    pub fn change(&mut self, id: &str, mut given: Map<String, Value>, now: u64) -> Result<Item> {
+    pub fn change(&mut self, id: &str, given: Map<String, Value>, now: u64) -> Result<Item> {
+        self.change_logged(id, given, now, None)
+    }
+
+    pub(super) fn change_logged(&mut self, id: &str, mut given: Map<String, Value>, now: u64, by: Option<String>) -> Result<Item> {
         check_id(id)?;
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
@@ -454,12 +475,17 @@ impl Vault {
             edit = Some(ValueChange::Put { id: id.into(), values });
         }
         *current.iter_mut().find(|kept| kept.id == id).expect("known item") = item.clone();
-        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), values: edit, ..Default::default() };
+        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), values: edit,
+            activity: client_activity(Action::Changed, &item, by, now)?, ..Default::default() };
         self.start_transaction(&transaction)?;
         Ok(item)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<Item> {
+        self.remove_logged(id, None, 0)
+    }
+
+    pub(super) fn remove_logged(&mut self, id: &str, by: Option<String>, now: u64) -> Result<Item> {
         check_id(id)?;
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
@@ -470,19 +496,20 @@ impl Vault {
         grants.retain(|grant| grant.item != id);
         let transaction = Transaction { items: Some(self.plan(File::Items, items)?),
             grants: Some(self.plan(File::Grants, grants)?),
-            values: Some(ValueChange::Remove {id: id.into()}), ..Default::default() };
+            values: Some(ValueChange::Remove {id: id.into()}),
+            activity: client_activity(Action::Removed, &item, by, now)?, ..Default::default() };
         self.start_transaction(&transaction)?;
         Ok(item)
     }
 
-    pub fn note_used(&mut self, id: &str, now: u64) -> Result<()> {
+    pub(super) fn note_used(&mut self, id: &str, now: u64, entry: Entry) -> Result<()> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         if let Some(item) = items.iter_mut().find(|item| item.id == id) {
             item.used = Some(now);
         }
-        let transaction = Transaction { items: Some(self.plan(File::Items, items)?), ..Default::default() };
+        let transaction = Transaction { items: Some(self.plan(File::Items, items)?), activity: vec![entry], ..Default::default() };
         self.start_transaction(&transaction)
     }
 
@@ -491,12 +518,13 @@ impl Vault {
         Ok(self.read(File::Grants)?.unwrap_or_default())
     }
 
-    pub fn set_grant(
+    pub(super) fn set_grant(
         &mut self,
         id: &str,
         who: Who,
         how: Option<How>,
         now: u64,
+        activity: Vec<Entry>,
     ) -> Result<Vec<Grant>> {
         check_id(id)?;
         let _writer = Writer::acquire(&self.home)?;
@@ -513,7 +541,7 @@ impl Vault {
                 at: now,
             });
         }
-        let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), ..Default::default() };
+        let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), activity, ..Default::default() };
         self.start_transaction(&transaction)?;
         Ok(grants)
     }
@@ -535,7 +563,7 @@ impl Vault {
         Ok(self.read(File::Paused)?.unwrap_or_else(all))
     }
 
-    pub fn set_paused(&mut self, paused: bool, who: Option<&str>, why: &str) -> Result<()> {
+    pub(super) fn set_paused(&mut self, paused: bool, who: Option<&str>, why: &str, entry: Entry) -> Result<()> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_locked()?;
         let mut now: Pause = self.read_for_change(File::Paused)?.unwrap_or_default();
@@ -549,7 +577,7 @@ impl Vault {
         } else {
             now.all = Some(paused);
         }
-        let transaction = Transaction { pause: Some(self.plan(File::Paused, now)?), ..Default::default() };
+        let transaction = Transaction { pause: Some(self.plan(File::Paused, now)?), activity: vec![entry], ..Default::default() };
         self.start_transaction(&transaction)
     }
 
@@ -603,6 +631,11 @@ impl Vault {
     }
 }
 
+fn client_activity(what: Action, item: &Item, by: Option<String>, now: u64) -> Result<Vec<Entry>> {
+    by.map(|by| Entry::client(what, Some(item), None, None, by, now))
+        .transpose().map(|entry| entry.into_iter().collect())
+}
+
 pub(crate) fn missing() -> Error {
     Error::refused(404, "That item isn't in this vault.")
 }
@@ -611,6 +644,46 @@ pub(crate) fn missing() -> Error {
 mod durability_scenarios {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vault_replays_activity_across_metadata_and_journal_cuts() {
+        for activity_written in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path();
+            let mut vault = Vault::open(root, false, super::super::helper::Launch::default());
+            let key = vault.make().unwrap();
+            let now = 1_800_000_000_000;
+            let given = json!({"kind":"login","name":"Original","sites":["example.test"],"values":{"password":"test"}});
+            let item = vault.add_logged(given.as_object().unwrap().clone(), now, Some("mac".into())).unwrap();
+            let mut changed = item.clone();
+            changed.name = "Changed".into();
+            let entry = Entry::client(Action::Changed, Some(&changed), None, None, "mac".into(), now + 1).unwrap();
+            let transaction = Transaction {
+                items: Some(vault.plan(File::Items, vec![changed]).unwrap()),
+                activity: vec![entry],
+                ..Default::default()
+            };
+            {
+                let _writer = Writer::acquire(root).unwrap();
+                vault.keep_transaction(&transaction).unwrap();
+                vault.publish_plan(File::Items, transaction.items.as_ref().unwrap(), false).unwrap();
+                // The last cut leaves both the metadata and the audit row
+                // durable, but the encrypted intent is still present.
+                if activity_written {
+                    Activity::new(root).note_locked(&transaction.activity[0]).unwrap();
+                }
+            }
+            drop(vault);
+            let mut restarted = Vault::open(root, false, super::super::helper::Launch::default());
+            assert!(restarted.unlock(key.expose()));
+            assert_eq!(restarted.items().unwrap()[0].name, "Changed");
+            assert!(!root.join(TRANSACTION).exists());
+            let entries = Activity::new(root).list(Default::default(), "mac", now + 2).unwrap();
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0]["what"], "changed");
+            assert_eq!(entries[1]["what"], "added");
+        }
+    }
 
     #[test]
     fn vault_replays_values_and_metadata_after_interrupted_transaction() {

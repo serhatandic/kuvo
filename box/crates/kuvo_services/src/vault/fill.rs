@@ -8,7 +8,7 @@ use url::Url;
 
 use super::{
     Error, How, Item, Kind, LOCKED, Result, Secret, Values,
-    activity::Action,
+    activity::{Action, Entry},
     broker::Where,
     helper::millis,
     identity::Identity,
@@ -104,8 +104,9 @@ impl Resident {
         self.block(|local| {
             let values = local.vault.values(&item.id)?;
             let values = filled(&item, values, field, text(&given, "field"))?;
-            local.vault.note_used(&item.id, millis())?;
-            local.note_agent(Action::Used, Some(&item), &caller, &place, Some(allowed.as_str()), None)?;
+            let now = millis();
+            let entry = Entry::agent(Action::Used, Some(&item), &caller, &place, Some(allowed.as_str()), None, now)?;
+            local.vault.note_used(&item.id, now, entry)?;
             let mut answer = json!({
                 "item": { "id": item.id, "name": item.name },
                 "values": values.iter().map(|(field, value)| (field.clone(), json!(value.expose()))).collect::<Map<String, Value>>(),
@@ -132,9 +133,13 @@ impl Resident {
                 if !item.usable_on(site) {
                     let why = format!("It tried to use “{}” on {site}, which isn't one of its sites.", item.name);
                     let who = caller.bot.as_ref().map(|bot| bot.id.as_str()).unwrap_or(&caller.root);
-                    if !who.is_empty() { local.vault.set_paused(true, Some(who), &why)?; }
                     let place = Where { site: Some(site.to_owned()), ..Where::default() };
-                    local.note_agent(Action::Refused, Some(&item), caller, &place, Some("wrong site"), None)?;
+                    let entry = Entry::agent(Action::Refused, Some(&item), caller, &place, Some("wrong site"), None, millis())?;
+                    if !who.is_empty() {
+                        local.vault.set_paused(true, Some(who), &why, entry)?;
+                    } else {
+                        local.activity.note(entry)?;
+                    }
                     let say = if who.is_empty() { String::new() } else {
                         format!(" The user has been told, and this {}'s use of the vault is paused until they look.",
                             if caller.bot.is_some() { "bot" } else { "conversation" })
