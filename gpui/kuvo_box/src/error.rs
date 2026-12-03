@@ -47,13 +47,32 @@ pub struct Offered {
     pub route: String,
 }
 
+const UNSAID: &str = "The computer couldn’t do that. Try again.";
+
+// Some older servers and intermediaries provide only an HTTP status line, not an explanation.
+fn meaningful(status: u16, words: &str) -> bool {
+    let words = words.trim();
+    let code = status.to_string();
+    let mut parts = words.split_whitespace();
+    let Some(first) = parts.next() else { return false };
+    let status_line = first == code
+        || ((first.eq_ignore_ascii_case("HTTP") || first.starts_with("HTTP/"))
+            && parts.next() == Some(code.as_str()));
+    !status_line && words != format!("It said no ({status}).")
+}
+
 impl Refusal {
+    /// Whether the computer supplied words, rather than the generic client fallback.
+    pub fn has_words(&self) -> bool {
+        self.message != UNSAID
+    }
+
     /// A refusal as a box sends it: `{"message", "reason"?}`, else a short line of text for a 4xx,
-    /// else "It said no (status)". Never a page, nor what went wrong on the way (5xx bodies).
+    /// else plain words, without a status code. Never a page, nor what went wrong on the way (5xx bodies).
     pub fn from_answer(status: u16, body: &[u8]) -> Refusal {
         let said: Option<serde_json::Value> = serde_json::from_slice(body).ok();
         let object = said.as_ref().and_then(|value| value.as_object());
-        let message = object.and_then(|o| o.get("message")).and_then(|m| m.as_str()).map(str::to_owned);
+        let message = object.and_then(|o| o.get("message")).and_then(|m| m.as_str()).filter(|words| meaningful(status, words)).map(str::to_owned);
         let title = object.and_then(|o| o.get("title")).and_then(|t| t.as_str()).map(str::to_owned);
         let reason = object.and_then(|o| o.get("reason")).and_then(|r| r.as_str()).map(str::to_owned);
         let action = object.and_then(|o| o.get("action")).and_then(|a| serde_json::from_value::<Offered>(a.clone()).ok()).filter(|a| !a.label.is_empty() && !a.route.is_empty());
@@ -62,14 +81,14 @@ impl Refusal {
             std::str::from_utf8(body)
                 .ok()
                 .map(str::trim)
-                .filter(|text| !text.is_empty() && text.chars().count() <= 300 && !text.starts_with('<') && !text.contains('\n'))
+                .filter(|text| !text.is_empty() && text.chars().count() <= 300 && !text.starts_with('<') && !text.contains('\n') && meaningful(status, text))
                 .map(str::to_owned)
         } else {
             None
         };
         let message = message
             .or(plain)
-            .unwrap_or_else(|| format!("It said no ({status})."));
+            .unwrap_or_else(|| UNSAID.to_owned());
         Refusal { status, message, title, reason, older_box, action }
     }
 
@@ -142,12 +161,22 @@ mod tests {
         assert_eq!((said.message.as_str(), said.reason.as_deref(), said.older_box), ("Only the main computer adds.", Some("mainOnly"), false));
         assert!(Refusal::from_answer(404, b"{}").older_box);
         // A route not answered isn't said to be an older computer's: it may be on the same version.
-        assert_eq!(Refusal::from_answer(404, b"{}").message, "It said no (404).");
+        assert_eq!(Refusal::from_answer(404, b"{}").message, UNSAID);
+        let unsupported = Refusal::from_answer(405, b"{}");
+        assert_eq!(unsupported.status, 405);
+        assert!(!unsupported.has_words());
+        assert!(!unsupported.message.contains("405"));
+        assert!(said.has_words());
+        for body in [b"405 Method Not Allowed".as_slice(), b"HTTP 405", b"HTTP/1.1 405 Method Not Allowed", br#"{"message":""}"#, br#"{"message":"It said no (405)."}"#] {
+            let refusal = Refusal::from_answer(405, body);
+            assert!(!refusal.has_words());
+            assert!(!refusal.message.contains("405"));
+        }
         assert_eq!(Refusal::from_answer(404, b"Not Found").message, "Not Found");
         assert_eq!(Refusal::from_answer(403, b"That isn't available over the link.").message, "That isn't available over the link.");
         // Never a page, nor what went wrong on the way.
-        assert_eq!(Refusal::from_answer(400, b"<html>oops</html>").message, "It said no (400).");
-        assert_eq!(Refusal::from_answer(502, b"upstream broke").message, "It said no (502).");
+        assert_eq!(Refusal::from_answer(400, b"<html>oops</html>").message, UNSAID);
+        assert_eq!(Refusal::from_answer(502, b"upstream broke").message, UNSAID);
     }
 
     #[test]

@@ -73,14 +73,14 @@ impl Answer {
     pub fn refused(status: u16, body: &[u8], written: &str) -> Answer {
         #[derive(Deserialize)]
         struct Refused {
-            message: Option<String>,
             restore: Option<Restore>,
         }
         let refused: Option<Refused> = serde_json::from_slice(body).ok();
-        let (message, restore) = refused.map(|r| (r.message, r.restore)).unwrap_or((None, None));
+        let restore = refused.and_then(|r| r.restore);
+        let refusal = crate::error::Refusal::from_answer(status, body);
         Answer {
             restore: Some(restore.unwrap_or(Restore { text: written.to_owned(), beside: None })),
-            error: Some(message.unwrap_or_else(|| format!("Its computer couldn’t say what that means ({status}). Try again."))),
+            error: Some(if refusal.has_words() { refusal.message } else { "Its computer couldn’t say what that means. Try again.".to_owned() }),
             ..Answer::default()
         }
     }
@@ -89,6 +89,13 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_refusal_keeps_the_draft_without_showing_a_status_code() {
+        let answer = Answer::refused(405, b"{}", "my draft");
+        assert_eq!(answer.restore.unwrap().text, "my draft");
+        assert!(!answer.error.unwrap().contains("405"));
+    }
 
     /// An action a newer box words otherwise is none: the rest of its answer stands.
     #[test]

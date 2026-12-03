@@ -1,6 +1,6 @@
 //! Adapt authenticated peer mail to the engine's own receipt and send handlers.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
 
 use http::StatusCode;
 use kuvo_engine::{
@@ -51,6 +51,9 @@ impl SessionOwnership for OwnerPort {
     }
     fn changes(&self) -> Option<std::pin::Pin<Box<dyn futures_core::Stream<Item = ()> + Send>>> {
         Some(Box::pin(self.0.changes()))
+    }
+    fn read_excluded(&self) -> BTreeSet<String> {
+        self.0.read_excluded()
     }
     fn scope(&self, session: &str, issuer: Option<ComputerKey>) -> Result<OwnerScope, Refusal> {
         let scope = self.0.scope(session, issuer).map_err(refusal)?;
