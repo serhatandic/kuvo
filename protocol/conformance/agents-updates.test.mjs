@@ -20,13 +20,13 @@ const headers = { "x-kuvo-from": "app" };
 const updates = "kuvo/agents/api/kuvo/updates";
 const skip = (await import("./adapter.mjs")).boxBinary().typescript && process.platform === "win32" ? "The reference bridge runs on Unix." : false;
 
-/** npm's registry, as far as the boxes ask it: Codex's newest. */
-async function registry(latest) {
+/** npm's registry, as far as the boxes ask it: an agent's newest. */
+async function registry(latest, name = "@openai/codex") {
   const said = { latest };
   const server = http.createServer((ask, answer) => {
-    const found = ask.url === "/@openai%2Fcodex/latest" && said.latest;
+    const found = ask.url === `/${name.replace("/", "%2F")}/latest` && said.latest;
     answer.writeHead(found ? 200 : 404, { "content-type": "application/json" });
-    answer.end(found ? JSON.stringify({ name: "@openai/codex", version: said.latest }) : "{}");
+    answer.end(found ? JSON.stringify({ name, version: said.latest }) : "{}");
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return { said, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((done) => server.close(done)) };
@@ -803,6 +803,25 @@ async function waitUpdated(listener, providerId, log) {
   }, () => `The update for ${providerId} never ended: ${JSON.stringify(row)}\n${log()}`, 30000);
 }
 
+/** The same version's single retained bell row, not a client's account polling state. */
+async function waitBellRow(listener, service, state, version) {
+  let rows;
+  return until(async () => {
+    const answer = await request(listener, "GET", "kuvo/notices", undefined, headers, 30000);
+    assert.equal(answer.status, 200, answer.text);
+    rows = answer.json.notices.filter(row => row.notice.data?.service === service);
+    return rows.length === 1 && rows[0].notice.data.updateState === state
+      && rows[0].notice.data.version === version && rows[0];
+  }, () => `The bell never showed one ${service} ${version} row as ${state}: ${JSON.stringify(rows)}`, 30000);
+}
+
+function assertUpdatedBell(row, offered) {
+  assert.equal(row.id, offered.id);
+  assert.equal(row.notice.data.updateLabel, "Updated");
+  assert.equal(row.notice.data.action, undefined);
+  assert.equal(row.notice.body, "You have 2.0.0.");
+}
+
 test("Codex updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", prepare: (codex) => {
     write(path.join(codex.root, "codex-update-to"), "2.0.0");
@@ -810,13 +829,23 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     codex.script("fresh codex", [["item/completed", { item: { type: "agentMessage", id: "a2", text: "Ran on v2." } }]]);
     codex.seed("ses_sbs_codex_1");
     codex.seed("ses_sbs_codex_2");
+    codex.seed("ses_sbs_codex_3");
   } }, async (box) => {
+    // A conversation already opened on the original shared server must also switch on its next turn.
+    await box.codex.prompt("ses_sbs_codex_3", "warm codex");
+    await box.codex.idles("ses_sbs_codex_3");
+    const warm = box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1);
+    assert.ok(warm);
     await box.codex.prompt("ses_sbs_codex_1", "hold codex");
-    await until(() => box.codex.sent("turn/start").length === 1, "Codex's first turn never started.");
+    await until(() => box.codex.sent("turn/start").length === 2, "Codex's held turn never started.");
     const firstStart = box.codex.heard().find((line) => line.argv);
     const v1 = stagedDirOf(box.codex.home, "codex", firstStart.script);
     assert.equal(firstStart.startedVersion, "1.0.0");
+    assert.equal(warm.pid, firstStart.pid);
+    assert.equal(box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1).pid, firstStart.pid);
 
+    await box.known();
+    const offered = await waitBellRow(box.listener, "codex", "available", "2.0.0");
     // Request the update while Turn 1 is still running: it installs immediately without waiting.
     assert.deepEqual((await box.ask(updates + "/" + provider)).value.data, { updating: ["codex"] });
     const after = await box.settled();
@@ -828,6 +857,9 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     assert.equal(both.length, 2, `Expected both versions side by side, saw ${JSON.stringify(both)}`);
     const v2 = both.find((each) => each !== v1);
 
+    // The new version is ready; the bell does not wait for the old turn to finish.
+    assertUpdatedBell(await waitBellRow(box.listener, "codex", "updated", "2.0.0"), offered);
+
     // While Turn 1 is still held on v1, a new turn starts on v2 immediately.
     await box.codex.prompt("ses_sbs_codex_2", "fresh codex");
     await box.codex.idles("ses_sbs_codex_2");
@@ -836,17 +868,31 @@ test("Codex updates side by side while a turn runs: new turns use the new versio
     assert.ok(secondStart, "New turn should have started a new Codex process on v2");
     assert.equal(secondStart.startedVersion, "2.0.0");
     assert.equal(stagedDirOf(box.codex.home, "codex", secondStart.script), v2);
+    assert.equal(box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1).pid, secondStart.pid);
+
+    // An existing native thread resumes on the new shared server, not the old cached one.
+    await box.codex.prompt("ses_sbs_codex_3", "resume codex");
+    await box.codex.idles("ses_sbs_codex_3", 2);
+    const resumed = box.codex.heard().filter(line => line.message?.method === "turn/start").at(-1);
+    assert.equal(resumed.pid, secondStart.pid);
+    assert.equal(resumed.message.params.threadId, warm.message.params.threadId);
+    assert.ok(fs.existsSync(path.join(box.codex.home, "run", "agents", "programs", "codex", v1)));
 
     // Release Turn 1: it finishes cleanly on v1, then v1 is automatically removed.
+    assert.equal((await box.codex.rows("ses_sbs_codex_1")).filter(row => row.type === "idle").length, 0);
     box.codex.go("codex-turn-go");
-    await box.codex.idles("ses_sbs_codex_1");
+    const ended = await box.codex.idles("ses_sbs_codex_1");
+    assert.equal(ended.find(row => row.type === "idle").outcome, "succeeded");
+    assert.ok(ended.some(row => row.type === "assistant" && row.content?.some(part => part.text === "Finished on v1.")));
     await until(() => !fs.existsSync(path.join(box.codex.home, "run", "agents", "programs", "codex", v1)),
       () => `Old Codex version ${v1} was not removed after Turn 1 finished: ${JSON.stringify(stagedDirs(box.codex.home, "codex"))}`, 15000);
     assert.deepEqual(stagedDirs(box.codex.home, "codex"), [v2]);
+    assertUpdatedBell(await waitBellRow(box.listener, "codex", "updated", "2.0.0"), offered);
   }));
 
 test("Claude Code updates side by side while a turn runs: new turns use the new version at once, the running turn finishes on the old, then the old version is removed", { skip: boxBinary().typescript && "Side-by-side agent updates are implemented in the Rust box only.", timeout: 90000 }, async () => {
-  const claude = await scriptedClaude({ nativeInstall: true });
+  const npm = await registry("2.0.0", "@anthropic-ai/claude-code");
+  const claude = await scriptedClaude({ nativeInstall: true, env: { KUVO_TEST_NPM_REGISTRY: npm.url } });
   try {
     write(path.join(claude.env.HOME, "claude-version"), "1.0.0");
     write(path.join(claude.env.HOME, "claude-update-to"), "2.0.0");
@@ -861,15 +907,22 @@ test("Claude Code updates side by side while a turn runs: new turns use the new 
     ]);
     claude.seed("ses_sbs_claude_1");
     claude.seed("ses_sbs_claude_2");
+    claude.seed("ses_sbs_claude_3");
     const listener = await claude.start();
 
+    await claude.prompt("ses_sbs_claude_3", "fresh claude");
+    await claude.idles("ses_sbs_claude_3");
+    const warm = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.equal(claude.heard().find(line => line.argv && line.pid === warm.pid).startedVersion, "1.0.0");
     await claude.prompt("ses_sbs_claude_1", "hold claude");
-    await until(() => claude.heard().some((line) => line.type === "user"), "Claude's first turn never started.");
-    const firstUser = claude.heard().find((line) => line.type === "user");
+    await until(() => claude.heard().filter(line => line.type === "user").length === 2, "Claude's held turn never started.");
+    const firstUser = claude.heard().filter(line => line.type === "user").at(-1);
     const firstStart = claude.heard().find((line) => line.argv && line.pid === firstUser.pid);
     const v1 = stagedDirOf(claude.home, "claude", firstStart.script);
     assert.equal(firstStart.startedVersion, "1.0.0");
 
+    await rowsOf(listener);
+    const offered = await waitBellRow(listener, "claude", "available", "2.0.0");
     // Request update while Turn 1 is still running: it installs immediately without waiting.
     const ask = await request(listener, "POST", `${updates}/${claudeProvider}`, {}, headers, 30000);
     assert.equal(ask.status, 200, ask.text);
@@ -882,25 +935,42 @@ test("Claude Code updates side by side while a turn runs: new turns use the new 
     assert.equal(both.length, 2, `Expected both Claude versions side by side, saw ${JSON.stringify(both)}`);
     const v2 = both.find((each) => each !== v1);
 
+    assertUpdatedBell(await waitBellRow(listener, "claude", "updated", "2.0.0"), offered);
+
     // Start a new turn on another conversation while Turn 1 is still running on v1.
     await claude.prompt("ses_sbs_claude_2", "fresh claude");
     await claude.idles("ses_sbs_claude_2");
-    const secondUser = claude.heard().find((line) => line.type === "user" && line.pid !== firstUser.pid);
-    assert.ok(secondUser, "New Claude turn should have run on a new process");
+    const secondUser = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.notEqual(secondUser.pid, firstUser.pid, "New Claude turn should have run on a new process");
     const secondStart = claude.heard().find((line) => line.argv && line.pid === secondUser.pid);
     assert.equal(secondStart.startedVersion, "2.0.0");
     assert.equal(stagedDirOf(claude.home, "claude", secondStart.script), v2);
 
+    // A previously opened, quiet conversation also starts its next turn on the new version.
+    await claude.prompt("ses_sbs_claude_3", "fresh claude");
+    await claude.idles("ses_sbs_claude_3", 2);
+    const resumed = claude.heard().filter(line => line.type === "user").at(-1);
+    assert.notEqual(resumed.pid, warm.pid);
+    const resumedStart = claude.heard().find(line => line.argv && line.pid === resumed.pid);
+    assert.equal(resumedStart.startedVersion, "2.0.0");
+    assert.equal(stagedDirOf(claude.home, "claude", resumedStart.script), v2);
+    assert.ok(fs.existsSync(path.join(claude.home, "run", "agents", "programs", "claude", v1)));
+
     // Release Turn 1: it finishes on v1, its outdated holder stops, and v1 is removed.
+    assert.equal((await claude.rows("ses_sbs_claude_1")).filter(row => row.type === "idle").length, 0);
     claude.go("claude-turn-go");
-    await claude.idles("ses_sbs_claude_1");
+    const ended = await claude.idles("ses_sbs_claude_1");
+    assert.equal(ended.find(row => row.type === "idle").outcome, "succeeded");
+    assert.ok(ended.some(row => row.type === "assistant" && row.content?.some(part => part.text === "Finished on v1.")));
     await until(() => !fs.existsSync(path.join(claude.home, "run", "agents", "programs", "claude", v1)),
       () => `Old Claude version ${v1} was not removed after Turn 1 finished: ${JSON.stringify(stagedDirs(claude.home, "claude"))}`, 15000);
     assert.deepEqual(stagedDirs(claude.home, "claude"), [v2]);
+    assertUpdatedBell(await waitBellRow(listener, "claude", "updated", "2.0.0"), offered);
   } catch (error) {
     throw new Error([error.message, claude.log()].join("\n"), { cause: error });
   } finally {
     await claude.close();
+    await npm.close();
   }
 });
 
