@@ -100,6 +100,19 @@ computer identifies the project grant's computer. Existing integration
 connection credentials remain computer-local (they are not vault-list
 items to replicate).
 
+## Vault settings page
+
+`GET kuvo/settings/vault` uses the existing settings-page description. The
+`items` list is Website Sign-ins, and `ssh-keys` is SSH Keys; older saved
+items that are neither go in `other-items` when present. Each row's `line`
+includes the box's permission summary. The page describes the holding
+computer and names the reason an action is unavailable when the item lives
+elsewhere. The `who` form includes the item's `paused` switch; Add and Edit
+include `onlyHere`. The SSH Add form offers `keySource: "paste"` or
+`"generate"`; a pasted key can be checked without creating the item. Use
+these descriptions and their actions rather than inferring permission or
+copy state in the client.
+
 ## Agent browser sign-ins and their ask cards
 
 `vault.browser-fill` identifies a computer whose own browser can fill a
@@ -139,12 +152,20 @@ values:{private_key: <multiline pasted text>}}`, or generate one with
 alternatives; do not send both. Pasted text retains its original line
 breaks. Ed25519, RSA and ECDSA private keys are supported; encrypted and
 unsupported keys return a plain refusal. `item.sshPublicKey` is the
-OpenSSH public key, safe to display and copy. `sshKeyType`, `sshKeyBits`,
-and `sshFingerprint` describe the public key when known. The fingerprint uses
-OpenSSH SHA256 notation. `POST kuvo/vault/ssh-key/check` accepts
-`{privateKey}` and returns these three description fields, or a plain refusal,
-without saving the key. The private key follows the
+OpenSSH public key, safe to display and copy. The private key follows the
 same encrypted-copy and `onlyHere` rules as every other vault item.
+
+`vault.ssh-key-check` supplies optional item metadata alongside the public
+key: `sshKeyType` (Ed25519, RSA or ECDSA), `sshKeyBits` and
+`sshFingerprint` (the OpenSSH SHA256 fingerprint, including its
+`SHA256:` prefix). The fields are derived from the public key even on a
+computer without the private copy. They are absent on other vault items.
+Before Add or Edit, an authenticated client can call
+`POST kuvo/vault/ssh-key/check` with `{privateKey: <pasted multiline text>}`.
+Its 200 response contains those three fields; a 400 returns `{message}`
+with the plain reason (including advice about passphrases where relevant).
+This uses the same private-key parser as Add, does not save the private key
+or create a vault, and does not require an unlocked vault.
 
 `vault.ssh-agent` and `state.sshAgent: true` mean that a computer can
 serve SSH signatures to its agents. Native Windows can add and edit keys,
