@@ -790,9 +790,13 @@ test("the conversation's SSH agent offers the vault keys and signs without relea
 
   const scoped = itemIds[0];
   assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { everyone: true }, how: null }, header)).status, 200);
+  const grants = (await ask("GET", vault, undefined, header)).json.grants;
+  if (grants.some(grant => grant.item === scoped && grant.who?.bots === true)) {
+    assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { bots: true }, how: null }, header)).status, 200);
+  }
   assert.equal((await ask("POST", vault + "/grants", { item: scoped, who: { project }, how: "own" }, header)).status, 200);
   const own = await run("ssh-add", ["-L"], { env, timeout: 8000 });
-  assert.equal(own.stdout.trim().split("\n").length, process.platform === "darwin" ? 6 : 5);
+  assert.equal(own.stdout.trim().split("\n").length, !boxBinary().typescript || process.platform === "darwin" ? 6 : 5);
   write(path.join(registrations, stranger.id), other);
   const otherSocket = await until(() => {
     const named = fs.readdirSync(socketFolder).find(name => path.join(socketFolder, name) !== socket && name.endsWith(".sock"));

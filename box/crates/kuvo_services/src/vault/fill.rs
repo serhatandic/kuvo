@@ -297,6 +297,7 @@ fn page_site(text: &str) -> Option<String> {
 }
 
 fn filled(item: &Item, mut values: Values, field: bool, named: Option<&str>) -> Result<Values> {
+    if item.fields.iter().any(|field| field == "private_key") { return Err(Error::refused(403, "Use SSH keys through Kuvo’s SSH agent, not by filling a page.")); }
     if !field {
         if item.kind != Kind::Login {
             return Err(Error::refused(

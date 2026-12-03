@@ -37,6 +37,8 @@ pub(super) struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     session_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    holder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     client: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     by: Option<String>,
@@ -219,6 +221,7 @@ impl Entry {
             bot_name: caller.bot.as_ref().map(|bot| bot.name.clone()),
             session: (!caller.root.is_empty()).then(|| caller.root.clone()),
             session_name: caller.name.clone(),
+            holder: caller.holder.clone(),
             client: by.map(|_| "Mac".into()),
             by: by.map(str::to_owned),
             site: place.site.clone(),
@@ -247,6 +250,7 @@ impl Entry {
             bot_name: None,
             session: None,
             session_name: None,
+            holder: None,
             client: Some("Mac".into()),
             by: Some(by),
             site: None,

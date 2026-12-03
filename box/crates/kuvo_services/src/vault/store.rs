@@ -129,6 +129,9 @@ pub struct State {
     pub store: &'static str,
     pub kept_days: u32,
     pub agents: bool,
+    pub ssh_agent: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_agent_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tampered: bool,
     pub generations: BTreeMap<String, Generation>,
@@ -465,8 +468,9 @@ impl Vault {
         } else { None };
         let mut item = Item::new(&given, &current, now)?;
         let mut values = Values::new();
+        if given.contains_key("generate") && given.get("values").and_then(Value::as_object).is_some_and(|fields| fields.contains_key("private_key")) { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
         items::merge(&mut values, items::changes(given.remove("values"), false)?);
-        item.fields = values.keys().cloned().collect();
+        item.finish_values(&mut values, &given)?;
         current.push(item.clone());
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),
@@ -488,7 +492,8 @@ impl Vault {
         let mut item = previous.clone().apply(&given, &current, now)?;
         let changes = items::changes(given.remove("values"), true)?;
         let mut edit = None;
-        if !changes.is_empty() {
+        if !changes.is_empty() || given.contains_key("generate") {
+            if given.contains_key("generate") && changes.iter().any(|(field, _)| field == "private_key") { return Err(Error::refused(400, "Paste a key or generate one, not both.")); }
             let mut values = self.backend_values(id)?;
             if previous.fields.iter().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
                 != values.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>()
@@ -496,7 +501,7 @@ impl Vault {
                 return Err(Error::refused(409, "This item's stored values don't match its metadata."));
             }
             items::merge(&mut values, changes);
-            item.fields = values.keys().cloned().collect();
+            item.finish_values(&mut values, &given)?;
             edit = Some(ValueChange::Put { id: id.into(), values });
         }
         *current.iter_mut().find(|kept| kept.id == id).expect("known item") = item.clone();
@@ -652,6 +657,8 @@ impl Vault {
             },
             kept_days: 365,
             agents,
+            ssh_agent: cfg!(unix),
+            ssh_agent_reason: (!cfg!(unix)).then_some("SSH-agent use is not available on native Windows yet."),
             tampered: self.signed.tampered(),
             generations: self.signed.generations(),
         })

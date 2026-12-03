@@ -6,6 +6,8 @@ release, Unreleased is renamed to the version; the release notes come from that 
 
 ## Unreleased
 
+- Paste or create an SSH key in your vault. Bots on Mac, Linux and WSL can use it for SSH and Git without being given the private key.
+
 - Bots can sign in on a saved website without seeing its password. Sign-in cards also offer saved sign-ins and let you save one you type, only for its site.
 
 - Your vault list is shared across your computers. Sign-ins and keys have encrypted copies that work offline, unless you keep an item only on one computer.

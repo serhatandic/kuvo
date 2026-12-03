@@ -38,6 +38,10 @@ const ENDS: Duration = Duration::from_secs(10);
 /// An app-server, as it runs now.
 pub(super) struct Server {
     pub id: u64,
+    #[cfg(unix)]
+    pub holder_id: String,
+    #[cfg(unix)]
+    pub holder_process: Option<kuvo_os::process::ProcessIdentity>,
     pub rpc: Rpc,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
@@ -518,6 +522,10 @@ impl Shared {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        #[cfg(unix)]
+        let holder_id = controller.holder_id.clone();
+        #[cfg(unix)]
+        let holder_process = kuvo_os::process::ProcessIdentity::read(controller.welcome.pid).ok().flatten();
         let (rpc, mut incoming) = Rpc::over(
             controller,
             Options {
@@ -533,6 +541,10 @@ impl Shared {
         let (gate, mut open) = tokio::sync::watch::channel(waiting.is_empty());
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
+            #[cfg(unix)]
+            holder_id,
+            #[cfg(unix)]
+            holder_process,
             rpc,
             stopping: AtomicBool::new(false),
             signed_in_as: Plain::new(identity),

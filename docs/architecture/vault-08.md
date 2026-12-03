@@ -119,3 +119,32 @@ A card can disappear while the user answers. A claimed answer is not
 delivered to a different or closed browser. If the user explicitly saved
 a sign-in but the page closed during that durable change, the sign-in
 stays saved and the response says the browser is no longer waiting.
+
+## SSH keys
+
+`vault.ssh-keys` supports adding and changing SSH private keys on every
+computer. Add a key with `POST kuvo/vault/items` and `{kind:"key", name,
+values:{private_key: <multiline pasted text>}}`, or generate one with
+`{kind:"key", name, generate:"ed25519"}`. A patch accepts the same two
+alternatives; do not send both. Pasted text retains its original line
+breaks. Ed25519, RSA and ECDSA private keys are supported; encrypted and
+unsupported keys return a plain refusal. `item.sshPublicKey` is the
+OpenSSH public key, safe to display and copy. The private key follows the
+same encrypted-copy and `onlyHere` rules as every other vault item.
+
+`vault.ssh-agent` and `state.sshAgent: true` mean that a computer can
+serve SSH signatures to its agents. Native Windows can add and edit keys,
+but returns `sshAgent: false` and `sshAgentReason` (SSH-agent use is not
+available there yet). Mac, Linux and WSL holders get a stable private
+socket in `SSH_AUTH_SOCK`, removed when the holder ends. A long macOS
+socket path uses Kuvo's private short run directory in the system temporary
+folder. No private key file or plaintext is supplied to an agent.
+
+Dedicated conversation holders (Claude and Cursor) have exact attribution.
+Codex threads get separate socket paths in native thread start/resume shell
+configuration. OpenCode's shared server has no supported per-session shell
+environment setting; shared holders (including Grok and Antigravity) are
+attributed when exactly one conversation root is known. An ambiguous holder
+may sign only where a grant does not need conversation identity. The
+activity records the holder and any known conversation. An SSH client
+receives SSH's standard refusal; the vault activity gives the plain reason.

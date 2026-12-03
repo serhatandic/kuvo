@@ -669,7 +669,7 @@ impl Fleet {
                 }
             } else {
                 let values = proposal.values.as_ref().ok_or_else(invalid)?;
-                if values.keys().ne(item.fields.iter()) {
+                if values.keys().ne(item.fields.iter()) || !item.key_matches(values) {
                     return Err(invalid());
                 }
             }
