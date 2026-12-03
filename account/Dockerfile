@@ -1,11 +1,13 @@
 FROM node:24-alpine
-WORKDIR /app
+WORKDIR /app/account
 ENV NODE_ENV=production DATA_DIR=/data BACKUP_DIR=/backups
 # age encrypts the backups (src/backup.ts); the service itself has no dependencies.
 RUN apk add --no-cache age
-COPY package.json ./
-COPY migrations ./migrations
-COPY src ./src
+COPY account/package.json ./
+COPY account/migrations ./migrations
+COPY account/src ./src
+COPY docs/telemetry.md /app/docs/telemetry.md
+COPY box/src/usage/pricing/pricing_litellm_snapshot.json box/src/usage/pricing/pricing_models_dev_snapshot.json box/src/usage/pricing/pricing_supplement.json /app/box/src/usage/pricing/
 RUN mkdir -p /data /backups && chown node:node /data /backups
 USER node
 EXPOSE 8791

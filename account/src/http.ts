@@ -64,7 +64,8 @@ export function createHttpServer(service: Service, options: HttpOptions): Server
       });
       await send(res, await service.handle(request, clientIp(req, options)));
     } catch (error) {
-      console.error("request failed before the service saw it", error);
+      // Do not log a raw error: parsing HTTP can include a client address or headers.
+      console.error("request failed before the service saw it");
       if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "internal" }));
     }

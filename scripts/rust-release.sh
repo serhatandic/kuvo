@@ -13,6 +13,8 @@
 #       On any mismatch nothing is staged. A version staged already is never replaced.
 #   scripts/rust-release.sh check <programs> <commit>
 #       the check alone, on a programs folder (rust-program-<target>/…).
+#   scripts/rust-release.sh check-stamp <programs> <commit>
+#       verifies all five boxes carry that commit, before a private feed packages them.
 #   scripts/rust-release.sh dry-run <bridge>
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
 #       program from another commit and one for another system. All of it goes when it ends.
@@ -65,6 +67,22 @@ kind_of() {
     esac
 }
 
+# The same check for the standalone release and the private feed that packages it.
+check_stamp() {
+    programs=$1 commit=$2
+    printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "a commit is its 40 hex digits."
+    short=$(printf '%s' "$commit" | cut -c1-12)
+    bad=0
+    for target in $TARGETS; do
+        program="$programs/rust-program-$target/$(program_of "$target")"
+        if [ ! -s "$program" ] || ! LC_ALL=C grep -aqF "$short" "$program"; then
+            say "$target: its program wasn't built from $short." >&2
+            bad=1
+        fi
+    done
+    [ "$bad" = 0 ]
+}
+
 # Every target's program is there, for its system, and carries the commit (its first 12 digits, as
 # build.rs compiles them in: a program from another commit, or built without one, doesn't).
 check() {
@@ -81,12 +99,9 @@ check() {
         kind=$(file -b "$program")
         # shellcheck disable=SC2254 # (The kind is a pattern.)
         case "$kind" in $(kind_of "$target")) ;; *) say "$target: its program is for another system ($kind)." >&2; bad=1; continue ;; esac
-        if ! LC_ALL=C grep -aqF "$short" "$program"; then
-            say "$target: its program wasn't built from $short." >&2
-            bad=1
-        fi
     done
     [ "$bad" = 0 ] || return 1
+    check_stamp "$programs" "$commit" || return 1
     say "All five programs are for their systems and were built from $short."
 }
 
@@ -295,6 +310,7 @@ dry_run() {
 case "${1:-}" in
     fetch-tools) [ $# -eq 1 ] || die "fetch-tools takes no arguments."; fetch_tools ;;
     check) [ $# -eq 3 ] || die "check takes a programs folder and a commit."; check "$2" "$3" ;;
+    check-stamp) [ $# -eq 3 ] || die "check-stamp takes a programs folder and a commit."; check_stamp "$2" "$3" ;;
     dry-run) [ $# -eq 2 ] || die "dry-run takes the bridge's folder."; dry_run "$2" ;;
     "" | -*) awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" >&2; exit 2 ;;
     *) [ $# -eq 2 ] || die "give the version and the bridge's folder."; release "$1" "$2" ;;
