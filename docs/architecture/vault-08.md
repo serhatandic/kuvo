@@ -46,9 +46,15 @@ Only show this action on the Mac where the old sign-ins were saved. Read
 that macOS may ask to allow Kuvo to read the old Keychain entries. Start it
 with `POST kuvo/box/rehome`, body `{"signIns": true}` from the authenticated
 local app. A new run responds 202; an already-running run responds 200.
-Poll the status while `signIns.state` is `"asking"`. On `"done"` or
+`signInsWaiting` is the count of old passwords when known, and
+`signInsDismissed: true` hides the offer. Set or clear that preference with
+`POST kuvo/box/rehome` and `{signInsDismissed: true}` or `{signInsDismissed: false}`.
+Poll the status while `signIns.state` is `"asking"`; `signIns.total` and
+`signIns.processed` count the sign-ins when known. On `"done"` or
 `"failed"` use `signIns.added`, `signIns.kept` and `signIns.message`
-when present. An entry that cannot be verified in the vault remains in the
+when present. `signIns.skipped` lists `{site, username?, why}` for entries
+left behind, and `signIns.failure: "denied"` distinguishes a Keychain denial
+from other failures. An entry that cannot be verified in the vault remains in the
 older Keychain; no silent loss. Refresh the vault after the import.
 
 ## Setup-wide list and computer-local copies
@@ -63,6 +69,8 @@ New fields on an item are optional for older computers:
 - `availableHere`: whether this computer has the accepted local value.
   False can mean an item is only on another computer or this computer has
   not received its copy yet.
+- `onlyOnComputerName` and `onlyOnComputerAway`: the name of the holding
+  computer and whether it is away, when known.
 
 Add and edit use the existing item routes; supply `onlyHere: true` to keep
 its value only on the computer receiving the request, or `false` for all
@@ -86,7 +94,8 @@ with the rename recorded in its activity.
 
 The existing grant route still accepts `item`, `who`, and `how`. A shared
 project grant has a `computer` key in its returned metadata, so equal-looking
-folder paths on different computers aren't the same grant. The receiving
+folder paths on different computers aren't the same grant. `who.computerName`
+provides its display name when known. The receiving
 computer identifies the project grant's computer. Existing integration
 connection credentials remain computer-local (they are not vault-list
 items to replicate).
@@ -130,7 +139,11 @@ values:{private_key: <multiline pasted text>}}`, or generate one with
 alternatives; do not send both. Pasted text retains its original line
 breaks. Ed25519, RSA and ECDSA private keys are supported; encrypted and
 unsupported keys return a plain refusal. `item.sshPublicKey` is the
-OpenSSH public key, safe to display and copy. The private key follows the
+OpenSSH public key, safe to display and copy. `sshKeyType`, `sshKeyBits`,
+and `sshFingerprint` describe the public key when known. The fingerprint uses
+OpenSSH SHA256 notation. `POST kuvo/vault/ssh-key/check` accepts
+`{privateKey}` and returns these three description fields, or a plain refusal,
+without saving the key. The private key follows the
 same encrypted-copy and `onlyHere` rules as every other vault item.
 
 `vault.ssh-agent` and `state.sshAgent: true` mean that a computer can
@@ -203,7 +216,7 @@ The app neither picks a computer for history nor merges anything itself.
 | Event | `params` | Client state |
 |---|---|---|
 | `Kuvo.passwordOffer` | `{targetId,id,site,items:[{id,name,username?,changed}]}` | "Use a saved password?" Show these choices only. |
-| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. |
+| `Kuvo.passwordSaveOffer` | `{targetId,id,site,username?,computer?}` | "Save this password?" A confirmed user-submitted sign-in; the password is never in the event. `computer` names the computer running the browser. |
 | `Kuvo.passwordPromptClosed` | `{targetId,id}` | Remove that prompt (answered, dismissed, expired, changed or closed). |
 
 Send normal view commands with an `id` for a reply:
